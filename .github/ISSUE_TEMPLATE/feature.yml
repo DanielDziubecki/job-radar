@@ -1,0 +1,19 @@
+name: Feature
+description: New behavior. The factory refines it into a spec.
+labels: ["type:feature", "source:human", "status:planned"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What and for whom
+      description: The outcome a user should see. Not the implementation.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why now
+  - type: textarea
+    id: notes
+    attributes:
+      label: Constraints, links, examples

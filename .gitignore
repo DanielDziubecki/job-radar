@@ -1,0 +1,13 @@
+bin/
+obj/
+*.user
+.vs/
+.idea/
+TestResults/
+coverage*/
+.env
+*.local.json
+
+# private material (profile, CV, notes) never enters this public repo
+private/
+profile.md

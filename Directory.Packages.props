@@ -1,0 +1,5 @@
+<Project>
+  <!-- Every NuGet package version lives here. A new package name makes a PR risk:high. -->
+  <ItemGroup>
+  </ItemGroup>
+</Project>

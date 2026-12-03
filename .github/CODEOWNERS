@@ -1,0 +1,7 @@
+# Replace @DanielDziubecki with your GitHub login. Required review from code owners must be enabled
+# in branch protection for these paths to need you.
+/.github/                @DanielDziubecki
+/AGENTS.md               @DanielDziubecki
+/Directory.Build.props   @DanielDziubecki
+/.editorconfig           @DanielDziubecki
+**/Migrations/           @DanielDziubecki
