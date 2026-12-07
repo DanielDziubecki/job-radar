@@ -1,0 +1,57 @@
+# Human decisions as issue comments: /approve, /reject <reason>, /answer <text>, /pick <n>
+# (ai-factory docs/ARCHITECTURE.md §4). Runs `factory command` on the VPS runner as the factory's
+# user, outside every sandbox (ADR-017); the factory's own token moves the label (ADR-022).
+#
+# Safe on a public repo (ADR-014):
+# - issue_comment always runs this file as it is on the default branch, and nothing is checked
+#   out: no code from a PR or a fork runs on the runner.
+# - `created` only: editing a comment never replays a command.
+# - FACTORY_HUMANS only (a JSON array of logins); `factory command` checks it again.
+# - The comment's text reaches the CLI through env and stdin only, never through this script.
+#
+# Needs: a runner labelled `factory`, as the factory's user, with ai-factory checked out on main
+# at FACTORY_ROOT (default ~/src/ai-factory). Repo variables: FACTORY_HUMANS; FACTORY_PRODUCT
+# only when the product's name differs from this repo's name.
+name: factory-commands
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  command:
+    # This filter only keeps chatter off the runner; the CLI decides. It wants the command as the
+    # comment's first character, while the CLI also allows blank lines before it.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      startsWith(github.event.comment.body, '/') &&
+      contains(fromJSON(vars.FACTORY_HUMANS || '[]'), github.event.comment.user.login)
+    runs-on: [self-hosted, factory]
+    timeout-minutes: 10
+    # One run per issue at a time, shared with the stages. GitHub keeps one waiting run per group
+    # and cancels an older waiting one: a command lost that way gets no reply, so post it again.
+    concurrency:
+      group: issue-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        # a login shell, like the daily cron: ~/.profile puts dotnet on PATH
+        shell: bash -l -eo pipefail {0}
+    steps:
+      - name: Apply the command
+        env:
+          BODY: ${{ github.event.comment.body }}
+          AUTHOR: ${{ github.event.comment.user.login }}
+          ISSUE: ${{ github.event.issue.number }}
+          REPO: ${{ github.repository }}
+          PRODUCT: ${{ vars.FACTORY_PRODUCT || github.event.repository.name }}
+          FACTORY_HUMANS: ${{ vars.FACTORY_HUMANS }}
+          FACTORY_ROOT: ${{ vars.FACTORY_ROOT }}
+        run: |
+          root="${FACTORY_ROOT:-$HOME/src/ai-factory}"
+          cd "$root"
+          printf '%s' "$BODY" | dotnet run --project src/Factory.Cli -- \
+            command --root "$root" --product "$PRODUCT" --repo "$REPO" \
+            --issue "$ISSUE" --author "$AUTHOR" --body -
