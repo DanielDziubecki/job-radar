@@ -1,0 +1,53 @@
+# The pipeline's clock (ai-factory ADR-023): every 15 minutes, `factory tick` on the VPS runner
+# moves planned tickets into the spec loop and runs the next stage on every open issue that
+# waits for one (models.yml `tick: true`), as the factory's user, outside every sandbox
+# (ADR-017); the factory's own token comments and moves labels (ADR-022).
+#
+# Safe on a public repo (ADR-014):
+# - schedule and workflow_dispatch only: no event carries issue, comment or PR text into this
+#   job, and nothing is checked out, so no code from a PR or a fork runs on the runner.
+# - main only; the tick reads every issue from GitHub itself and treats its text as untrusted.
+# - one tick at a time here (concurrency) and on the VPS (a lock file).
+#
+# GitHub may delay a scheduled run under load, and turns schedules off in a public repo after 60
+# days without commits: then run it from the Actions tab (Run workflow), which turns it back on.
+#
+# Needs: a runner labelled `factory`, as the factory's user, with ai-factory checked out on main
+# at FACTORY_ROOT (default ~/src/ai-factory). Repo variables: FACTORY_PRODUCT only when the
+# product's name differs from this repo's name.
+name: factory-tick
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  tick:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, factory]
+    # a tick runs its stages one after another; budgets.yml timeouts cap each stage
+    timeout-minutes: 120
+    # a run waits for the one before it; GitHub keeps one waiting run and drops older waiting ones,
+    # which is fine for a clock
+    concurrency:
+      group: factory-tick
+      cancel-in-progress: false
+    defaults:
+      run:
+        # a login shell, like the daily cron: ~/.profile puts dotnet on PATH
+        shell: bash -l -eo pipefail {0}
+    steps:
+      - name: Tick
+        env:
+          REPO: ${{ github.repository }}
+          FACTORY_PRODUCT: ${{ vars.FACTORY_PRODUCT }}
+          FACTORY_ROOT: ${{ vars.FACTORY_ROOT }}
+        run: |
+          root="${FACTORY_ROOT:-$HOME/src/ai-factory}"
+          product="${FACTORY_PRODUCT:-${REPO#*/}}"
+          cd "$root"
+          dotnet run --project src/Factory.Cli -- \
+            tick --root "$root" --product "$product" --repo "$REPO" --apply
