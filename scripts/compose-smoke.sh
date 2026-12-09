@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Compose smoke test (AC9): Postgres from docker-compose.yml, the built API against it, GET /health == 200.
+# Needs a built solution (make build) and a .env (cp .env.example .env). Always tears the stack down.
+set -euo pipefail
+
+cleanup() {
+  if [[ -n "${api_pid:-}" ]]; then kill "$api_pid" 2>/dev/null || true; fi
+  docker compose down -v
+}
+trap cleanup EXIT
+
+docker compose up -d --wait
+
+connection_string=$(grep '^ConnectionStrings__JobRadar=' .env | cut -d= -f2-)
+ConnectionStrings__JobRadar="$connection_string" ASPNETCORE_URLS="http://127.0.0.1:5080" \
+  dotnet src/JobRadar.Api/bin/Debug/net10.0/JobRadar.Api.dll &
+api_pid=$!
+
+for _ in $(seq 1 60); do
+  status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5080/health || true)
+  if [[ "$status" == "200" ]]; then
+    echo "GET /health returned 200"
+    exit 0
+  fi
+  sleep 1
+done
+
+echo "GET /health did not return 200 within 60 s (last status: ${status:-none})" >&2
+exit 1
