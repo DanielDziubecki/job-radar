@@ -1,9 +1,29 @@
+using JobRadar.Core.Database;
+using JobRadar.Core.Health;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
+
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddJobRadarDatabase();
+
 var app = builder.Build();
 
-// Liveness only: the process is up and serving requests. Says nothing about the database or
-// the job sources, so it stays cheap enough to poll.
-app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+// Readiness: 200 when every check (the database) is healthy, 503 otherwise. The body carries
+// only status names, never descriptions or exceptions, which can hold connection details.
+app.MapHealthChecks("/health", new HealthCheckOptions
+{
+    ResultStatusCodes =
+    {
+        [HealthStatus.Healthy] = StatusCodes.Status200OK,
+        [HealthStatus.Degraded] = StatusCodes.Status503ServiceUnavailable,
+        [HealthStatus.Unhealthy] = StatusCodes.Status503ServiceUnavailable,
+    },
+    ResponseWriter = static (context, report) =>
+    {
+        context.Response.ContentType = "application/json";
+        return context.Response.WriteAsync(HealthReportJson.Serialize(report));
+    },
+});
 
 await app.RunAsync();
 
