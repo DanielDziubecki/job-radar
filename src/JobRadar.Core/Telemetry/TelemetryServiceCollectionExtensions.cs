@@ -44,6 +44,8 @@ public static class TelemetryServiceCollectionExtensions
             {
                 var options = HttpProtobuf(langfuse);
                 options.Headers = $"Authorization={resolved.LangfuseAuthorization}";
+                var timeout = TimeSpan.FromMilliseconds(options.TimeoutMilliseconds);
+                options.HttpClientFactory = () => LangfuseHttpClient(langfuse, timeout);
                 tracing.AddProcessor(new BatchActivityExportProcessor(new OtlpTraceExporter(options)));
             }
 
@@ -84,6 +86,23 @@ public static class TelemetryServiceCollectionExtensions
         Endpoint = signalEndpoint,
         Headers = null,
     };
+
+    /// <summary>
+    /// The Langfuse transport. Redirects are never followed, so the Authorization header goes only to the
+    /// configured endpoint. A loopback endpoint (allowed over plain HTTP) is always reached directly, never
+    /// through a proxy, so the credentials never leave the machine in cleartext.
+    /// </summary>
+    private static HttpClient LangfuseHttpClient(Uri endpoint, TimeSpan timeout)
+    {
+        var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
+        if (endpoint.IsLoopback)
+        {
+            handler.UseProxy = false;
+            handler.Proxy = null;
+        }
+
+        return new HttpClient(handler, disposeHandler: true) { Timeout = timeout };
+    }
 
     /// <summary>Logs at startup which exporters are on, through <see cref="ResolvedTelemetry.LogStatus"/>.</summary>
     private sealed class TelemetryStatusLogger(ResolvedTelemetry resolved, ILogger<ResolvedTelemetry> logger) : IHostedService
