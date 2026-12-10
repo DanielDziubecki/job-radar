@@ -28,8 +28,10 @@ jobs:
   tick:
     if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, factory]
-    # a tick runs its stages one after another; budgets.yml timeouts cap each stage
-    timeout-minutes: 120
+    # a tick runs its stages one after another; budgets.yml timeouts cap each stage. At most one
+    # development run per tick (models.yml tick_max, ADR-032): two attempts of 60 minutes and the
+    # 15-minute check, plus the quick stages
+    timeout-minutes: 180
     # a run waits for the one before it; GitHub keeps one waiting run and drops older waiting ones,
     # which is fine for a clock
     concurrency:
