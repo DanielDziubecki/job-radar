@@ -107,7 +107,8 @@ public sealed class TelemetryOptions
             return "unsupported scheme: only http and https are allowed";
         }
 
-        if (uri.UserInfo.Length > 0 || trimmed.Contains('@', StringComparison.Ordinal))
+        // Uri drops an empty userinfo ("https://@host"), so the raw authority is checked too; an '@' in the path is fine.
+        if (uri.UserInfo.Length > 0 || RawAuthority(trimmed).Contains('@', StringComparison.Ordinal))
         {
             return "credentials not allowed in the endpoint";
         }
@@ -129,6 +130,20 @@ public sealed class TelemetryOptions
 
         endpoint = new Uri($"{uri.Scheme}://{uri.Authority}{uri.AbsolutePath.TrimEnd('/')}");
         return null;
+    }
+
+    /// <summary>The text between "scheme://" and the first '/', '?' or '#' (or the end).</summary>
+    private static string RawAuthority(string absoluteUri)
+    {
+        var start = absoluteUri.IndexOf("://", StringComparison.Ordinal);
+        if (start < 0)
+        {
+            return string.Empty;
+        }
+
+        start += 3;
+        var end = absoluteUri.IndexOfAny(['/', '?', '#'], start);
+        return end < 0 ? absoluteUri[start..] : absoluteUri[start..end];
     }
 }
 

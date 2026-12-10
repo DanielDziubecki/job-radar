@@ -55,6 +55,19 @@ public sealed class TelemetryOptionsTests
     }
 
     [Theory]
+    [InlineData("https://langfuse.example.org/api/public/otel@v2", "https://langfuse.example.org/api/public/otel@v2/v1/traces")]
+    [InlineData("https://langfuse.example.org/@team/otel", "https://langfuse.example.org/@team/otel/v1/traces")]
+    public void AnAtSignInTheEndpointPathIsNotTreatedAsCredentials(string endpoint, string expectedTracesUrl)
+    {
+        var options = new TelemetryOptions { Langfuse = { PublicKey = PublicKey, SecretKey = SecretKey, Endpoint = endpoint } };
+
+        var resolved = options.Resolve();
+
+        Assert.True(resolved.LangfuseEnabled);
+        Assert.Equal(expectedTracesUrl, resolved.LangfuseTracesEndpoint?.AbsoluteUri);
+    }
+
+    [Theory]
     [InlineData(PublicKey, null)]
     [InlineData(null, SecretKey)]
     public async Task OneLangfuseKeyAloneDisablesLangfuseWithAnIncompleteWarningAndNoKey(string? publicKey, string? secretKey)
@@ -79,6 +92,7 @@ public sealed class TelemetryOptionsTests
         { "ftp://files.example.org/marker-ftp", "unsupported scheme", ["marker-ftp"] },
         { "http://langfuse.example.org/marker-plain-http", "HTTPS required for a non-loopback host", ["marker-plain-http"] },
         { "https://marker-user:marker-pass@langfuse.example.org/otel", "credentials not allowed", ["marker-user", "marker-pass"] },
+        { "https://@langfuse.example.org/marker-empty-userinfo", "credentials not allowed", ["marker-empty-userinfo"] },
         { "https://langfuse.example.org/otel?marker-query=1", "query string not allowed", ["marker-query"] },
         { "https://langfuse.example.org/otel#marker-fragment", "fragment not allowed", ["marker-fragment"] },
     };
