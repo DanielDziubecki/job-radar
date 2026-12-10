@@ -92,22 +92,26 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
     public async Task FailingLangfuseExportNeverBreaksRequestsOrShutdownAndLeaksNoSecret(HttpStatusCode? receiverStatus)
     {
         await using var receiver = new OtlpTestReceiver(receiverStatus ?? HttpStatusCode.OK);
+        using var exportFailures = new OtlpExportFailures();
         var endpoint = receiverStatus is null
             ? $"http://127.0.0.1:{OtlpTestReceiver.FreeLoopbackPort()}"
             : receiver.BaseUrl;
+        var spans = new InMemorySpans();
         var logs = new CollectingLoggerProvider();
-        var factory = CreateFactory(await postgres.GetConnectionStringAsync(), logs, LangfuseSettings(endpoint));
+        var factory = CreateFactory(await postgres.GetConnectionStringAsync(), logs, LangfuseSettings(endpoint), spans);
         await using (factory)
         {
             using var client = factory.CreateClient();
-
             var tracing = factory.Services.GetRequiredService<TracerProvider>();
 
             using var first = await client.GetAsync(HealthUri);
             Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+            // The server span ends just after the response; only once it has ended is it queued for export.
+            await spans.WaitForAsync(s => s.Activity.Kind == ActivityKind.Server);
+            Assert.Contains(spans.Spans, s => s.Activity.Kind == ActivityKind.Server);
             if (receiverStatus is { } status)
             {
-                // The first request's server span ends just after its response; flush until its export was answered with 503.
+                // Flush until the first request's span was exported and answered with 503.
                 var failedExport = await receiver.WaitUntilAsync(r =>
                 {
                     tracing.ForceFlush();
@@ -117,7 +121,9 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
             }
             else
             {
-                tracing.ForceFlush(); // the export to the closed port fails; only that it does not surface matters
+                // Flush until the exporter reports that the closed port could not be reached.
+                var failedExport = await exportFailures.WaitForFailureAsync($"{endpoint}/v1/traces", () => tracing.ForceFlush());
+                Assert.True(failedExport, "no export to the closed port was attempted before the second request");
             }
 
             using var second = await client.GetAsync(HealthUri);
