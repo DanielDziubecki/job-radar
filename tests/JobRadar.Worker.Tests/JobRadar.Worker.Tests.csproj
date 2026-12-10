@@ -16,6 +16,9 @@
   <ItemGroup>
     <!-- One pin for the Postgres image, shared with the API tests and docker-compose.yml. -->
     <Compile Include="../JobRadar.Api.Tests/Support/PostgresImage.cs" Link="Support/PostgresImage.cs" />
+    <!-- The same OTLP receiver and in-memory span capture as the API tests. -->
+    <Compile Include="../JobRadar.Api.Tests/Support/OtlpTestReceiver.cs" Link="Support/OtlpTestReceiver.cs" />
+    <Compile Include="../JobRadar.Api.Tests/Support/InMemorySpans.cs" Link="Support/InMemorySpans.cs" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

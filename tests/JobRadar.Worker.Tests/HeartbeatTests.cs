@@ -97,7 +97,10 @@ public sealed class HeartbeatTests
         Assert.Equal(3, heartbeats.Count);
         Assert.All(heartbeats, e => Assert.Equal(LogLevel.Information, e.Level));
         Assert.All(heartbeats, e => Assert.Contains(e.State, p => p.Key == "Timestamp"));
-        Assert.DoesNotContain(logs.Entries, e => e.Category.StartsWith("JobRadar", StringComparison.Ordinal) && e.Template != HeartbeatTemplate);
+        // The telemetry status lines at startup (#9 AC2) are the host's, not the heartbeat job's.
+        Assert.DoesNotContain(logs.Entries, e => e.Category.StartsWith("JobRadar", StringComparison.Ordinal)
+            && e.Category != typeof(JobRadar.Core.Telemetry.ResolvedTelemetry).FullName
+            && e.Template != HeartbeatTemplate);
     }
 
     private static IHost BuildHost(string? configuredInterval, TimeProvider time, CollectingLoggerProvider logs)
