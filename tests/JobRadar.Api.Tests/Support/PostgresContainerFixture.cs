@@ -1,3 +1,8 @@
+using JobRadar.Core.Storage;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql;
 using Testcontainers.PostgreSql;
 
 namespace JobRadar.Api.Tests.Support;
@@ -18,6 +23,30 @@ public sealed class PostgresContainerFixture : IAsyncLifetime
         await _started.Value;
         return _container.GetConnectionString();
     }
+
+    /// <summary>Creates a new, empty database in the container and returns its connection string.</summary>
+    public async Task<string> CreateEmptyDatabaseAsync()
+    {
+        var adminConnectionString = await GetConnectionStringAsync();
+        var name = $"test_{Guid.NewGuid():N}";
+        var connectionString = new NpgsqlConnectionStringBuilder(adminConnectionString) { Database = name }.ConnectionString;
+        await using var context = NewContext(connectionString);
+        await context.GetService<IRelationalDatabaseCreator>().CreateAsync();
+        return connectionString;
+    }
+
+    /// <summary>Creates a new database and applies every offer storage migration to it.</summary>
+    public async Task<string> CreateMigratedDatabaseAsync()
+    {
+        var connectionString = await CreateEmptyDatabaseAsync();
+        await using var context = NewContext(connectionString);
+        await context.Database.MigrateAsync();
+        return connectionString;
+    }
+
+    /// <summary>A new DbContext on the given database, configured like the app's.</summary>
+    public static OfferDbContext NewContext(string connectionString) =>
+        new(new DbContextOptionsBuilder<OfferDbContext>().UseNpgsql(connectionString).Options);
 
     public Task InitializeAsync() => Task.CompletedTask;
 

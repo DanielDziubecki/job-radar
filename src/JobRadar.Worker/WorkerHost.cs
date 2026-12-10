@@ -1,3 +1,4 @@
+using JobRadar.Core.Database;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -5,7 +6,7 @@ using Microsoft.Extensions.Options;
 
 namespace JobRadar.Worker;
 
-/// <summary>Builds the worker host, shared by <c>Program</c> and the tests.</summary>
+/// <summary>Builds and runs the worker host, shared by <c>Program</c> and the tests.</summary>
 public static class WorkerHost
 {
     /// <summary>Creates a host builder with the worker's options and hosted services registered.</summary>
@@ -19,5 +20,29 @@ public static class WorkerHost
             .ValidateOnStart();
         builder.Services.AddHostedService<HeartbeatService>();
         return builder;
+    }
+
+    /// <summary>
+    /// Runs the worker and returns the process exit code. With <c>migrate</c> as the first argument
+    /// it applies the database migrations and exits (0 on success); otherwise it runs the scheduled
+    /// jobs until stopped. Plain startup never applies migrations.
+    /// </summary>
+    public static async Task<int> RunAsync(string[] args, Action<HostApplicationBuilder>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        if (args.Length > 0 && args[0] == MigrateCommand.Name)
+        {
+            var builder = Host.CreateApplicationBuilder(args[1..]);
+            builder.Services.AddJobRadarDatabase();
+            configure?.Invoke(builder);
+            using var host = builder.Build();
+            return await MigrateCommand.RunAsync(host.Services, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        var workerBuilder = CreateBuilder(args);
+        configure?.Invoke(workerBuilder);
+        using var workerHost = workerBuilder.Build();
+        await workerHost.RunAsync().ConfigureAwait(false);
+        return 0;
     }
 }

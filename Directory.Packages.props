@@ -5,6 +5,8 @@
     <PackageVersion Include="Microsoft.Extensions.Diagnostics.HealthChecks" Version="10.0.15" />
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
     <PackageVersion Include="Npgsql" Version="10.0.4" />
+    <!-- runtime: EF Core on Postgres for the offer tables and their migrations (brings EF Core) -->
+    <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
   </ItemGroup>
   <ItemGroup>
     <!-- tests: xUnit, the test runner, and an in-memory host for the API -->
