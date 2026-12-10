@@ -1,2 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
+  <ItemGroup>
+    <ProjectReference Include="../JobRadar.Core/JobRadar.Core.csproj" />
+  </ItemGroup>
 </Project>

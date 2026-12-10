@@ -11,3 +11,9 @@ coverage*/
 # private material (profile, CV, notes) never enters this public repo
 private/
 profile.md
+
+# local secrets: .env files and local settings overrides (.env.example holds only fake values)
+.env.*
+!.env.example
+*.Local.json
+secrets.json
