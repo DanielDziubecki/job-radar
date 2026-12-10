@@ -8,8 +8,25 @@ public sealed record CapturedLogEntry(
     string Category,
     LogLevel Level,
     string Message,
-    IReadOnlyList<KeyValuePair<string, object?>> State)
+    IReadOnlyList<KeyValuePair<string, object?>> State,
+    Exception? Exception = null)
 {
+    /// <summary>Every piece of text the entry carries: message, state values and the full exception chain.</summary>
+    public IEnumerable<string> AllText()
+    {
+        yield return Message;
+        foreach (var pair in State)
+        {
+            yield return pair.Key;
+            yield return Convert.ToString(pair.Value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+        }
+
+        for (var exception = Exception; exception is not null; exception = exception.InnerException)
+        {
+            yield return exception.ToString();
+        }
+    }
+
     /// <summary>The message template, from the structured state.</summary>
     public string? Template =>
         State.FirstOrDefault(p => p.Key == "{OriginalFormat}").Value as string;
@@ -43,7 +60,7 @@ public sealed class CollectingLoggerProvider : ILoggerProvider
             Func<TState, Exception?, string> formatter)
         {
             var pairs = state as IEnumerable<KeyValuePair<string, object?>>;
-            entries.Enqueue(new CapturedLogEntry(category, logLevel, formatter(state, exception), pairs?.ToList() ?? []));
+            entries.Enqueue(new CapturedLogEntry(category, logLevel, formatter(state, exception), pairs?.ToList() ?? [], exception));
         }
     }
 }
