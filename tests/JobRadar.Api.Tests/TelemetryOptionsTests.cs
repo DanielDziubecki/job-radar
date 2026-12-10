@@ -158,13 +158,34 @@ public sealed class TelemetryOptionsTests
         Assert.Equal("http://grafana-alloy:4318/v1/logs", resolved.OtlpLogsEndpoint?.AbsoluteUri);
     }
 
+    [Fact]
+    public async Task OneLangfuseKeyNeverCombinesWithTheOtherKeyFromLowerPrioritySettings()
+    {
+        var live = new Dictionary<string, string?>
+        {
+            ["Telemetry:Langfuse:SecretKey"] = SecretKey,
+            ["Telemetry:Otlp:Endpoint"] = "https://collector.example.org:4318",
+        };
+        var settings = new Dictionary<string, string?> { ["Telemetry:Langfuse:PublicKey"] = PublicKey };
+
+        var (resolved, logs) = await StartAndStopHostAsync(settings, live);
+
+        Assert.False(resolved.LangfuseEnabled);
+        Assert.False(resolved.OtlpEnabled);
+        Assert.Contains(logs.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("Langfuse configuration is incomplete", StringComparison.Ordinal));
+    }
+
     /// <summary>Starts and stops a bare host with the shared telemetry registration; nothing is exported.</summary>
     private static async Task<(ResolvedTelemetry Resolved, CollectingLoggerProvider Logs)> StartAndStopHostAsync(
-        Dictionary<string, string?> settings)
+        Dictionary<string, string?> settings,
+        Dictionary<string, string?>? ambientSettings = null)
     {
         var logs = new CollectingLoggerProvider();
         var builder = Host.CreateApplicationBuilder();
-        builder.Configuration.AddInMemoryCollection(settings);
+        // Stands in for live settings from the environment or user secrets, below the test's own layer.
+        builder.Configuration.AddInMemoryCollection(ambientSettings ?? []);
+        // Last layer: every telemetry setting cleared, then only this test's values.
+        builder.Configuration.AddInMemoryCollection(TelemetryIsolation.Settings(settings));
         builder.Logging.AddProvider(logs).SetMinimumLevel(LogLevel.Trace);
         builder.Services.AddJobRadarTelemetry("telemetry-options-tests");
         using var host = builder.Build();

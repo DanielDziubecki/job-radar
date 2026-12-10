@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using JobRadar.Api.Tests.Support;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -8,6 +10,7 @@ using JobRadar.Worker;
 
 namespace JobRadar.Worker.Tests;
 
+[Collection(WorkerHosts.Name)]
 public sealed class HeartbeatTests
 {
     private const string HeartbeatTemplate = "Worker heartbeat at {Timestamp}";
@@ -115,6 +118,8 @@ public sealed class HeartbeatTests
     private static IHost BuildHost(string? configuredInterval, TimeProvider time, CollectingLoggerProvider logs)
     {
         var builder = WorkerHost.CreateBuilder([]);
+        // No exporter from live telemetry settings: these tests must not send signals anywhere.
+        builder.Configuration.AddInMemoryCollection(TelemetryIsolation.Settings());
         if (configuredInterval is not null)
         {
             builder.Configuration["Worker:HeartbeatInterval"] = configuredInterval;

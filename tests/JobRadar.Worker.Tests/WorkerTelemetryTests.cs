@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Text;
 using JobRadar.Api.Tests.Support;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -10,6 +11,7 @@ using Microsoft.Extensions.Time.Testing;
 namespace JobRadar.Worker.Tests;
 
 /// <summary>OpenTelemetry in the worker host: startup logs, the heartbeat span and OTLP export.</summary>
+[Collection(WorkerHosts.Name)]
 public sealed class WorkerTelemetryTests
 {
     private const string HeartbeatTemplate = "Worker heartbeat at {Timestamp}";
@@ -150,6 +152,56 @@ public sealed class WorkerTelemetryTests
         AssertNoLogContains(logs, PublicKey);
     }
 
+    [Fact]
+    public async Task LowerPriorityTelemetrySettingsNeverEnableAnExporterInAWorkerTestHost()
+    {
+        await using var ambient = new OtlpTestReceiver();
+        var logs = new CollectingLoggerProvider();
+        var time = new FakeTimeProvider();
+        var live = new Dictionary<string, string?>
+        {
+            ["Telemetry:Langfuse:PublicKey"] = PublicKey,
+            ["Telemetry:Langfuse:SecretKey"] = SecretKey,
+            ["Telemetry:Langfuse:Endpoint"] = ambient.BaseUrl,
+            ["Telemetry:Otlp:Endpoint"] = ambient.BaseUrl,
+        };
+        using (var host = BuildHost([], time, logs, ambientSettings: live))
+        {
+            await host.StartAsync();
+            time.Advance(TimeSpan.FromMinutes(1));
+            await WaitForHeartbeatLog(logs);
+            await host.StopAsync();
+        }
+
+        Assert.Contains(logs.Entries, e => e.Message == "Langfuse export is disabled (not configured)");
+        Assert.Contains(logs.Entries, e => e.Message == "OTLP export is disabled (not configured)");
+        Assert.Empty(ambient.Requests);
+    }
+
+    [Fact]
+    public async Task AHalfConfiguredWorkerTestHostNeverPicksUpTheMissingLangfuseKeyFromLowerPrioritySettings()
+    {
+        await using var ambient = new OtlpTestReceiver();
+        var logs = new CollectingLoggerProvider();
+        var time = new FakeTimeProvider();
+        var live = new Dictionary<string, string?>
+        {
+            ["Telemetry:Langfuse:SecretKey"] = SecretKey,
+            ["Telemetry:Langfuse:Endpoint"] = ambient.BaseUrl,
+        };
+        var settings = new Dictionary<string, string?> { ["Telemetry:Langfuse:PublicKey"] = PublicKey };
+        using (var host = BuildHost(settings, time, logs, ambientSettings: live))
+        {
+            await host.StartAsync();
+            time.Advance(TimeSpan.FromMinutes(1));
+            await WaitForHeartbeatLog(logs);
+            await host.StopAsync();
+        }
+
+        Assert.Contains(logs.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("Langfuse configuration is incomplete", StringComparison.Ordinal));
+        Assert.Empty(ambient.Requests);
+    }
+
     private static bool IsHeartbeat(CapturedSpan span) =>
         span.Activity.Source.Name == "JobRadar" && span.Activity.OperationName == "worker.heartbeat";
 
@@ -157,13 +209,14 @@ public sealed class WorkerTelemetryTests
         Dictionary<string, string?> settings,
         TimeProvider time,
         CollectingLoggerProvider logs,
-        InMemorySpans? spans = null)
+        InMemorySpans? spans = null,
+        Dictionary<string, string?>? ambientSettings = null)
     {
         var builder = WorkerHost.CreateBuilder([]);
-        foreach (var (key, value) in settings)
-        {
-            builder.Configuration[key] = value;
-        }
+        // Stands in for live settings from the environment or user secrets, below the test's own layer.
+        builder.Configuration.AddInMemoryCollection(ambientSettings ?? []);
+        // Last layer: every telemetry setting cleared, then only this test's values.
+        builder.Configuration.AddInMemoryCollection(TelemetryIsolation.Settings(settings));
 
         builder.Services.AddSingleton(time);
         // Providers are kept, not cleared: the OpenTelemetry logger provider is one of them.

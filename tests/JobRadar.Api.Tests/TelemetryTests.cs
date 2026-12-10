@@ -5,6 +5,7 @@ using JobRadar.Api.Tests.Support;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using OpenTelemetry.Logs;
@@ -14,6 +15,7 @@ using OpenTelemetry.Trace;
 namespace JobRadar.Api.Tests;
 
 /// <summary>OpenTelemetry in the API host: startup logs, in-memory spans and OTLP export to loopback receivers.</summary>
+[Collection(ApiHosts.Name)]
 public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
     private const string PublicKey = "pk-lf-synthetic-api-public-51b0";
@@ -239,6 +241,84 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
         });
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task LowerPriorityTelemetrySettingsNeverEnableAnExporterInATestHost()
+    {
+        await using var ambient = new OtlpTestReceiver();
+        var logs = new CollectingLoggerProvider();
+        var live = new Dictionary<string, string?>
+        {
+            ["Telemetry:Langfuse:PublicKey"] = PublicKey,
+            ["Telemetry:Langfuse:SecretKey"] = SecretKey,
+            ["Telemetry:Langfuse:Endpoint"] = ambient.BaseUrl,
+            ["Telemetry:Otlp:Endpoint"] = ambient.BaseUrl,
+        };
+        var factory = CreateFactory(await postgres.GetConnectionStringAsync(), logs, [], ambientSettings: live);
+        await using (factory)
+        {
+            using var client = factory.CreateClient();
+            using var response = await client.GetAsync(HealthUri);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            FlushTelemetry(factory.Services);
+        }
+
+        Assert.Contains(logs.Entries, e => e.Message == "Langfuse export is disabled (not configured)");
+        Assert.Contains(logs.Entries, e => e.Message == "OTLP export is disabled (not configured)");
+        Assert.Empty(ambient.Requests);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AHalfConfiguredTestHostNeverPicksUpTheMissingLangfuseKeyFromLowerPrioritySettings()
+    {
+        await using var ambient = new OtlpTestReceiver();
+        var logs = new CollectingLoggerProvider();
+        var live = new Dictionary<string, string?>
+        {
+            ["Telemetry:Langfuse:SecretKey"] = SecretKey,
+            ["Telemetry:Langfuse:Endpoint"] = ambient.BaseUrl,
+        };
+        var settings = new Dictionary<string, string?> { ["Telemetry:Langfuse:PublicKey"] = PublicKey };
+        var factory = CreateFactory(await postgres.GetConnectionStringAsync(), logs, settings, ambientSettings: live);
+        await using (factory)
+        {
+            using var client = factory.CreateClient();
+            using var response = await client.GetAsync(HealthUri);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            FlushTelemetry(factory.Services);
+        }
+
+        Assert.Contains(logs.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("Langfuse configuration is incomplete", StringComparison.Ordinal));
+        Assert.Empty(ambient.Requests);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AGenericOnlyTestHostNeverExportsToALangfuseEndpointFromLowerPrioritySettings()
+    {
+        await using var ambientLangfuse = new OtlpTestReceiver();
+        await using var generic = new OtlpTestReceiver();
+        var live = new Dictionary<string, string?>
+        {
+            ["Telemetry:Langfuse:PublicKey"] = PublicKey,
+            ["Telemetry:Langfuse:SecretKey"] = SecretKey,
+            ["Telemetry:Langfuse:Endpoint"] = ambientLangfuse.BaseUrl,
+        };
+        var settings = new Dictionary<string, string?> { ["Telemetry:Otlp:Endpoint"] = generic.BaseUrl };
+        var factory = CreateFactory(await postgres.GetConnectionStringAsync(), new CollectingLoggerProvider(), settings, ambientSettings: live);
+        await using (factory)
+        {
+            using var client = factory.CreateClient();
+            using var response = await client.GetAsync(HealthUri);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            FlushTelemetry(factory.Services);
+        }
+
+        Assert.True(await generic.WaitUntilAsync(r => Otlp.Spans(r).Any(IsHealthServerSpan)), "the generic receiver never got the health span");
+        Assert.Empty(ambientLangfuse.Requests);
+    }
+
     private static bool IsHealthServerSpan(Otlp.Span span) =>
         span.Kind == Otlp.SpanKindServer && span.Attributes.GetValueOrDefault("http.route") == "/health";
 
@@ -253,14 +333,22 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
         string connectionString,
         CollectingLoggerProvider logs,
         Dictionary<string, string?> settings,
-        InMemorySpans? spans = null) =>
+        InMemorySpans? spans = null,
+        Dictionary<string, string?>? ambientSettings = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseSetting("ConnectionStrings:JobRadar", connectionString);
-            foreach (var (key, value) in settings)
+            builder.ConfigureAppConfiguration((_, configuration) =>
             {
-                builder.UseSetting(key, value);
-            }
+                // Stands in for live settings from the environment or user secrets, below the test's own layer.
+                if (ambientSettings is not null)
+                {
+                    configuration.AddInMemoryCollection(ambientSettings);
+                }
+
+                // Last layer: every telemetry setting cleared, then only this test's values.
+                configuration.AddInMemoryCollection(TelemetryIsolation.Settings(settings));
+            });
 
             builder.ConfigureLogging(logging => logging.AddProvider(logs).SetMinimumLevel(LogLevel.Trace));
             if (spans is not null)
