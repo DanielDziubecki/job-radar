@@ -130,6 +130,7 @@ public sealed class WorkerTelemetryTests
         Assert.Contains(Otlp.Spans(receiver.On("/v1/traces")), s => s.ServiceName == "job-radar-worker" && s.Name == "worker.heartbeat");
         Assert.Contains(Otlp.Metrics(receiver.On("/v1/metrics")), m => m.ServiceName == "job-radar-worker" && m.Name == "jobradar.worker.heartbeats");
         Assert.Contains(Otlp.Logs(receiver.On("/v1/logs")), l => l.ServiceName == "job-radar-worker" && l.Body == HeartbeatTemplate);
+        Assert.All(receiver.Requests, r => Assert.Equal("POST", r.Method));
         Assert.All(receiver.Requests, r => Assert.False(r.Headers.ContainsKey("Authorization")));
     }
 
