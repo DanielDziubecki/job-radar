@@ -5,8 +5,8 @@ using System.Text;
 
 namespace JobRadar.Api.Tests.Support;
 
-/// <summary>One request the receiver got: path, headers and raw body.</summary>
-public sealed record OtlpRequest(string Method, string Path, IReadOnlyDictionary<string, string> Headers, byte[] Body)
+/// <summary>One request the receiver handled: method, path, headers, raw body and the status it answered with.</summary>
+public sealed record OtlpRequest(string Method, string Path, IReadOnlyDictionary<string, string> Headers, byte[] Body, HttpStatusCode Answered)
 {
     /// <summary>The body decoded as an OTLP export request (protobuf).</summary>
     public ProtoMessage Payload => ProtoMessage.Parse(Body);
@@ -102,11 +102,13 @@ public sealed class OtlpTestReceiver : IAsyncDisposable
             using var body = new MemoryStream();
             await context.Request.InputStream.CopyToAsync(body);
             var headers = context.Request.Headers.AllKeys
-                .Where(k => k is not null)
-                .ToDictionary(k => k!, k => context.Request.Headers[k] ?? string.Empty, StringComparer.OrdinalIgnoreCase);
-            _requests.Enqueue(new OtlpRequest(context.Request.HttpMethod, context.Request.Url?.AbsolutePath ?? string.Empty, headers, body.ToArray()));
+                .OfType<string>()
+                .ToDictionary(k => k, k => context.Request.Headers[k] ?? string.Empty, StringComparer.OrdinalIgnoreCase);
+            var request = new OtlpRequest(context.Request.HttpMethod, context.Request.Url?.AbsolutePath ?? string.Empty, headers, body.ToArray(), _status);
             context.Response.StatusCode = (int)_status;
             context.Response.Close();
+            // Recorded only once answered, so a recorded request is one the exporter got a response to.
+            _requests.Enqueue(request);
         }
     }
 }
@@ -155,15 +157,24 @@ public sealed class ProtoMessage
         return new ProtoMessage(fields);
     }
 
-    public IEnumerable<ProtoMessage> Messages(int field) =>
-        _fields.Where(f => f.Field == field && f.Bytes is not null).Select(f => Parse(f.Bytes!));
+    public IEnumerable<ProtoMessage> Messages(int field) => LengthDelimited(field).Select(Parse);
 
     public ProtoMessage? Message(int field) => Messages(field).FirstOrDefault();
 
-    public string? Text(int field) =>
-        _fields.Where(f => f.Field == field && f.Bytes is not null).Select(f => Encoding.UTF8.GetString(f.Bytes!)).FirstOrDefault();
+    public string? Text(int field) => LengthDelimited(field).Select(bytes => Encoding.UTF8.GetString(bytes)).FirstOrDefault();
 
     public ulong? Varint(int field) => _fields.Where(f => f.Field == field && f.Bytes is null).Select(f => (ulong?)f.Varint).FirstOrDefault();
+
+    private IEnumerable<byte[]> LengthDelimited(int field)
+    {
+        foreach (var (number, _, bytes) in _fields)
+        {
+            if (number == field && bytes is { } value)
+            {
+                yield return value;
+            }
+        }
+    }
 
     private static ulong ReadVarint(byte[] data, ref int position)
     {
@@ -183,8 +194,11 @@ public sealed class ProtoMessage
 /// <summary>Reads OTLP export requests (opentelemetry-proto field numbers).</summary>
 public static class Otlp
 {
+    /// <summary>Span.SpanKind values (opentelemetry-proto).</summary>
+    public const ulong SpanKindServer = 2;
+
     /// <summary>One span with the service.name of its resource.</summary>
-    public sealed record Span(string ServiceName, string Name, IReadOnlyDictionary<string, string> Attributes, ulong StatusCode);
+    public sealed record Span(string ServiceName, string Name, ulong Kind, IReadOnlyDictionary<string, string> Attributes, ulong StatusCode);
 
     /// <summary>One metric name with the service.name of its resource.</summary>
     public sealed record Metric(string ServiceName, string Name);
@@ -193,14 +207,14 @@ public static class Otlp
     public sealed record LogRecord(string ServiceName, string Body, IReadOnlyDictionary<string, string> Attributes);
 
     // ExportTraceServiceRequest.resource_spans=1; ResourceSpans.resource=1, scope_spans=2; ScopeSpans.spans=2;
-    // Span.name=5, attributes=9, status=15; Status.code=3.
+    // Span.name=5, kind=6, attributes=9, status=15; Status.code=3.
     public static IEnumerable<Span> Spans(IEnumerable<OtlpRequest> requests) =>
         from request in requests
         from resource in request.Payload.Messages(1)
         let service = ServiceName(resource)
         from scope in resource.Messages(2)
         from span in scope.Messages(2)
-        select new Span(service, span.Text(5) ?? string.Empty, Attributes(span, 9), span.Message(15)?.Varint(3) ?? 0);
+        select new Span(service, span.Text(5) ?? string.Empty, span.Varint(6) ?? 0, Attributes(span, 9), span.Message(15)?.Varint(3) ?? 0);
 
     // ExportMetricsServiceRequest.resource_metrics=1; ResourceMetrics.resource=1, scope_metrics=2; ScopeMetrics.metrics=2; Metric.name=1.
     public static IEnumerable<Metric> Metrics(IEnumerable<OtlpRequest> requests) =>

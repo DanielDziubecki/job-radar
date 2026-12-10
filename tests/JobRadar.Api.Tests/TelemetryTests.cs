@@ -99,16 +99,27 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
         {
             using var client = factory.CreateClient();
 
-            using var first = await client.GetAsync(HealthUri);
-            factory.Services.GetRequiredService<TracerProvider>().ForceFlush();
-            using var second = await client.GetAsync(HealthUri);
+            var tracing = factory.Services.GetRequiredService<TracerProvider>();
 
+            using var first = await client.GetAsync(HealthUri);
             Assert.Equal(HttpStatusCode.OK, first.StatusCode);
-            Assert.Equal(HttpStatusCode.OK, second.StatusCode);
-            if (receiverStatus is not null)
+            if (receiverStatus is { } status)
             {
-                Assert.True(await receiver.WaitUntilAsync(r => r.Any(x => x.Path == "/v1/traces")), "no export attempt on /v1/traces");
+                // The first request's server span ends just after its response; flush until its export was answered with 503.
+                var failedExport = await receiver.WaitUntilAsync(r =>
+                {
+                    tracing.ForceFlush();
+                    return r.Any(x => x.Path == "/v1/traces" && x.Answered == status && Otlp.Spans([x]).Any(IsHealthServerSpan));
+                });
+                Assert.True(failedExport, "the first health span was never exported to the failing receiver");
             }
+            else
+            {
+                tracing.ForceFlush(); // the export to the closed port fails; only that it does not surface matters
+            }
+
+            using var second = await client.GetAsync(HealthUri);
+            Assert.Equal(HttpStatusCode.OK, second.StatusCode);
         }
 
         AssertNoLogContains(logs, SecretKey, EncodedCredentials, Authorization);
@@ -228,7 +239,8 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
         });
     }
 
-    private static bool IsHealthServerSpan(Otlp.Span span) => span.Attributes.GetValueOrDefault("http.route") == "/health";
+    private static bool IsHealthServerSpan(Otlp.Span span) =>
+        span.Kind == Otlp.SpanKindServer && span.Attributes.GetValueOrDefault("http.route") == "/health";
 
     private static Dictionary<string, string?> LangfuseSettings(string endpoint) => new()
     {
