@@ -7,8 +7,8 @@ namespace JobRadar.Core.Ingestion;
 /// Reads synthetic offers from <c>*.json</c> files in a directory, one offer per file, in ordinal file-name
 /// order. Each file must be a JSON object with non-empty string fields <c>externalId</c>, <c>url</c> and
 /// <c>content</c>; the stored payload is the file's text, verbatim. A malformed file, or a file repeating an
-/// external id already read in the same run, is yielded as failed (the first file wins).
-/// Throws when the directory cannot be read.
+/// external id already read in the same run, is yielded as failed (the first file wins); so is a file that
+/// can't be read or decoded, or whose external id can't be stored. Throws when the directory cannot be listed.
 /// </summary>
 public sealed class FixtureOfferSource(OfferSourceSettings settings) : IOfferSource
 {
@@ -40,7 +40,12 @@ public sealed class FixtureOfferSource(OfferSourceSettings settings) : IOfferSou
         {
             cancellationToken.ThrowIfCancellationRequested();
             var name = Path.GetFileName(file);
-            var payload = await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false);
+            if (await ReadAsync(file, cancellationToken).ConfigureAwait(false) is not { } payload)
+            {
+                yield return SourceItem.Failed(name, "the file could not be read");
+                continue;
+            }
+
             var parsed = Parse(payload);
             if (parsed.Problem is { } problem)
             {
@@ -69,7 +74,36 @@ public sealed class FixtureOfferSource(OfferSourceSettings settings) : IOfferSou
         public static ParseResult Fail(string problem) => new(null, problem);
     }
 
+    /// <summary>
+    /// The file's text, or null when this one file can't be read (it vanished or became unreadable after the
+    /// directory was listed). Cancellation still propagates.
+    /// </summary>
+    private static async Task<string?> ReadAsync(string file, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     private static ParseResult Parse(string payload)
+    {
+        try
+        {
+            return ParseDocument(payload);
+        }
+        catch (InvalidOperationException)
+        {
+            // GetString throws on a string that can't be decoded, e.g. a lone surrogate escape.
+            return ParseResult.Fail("a field holds a string that cannot be decoded");
+        }
+    }
+
+    private static ParseResult ParseDocument(string payload)
     {
         JsonDocument document;
         try
@@ -102,6 +136,12 @@ public sealed class FixtureOfferSource(OfferSourceSettings settings) : IOfferSou
             if (externalId is null)
             {
                 return ParseResult.Fail("missing or empty field 'externalId'");
+            }
+
+            if (externalId.Contains('\0', StringComparison.Ordinal))
+            {
+                // PostgreSQL text can't hold NUL, so such an id could never be stored.
+                return ParseResult.Fail("externalId contains a NUL character");
             }
 
             return externalId.Length > MaxExternalIdLength

@@ -27,7 +27,7 @@ directory.
 | `Ingestion:Sources:<name>:Cadence` | time span | `1.00:00:00` | Must be greater than 0. Passed to the source, not enforced by the worker. |
 | `Ingestion:Sources:<name>:Directory` | path | none | Required for an enabled `Fixture` source. |
 
-`<name>` is stored as `raw_offers.source`. Invalid settings stop the worker at startup with an
+`<name>` is stored as `raw_offers.source`, so an enabled source's name may be at most 100 characters. Invalid settings stop the worker at startup with an
 `OptionsValidationException` naming the setting. The shipped `appsettings.json` has the
 `fixture` source disabled. To use it, set for example
 `Ingestion__Sources__fixture__Enabled=true` and `Ingestion__Sources__fixture__Directory=/path`.
@@ -62,6 +62,11 @@ text, verbatim.
 - A file with invalid JSON, or without one of the three fields, is skipped and counted **failed**.
 - A file whose `externalId` is longer than 200 characters (the `raw_offers.external_id` limit) is
   skipped and counted **failed**; later files are still read.
+- A file whose `externalId` contains a NUL character (PostgreSQL text can't hold it), or with a
+  field that can't be decoded (for example a lone surrogate escape such as `\ud800`), is skipped and
+  counted **failed**.
+- A file that is listed but can't be read (it vanished or became unreadable) is skipped and counted
+  **failed**. Only a directory that can't be listed fails the whole source.
 - A file whose `externalId` was already read in the same run is skipped and counted **failed**.
   The first file in ordinal order wins.
 
