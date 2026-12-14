@@ -216,6 +216,54 @@ public sealed class IngestionJobTests
         Assert.Equal(longest, Assert.Single(store.Rows).ExternalId);
     }
 
+    public static TheoryData<string, string> UndecodableOrUnstorableFixtures => new()
+    {
+        { "000-lone-surrogate-id.json", """{ "externalId": "MARKER-\ud800", "url": "https://example.test/a", "content": "MARKER made-up offer" }""" },
+        { "000-lone-surrogate-url.json", """{ "externalId": "MARKER-b", "url": "https://example.test/\udc00", "content": "MARKER made-up offer" }""" },
+        { "000-lone-surrogate-content.json", """{ "externalId": "MARKER-c", "url": "https://example.test/c", "content": "MARKER \ud800 made-up offer" }""" },
+        { "000-nul-in-id.json", """{ "externalId": "MARKER-\u0000-d", "url": "https://example.test/d", "content": "MARKER made-up offer" }""" },
+    };
+
+    [Theory]
+    [MemberData(nameof(UndecodableOrUnstorableFixtures))]
+    public async Task FixtureFileWithAnUndecodableOrUnstorableFieldIsCountedFailedAndLaterFilesAreStillStored(string fileName, string template)
+    {
+        using var directory = new TempDirectory().WithSyntheticFixtures();
+        var marker = $"secret-marker-{Guid.NewGuid():N}";
+        directory.Write(fileName, template.Replace("MARKER", marker, StringComparison.Ordinal));
+        var store = new InMemoryRawOfferStore();
+        var logs = new CollectingLoggerProvider();
+        using var services = IngestionServices.Build(FixtureSettings(directory.Path), store, logs);
+
+        var summary = await services.GetRequiredService<IIngestionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Equal(new SourceRunSummary("fixture", 3, 0, 0, 1, SourceFailed: false), Assert.Single(summary.Sources));
+        Assert.Equal(["synthetic-001", "synthetic-002", "synthetic-003"], store.Rows.Select(r => r.ExternalId).Order(StringComparer.Ordinal));
+        var warning = Assert.Single(logs.Entries, e => e.Level == LogLevel.Warning);
+        Assert.Contains(fileName, warning.Message, StringComparison.Ordinal);
+        Assert.All(warning.AllText(), text => Assert.DoesNotContain(marker, text, StringComparison.Ordinal));
+        Assert.DoesNotContain(logs.Entries, e => e.Level == LogLevel.Error);
+    }
+
+    [Fact]
+    public async Task FixtureFileThatCannotBeReadIsCountedFailedAndLaterFilesAreStillStored()
+    {
+        using var directory = new TempDirectory().WithSyntheticFixtures();
+        // Listed by the directory scan, but reading it fails: a link to a file that no longer exists.
+        File.CreateSymbolicLink(Path.Combine(directory.Path, "000-vanished.json"), Path.Combine(directory.Path, $"gone-{Guid.NewGuid():N}.json"));
+        var store = new InMemoryRawOfferStore();
+        var logs = new CollectingLoggerProvider();
+        using var services = IngestionServices.Build(FixtureSettings(directory.Path), store, logs);
+
+        var summary = await services.GetRequiredService<IIngestionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Equal(new SourceRunSummary("fixture", 3, 0, 0, 1, SourceFailed: false), Assert.Single(summary.Sources));
+        Assert.Equal(["synthetic-001", "synthetic-002", "synthetic-003"], store.Rows.Select(r => r.ExternalId).Order(StringComparer.Ordinal));
+        var warning = Assert.Single(logs.Entries, e => e.Level == LogLevel.Warning);
+        Assert.Contains("000-vanished.json", warning.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(logs.Entries, e => e.Level == LogLevel.Error);
+    }
+
     private static Dictionary<string, string?> FixtureSettings(string directory) => new()
     {
         ["UserAgent"] = UserAgent,
