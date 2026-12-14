@@ -7,12 +7,14 @@ using JobRadar.Core.Database;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 
 namespace JobRadar.Api.Tests;
 
+[Collection(HostTestsGroup.Name)]
 public sealed class HealthEndpointTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
     private static readonly TimeSpan MaxResponseTime = TimeSpan.FromSeconds(10);
@@ -134,6 +136,7 @@ public sealed class HealthEndpointTests(PostgresContainerFixture postgres) : ICl
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseSetting("ConnectionStrings:JobRadar", connectionString);
+            builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated()));
             builder.ConfigureLogging(logging => logging.AddProvider(logs).SetMinimumLevel(LogLevel.Trace));
         });
 

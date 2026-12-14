@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using JobRadar.Api.Tests.Support;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -8,6 +10,7 @@ using JobRadar.Worker;
 
 namespace JobRadar.Worker.Tests;
 
+[Collection(HostTestsGroup.Name)]
 public sealed class HeartbeatTests
 {
     private const string HeartbeatTemplate = "Worker heartbeat at {Timestamp}";
@@ -97,8 +100,20 @@ public sealed class HeartbeatTests
         Assert.Equal(3, heartbeats.Count);
         Assert.All(heartbeats, e => Assert.Equal(LogLevel.Information, e.Level));
         Assert.All(heartbeats, e => Assert.Contains(e.State, p => p.Key == "Timestamp"));
-        Assert.DoesNotContain(logs.Entries, e => e.Category.StartsWith("JobRadar", StringComparison.Ordinal) && e.Template != HeartbeatTemplate);
+        // Besides the heartbeats, only the two telemetry status lines logged at startup (#9 AC2).
+        var telemetryStatus = logs.Entries.Where(IsTelemetryDisabledStatus).ToList();
+        Assert.Equal(2, telemetryStatus.Count);
+        Assert.Contains(telemetryStatus, e => e.Message.StartsWith("Langfuse export is disabled", StringComparison.Ordinal));
+        Assert.Contains(telemetryStatus, e => e.Message.StartsWith("OTLP export is disabled", StringComparison.Ordinal));
+        Assert.DoesNotContain(logs.Entries, e => e.Category.StartsWith("JobRadar", StringComparison.Ordinal)
+            && e.Template != HeartbeatTemplate
+            && !IsTelemetryDisabledStatus(e));
     }
+
+    private static bool IsTelemetryDisabledStatus(CapturedLogEntry entry) =>
+        entry.Category == typeof(JobRadar.Core.Telemetry.ResolvedTelemetry).FullName
+        && entry.Level == LogLevel.Information
+        && entry.Template == "{Exporter} export is disabled ({Reason})";
 
     private static IHost BuildHost(string? configuredInterval, TimeProvider time, CollectingLoggerProvider logs)
     {
@@ -108,6 +123,7 @@ public sealed class HeartbeatTests
             builder.Configuration["Worker:HeartbeatInterval"] = configuredInterval;
         }
 
+        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated());
         builder.Services.AddSingleton(time);
         builder.Logging.ClearProviders().AddProvider(logs).SetMinimumLevel(LogLevel.Trace);
         return builder.Build();
