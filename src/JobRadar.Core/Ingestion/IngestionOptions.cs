@@ -23,6 +23,9 @@ public sealed class IngestionOptions
     /// </summary>
     public TimeSpan Interval { get; set; } = TimeSpan.FromHours(24);
 
+    /// <summary>The longest source name the raw offer store accepts (<c>raw_offers.source</c>).</summary>
+    public const int MaxSourceNameLength = 100;
+
     /// <summary>The configured sources, keyed by source name (stored as the raw offer's source).</summary>
     public Dictionary<string, OfferSourceOptions> Sources { get; } = new(StringComparer.OrdinalIgnoreCase);
 }
@@ -82,6 +85,11 @@ public sealed class IngestionOptionsValidator(IEnumerable<IOfferSourceFactory> f
             if (!source.Enabled)
             {
                 continue;
+            }
+
+            if (sourceName.Length > IngestionOptions.MaxSourceNameLength)
+            {
+                failures.Add($"{prefix} has a source name longer than {IngestionOptions.MaxSourceNameLength} characters, the longest the raw offer store accepts.");
             }
 
             if (string.IsNullOrWhiteSpace(source.Kind) || !kinds.Contains(source.Kind))
