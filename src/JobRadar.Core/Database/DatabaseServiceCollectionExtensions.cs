@@ -14,7 +14,7 @@ public static class DatabaseServiceCollectionExtensions
 
     /// <summary>
     /// Adds <see cref="IDbConnectionFactory"/> (Npgsql), the <c>database</c> health check,
-    /// <see cref="OfferDbContext"/> and <see cref="RawOfferStore"/>, all on <c>ConnectionStrings:JobRadar</c>.
+    /// <see cref="OfferDbContext"/> and <see cref="RawOfferStore"/> (also as <see cref="IRawOfferStore"/>), all on <c>ConnectionStrings:JobRadar</c>.
     /// Nothing here applies migrations; that is the worker's explicit <c>migrate</c> command.
     /// </summary>
     public static IServiceCollection AddJobRadarDatabase(this IServiceCollection services)
@@ -38,6 +38,7 @@ public static class DatabaseServiceCollectionExtensions
             options.UseNpgsql(connectionString);
         });
         services.AddScoped<RawOfferStore>();
+        services.AddScoped<IRawOfferStore>(provider => provider.GetRequiredService<RawOfferStore>());
         return services;
     }
 }

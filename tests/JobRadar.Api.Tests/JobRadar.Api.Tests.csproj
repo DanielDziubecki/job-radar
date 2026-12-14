@@ -15,6 +15,10 @@
     <ProjectReference Include="../../src/JobRadar.Core/JobRadar.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The synthetic fixture offers, shared with the worker tests. -->
+    <None Include="../JobRadar.Worker.Tests/Ingestion/Fixtures/*.json" LinkBase="Ingestion/Fixtures" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 </Project>

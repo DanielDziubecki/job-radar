@@ -1,0 +1,74 @@
+namespace JobRadar.Core.Ingestion;
+
+/// <summary>A place offers come from, such as the fixture directory or (later) a job board.</summary>
+public interface IOfferSource
+{
+    /// <summary>The settings this source was created with: its name, the user agent, its rate limit and cadence.</summary>
+    OfferSourceSettings Settings { get; }
+
+    /// <summary>
+    /// Yields every offer the source currently has, plus one failed item per entry it could not read.
+    /// Throws when the source as a whole cannot be read.
+    /// </summary>
+    IAsyncEnumerable<SourceItem> FetchAsync(CancellationToken cancellationToken);
+}
+
+/// <summary>Creates the sources of one kind (e.g. <c>Fixture</c>) from their settings.</summary>
+public interface IOfferSourceFactory
+{
+    /// <summary>The kind this factory creates, matched against <see cref="OfferSourceOptions.Kind"/>.</summary>
+    string Kind { get; }
+
+    /// <summary>Creates a source with the given settings.</summary>
+    IOfferSource Create(OfferSourceSettings settings);
+}
+
+/// <summary>
+/// What a source is given: its configured name and kind, the global user agent, and its own rate limit
+/// (requests per minute), cadence and directory. Sources apply these themselves; the worker does not enforce them.
+/// </summary>
+public sealed record OfferSourceSettings(
+    string Name,
+    string Kind,
+    string UserAgent,
+    int RateLimit,
+    TimeSpan Cadence,
+    string? Directory);
+
+/// <summary>One offer as read from a source: its id at the source and its raw content, verbatim.</summary>
+public sealed record SourceOffer(string ExternalId, string Payload);
+
+/// <summary>One entry yielded by a source: either an offer or the name of an entry that could not be read.</summary>
+public sealed class SourceItem
+{
+    private SourceItem(SourceOffer? offer, string? failedEntry, string? failureReason)
+    {
+        Offer = offer;
+        FailedEntry = failedEntry;
+        FailureReason = failureReason;
+    }
+
+    /// <summary>The offer, or null when this entry failed.</summary>
+    public SourceOffer? Offer { get; }
+
+    /// <summary>The name of the entry that failed (e.g. a file name, never its content), or null for an offer.</summary>
+    public string? FailedEntry { get; }
+
+    /// <summary>Why the entry failed, as fixed text that never quotes the entry's content; null for an offer.</summary>
+    public string? FailureReason { get; }
+
+    /// <summary>An offer read successfully.</summary>
+    public static SourceItem Fetched(SourceOffer offer)
+    {
+        ArgumentNullException.ThrowIfNull(offer);
+        return new SourceItem(offer, null, null);
+    }
+
+    /// <summary>An entry that was skipped because it was malformed or a duplicate.</summary>
+    public static SourceItem Failed(string entry, string reason)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(entry);
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        return new SourceItem(null, entry, reason);
+    }
+}
