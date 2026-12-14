@@ -79,7 +79,9 @@ public sealed class IngestionJobTests
             },
             new InMemoryRawOfferStore());
 
-        var source = Assert.Single(services.GetRequiredService<OfferSourceRegistry>().CreateEnabledSources());
+        var configured = Assert.Single(services.GetRequiredService<OfferSourceRegistry>().GetEnabledSources());
+        Assert.Equal("fixture", configured.Name);
+        var source = configured.Create();
 
         var fixture = Assert.IsType<FixtureOfferSource>(source);
         Assert.Equal(new OfferSourceSettings("fixture", "Fixture", UserAgent, 7, TimeSpan.FromHours(8), "/data/fixtures"), fixture.Settings);
@@ -148,6 +150,70 @@ public sealed class IngestionJobTests
         Assert.Equal(new SourceRunSummary("healthy", 3, 0, 0, 0, SourceFailed: false), summary.Sources.Single(s => s.Source == "healthy"));
         var error = Assert.Single(logs.Entries, e => e.Level == LogLevel.Error);
         Assert.Contains("broken", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SourceWhoseFactoryThrowsIsMarkedFailedAndLoggedWhileTheNextSourceIsStillIngested()
+    {
+        var store = new InMemoryRawOfferStore();
+        var logs = new CollectingLoggerProvider();
+        var recording = new RecordingSourceFactory("Recording", s => [new SourceOffer($"{s.Name}-1", $"{{\"from\":\"{s.Name}\"}}")]);
+        using var services = IngestionServices.Build(
+            new Dictionary<string, string?>
+            {
+                ["UserAgent"] = UserAgent,
+                ["Sources:alpha-broken:Enabled"] = "true",
+                ["Sources:alpha-broken:Kind"] = "Throwing",
+                ["Sources:beta-healthy:Enabled"] = "true",
+                ["Sources:beta-healthy:Kind"] = "Recording",
+            },
+            store,
+            logs,
+            new ThrowingSourceFactory("Throwing"),
+            recording);
+
+        var summary = await services.GetRequiredService<IIngestionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Equal(new SourceRunSummary("alpha-broken", 0, 0, 0, 0, SourceFailed: true), summary.Sources.Single(s => s.Source == "alpha-broken"));
+        Assert.Equal(new SourceRunSummary("beta-healthy", 1, 0, 0, 0, SourceFailed: false), summary.Sources.Single(s => s.Source == "beta-healthy"));
+        var row = Assert.Single(store.Rows);
+        Assert.Equal(("beta-healthy", "beta-healthy-1"), (row.Source, row.ExternalId));
+        var error = Assert.Single(logs.Entries, e => e.Level == LogLevel.Error);
+        Assert.Contains("alpha-broken", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FixtureFileWithAnExternalIdLongerThanTheStorageLimitIsCountedFailedAndLaterFilesAreStillStored()
+    {
+        using var directory = new TempDirectory().WithSyntheticFixtures();
+        var tooLong = new string('x', 201);
+        directory.Write("000-long-id.json", $$"""{ "externalId": "{{tooLong}}", "url": "https://example.test/long", "content": "Made-up offer with an over-long id." }""");
+        var store = new InMemoryRawOfferStore();
+        var logs = new CollectingLoggerProvider();
+        using var services = IngestionServices.Build(FixtureSettings(directory.Path), store, logs);
+
+        var summary = await services.GetRequiredService<IIngestionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Equal(new SourceRunSummary("fixture", 3, 0, 0, 1, SourceFailed: false), Assert.Single(summary.Sources));
+        Assert.Equal(["synthetic-001", "synthetic-002", "synthetic-003"], store.Rows.Select(r => r.ExternalId).Order(StringComparer.Ordinal));
+        var warning = Assert.Single(logs.Entries, e => e.Level == LogLevel.Warning);
+        Assert.Contains("000-long-id.json", warning.Message, StringComparison.Ordinal);
+        Assert.All(warning.AllText(), text => Assert.DoesNotContain(tooLong, text, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task FixtureFileWithAnExternalIdAtTheStorageLimitIsStored()
+    {
+        using var directory = new TempDirectory();
+        var longest = new string('y', 200);
+        directory.Write("only.json", $$"""{ "externalId": "{{longest}}", "url": "https://example.test/longest", "content": "Made-up offer with the longest allowed id." }""");
+        var store = new InMemoryRawOfferStore();
+        using var services = IngestionServices.Build(FixtureSettings(directory.Path), store);
+
+        var summary = await services.GetRequiredService<IIngestionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Equal(new SourceRunSummary("fixture", 1, 0, 0, 0, SourceFailed: false), Assert.Single(summary.Sources));
+        Assert.Equal(longest, Assert.Single(store.Rows).ExternalId);
     }
 
     private static Dictionary<string, string?> FixtureSettings(string directory) => new()

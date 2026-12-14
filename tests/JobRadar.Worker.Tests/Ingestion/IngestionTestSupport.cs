@@ -66,6 +66,15 @@ public sealed class RecordingSourceFactory(string kind, Func<OfferSourceSettings
     }
 }
 
+/// <summary>A source kind whose factory always throws, as a misconfigured or broken adapter would.</summary>
+public sealed class ThrowingSourceFactory(string kind) : IOfferSourceFactory
+{
+    public string Kind { get; } = kind;
+
+    public IOfferSource Create(OfferSourceSettings settings) =>
+        throw new InvalidOperationException($"The source '{settings.Name}' could not be created.");
+}
+
 /// <summary>A temp directory deleted on dispose; each test gets its own.</summary>
 public sealed class TempDirectory : IDisposable
 {
