@@ -20,7 +20,7 @@ directory.
 | Setting | Unit / format | Default | Rule |
 | --- | --- | --- | --- |
 | `Ingestion:UserAgent` | text | none | Required, non-empty. Every source gets it; use an identifiable value with a contact URL. |
-| `Ingestion:Interval` | time span (`d.hh:mm:ss`) | `1.00:00:00` (24 h) | Must be greater than 0. The worker enforces it. |
+| `Ingestion:Interval` | time span (`d.hh:mm:ss`) | `1.00:00:00` (24 h) | From `00:00:00.001` (1 ms) to `49.17:02:47.2940` (2^32-2 ms, the timer's limit). The worker enforces it. |
 | `Ingestion:Sources:<name>:Enabled` | `true` / `false` | `false` | Disabled sources are skipped. |
 | `Ingestion:Sources:<name>:Kind` | text | none | Required when enabled; `Fixture` is the only kind. |
 | `Ingestion:Sources:<name>:RateLimit` | requests per minute | `10` | Must be greater than 0. Passed to the source, not enforced by the worker. |
@@ -48,7 +48,7 @@ bytes) and saves it by `(source, external id)`:
 
 So running the job again over the same input stores nothing new. Each run returns and logs, per
 enabled source, the counts of new, updated, unchanged and failed entries. A source that throws
-(for example, its directory doesn't exist) is logged as an error with the exception type and
+(for example, its directory doesn't exist, or it can't even be created because its factory throws or its kind is unknown) is logged as an error with the exception type and
 marked `SourceFailed`. Its counts hold whatever it processed before it threw. The other sources
 still run and the worker keeps going.
 
@@ -60,6 +60,8 @@ read in ordinal file-name order. Each file is a JSON object with non-empty strin
 text, verbatim.
 
 - A file with invalid JSON, or without one of the three fields, is skipped and counted **failed**.
+- A file whose `externalId` is longer than 200 characters (the `raw_offers.external_id` limit) is
+  skipped and counted **failed**; later files are still read.
 - A file whose `externalId` was already read in the same run is skipped and counted **failed**.
   The first file in ordinal order wins.
 

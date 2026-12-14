@@ -20,6 +20,8 @@ public sealed class IngestionHostTests
         { "Ingestion:Sources:fixture:Enabled", "true", "Ingestion:Sources:fixture:Directory" },
         { "Ingestion:Interval", "00:00:00", "Ingestion:Interval" },
         { "Ingestion:Interval", "-01:00:00", "Ingestion:Interval" },
+        { "Ingestion:Interval", "00:00:00.0005", "Ingestion:Interval" },
+        { "Ingestion:Interval", "60.00:00:00", "Ingestion:Interval" },
     };
 
     [Theory]
@@ -37,6 +39,37 @@ public sealed class IngestionHostTests
     }
 
     [Fact]
+    public async Task StartupFailsNamingTheDirectoryWhenAnEnabledFixtureSourceHasNoDirectorySetting()
+    {
+        var job = new RecordingIngestionJob();
+        using var host = BuildHost(new FakeTimeProvider(), job, new Dictionary<string, string?>
+        {
+            ["Ingestion:Sources:fixture:Enabled"] = "true",
+            ["Ingestion:Sources:fixture:Directory"] = null,
+        });
+        Assert.Null(host.Services.GetRequiredService<IConfiguration>()["Ingestion:Sources:fixture:Directory"]);
+
+        var error = await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
+
+        Assert.Contains("Ingestion:Sources:fixture:Directory", error.Message, StringComparison.Ordinal);
+        await Task.Delay(TimeSpan.FromMilliseconds(100));
+        Assert.Equal(0, job.Runs);
+    }
+
+    [Theory]
+    [InlineData("00:00:00.001")]
+    [InlineData("49.00:00:00")]
+    public async Task HostStartsWithAnIntervalAtTheEdgesOfTheSupportedRange(string interval)
+    {
+        var job = new RecordingIngestionJob();
+        using var host = BuildHost(new FakeTimeProvider(), job, new Dictionary<string, string?> { ["Ingestion:Interval"] = interval });
+
+        await host.StartAsync();
+        await WaitForRuns(job, 1);
+        await host.StopAsync();
+    }
+
+    [Fact]
     public async Task HostStartsWithTheShippedSettingsAndTheFixtureSourceDisabled()
     {
         var job = new RecordingIngestionJob();
@@ -48,7 +81,7 @@ public sealed class IngestionHostTests
 
         var options = host.Services.GetRequiredService<IOptions<IngestionOptions>>().Value;
         Assert.False(options.Sources["fixture"].Enabled);
-        Assert.Empty(host.Services.GetRequiredService<OfferSourceRegistry>().CreateEnabledSources());
+        Assert.Empty(host.Services.GetRequiredService<OfferSourceRegistry>().GetEnabledSources());
     }
 
     [Fact]
@@ -98,16 +131,14 @@ public sealed class IngestionHostTests
     private static IHost BuildHost(TimeProvider time, RecordingIngestionJob job, Dictionary<string, string?> overrides)
     {
         var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory]);
-        foreach (var (key, value) in overrides)
+        foreach (var (key, value) in overrides.Where(p => p.Value is not null))
         {
-            if (value is null)
-            {
-                RemoveSetting(builder, key);
-            }
-            else
-            {
-                builder.Configuration[key] = value;
-            }
+            builder.Configuration[key] = value;
+        }
+
+        foreach (var (key, _) in overrides.Where(p => p.Value is null))
+        {
+            RemoveSetting(builder, key);
         }
 
         builder.Services.AddSingleton(time);
