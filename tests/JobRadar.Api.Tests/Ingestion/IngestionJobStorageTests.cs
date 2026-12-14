@@ -123,7 +123,9 @@ public sealed class IngestionJobStorageTests(PostgresContainerFixture postgres) 
             var target = Path.Combine(_directory, Path.GetFileName(file));
             File.Copy(file, target);
             using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file));
-            copied.Add(document.RootElement.GetProperty("externalId").GetString()!, target);
+            var externalId = document.RootElement.GetProperty("externalId").GetString();
+            Assert.NotNull(externalId);
+            copied.Add(externalId, target);
         }
 
         Assert.True(copied.Count >= 2, "expected at least two synthetic fixtures");

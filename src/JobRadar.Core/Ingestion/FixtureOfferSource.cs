@@ -15,6 +15,9 @@ public sealed class FixtureOfferSource(OfferSourceSettings settings) : IOfferSou
     /// <summary>The <see cref="OfferSourceOptions.Kind"/> of fixture sources.</summary>
     public const string KindName = "Fixture";
 
+    /// <summary>The longest external id the raw offer store accepts (<c>raw_offers.external_id</c>).</summary>
+    public const int MaxExternalIdLength = 200;
+
     private static readonly string[] RequiredFields = ["externalId", "url", "content"];
 
     /// <inheritdoc />
@@ -38,10 +41,14 @@ public sealed class FixtureOfferSource(OfferSourceSettings settings) : IOfferSou
             cancellationToken.ThrowIfCancellationRequested();
             var name = Path.GetFileName(file);
             var payload = await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false);
-            var (externalId, problem) = Parse(payload);
-            if (externalId is null)
+            var parsed = Parse(payload);
+            if (parsed.Problem is { } problem)
             {
-                yield return SourceItem.Failed(name, problem!);
+                yield return SourceItem.Failed(name, problem);
+            }
+            else if (parsed.ExternalId is not { } externalId)
+            {
+                yield return SourceItem.Failed(name, "missing or empty field 'externalId'");
             }
             else if (!seen.Add(externalId))
             {
@@ -54,7 +61,15 @@ public sealed class FixtureOfferSource(OfferSourceSettings settings) : IOfferSou
         }
     }
 
-    private static (string? ExternalId, string? Problem) Parse(string payload)
+    /// <summary>Either an external id (Problem is null) or a problem described in fixed text.</summary>
+    private readonly record struct ParseResult(string? ExternalId, string? Problem)
+    {
+        public static ParseResult Ok(string externalId) => new(externalId, null);
+
+        public static ParseResult Fail(string problem) => new(null, problem);
+    }
+
+    private static ParseResult Parse(string payload)
     {
         JsonDocument document;
         try
@@ -63,14 +78,14 @@ public sealed class FixtureOfferSource(OfferSourceSettings settings) : IOfferSou
         }
         catch (JsonException)
         {
-            return (null, "invalid JSON");
+            return ParseResult.Fail("invalid JSON");
         }
 
         using (document)
         {
             if (document.RootElement.ValueKind != JsonValueKind.Object)
             {
-                return (null, "not a JSON object");
+                return ParseResult.Fail("not a JSON object");
             }
 
             foreach (var field in RequiredFields)
@@ -79,11 +94,19 @@ public sealed class FixtureOfferSource(OfferSourceSettings settings) : IOfferSou
                     || value.ValueKind != JsonValueKind.String
                     || string.IsNullOrWhiteSpace(value.GetString()))
                 {
-                    return (null, $"missing or empty field '{field}'");
+                    return ParseResult.Fail($"missing or empty field '{field}'");
                 }
             }
 
-            return (document.RootElement.GetProperty("externalId").GetString(), null);
+            var externalId = document.RootElement.GetProperty("externalId").GetString();
+            if (externalId is null)
+            {
+                return ParseResult.Fail("missing or empty field 'externalId'");
+            }
+
+            return externalId.Length > MaxExternalIdLength
+                ? ParseResult.Fail($"externalId longer than {MaxExternalIdLength} characters")
+                : ParseResult.Ok(externalId);
         }
     }
 }
