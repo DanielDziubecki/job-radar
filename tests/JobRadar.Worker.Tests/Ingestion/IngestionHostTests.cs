@@ -56,6 +56,43 @@ public sealed class IngestionHostTests
         Assert.Equal(0, job.Runs);
     }
 
+    [Fact]
+    public async Task StartupFailsNamingTheSourceWhenAnEnabledSourceNameIsLongerThanTheStorageLimit()
+    {
+        var name = new string('n', 101);
+        var job = new RecordingIngestionJob();
+        using var host = BuildHost(new FakeTimeProvider(), job, new Dictionary<string, string?>
+        {
+            [$"Ingestion:Sources:{name}:Enabled"] = "true",
+            [$"Ingestion:Sources:{name}:Kind"] = "Fixture",
+            [$"Ingestion:Sources:{name}:Directory"] = AppContext.BaseDirectory,
+        });
+
+        var error = await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
+
+        Assert.Contains($"Ingestion:Sources:{name}", error.Message, StringComparison.Ordinal);
+        Assert.Contains("100", error.Message, StringComparison.Ordinal);
+        await Task.Delay(TimeSpan.FromMilliseconds(100));
+        Assert.Equal(0, job.Runs);
+    }
+
+    [Fact]
+    public async Task HostStartsWithAnEnabledSourceNameAtTheStorageLimit()
+    {
+        var name = new string('n', 100);
+        var job = new RecordingIngestionJob();
+        using var host = BuildHost(new FakeTimeProvider(), job, new Dictionary<string, string?>
+        {
+            [$"Ingestion:Sources:{name}:Enabled"] = "true",
+            [$"Ingestion:Sources:{name}:Kind"] = "Fixture",
+            [$"Ingestion:Sources:{name}:Directory"] = AppContext.BaseDirectory,
+        });
+
+        await host.StartAsync();
+        await WaitForRuns(job, 1);
+        await host.StopAsync();
+    }
+
     [Theory]
     [InlineData("00:00:00.001")]
     [InlineData("49.00:00:00")]
