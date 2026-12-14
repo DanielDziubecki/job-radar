@@ -1,4 +1,5 @@
 using JobRadar.Core.Database;
+using JobRadar.Worker.Ingestion;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -19,6 +20,8 @@ public static class WorkerHost
             .Bind(builder.Configuration.GetSection(WorkerOptions.SectionName))
             .ValidateOnStart();
         builder.Services.AddHostedService<HeartbeatService>();
+        builder.Services.AddJobRadarDatabase();
+        builder.Services.AddJobRadarIngestion(builder.Configuration);
         return builder;
     }
 
