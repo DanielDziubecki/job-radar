@@ -38,7 +38,7 @@ public sealed partial class IngestionJob(
     public async Task<IngestionRunSummary> RunAsync(CancellationToken cancellationToken)
     {
         var summaries = new List<SourceRunSummary>();
-        foreach (var source in registry.CreateEnabledSources())
+        foreach (var source in registry.GetEnabledSources())
         {
             summaries.Add(await RunSourceAsync(source, cancellationToken).ConfigureAwait(false));
         }
@@ -46,12 +46,14 @@ public sealed partial class IngestionJob(
         return new IngestionRunSummary(summaries);
     }
 
-    private async Task<SourceRunSummary> RunSourceAsync(IOfferSource source, CancellationToken cancellationToken)
+    private async Task<SourceRunSummary> RunSourceAsync(ConfiguredSource configured, CancellationToken cancellationToken)
     {
-        var name = source.Settings.Name;
+        var name = configured.Name;
         int inserted = 0, updated = 0, unchanged = 0, failed = 0;
         try
         {
+            // Created inside the failure boundary: a source that can't be built fails alone.
+            var source = configured.Create();
             var scope = scopes.CreateAsyncScope();
             await using var scopeLifetime = scope.ConfigureAwait(false);
             var store = scope.ServiceProvider.GetRequiredService<IRawOfferStore>();
