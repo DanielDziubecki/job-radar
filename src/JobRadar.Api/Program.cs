@@ -1,10 +1,17 @@
 using JobRadar.Core.Database;
 using JobRadar.Core.Health;
+using JobRadar.Core.Telemetry;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using OpenTelemetry;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Trace;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddJobRadarDatabase();
+builder.Services.AddJobRadarTelemetry(TelemetryServiceCollectionExtensions.ApiServiceName)
+    .WithTracing(tracing => tracing.AddAspNetCoreInstrumentation())
+    .WithMetrics(metrics => metrics.AddAspNetCoreInstrumentation());
 
 var app = builder.Build();
 
