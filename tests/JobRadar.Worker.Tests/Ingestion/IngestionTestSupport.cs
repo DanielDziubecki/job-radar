@@ -1,0 +1,140 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using JobRadar.Core.Ingestion;
+using JobRadar.Core.Storage;
+using JobRadar.Worker.Ingestion;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace JobRadar.Worker.Tests.Ingestion;
+
+/// <summary>An in-memory raw offer store with the same insert / update / unchanged rules as the real one.</summary>
+public sealed class InMemoryRawOfferStore : IRawOfferStore
+{
+    private readonly ConcurrentDictionary<(string Source, string ExternalId), RawOffer> _rows = new();
+
+    public IReadOnlyCollection<RawOffer> Rows => _rows.Values.ToArray();
+
+    public Task<RawOfferSaveResult> SaveAsync(RawOffer offer, CancellationToken cancellationToken)
+    {
+        var key = (offer.Source, offer.ExternalId);
+        if (_rows.TryGetValue(key, out var existing))
+        {
+            if (existing.ContentHash == offer.ContentHash)
+            {
+                return Task.FromResult(RawOfferSaveResult.Unchanged);
+            }
+
+            _rows[key] = offer;
+            return Task.FromResult(RawOfferSaveResult.Updated);
+        }
+
+        _rows[key] = offer;
+        return Task.FromResult(RawOfferSaveResult.Inserted);
+    }
+}
+
+/// <summary>A source kind whose sources record the settings they got and yield canned offers.</summary>
+public sealed class RecordingSourceFactory(string kind, Func<OfferSourceSettings, IReadOnlyList<SourceOffer>> offers) : IOfferSourceFactory
+{
+    public ConcurrentBag<OfferSourceSettings> Created { get; } = [];
+
+    public ConcurrentBag<OfferSourceSettings> Fetched { get; } = [];
+
+    public string Kind { get; } = kind;
+
+    public IOfferSource Create(OfferSourceSettings settings)
+    {
+        Created.Add(settings);
+        return new Source(settings, this, offers(settings));
+    }
+
+    private sealed class Source(OfferSourceSettings settings, RecordingSourceFactory owner, IReadOnlyList<SourceOffer> offers) : IOfferSource
+    {
+        public OfferSourceSettings Settings { get; } = settings;
+
+        public async IAsyncEnumerable<SourceItem> FetchAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            owner.Fetched.Add(Settings);
+            foreach (var offer in offers)
+            {
+                await Task.Yield();
+                yield return SourceItem.Fetched(offer);
+            }
+        }
+    }
+}
+
+/// <summary>A temp directory deleted on dispose; each test gets its own.</summary>
+public sealed class TempDirectory : IDisposable
+{
+    public TempDirectory()
+    {
+        Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"jobradar-ingestion-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path);
+    }
+
+    public string Path { get; }
+
+    /// <summary>Copies the synthetic fixture offers shipped with the tests into the directory.</summary>
+    public TempDirectory WithSyntheticFixtures()
+    {
+        foreach (var file in Directory.GetFiles(System.IO.Path.Combine(AppContext.BaseDirectory, "Ingestion", "Fixtures"), "*.json"))
+        {
+            File.Copy(file, System.IO.Path.Combine(Path, System.IO.Path.GetFileName(file)));
+        }
+
+        return this;
+    }
+
+    public string Write(string fileName, string content)
+    {
+        var path = System.IO.Path.Combine(Path, fileName);
+        File.WriteAllText(path, content);
+        return path;
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(Path))
+        {
+            Directory.Delete(Path, recursive: true);
+        }
+    }
+}
+
+public static class IngestionServices
+{
+    /// <summary>
+    /// The worker's ingestion registration over in-memory configuration under <c>Ingestion</c>, with the
+    /// given store, extra source factories and logger provider.
+    /// </summary>
+    public static ServiceProvider Build(
+        IDictionary<string, string?> ingestionSettings,
+        IRawOfferStore store,
+        CollectingLoggerProvider? logs = null,
+        params IOfferSourceFactory[] factories)
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(ingestionSettings.Select(p => new KeyValuePair<string, string?>($"Ingestion:{p.Key}", p.Value)))
+            .Build();
+        var services = new ServiceCollection();
+        services.AddLogging(logging =>
+        {
+            logging.ClearProviders().SetMinimumLevel(LogLevel.Trace);
+            if (logs is not null)
+            {
+                logging.AddProvider(logs);
+            }
+        });
+        services.AddJobRadarIngestion(configuration);
+        services.AddSingleton(store);
+        foreach (var factory in factories)
+        {
+            services.AddSingleton(factory);
+        }
+
+        return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+    }
+}

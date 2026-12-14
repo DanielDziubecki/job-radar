@@ -18,6 +18,9 @@
     <Compile Include="../JobRadar.Api.Tests/Support/PostgresImage.cs" Link="Support/PostgresImage.cs" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="Ingestion/Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 </Project>
