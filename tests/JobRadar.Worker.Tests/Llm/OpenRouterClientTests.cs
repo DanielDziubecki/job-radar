@@ -9,6 +9,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace JobRadar.Worker.Tests.Llm;
 
@@ -221,29 +222,55 @@ public sealed class OpenRouterClientTests
         Assert.Empty(host.Handler.Requests);
     }
 
+    public static TheoryData<string, bool> StepsAndMarks() => new()
+    {
+        { LlmSteps.Extraction, false },
+        { LlmSteps.Extraction, true },
+        { LlmSteps.Ranking, false },
+        { LlmSteps.Ranking, true },
+    };
+
+    [Theory]
+    [MemberData(nameof(StepsAndMarks))]
+    public async Task AChatModelIdEqualToTheStepsConfiguredModelIsAccepted(string step, bool marked)
+    {
+        var configured = step == LlmSteps.Extraction ? ExtractModel : RankModel;
+        await using var host = await LlmHost.StartAsync();
+        var options = new ChatOptions { ModelId = configured };
+        if (marked)
+        {
+            options.WithProfileData();
+        }
+
+        await host.Chat(step).GetResponseAsync("hello", options);
+
+        var request = Assert.Single(host.Handler.Requests);
+        Assert.Equal(configured, Body(request).GetProperty("model").GetString());
+        if (marked)
+        {
+            AssertPrivacyPolicy(request);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AModelIdEqualToTheConfiguredModelIsAccepted(bool marked)
+    public async Task AnEmbeddingModelIdEqualToTheConfiguredModelIsAccepted(bool marked)
     {
         await using var host = await LlmHost.StartAsync();
-        var chatOptions = new ChatOptions { ModelId = RankModel };
-        var embeddingOptions = new EmbeddingGenerationOptions { ModelId = EmbedModel };
+        var options = new EmbeddingGenerationOptions { ModelId = EmbedModel };
         if (marked)
         {
-            chatOptions.WithProfileData();
-            embeddingOptions.WithProfileData();
+            options.WithProfileData();
         }
 
-        await host.Chat(LlmSteps.Ranking).GetResponseAsync("hello", chatOptions);
-        await host.Embeddings.GenerateAsync(["text"], embeddingOptions);
+        await host.Embeddings.GenerateAsync(["text"], options);
 
-        Assert.Equal(2, host.Handler.Requests.Count);
-        Assert.Equal(RankModel, Body(host.Handler.Requests[0]).GetProperty("model").GetString());
-        Assert.Equal(EmbedModel, Body(host.Handler.Requests[1]).GetProperty("model").GetString());
+        var request = Assert.Single(host.Handler.Requests);
+        Assert.Equal(EmbedModel, Body(request).GetProperty("model").GetString());
         if (marked)
         {
-            Assert.All(host.Handler.Requests, AssertPrivacyPolicy);
+            AssertPrivacyPolicy(request);
         }
     }
 
@@ -374,7 +401,7 @@ public sealed class OpenRouterClientTests
         var input = Sentinel("input");
         await using var host = await LlmHost.StartAsync();
         host.AssertTraceProbesCaptured();
-        host.Handler.Respond = r => r.Uri!.AbsolutePath.EndsWith("/embeddings", StringComparison.Ordinal)
+        host.Handler.Respond = r => r.Uri?.AbsolutePath.EndsWith("/embeddings", StringComparison.Ordinal) == true
             ? RecordingHttpHandler.DefaultResponse(r)
             : RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.ChatJson(completion, """{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,"cost":0.1}"""));
 
@@ -416,6 +443,46 @@ public sealed class OpenRouterClientTests
 
         AssertFailedWithoutSentinel(host, error, "embeddings", input);
     }
+
+    [Theory]
+    [InlineData("chat")]
+    [InlineData("embeddings")]
+    public async Task ATransportTimeoutMarksTheSpanFailedWithOnlyTheExceptionType(string operation)
+    {
+        await using var host = await LlmHost.StartAsync();
+        // How HttpClient reports its own timeout: a TaskCanceledException the caller's token did not cause.
+        host.Handler.Respond = _ => throw new TaskCanceledException("The request timed out.", new TimeoutException());
+
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Call(host, operation, CancellationToken.None));
+
+        var span = Assert.Single(host.JobRadarSpans(), s => s.Tag("gen_ai.operation.name") == operation);
+        Assert.Equal(ActivityStatusCode.Error, span.Activity.Status);
+        Assert.Equal(error.GetType().Name, span.Activity.StatusDescription);
+    }
+
+    [Theory]
+    [InlineData("chat")]
+    [InlineData("embeddings")]
+    public async Task ACallerCancellationIsNotRecordedAsAFailedSpan(string operation)
+    {
+        await using var host = await LlmHost.StartAsync();
+        using var cancellation = new CancellationTokenSource();
+        host.Handler.Respond = _ =>
+        {
+            cancellation.Cancel();
+            throw new TaskCanceledException("The operation was canceled.", null, cancellation.Token);
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Call(host, operation, cancellation.Token));
+
+        var span = Assert.Single(host.JobRadarSpans(), s => s.Tag("gen_ai.operation.name") == operation);
+        Assert.NotEqual(ActivityStatusCode.Error, span.Activity.Status);
+    }
+
+    private static Task Call(LlmHost host, string operation, CancellationToken cancellationToken) =>
+        operation == "chat"
+            ? host.Chat(LlmSteps.Extraction).GetResponseAsync("hello", cancellationToken: cancellationToken)
+            : host.Embeddings.GenerateAsync(["text"], cancellationToken: cancellationToken);
 
     // ---- AC8, AC9, AC10, AC12, AC13, AC15: configuration and the key ----------------------------------
 
@@ -671,10 +738,6 @@ public sealed class OpenRouterClientTests
                 ["Llm:Steps:Extraction:Model"] = ExtractModel,
                 ["Llm:Steps:Ranking:Model"] = RankModel,
                 ["Llm:Embeddings:Model"] = EmbedModel,
-                // A known-valid ingestion configuration, whatever the machine's environment carries.
-                ["Ingestion:UserAgent"] = "JobRadar-tests/0.1",
-                ["Ingestion:Interval"] = "1.00:00:00",
-                ["Ingestion:Sources:fixture:Enabled"] = "false",
                 ["Logging:LogLevel:Default"] = "Trace",
             };
             if (overrides is not null && overrides.Count == 0)
@@ -696,6 +759,7 @@ public sealed class OpenRouterClientTests
             var logs = new CollectingLoggerProvider();
             var spans = new InMemorySpans();
             builder.Services.AddSingleton<IIngestionJob>(new NoOpIngestionJob());
+            IsolateIngestionOptions(builder.Services);
             if (key != DefaultProvider)
             {
                 var fixedKey = key == AnyKey ? SyntheticLlmKey.Create("fixed") : key;
@@ -714,6 +778,29 @@ public sealed class OpenRouterClientTests
             var host = builder.Build();
             await host.StartAsync();
             return new LlmHost(host, handler, logs, spans);
+        }
+
+        /// <summary>
+        /// Replaces the binding of the Ingestion section with a fixed, valid configuration and no sources, so
+        /// nothing in appsettings, environment variables or user secrets reaches the ingestion binder or validator.
+        /// </summary>
+        private static void IsolateIngestionOptions(IServiceCollection services)
+        {
+            var bindings = services
+                .Where(d => d.ServiceType == typeof(IConfigureOptions<IngestionOptions>)
+                    || d.ServiceType == typeof(IOptionsChangeTokenSource<IngestionOptions>))
+                .ToList();
+            foreach (var binding in bindings)
+            {
+                services.Remove(binding);
+            }
+
+            services.Configure<IngestionOptions>(options =>
+            {
+                options.UserAgent = "JobRadar-tests/0.1";
+                options.Interval = TimeSpan.FromDays(1);
+                options.Sources.Clear();
+            });
         }
 
         public IChatClient Chat(string step) => Services.GetRequiredKeyedService<IChatClient>(step);
