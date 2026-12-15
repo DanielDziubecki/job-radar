@@ -71,6 +71,31 @@ public sealed class FakeLlmClientsTests
     }
 
     [Fact]
+    public async Task TheFakeChatClientRecordsTheMessagesWithTheirRolesAndStructuredContent()
+    {
+        using var client = new FakeChatClient();
+        var data = new DataContent(new byte[] { 1, 2, 3 }, "application/octet-stream");
+        var call = new FunctionCallContent("call-1", "lookup", new Dictionary<string, object?> { ["id"] = 7 });
+        ChatMessage[] sent =
+        [
+            new(ChatRole.System, "be brief"),
+            new(ChatRole.User, [new TextContent("look at this"), data]),
+            new(ChatRole.Assistant, [call]),
+        ];
+
+        await client.GetResponseAsync(sent);
+
+        var recorded = Assert.Single(client.Calls).Messages;
+        Assert.Equal([ChatRole.System, ChatRole.User, ChatRole.Assistant], recorded.Select(m => m.Role));
+        Assert.Equal("be brief", recorded[0].Text);
+        Assert.Collection(
+            recorded[1].Contents,
+            c => Assert.Equal("look at this", Assert.IsType<TextContent>(c).Text),
+            c => Assert.Same(data, c));
+        Assert.Same(call, Assert.Single(recorded[2].Contents));
+    }
+
+    [Fact]
     public async Task TheFakeEmbeddingGeneratorRecordsInputsOptionsAndTheProfileMarker()
     {
         using var generator = new FakeEmbeddingGenerator();
