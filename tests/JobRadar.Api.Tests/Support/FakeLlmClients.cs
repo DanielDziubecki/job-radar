@@ -25,19 +25,29 @@ public sealed class FixedLlmApiKeyProvider(string? key) : ILlmApiKeyProvider
 public sealed record FakeLlmCall(IReadOnlyList<string> Inputs, object? Options, bool ProfileData);
 
 /// <summary>
+/// One call the <see cref="FakeChatClient"/> received: the messages as sent (roles and all content items),
+/// their text as <see cref="Inputs"/>, the options and whether the profile-data marker was set.
+/// </summary>
+public sealed record FakeChatCall(IReadOnlyList<ChatMessage> Messages, ChatOptions? Options, bool ProfileData)
+{
+    public IReadOnlyList<string> Inputs => Messages.Select(m => m.Text).ToList();
+}
+
+/// <summary>
 /// A deterministic <see cref="IChatClient"/> for tests: the answer is derived from the messages' text, so the
 /// same input always gives the same answer. Records every call; never touches the network.
 /// </summary>
 public sealed class FakeChatClient : IChatClient
 {
-    private readonly ConcurrentQueue<FakeLlmCall> _calls = new();
+    private readonly ConcurrentQueue<FakeChatCall> _calls = new();
 
-    public IReadOnlyCollection<FakeLlmCall> Calls => _calls.ToArray();
+    public IReadOnlyCollection<FakeChatCall> Calls => _calls.ToArray();
 
     public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
     {
-        var texts = messages.Select(m => m.Text).ToList();
-        _calls.Enqueue(new FakeLlmCall(texts, options, options.CarriesProfileData()));
+        var received = messages.ToList();
+        var texts = received.Select(m => m.Text).ToList();
+        _calls.Enqueue(new FakeChatCall(received, options, options.CarriesProfileData()));
         var answer = "fake-answer-" + FakeHash.Hex(string.Join('\n', texts))[..16];
         return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, answer)));
     }
