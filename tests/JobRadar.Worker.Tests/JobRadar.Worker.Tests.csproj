@@ -16,6 +16,13 @@
   <ItemGroup>
     <!-- One pin for the Postgres image, shared with the API tests and docker-compose.yml. -->
     <Compile Include="../JobRadar.Api.Tests/Support/PostgresImage.cs" Link="Support/PostgresImage.cs" />
+    <!-- The same OTLP receiver, in-memory span capture, synthetic keys, test settings and host collection as the API tests. -->
+    <Compile Include="../JobRadar.Api.Tests/Support/OtlpTestReceiver.cs" Link="Support/OtlpTestReceiver.cs" />
+    <Compile Include="../JobRadar.Api.Tests/Support/InMemorySpans.cs" Link="Support/InMemorySpans.cs" />
+    <Compile Include="../JobRadar.Api.Tests/Support/SyntheticLangfuseKeys.cs" Link="Support/SyntheticLangfuseKeys.cs" />
+    <Compile Include="../JobRadar.Api.Tests/Support/TelemetryTestSettings.cs" Link="Support/TelemetryTestSettings.cs" />
+    <Compile Include="../JobRadar.Api.Tests/Support/AmbientTelemetryEnvironment.cs" Link="Support/AmbientTelemetryEnvironment.cs" />
+    <Compile Include="../JobRadar.Api.Tests/Support/HostTestsGroup.cs" Link="Support/HostTestsGroup.cs" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Ingestion/Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
