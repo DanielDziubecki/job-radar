@@ -29,7 +29,9 @@ public static partial class LlmServiceCollectionExtensions
         services.AddSingleton(_ => LlmOptions.FromConfiguration(configuration));
         services.TryAddSingleton<ILlmApiKeyProvider, EnvironmentLlmApiKeyProvider>();
         services.AddHttpClient(HttpClientName)
-            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+            .RemoveAllLoggers()
+            .AddLogger(provider => new OpenRouterHttpLogger(provider.GetRequiredService<ILogger<OpenRouterHttpLogger>>()));
         services.AddSingleton(provider => new OpenRouterConnection(
             provider.GetRequiredService<LlmOptions>(),
             provider.GetRequiredService<ILlmApiKeyProvider>(),
