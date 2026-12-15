@@ -1,0 +1,786 @@
+using System.Diagnostics;
+using System.Net;
+using System.Text.Json;
+using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Ingestion;
+using JobRadar.Core.Llm;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace JobRadar.Worker.Tests.Llm;
+
+/// <summary>The OpenRouter chat and embedding clients in the worker host, against a recording fake handler. No network, no database.</summary>
+[Collection(HostTestsGroup.Name)]
+public sealed class OpenRouterClientTests
+{
+    private const string ExtractModel = "test/extract";
+    private const string RankModel = "test/rank";
+    private const string EmbedModel = "test/embed";
+    private const string IgnoredKeyTemplate = "The configured Llm:ApiKey is ignored: the key is read only from the environment variable Llm__ApiKey";
+    private const string NotConfiguredTemplate = "LLM embedding model is not configured";
+    private const string PinnedTemplate = "LLM embedding model is pinned to {EmbeddingModel}";
+
+    public static TheoryData<string> Steps => new() { LlmSteps.Extraction, LlmSteps.Ranking };
+
+    // ---- AC1, AC2, AC14: endpoints, key, models, usage.include ----------------------------------------
+
+    [Fact]
+    public async Task EachStepSendsItsConfiguredModelWithTheKeyAndUsageIncludeToChatCompletions()
+    {
+        var key = SyntheticLlmKey.Create("steps");
+        await using var host = await LlmHost.StartAsync(key: key);
+
+        await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello");
+        await host.Chat(LlmSteps.Ranking).GetResponseAsync("hello");
+
+        Assert.Equal(2, host.Handler.Requests.Count);
+        var (first, second) = (host.Handler.Requests[0], host.Handler.Requests[1]);
+        Assert.All(host.Handler.Requests, r =>
+        {
+            Assert.Equal(HttpMethod.Post, r.Method);
+            Assert.Equal("https://openrouter.ai/api/v1/chat/completions", r.Uri?.AbsoluteUri);
+            Assert.Equal($"Bearer {key}", r.Authorization);
+            Assert.True(Body(r).GetProperty("usage").GetProperty("include").GetBoolean());
+        });
+        Assert.Equal(ExtractModel, Body(first).GetProperty("model").GetString());
+        Assert.Equal(RankModel, Body(second).GetProperty("model").GetString());
+    }
+
+    [Fact]
+    public async Task TheEmbeddingGeneratorSendsThePinnedModelAndReturnsTheHandlersVector()
+    {
+        await using var host = await LlmHost.StartAsync();
+
+        var embedding = await host.Embeddings.GenerateAsync("some text");
+
+        var request = Assert.Single(host.Handler.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("https://openrouter.ai/api/v1/embeddings", request.Uri?.AbsoluteUri);
+        Assert.Equal(EmbedModel, Body(request).GetProperty("model").GetString());
+        Assert.Equal([0.25f, -0.5f, 0.75f], embedding.Vector.ToArray());
+    }
+
+    [Fact]
+    public async Task AConfiguredBaseUrlIsUsedForChatAndEmbeddings()
+    {
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:BaseUrl"] = "https://llm.example.test/v1" });
+
+        await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello");
+        await host.Embeddings.GenerateAsync("text");
+
+        Assert.Equal(
+            ["https://llm.example.test/v1/chat/completions", "https://llm.example.test/v1/embeddings"],
+            host.Handler.Requests.Select(r => r.Uri?.AbsoluteUri));
+    }
+
+    // ---- AC3, AC4: profile-data marker ----------------------------------------------------------------
+
+    [Fact]
+    public async Task AMarkedChatRequestCarriesZdrAndDenyAndNotTheMarker()
+    {
+        await using var host = await LlmHost.StartAsync();
+
+        await host.Chat(LlmSteps.Ranking).GetResponseAsync("hello", new ChatOptions().WithProfileData());
+
+        var request = Assert.Single(host.Handler.Requests);
+        AssertPrivacyPolicy(request);
+        Assert.DoesNotContain(LlmProfileData.MarkerKey, request.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("profile_data", request.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AMarkedEmbeddingRequestCarriesZdrAndDenyAndNotTheMarker()
+    {
+        await using var host = await LlmHost.StartAsync();
+
+        await host.Embeddings.GenerateAsync("text", new EmbeddingGenerationOptions().WithProfileData());
+
+        var request = Assert.Single(host.Handler.Requests);
+        AssertPrivacyPolicy(request);
+        Assert.DoesNotContain(LlmProfileData.MarkerKey, request.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("profile_data", request.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UnmarkedChatAndEmbeddingRequestsHaveNoProviderPolicy()
+    {
+        await using var host = await LlmHost.StartAsync();
+
+        await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello", new ChatOptions());
+        await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello");
+        await host.Embeddings.GenerateAsync("text", new EmbeddingGenerationOptions());
+        await host.Embeddings.GenerateAsync("text");
+
+        Assert.Equal(4, host.Handler.Requests.Count);
+        Assert.All(host.Handler.Requests, r => Assert.False(Body(r).TryGetProperty("provider", out _)));
+    }
+
+    // ---- AC23: per-call overrides are rejected --------------------------------------------------------
+
+    public static TheoryData<string, bool, string> ChatOverrides()
+    {
+        var data = new TheoryData<string, bool, string>();
+        foreach (var step in new[] { LlmSteps.Extraction, LlmSteps.Ranking })
+        {
+            foreach (var marked in new[] { false, true })
+            {
+                foreach (var kind in new[] { "ModelId", "provider-zdr", "provider-allow", "RawRepresentationFactory" })
+                {
+                    data.Add(step, marked, kind);
+                }
+            }
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(ChatOverrides))]
+    public async Task AChatOptionThatChangesTheModelOrPolicyIsRejectedBeforeSending(string step, bool marked, string kind)
+    {
+        await using var host = await LlmHost.StartAsync();
+        var options = new ChatOptions();
+        if (marked)
+        {
+            options.WithProfileData();
+        }
+
+        switch (kind)
+        {
+            case "ModelId":
+                options.ModelId = "other/model";
+                break;
+            case "provider-zdr":
+                options.AdditionalProperties ??= [];
+                options.AdditionalProperties["provider"] = new Dictionary<string, object> { ["zdr"] = false };
+                break;
+            case "provider-allow":
+                options.AdditionalProperties ??= [];
+                options.AdditionalProperties["provider"] = new Dictionary<string, object> { ["data_collection"] = "allow" };
+                break;
+            default:
+                options.RawRepresentationFactory = _ => new OpenAI.Chat.ChatCompletionOptions();
+                break;
+        }
+
+        var error = await Assert.ThrowsAnyAsync<ArgumentException>(() => host.Chat(step).GetResponseAsync("hello", options));
+
+        Assert.Contains(kind.StartsWith("provider", StringComparison.Ordinal) ? "provider" : kind, error.Message, StringComparison.Ordinal);
+        Assert.Empty(host.Handler.Requests);
+    }
+
+    public static TheoryData<bool, string> EmbeddingOverrides()
+    {
+        var data = new TheoryData<bool, string>();
+        foreach (var marked in new[] { false, true })
+        {
+            foreach (var kind in new[] { "ModelId", "provider-zdr", "provider-allow", "RawRepresentationFactory" })
+            {
+                data.Add(marked, kind);
+            }
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(EmbeddingOverrides))]
+    public async Task AnEmbeddingOptionThatChangesTheModelOrPolicyIsRejectedBeforeSending(bool marked, string kind)
+    {
+        await using var host = await LlmHost.StartAsync();
+        var options = new EmbeddingGenerationOptions();
+        if (marked)
+        {
+            options.WithProfileData();
+        }
+
+        switch (kind)
+        {
+            case "ModelId":
+                options.ModelId = "other/model";
+                break;
+            case "provider-zdr":
+                options.AdditionalProperties ??= [];
+                options.AdditionalProperties["provider"] = new Dictionary<string, object> { ["zdr"] = false };
+                break;
+            case "provider-allow":
+                options.AdditionalProperties ??= [];
+                options.AdditionalProperties["provider"] = new Dictionary<string, object> { ["data_collection"] = "allow" };
+                break;
+            default:
+                options.RawRepresentationFactory = _ => new OpenAI.Embeddings.EmbeddingGenerationOptions();
+                break;
+        }
+
+        var error = await Assert.ThrowsAnyAsync<ArgumentException>(() => host.Embeddings.GenerateAsync(["text"], options));
+
+        Assert.Contains(kind.StartsWith("provider", StringComparison.Ordinal) ? "provider" : kind, error.Message, StringComparison.Ordinal);
+        Assert.Empty(host.Handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AModelIdEqualToTheConfiguredModelIsAccepted(bool marked)
+    {
+        await using var host = await LlmHost.StartAsync();
+        var chatOptions = new ChatOptions { ModelId = RankModel };
+        var embeddingOptions = new EmbeddingGenerationOptions { ModelId = EmbedModel };
+        if (marked)
+        {
+            chatOptions.WithProfileData();
+            embeddingOptions.WithProfileData();
+        }
+
+        await host.Chat(LlmSteps.Ranking).GetResponseAsync("hello", chatOptions);
+        await host.Embeddings.GenerateAsync(["text"], embeddingOptions);
+
+        Assert.Equal(2, host.Handler.Requests.Count);
+        Assert.Equal(RankModel, Body(host.Handler.Requests[0]).GetProperty("model").GetString());
+        Assert.Equal(EmbedModel, Body(host.Handler.Requests[1]).GetProperty("model").GetString());
+        if (marked)
+        {
+            Assert.All(host.Handler.Requests, AssertPrivacyPolicy);
+        }
+    }
+
+    // ---- AC16, AC17, AC18: no redirects, no streaming ------------------------------------------------
+
+    [Fact]
+    public async Task TheProductionOpenRouterPrimaryHandlerNeverFollowsRedirects()
+    {
+        await using var host = await LlmHost.StartAsync(fakeHandler: false);
+
+        using var handler = host.Services.GetRequiredService<IHttpMessageHandlerFactory>().CreateHandler("OpenRouter");
+        HttpMessageHandler current = handler;
+        while (current is DelegatingHandler delegating && delegating.InnerHandler is not null)
+        {
+            current = delegating.InnerHandler;
+        }
+
+        var primary = Assert.IsType<SocketsHttpHandler>(current);
+        Assert.False(primary.AllowAutoRedirect);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Found)]
+    [InlineData(HttpStatusCode.TemporaryRedirect)]
+    public async Task ARedirectAnswerFailsTheCallWithoutFollowingIt(HttpStatusCode status)
+    {
+        await using var host = await LlmHost.StartAsync();
+        host.Handler.Respond = _ =>
+        {
+            var response = new HttpResponseMessage(status);
+            response.Headers.Location = new Uri("https://elsewhere.example.test/v1/chat/completions");
+            return response;
+        };
+
+        await Assert.ThrowsAnyAsync<Exception>(() => host.Chat(LlmSteps.Extraction).GetResponseAsync("hello", new ChatOptions().WithProfileData()));
+
+        var request = Assert.Single(host.Handler.Requests);
+        Assert.Equal("https://openrouter.ai/api/v1/chat/completions", request.Uri?.AbsoluteUri);
+    }
+
+    [Theory]
+    [MemberData(nameof(Steps))]
+    public async Task StreamingIsRejectedWithoutARequest(string step)
+    {
+        await using var host = await LlmHost.StartAsync();
+
+        await Assert.ThrowsAsync<NotSupportedException>(async () =>
+        {
+            await foreach (var update in host.Chat(step).GetStreamingResponseAsync("hello"))
+            {
+                Assert.Fail($"unexpected update {update}");
+            }
+        });
+
+        Assert.Empty(host.Handler.Requests);
+    }
+
+    // ---- AC5, AC6: usage and cost on the span --------------------------------------------------------
+
+    [Fact]
+    public async Task AChatCallRecordsUsageAndCostOnOneJobRadarSpan()
+    {
+        await using var host = await LlmHost.StartAsync();
+        host.AssertTraceProbesCaptured();
+
+        await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello");
+
+        var span = Assert.Single(host.JobRadarSpans());
+        Assert.Equal("chat", span.Tag("gen_ai.operation.name"));
+        Assert.Equal(ExtractModel, span.Tag("gen_ai.request.model"));
+        Assert.Equal(120L, span.Activity.GetTagItem("gen_ai.usage.input_tokens"));
+        Assert.Equal(30L, span.Activity.GetTagItem("gen_ai.usage.output_tokens"));
+        Assert.Equal(0.00042, span.Activity.GetTagItem("gen_ai.usage.cost"));
+        Assert.Equal(ActivityStatusCode.Unset, span.Activity.Status);
+    }
+
+    [Fact]
+    public async Task AnEmbeddingCallRecordsUsageAndCostOnOneJobRadarSpan()
+    {
+        await using var host = await LlmHost.StartAsync();
+
+        await host.Embeddings.GenerateAsync("text");
+
+        var span = Assert.Single(host.JobRadarSpans());
+        Assert.Equal("embeddings", span.Tag("gen_ai.operation.name"));
+        Assert.Equal(EmbedModel, span.Tag("gen_ai.request.model"));
+        Assert.Equal(12L, span.Activity.GetTagItem("gen_ai.usage.input_tokens"));
+        Assert.Equal(0.00001, span.Activity.GetTagItem("gen_ai.usage.cost"));
+    }
+
+    [Theory]
+    [InlineData("""{"prompt_tokens":120,"completion_tokens":30,"total_tokens":150}""")]
+    [InlineData(null)]
+    public async Task AChatAnswerWithoutCostOrUsageStillReturnsTheTextAndHasNoCostTag(string? usage)
+    {
+        await using var host = await LlmHost.StartAsync();
+        host.Handler.Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.ChatJson("plain answer", usage));
+
+        var response = await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello");
+
+        Assert.Equal("plain answer", response.Text);
+        var span = Assert.Single(host.JobRadarSpans());
+        Assert.Null(span.Activity.GetTagItem("gen_ai.usage.cost"));
+    }
+
+    [Theory]
+    [InlineData("""{"prompt_tokens":12,"total_tokens":12}""")]
+    [InlineData(null)]
+    public async Task AnEmbeddingAnswerWithoutCostOrUsageStillReturnsTheVectorAndHasNoCostTag(string? usage)
+    {
+        await using var host = await LlmHost.StartAsync();
+        host.Handler.Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.EmbeddingJson([1f, 2f], usage));
+
+        var embedding = await host.Embeddings.GenerateAsync("text");
+
+        Assert.Equal([1f, 2f], embedding.Vector.ToArray());
+        var span = Assert.Single(host.JobRadarSpans());
+        Assert.Null(span.Activity.GetTagItem("gen_ai.usage.cost"));
+    }
+
+    // ---- AC7, AC19, AC20: no content in spans, logs or errors ----------------------------------------
+
+    [Fact]
+    public async Task NoPromptCompletionOrEmbeddingInputReachesSpansOrLogs()
+    {
+        var prompt = Sentinel("prompt");
+        var completion = Sentinel("completion");
+        var input = Sentinel("input");
+        await using var host = await LlmHost.StartAsync();
+        host.AssertTraceProbesCaptured();
+        host.Handler.Respond = r => r.Uri!.AbsolutePath.EndsWith("/embeddings", StringComparison.Ordinal)
+            ? RecordingHttpHandler.DefaultResponse(r)
+            : RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.ChatJson(completion, """{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,"cost":0.1}"""));
+
+        var answer = await host.Chat(LlmSteps.Extraction).GetResponseAsync($"tell me about {prompt}");
+        var embedding = await host.Embeddings.GenerateAsync($"embed {input}", new EmbeddingGenerationOptions().WithProfileData());
+
+        Assert.Equal(completion, answer.Text);
+        Assert.Equal([0.25f, -0.5f, 0.75f], embedding.Vector.ToArray());
+        var embeddingSpan = Assert.Single(host.JobRadarSpans(), s => s.Tag("gen_ai.operation.name") == "embeddings");
+        Assert.Equal(EmbedModel, embeddingSpan.Tag("gen_ai.request.model"));
+        Assert.Equal(12L, embeddingSpan.Activity.GetTagItem("gen_ai.usage.input_tokens"));
+        Assert.Equal(0.00001, embeddingSpan.Activity.GetTagItem("gen_ai.usage.cost"));
+        host.AssertNowhere(prompt, completion, input);
+    }
+
+    [Fact]
+    public async Task AChatHttpErrorNamesTheStatusAndLeaksNoBody()
+    {
+        var prompt = Sentinel("prompt");
+        await using var host = await LlmHost.StartAsync();
+        host.AssertTraceProbesCaptured();
+        host.Handler.Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.InternalServerError, "{\"error\":{\"message\":\"bad prompt " + prompt + "\"}}");
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => host.Chat(LlmSteps.Extraction).GetResponseAsync($"tell me about {prompt}"));
+
+        AssertFailedWithoutSentinel(host, error, "chat", prompt);
+    }
+
+    [Fact]
+    public async Task AnEmbeddingHttpErrorNamesTheStatusAndLeaksNoBody()
+    {
+        var input = Sentinel("input");
+        await using var host = await LlmHost.StartAsync();
+        host.AssertTraceProbesCaptured();
+        host.Handler.Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.InternalServerError, "{\"error\":{\"message\":\"bad input " + input + "\"}}");
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(() =>
+            host.Embeddings.GenerateAsync([$"embed {input}"], new EmbeddingGenerationOptions().WithProfileData()));
+
+        AssertFailedWithoutSentinel(host, error, "embeddings", input);
+    }
+
+    // ---- AC8, AC9, AC10, AC12, AC13, AC15: configuration and the key ----------------------------------
+
+    [Fact]
+    public async Task WithoutKeyAndSettingsTheHostRunsAndLogsOnlyThatTheEmbeddingModelIsNotConfigured()
+    {
+        await using var host = await LlmHost.StartAsync(LlmHost.Blank(), key: null);
+        await host.StopAsync();
+
+        Assert.DoesNotContain(host.Logs.Entries, e => e.Level >= LogLevel.Warning);
+        Assert.Single(host.Logs.Entries, e => e.Level == LogLevel.Information && e.Template == NotConfiguredTemplate);
+    }
+
+    [Fact]
+    public async Task WithoutKeyEveryCallThrowsNamingTheKeySettingAndSendsNothing()
+    {
+        await using var host = await LlmHost.StartAsync(key: null);
+
+        foreach (var step in new[] { LlmSteps.Extraction, LlmSteps.Ranking })
+        {
+            var chatError = await Assert.ThrowsAsync<LlmNotConfiguredException>(() => host.Chat(step).GetResponseAsync("hello"));
+            Assert.Contains("Llm:ApiKey", chatError.Message, StringComparison.Ordinal);
+        }
+
+        var embeddingError = await Assert.ThrowsAsync<LlmNotConfiguredException>(() => host.Embeddings.GenerateAsync("text"));
+        Assert.Contains("Llm:ApiKey", embeddingError.Message, StringComparison.Ordinal);
+        Assert.Empty(host.Handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AKeyInConfigurationIsIgnoredWithAWarningAndNeverSent(bool viaCommandLine)
+    {
+        using var environment = AmbientLlmEnvironment.WithoutKey();
+        var configured = SyntheticLlmKey.Create("configured");
+        await using var host = viaCommandLine
+            ? await LlmHost.StartAsync(key: LlmHost.DefaultProvider, args: [$"--Llm:ApiKey={configured}"])
+            : await LlmHost.StartAsync(new() { ["Llm:ApiKey"] = configured }, key: LlmHost.DefaultProvider);
+
+        var error = await Assert.ThrowsAsync<LlmNotConfiguredException>(() => host.Chat(LlmSteps.Extraction).GetResponseAsync("hello"));
+
+        Assert.Contains("Llm:ApiKey", error.Message, StringComparison.Ordinal);
+        Assert.Empty(host.Handler.Requests);
+        var warning = Assert.Single(host.Logs.Entries, e => e.Level == LogLevel.Warning && e.Template == IgnoredKeyTemplate);
+        Assert.Contains("Llm__ApiKey", warning.Message, StringComparison.Ordinal);
+        host.AssertNoLogContains(configured);
+    }
+
+    [Theory]
+    [InlineData("Ranking")]
+    [InlineData("Embeddings")]
+    public async Task ABlankModelThrowsNamingItsSettingAndSendsNothing(string blank)
+    {
+        var setting = blank == "Ranking" ? "Llm:Steps:Ranking:Model" : "Llm:Embeddings:Model";
+        await using var host = await LlmHost.StartAsync(new() { [setting] = string.Empty });
+
+        var error = blank == "Ranking"
+            ? await Assert.ThrowsAsync<LlmNotConfiguredException>(() => host.Chat(LlmSteps.Ranking).GetResponseAsync("hello"))
+            : await Assert.ThrowsAsync<LlmNotConfiguredException>(() => host.Embeddings.GenerateAsync("text"));
+
+        Assert.Contains(setting, error.Message, StringComparison.Ordinal);
+        Assert.Empty(host.Handler.Requests);
+    }
+
+    [Fact]
+    public async Task APinnedEmbeddingModelIsLoggedAtStartupWithoutTheKey()
+    {
+        var key = SyntheticLlmKey.Create("pinned");
+        await using var host = await LlmHost.StartAsync(key: key);
+
+        var entry = Assert.Single(host.Logs.Entries, e => e.Template == PinnedTemplate);
+        Assert.Equal(LogLevel.Information, entry.Level);
+        Assert.Contains(entry.State, p => p.Key == "EmbeddingModel" && Equals(p.Value, EmbedModel));
+        Assert.DoesNotContain(host.Logs.Entries, e => e.Template == NotConfiguredTemplate);
+        host.AssertNoLogContains(key);
+    }
+
+    [Fact]
+    public async Task ABlankEmbeddingModelIsLoggedAsNotConfiguredWithoutTheKey()
+    {
+        var key = SyntheticLlmKey.Create("unpinned");
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:Embeddings:Model"] = string.Empty }, key: key);
+
+        var entry = Assert.Single(host.Logs.Entries, e => e.Template == NotConfiguredTemplate);
+        Assert.Equal(LogLevel.Information, entry.Level);
+        Assert.DoesNotContain(host.Logs.Entries, e => e.Template == PinnedTemplate);
+        host.AssertNoLogContains(key);
+    }
+
+    [Theory]
+    [InlineData("http://llm.example.test/v1", "HTTPS")]
+    [InlineData("llm.example.test/v1", "malformed")]
+    [InlineData("/v1", "malformed")]
+    [InlineData("https://user:pw@llm.example.test/v1", "credentials")]
+    [InlineData("https://llm.example.test/v1?x=1", "query")]
+    [InlineData("https://llm.example.test/v1#x", "fragment")]
+    public async Task AnInvalidBaseUrlWarnsAtStartupAndEveryCallThrowsWithoutARequest(string baseUrl, string reason)
+    {
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:BaseUrl"] = baseUrl });
+
+        var error = await Assert.ThrowsAsync<LlmNotConfiguredException>(() => host.Chat(LlmSteps.Extraction).GetResponseAsync("hello"));
+
+        Assert.Contains("Llm:BaseUrl", error.Message, StringComparison.Ordinal);
+        Assert.Empty(host.Handler.Requests);
+        var warning = Assert.Single(host.Logs.Entries, e => e.Level == LogLevel.Warning);
+        Assert.Contains("Llm:BaseUrl", warning.Message, StringComparison.Ordinal);
+        Assert.Contains(reason, warning.Message, StringComparison.Ordinal);
+        host.AssertNoLogContains(baseUrl);
+    }
+
+    // ---- AC11, AC24: the key from the environment ---------------------------------------------------
+
+    [Fact]
+    public async Task TheDefaultProviderSendsTheEnvironmentKeyAndNeverLogsIt()
+    {
+        var key = SyntheticLlmKey.Create("env");
+        using var environment = AmbientLlmEnvironment.WithKey(key);
+        await using (var host = await LlmHost.StartAsync(key: LlmHost.DefaultProvider))
+        {
+            host.AssertTraceProbesCaptured();
+
+            await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello");
+            await host.StopAsync();
+
+            var request = Assert.Single(host.Handler.Requests);
+            Assert.Equal($"Bearer {key}", request.Authorization);
+            Assert.DoesNotContain(host.Logs.Entries, e => e.Template == IgnoredKeyTemplate);
+            host.AssertNoLogContains(key);
+        }
+
+        using (AmbientLlmEnvironment.WithoutKey())
+        {
+            Assert.Null(new EnvironmentLlmApiKeyProvider().GetApiKey());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheEnvironmentKeyWinsOverAConfiguredKeyWhichIsReportedAsIgnored(bool viaCommandLine)
+    {
+        var environmentKey = SyntheticLlmKey.Create("env");
+        var configuredKey = SyntheticLlmKey.Create("configured");
+        using var environment = AmbientLlmEnvironment.WithKey(environmentKey);
+        await using var host = viaCommandLine
+            ? await LlmHost.StartAsync(key: LlmHost.DefaultProvider, args: [$"--Llm:ApiKey={configuredKey}"])
+            : await LlmHost.StartAsync(new() { ["Llm:ApiKey"] = configuredKey }, key: LlmHost.DefaultProvider);
+        host.AssertTraceProbesCaptured();
+
+        await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello");
+        await host.StopAsync();
+
+        var request = Assert.Single(host.Handler.Requests);
+        Assert.Equal($"Bearer {environmentKey}", request.Authorization);
+        var warning = Assert.Single(host.Logs.Entries, e => e.Level == LogLevel.Warning && e.Template == IgnoredKeyTemplate);
+        Assert.Contains("Llm__ApiKey", warning.Message, StringComparison.Ordinal);
+        host.AssertNoLogContains(environmentKey, configuredKey);
+    }
+
+    // ---- AC22: shipped settings ---------------------------------------------------------------------
+
+    [Fact]
+    public void TheShippedSettingsPointAtOpenRouterWithBlankModelsAndNoKey()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddJsonFile(Path.Combine(AppContext.BaseDirectory, "appsettings.json"), optional: false)
+            .Build();
+
+        Assert.Equal("https://openrouter.ai/api/v1", configuration["Llm:BaseUrl"]);
+        Assert.Equal(string.Empty, configuration["Llm:Steps:Extraction:Model"]);
+        Assert.Equal(string.Empty, configuration["Llm:Steps:Ranking:Model"]);
+        Assert.Equal(string.Empty, configuration["Llm:Embeddings:Model"]);
+        Assert.Null(configuration["Llm:ApiKey"]);
+    }
+
+    // ---- helpers ------------------------------------------------------------------------------------
+
+    private static string Sentinel(string label) => $"{label}-sentinel-{Guid.NewGuid():N}";
+
+    private static JsonElement Body(RecordedLlmRequest request) => JsonDocument.Parse(request.Body).RootElement;
+
+    private static void AssertPrivacyPolicy(RecordedLlmRequest request)
+    {
+        var provider = Body(request).GetProperty("provider");
+        Assert.True(provider.GetProperty("zdr").GetBoolean());
+        Assert.Equal("deny", provider.GetProperty("data_collection").GetString());
+    }
+
+    private static void AssertFailedWithoutSentinel(LlmHost host, Exception error, string operation, string sentinel)
+    {
+        Assert.Contains("500", error.Message, StringComparison.Ordinal);
+        for (var current = error; current is not null; current = current.InnerException)
+        {
+            Assert.DoesNotContain(sentinel, current.ToString(), StringComparison.Ordinal);
+        }
+
+        var span = Assert.Single(host.JobRadarSpans(), s => s.Tag("gen_ai.operation.name") == operation);
+        Assert.Equal(ActivityStatusCode.Error, span.Activity.Status);
+        Assert.True(
+            string.IsNullOrEmpty(span.Activity.StatusDescription) || span.Activity.StatusDescription == error.GetType().Name,
+            $"unexpected status description {span.Activity.StatusDescription}");
+        Assert.Single(host.Handler.Requests);
+        host.AssertNowhere(sentinel);
+    }
+
+    /// <summary>
+    /// The real worker host over the shipped appsettings.json, with telemetry and LLM settings isolated, the
+    /// collector at Trace, a no-op ingestion job (no database), and by default a fixed key and the recording handler.
+    /// </summary>
+    private sealed class LlmHost : IAsyncDisposable
+    {
+        /// <summary>Use the production key provider (the Llm__ApiKey environment variable).</summary>
+        public const string DefaultProvider = "<default provider>";
+
+        /// <summary>Use a fixed provider with a fresh synthetic key.</summary>
+        public const string AnyKey = "<any key>";
+
+        private readonly IHost _host;
+        private readonly InMemorySpans _spans;
+        private bool _stopped;
+
+        private LlmHost(IHost host, RecordingHttpHandler handler, CollectingLoggerProvider logs, InMemorySpans spans)
+        {
+            _host = host;
+            Handler = handler;
+            Logs = logs;
+            _spans = spans;
+        }
+
+        public RecordingHttpHandler Handler { get; }
+
+        public CollectingLoggerProvider Logs { get; }
+
+        public IServiceProvider Services => _host.Services;
+
+        public IEmbeddingGenerator<string, Embedding<float>> Embeddings =>
+            Services.GetRequiredService<IEmbeddingGenerator<string, Embedding<float>>>();
+
+        private static readonly Action<ILogger, Exception?> TraceProbe =
+            LoggerMessage.Define(LogLevel.Trace, new EventId(1, "TraceProbe"), "trace probe");
+
+        public static Dictionary<string, string?> Blank() => [];
+
+        public static async Task<LlmHost> StartAsync(
+            Dictionary<string, string?>? overrides = null,
+            string? key = AnyKey,
+            bool fakeHandler = true,
+            string[]? args = null)
+        {
+            var settings = new Dictionary<string, string?>
+            {
+                ["Llm:Steps:Extraction:Model"] = ExtractModel,
+                ["Llm:Steps:Ranking:Model"] = RankModel,
+                ["Llm:Embeddings:Model"] = EmbedModel,
+                // A known-valid ingestion configuration, whatever the machine's environment carries.
+                ["Ingestion:UserAgent"] = "JobRadar-tests/0.1",
+                ["Ingestion:Interval"] = "1.00:00:00",
+                ["Ingestion:Sources:fixture:Enabled"] = "false",
+                ["Logging:LogLevel:Default"] = "Trace",
+            };
+            if (overrides is not null && overrides.Count == 0)
+            {
+                settings.Remove("Llm:Steps:Extraction:Model");
+                settings.Remove("Llm:Steps:Ranking:Model");
+                settings.Remove("Llm:Embeddings:Model");
+            }
+
+            foreach (var (name, value) in overrides ?? [])
+            {
+                settings[name] = value;
+            }
+
+            var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory, .. args ?? []]);
+            builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings));
+
+            var handler = new RecordingHttpHandler();
+            var logs = new CollectingLoggerProvider();
+            var spans = new InMemorySpans();
+            builder.Services.AddSingleton<IIngestionJob>(new NoOpIngestionJob());
+            if (key != DefaultProvider)
+            {
+                var fixedKey = key == AnyKey ? SyntheticLlmKey.Create("fixed") : key;
+                builder.Services.AddSingleton<ILlmApiKeyProvider>(new FixedLlmApiKeyProvider(fixedKey));
+            }
+
+            if (fakeHandler)
+            {
+                builder.Services.AddHttpClient("OpenRouter").ConfigurePrimaryHttpMessageHandler(() => handler);
+            }
+
+            builder.Logging.ClearProviders().AddProvider(logs).SetMinimumLevel(LogLevel.Trace)
+                .AddFilter<CollectingLoggerProvider>(null, LogLevel.Trace);
+            spans.AttachTo(builder.Services);
+
+            var host = builder.Build();
+            await host.StartAsync();
+            return new LlmHost(host, handler, logs, spans);
+        }
+
+        public IChatClient Chat(string step) => Services.GetRequiredKeyedService<IChatClient>(step);
+
+        public List<CapturedSpan> JobRadarSpans() =>
+            _spans.Spans.Where(s => s.Activity.Source.Name == "JobRadar" && s.Activity.OperationName != "worker.heartbeat").ToList();
+
+        public void AssertTraceProbesCaptured()
+        {
+            var factory = Services.GetRequiredService<ILoggerFactory>();
+            string[] categories =
+            [
+                "JobRadar.Core.Llm",
+                "System.Net.Http.HttpClient.OpenRouter.ClientHandler",
+                "System.Net.Http.HttpClient.OpenRouter.LogicalHandler",
+            ];
+            foreach (var category in categories)
+            {
+                TraceProbe(factory.CreateLogger(category), null);
+            }
+
+            foreach (var category in categories)
+            {
+                Assert.Contains(Logs.Entries, e => e.Category == category && e.Level == LogLevel.Trace && e.Message == "trace probe");
+            }
+        }
+
+        public void AssertNoLogContains(params string[] forbidden) =>
+            Assert.All(Logs.Entries, entry => Assert.All(entry.AllText(), text =>
+                Assert.All(forbidden, value => Assert.DoesNotContain(value, text, StringComparison.Ordinal))));
+
+        public void AssertNowhere(params string[] forbidden)
+        {
+            AssertNoLogContains(forbidden);
+            foreach (var span in _spans.Spans)
+            {
+                var texts = new List<string> { span.Activity.DisplayName, span.Activity.StatusDescription ?? string.Empty };
+                texts.AddRange(span.Activity.TagObjects.Select(t => $"{t.Key}={t.Value}"));
+                foreach (var activityEvent in span.Activity.Events)
+                {
+                    texts.Add(activityEvent.Name);
+                    texts.AddRange(activityEvent.Tags.Select(t => $"{t.Key}={t.Value}"));
+                }
+
+                Assert.All(texts, text => Assert.All(forbidden, value => Assert.DoesNotContain(value, text, StringComparison.Ordinal)));
+            }
+        }
+
+        public async Task StopAsync()
+        {
+            if (!_stopped)
+            {
+                _stopped = true;
+                await _host.StopAsync();
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await StopAsync();
+            _host.Dispose();
+        }
+    }
+
+    private sealed class NoOpIngestionJob : IIngestionJob
+    {
+        public Task<IngestionRunSummary> RunAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(new IngestionRunSummary([]));
+    }
+}
