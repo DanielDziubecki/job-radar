@@ -111,6 +111,13 @@ internal sealed class OpenRouterConnection(LlmOptions options, ILlmApiKeyProvide
     }
 
     /// <summary>
+    /// Whether <paramref name="exception"/> is the caller's own cancellation, which is not a failure. A
+    /// cancellation the caller did not request (HttpClient reports its timeout this way) is a failure.
+    /// </summary>
+    public static bool CanceledByCaller(Exception exception, CancellationToken cancellationToken) =>
+        exception is OperationCanceledException && cancellationToken.IsCancellationRequested;
+
+    /// <summary>
     /// Marks the span failed with only the exception type name and returns what the caller gets: an SDK
     /// error becomes an <see cref="LlmRequestFailedException"/> with the status and no body or inner exception.
     /// </summary>
@@ -153,7 +160,7 @@ internal sealed class OpenRouterChatClient(OpenRouterConnection connection, stri
             OpenRouterConnection.RecordUsage(activity, call);
             return response;
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (!OpenRouterConnection.CanceledByCaller(exception, cancellationToken))
         {
             throw OpenRouterConnection.Fail(activity, exception);
         }
@@ -207,7 +214,7 @@ internal sealed class OpenRouterEmbeddingGenerator(OpenRouterConnection connecti
             OpenRouterConnection.RecordUsage(activity, call);
             return embeddings;
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (!OpenRouterConnection.CanceledByCaller(exception, cancellationToken))
         {
             throw OpenRouterConnection.Fail(activity, exception);
         }
