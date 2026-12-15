@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Ingestion;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -9,6 +10,7 @@ using Microsoft.Extensions.Time.Testing;
 
 namespace JobRadar.Worker.Tests.Ingestion;
 
+[Collection(HostTestsGroup.Name)]
 public sealed class IngestionHostTests
 {
     private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(5);
@@ -178,6 +180,7 @@ public sealed class IngestionHostTests
             RemoveSetting(builder, key);
         }
 
+        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated());
         builder.Services.AddSingleton(time);
         builder.Services.AddSingleton<IIngestionJob>(job);
         builder.Logging.ClearProviders().SetMinimumLevel(LogLevel.Trace);

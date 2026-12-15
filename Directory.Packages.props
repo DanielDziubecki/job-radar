@@ -7,6 +7,11 @@
     <PackageVersion Include="Npgsql" Version="10.0.4" />
     <!-- runtime: EF Core on Postgres for the offer tables and their migrations (brings EF Core) -->
     <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
+    <!-- runtime: OpenTelemetry SDK and hosting, OTLP exporter (Langfuse, Grafana), inbound/outbound HTTP instrumentation -->
+    <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry.Instrumentation.Http" Version="1.21.0" />
   </ItemGroup>
   <ItemGroup>
     <!-- tests: xUnit, the test runner, and an in-memory host for the API -->
