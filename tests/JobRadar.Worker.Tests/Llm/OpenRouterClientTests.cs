@@ -53,12 +53,14 @@ public sealed class OpenRouterClientTests
     [Fact]
     public async Task TheEmbeddingGeneratorSendsThePinnedModelAndReturnsTheHandlersVector()
     {
-        await using var host = await LlmHost.StartAsync();
+        var key = SyntheticLlmKey.Create("embed");
+        await using var host = await LlmHost.StartAsync(key: key);
 
         var embedding = await host.Embeddings.GenerateAsync("some text");
 
         var request = Assert.Single(host.Handler.Requests);
         Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal($"Bearer {key}", request.Authorization);
         Assert.Equal("https://openrouter.ai/api/v1/embeddings", request.Uri?.AbsoluteUri);
         Assert.Equal(EmbedModel, Body(request).GetProperty("model").GetString());
         Assert.Equal([0.25f, -0.5f, 0.75f], embedding.Vector.ToArray());
@@ -95,11 +97,13 @@ public sealed class OpenRouterClientTests
     [Fact]
     public async Task AMarkedEmbeddingRequestCarriesZdrAndDenyAndNotTheMarker()
     {
-        await using var host = await LlmHost.StartAsync();
+        var key = SyntheticLlmKey.Create("marked-embed");
+        await using var host = await LlmHost.StartAsync(key: key);
 
         await host.Embeddings.GenerateAsync("text", new EmbeddingGenerationOptions().WithProfileData());
 
         var request = Assert.Single(host.Handler.Requests);
+        Assert.Equal($"Bearer {key}", request.Authorization);
         AssertPrivacyPolicy(request);
         Assert.DoesNotContain(LlmProfileData.MarkerKey, request.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("profile_data", request.Body, StringComparison.Ordinal);
@@ -447,17 +451,94 @@ public sealed class OpenRouterClientTests
     [Theory]
     [InlineData("chat")]
     [InlineData("embeddings")]
-    public async Task ATransportTimeoutMarksTheSpanFailedWithOnlyTheExceptionType(string operation)
+    public async Task ATransportTimeoutFailsTheCallAndMarksTheSpanFailedWithOnlyTheExceptionType(string operation)
     {
         await using var host = await LlmHost.StartAsync();
         // How HttpClient reports its own timeout: a TaskCanceledException the caller's token did not cause.
         host.Handler.Respond = _ => throw new TaskCanceledException("The request timed out.", new TimeoutException());
 
-        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Call(host, operation, CancellationToken.None));
+        var error = await Assert.ThrowsAsync<LlmRequestFailedException>(() => Call(host, operation, CancellationToken.None));
 
+        Assert.Null(error.InnerException);
         var span = Assert.Single(host.JobRadarSpans(), s => s.Tag("gen_ai.operation.name") == operation);
         Assert.Equal(ActivityStatusCode.Error, span.Activity.Status);
         Assert.Equal(error.GetType().Name, span.Activity.StatusDescription);
+    }
+
+    public static TheoryData<string, string> TransportFailures()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (var operation in new[] { "chat", "embeddings" })
+        {
+            foreach (var failure in new[] { "request-exception", "unreadable-body", "malformed-json" })
+            {
+                data.Add(operation, failure);
+            }
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(TransportFailures))]
+    public async Task ATransportOrDecodingFailureReachesTheCallerWithoutRemoteText(string operation, string failure)
+    {
+        var remote = Sentinel("remote");
+        await using var host = await LlmHost.StartAsync();
+        host.AssertTraceProbesCaptured();
+        host.Handler.Respond = failure switch
+        {
+            // What HttpClient throws for an invalid status line: the remote text in the message and inner chain.
+            "request-exception" => _ => throw new HttpRequestException(
+                $"Received an invalid status line: '{remote}'.", new IOException($"remote said {remote}")),
+            "unreadable-body" => _ => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new FailingStream($"remote said {remote}")),
+            },
+            _ => _ => RecordingHttpHandler.Json(HttpStatusCode.OK, "{\"choices\":" + remote + "}"),
+        };
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => Call(host, operation, CancellationToken.None));
+
+        Assert.IsType<LlmRequestFailedException>(error);
+        Assert.Null(error.InnerException);
+        Assert.DoesNotContain(remote, error.ToString(), StringComparison.Ordinal);
+        var span = Assert.Single(host.JobRadarSpans(), s => s.Tag("gen_ai.operation.name") == operation);
+        Assert.Equal(ActivityStatusCode.Error, span.Activity.Status);
+        Assert.Equal(nameof(LlmRequestFailedException), span.Activity.StatusDescription);
+        host.AssertNowhere(remote);
+    }
+
+    /// <summary>A response body that fails while it is read, with remote text in the exception.</summary>
+    private sealed class FailingStream(string message) : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new IOException(message);
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.FromException<int>(new IOException(message));
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            Task.FromException<int>(new IOException(message));
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     [Theory]
@@ -656,7 +737,9 @@ public sealed class OpenRouterClientTests
         Assert.Equal(string.Empty, configuration["Llm:Steps:Extraction:Model"]);
         Assert.Equal(string.Empty, configuration["Llm:Steps:Ranking:Model"]);
         Assert.Equal(string.Empty, configuration["Llm:Embeddings:Model"]);
-        Assert.Null(configuration["Llm:ApiKey"]);
+        Assert.DoesNotContain(
+            configuration.GetSection("Llm").GetChildren(),
+            c => string.Equals(c.Key, "ApiKey", StringComparison.OrdinalIgnoreCase));
     }
 
     // ---- helpers ------------------------------------------------------------------------------------

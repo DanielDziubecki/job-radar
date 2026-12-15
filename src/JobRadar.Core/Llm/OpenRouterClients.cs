@@ -118,14 +118,19 @@ internal sealed class OpenRouterConnection(LlmOptions options, ILlmApiKeyProvide
         exception is OperationCanceledException && cancellationToken.IsCancellationRequested;
 
     /// <summary>
-    /// Marks the span failed with only the exception type name and returns what the caller gets: an SDK
-    /// error becomes an <see cref="LlmRequestFailedException"/> with the status and no body or inner exception.
+    /// Marks the span failed with only the exception type name and returns what the caller gets: every failure
+    /// of the call (an HTTP error status, a transport error, a timeout, a body that can't be read or decoded)
+    /// becomes an <see cref="LlmRequestFailedException"/> carrying only the status or the failure's type name,
+    /// never the original message or inner exception, which may hold remote response text.
     /// </summary>
     public static Exception Fail(Activity? activity, Exception exception)
     {
-        var outward = exception is ClientResultException result
-            ? new LlmRequestFailedException(result.Status == 0 ? null : result.Status, nameof(ClientResultException))
-            : exception;
+        var outward = exception switch
+        {
+            LlmRequestFailedException own => own,
+            ClientResultException { Status: > 0 } result => new LlmRequestFailedException(result.Status, nameof(ClientResultException)),
+            _ => new LlmRequestFailedException(null, exception.GetType().Name),
+        };
         activity?.SetStatus(ActivityStatusCode.Error, outward.GetType().Name);
         return outward;
     }
