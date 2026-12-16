@@ -257,13 +257,14 @@ public static class Otlp
         ulong StatusCode,
         string StatusMessage,
         IReadOnlyDictionary<string, Value> Attributes,
+        IReadOnlyList<KeyValuePair<string, Value>> AttributeEntries,
         IReadOnlyList<SpanEvent> Events,
         IReadOnlyList<IReadOnlyDictionary<string, Value>> Links)
     {
-        /// <summary>Every decoded text value of the span: name, status message, attribute, event and link attribute values.</summary>
+        /// <summary>Every decoded text value of the span: name, status message, attribute (every repeated entry), event and link attribute values.</summary>
         public IEnumerable<string> AllValues =>
             new[] { Name, StatusMessage }
-                .Concat(Attributes.Values.SelectMany(v => v.Texts))
+                .Concat(AttributeEntries.SelectMany(e => e.Value.Texts))
                 .Concat(Events.SelectMany(e => e.Attributes.Values.SelectMany(v => v.Texts)))
                 .Concat(Links.SelectMany(l => l.Values.SelectMany(v => v.Texts)));
     }
@@ -282,13 +283,45 @@ public static class Otlp
             span.Message(15)?.Varint(3) ?? 0,
             span.Message(15)?.Text(2) ?? string.Empty,
             Values(span, 9),
+            Entries(span, 9),
             span.Messages(11).Select(e => new SpanEvent(e.Text(2) ?? string.Empty, Values(e, 3))).ToList(),
             span.Messages(13).Select(l => (IReadOnlyDictionary<string, Value>)Values(l, 4)).ToList());
 
-    // KeyValue.key=1, value=2; AnyValue.string_value=1, bool_value=2, int_value=3, array_value=5; ArrayValue.values=1.
+    /// <summary>One log record with its body and every attribute entry in wire order (repeated keys and string arrays kept).</summary>
+    public sealed record DetailedLog(string ServiceName, string Body, IReadOnlyList<KeyValuePair<string, Value>> AttributeEntries)
+    {
+        /// <summary>The attribute values by key (the last entry wins for a repeated key).</summary>
+        public IReadOnlyDictionary<string, Value> Attributes =>
+            AttributeEntries.GroupBy(e => e.Key, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Last().Value, StringComparer.Ordinal);
+
+        /// <summary>Every decoded text value of the record: body and attribute values (array elements included).</summary>
+        public IEnumerable<string> AllValues => AttributeEntries.SelectMany(e => e.Value.Texts).Prepend(Body);
+    }
+
+    // LogRecord.body=5 (AnyValue.string_value=1), attributes=6.
+    public static IEnumerable<DetailedLog> DetailedLogs(IEnumerable<OtlpRequest> requests) =>
+        from request in requests
+        from resource in request.Payload.Messages(1)
+        let service = ServiceName(resource)
+        from scope in resource.Messages(2)
+        from record in scope.Messages(2)
+        select new DetailedLog(service, record.Message(5)?.Text(1) ?? string.Empty, Entries(record, 6));
+
     private static Dictionary<string, Value> Values(ProtoMessage owner, int field)
     {
         var values = new Dictionary<string, Value>(StringComparer.Ordinal);
+        foreach (var (key, value) in Entries(owner, field))
+        {
+            values[key] = value;
+        }
+
+        return values;
+    }
+
+    // KeyValue.key=1, value=2; AnyValue.string_value=1, bool_value=2, int_value=3, array_value=5; ArrayValue.values=1.
+    private static List<KeyValuePair<string, Value>> Entries(ProtoMessage owner, int field)
+    {
+        var entries = new List<KeyValuePair<string, Value>>();
         foreach (var pair in owner.Messages(field))
         {
             var value = pair.Message(2);
@@ -297,10 +330,10 @@ public static class Otlp
                 ?? value?.Varint(3)?.ToString(System.Globalization.CultureInfo.InvariantCulture)
                 ?? value?.Varint(2)?.ToString(System.Globalization.CultureInfo.InvariantCulture)
                 ?? string.Empty;
-            values[pair.Text(1) ?? string.Empty] = new Value(text, elements);
+            entries.Add(new KeyValuePair<string, Value>(pair.Text(1) ?? string.Empty, new Value(text, elements)));
         }
 
-        return values;
+        return entries;
     }
 
     // Resource.attributes=1; KeyValue.key=1, value=2; AnyValue.string_value=1, int_value=3.

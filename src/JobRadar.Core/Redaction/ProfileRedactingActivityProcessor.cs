@@ -37,18 +37,44 @@ public sealed class ProfileRedactingActivityProcessor(ProfileMatcher matcher) : 
             data.SetStatus(data.Status, RedactionMarker.For(description));
         }
 
-        var replacements = new List<KeyValuePair<string, object?>>();
-        foreach (var tag in data.TagObjects)
+        RedactTags(data);
+    }
+
+    /// <summary>
+    /// Activity.AddTag allows repeated keys, while SetTag only reaches the first occurrence of a key. So when
+    /// any tag matches, every tag is removed and added back in its original order, with each matching
+    /// occurrence replaced by its own redacted value and every clean occurrence kept as it was.
+    /// </summary>
+    private void RedactTags(Activity activity)
+    {
+        var tags = activity.TagObjects.ToList();
+        var anyMatched = false;
+        for (var i = 0; i < tags.Count; i++)
         {
-            if (ProfileRedaction.Redact(matcher, tag.Value, out var redacted))
+            if (ProfileRedaction.Redact(matcher, tags[i].Value, out var redacted))
             {
-                replacements.Add(new KeyValuePair<string, object?>(tag.Key, redacted));
+                tags[i] = new KeyValuePair<string, object?>(tags[i].Key, redacted);
+                anyMatched = true;
             }
         }
 
-        foreach (var (key, value) in replacements)
+        if (!anyMatched)
         {
-            data.SetTag(key, value);
+            return;
+        }
+
+        foreach (var key in tags.Select(tag => tag.Key).Distinct(StringComparer.Ordinal))
+        {
+            // SetTag with a null value removes the first occurrence of the key; repeat until none is left.
+            while (activity.TagObjects.Any(tag => string.Equals(tag.Key, key, StringComparison.Ordinal)))
+            {
+                activity.SetTag(key, null);
+            }
+        }
+
+        foreach (var (key, value) in tags)
+        {
+            activity.AddTag(key, value);
         }
     }
 
