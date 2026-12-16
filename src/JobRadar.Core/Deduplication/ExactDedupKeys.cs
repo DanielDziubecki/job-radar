@@ -46,7 +46,9 @@ public static partial class ExactDedupKeys
         }
 
         builder.Append(path);
-        var parameters = uri.Query.TrimStart('?')
+        // Uri.Query starts with the single '?' delimiter; a further '?' belongs to the first parameter.
+        var query = uri.Query.StartsWith('?') ? uri.Query[1..] : uri.Query;
+        var parameters = query
             .Split('&', StringSplitOptions.RemoveEmptyEntries)
             .Where(p => !p.StartsWith("utm_", StringComparison.OrdinalIgnoreCase))
             .ToList();

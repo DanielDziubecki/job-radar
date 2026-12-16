@@ -33,6 +33,15 @@ public sealed class ExactDedupKeysTests
     }
 
     [Fact]
+    public void OnlyTheQueryDelimiterIsRemovedSoAParameterNameStartingWithAQuestionMarkStaysDistinct()
+    {
+        Assert.Equal("https://example.test/offers??id=1", ExactDedupKeys.NormalizeUrl("https://example.test/offers??id=1"));
+        Assert.NotEqual(
+            ExactDedupKeys.NormalizeUrl("https://example.test/offers??id=1"),
+            ExactDedupKeys.NormalizeUrl("https://example.test/offers?id=1"));
+    }
+
+    [Fact]
     public void ANonDefaultPortIsKept()
     {
         Assert.Equal("https://example.test:8443/offers/1", ExactDedupKeys.NormalizeUrl("https://example.test:8443/offers/1"));
