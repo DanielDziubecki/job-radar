@@ -20,13 +20,13 @@ public sealed class ProfileMatcher
 
     public ProfileMatcher(string? profileText)
     {
-        var normalized = Normalize(profileText ?? string.Empty);
+        var raw = profileText ?? string.Empty;
+        var normalized = Normalize(raw);
         if (normalized.Length == 0)
         {
             return;
         }
 
-        var raw = profileText!;
         _wholeValues.Add(normalized);
         // StringReader.ReadLine ends a line at LF, CR or CRLF, so every profile line counts whatever its line ending.
         using (var reader = new StringReader(raw))
