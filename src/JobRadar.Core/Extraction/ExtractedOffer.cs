@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using JobRadar.Core.Storage;
 using Microsoft.Extensions.AI;
 
@@ -47,7 +46,7 @@ public sealed record ExtractionParseResult(ExtractedOffer? Offer, string? Failur
 /// fixed failure reason code (never any text from the answer or the payload), checked before any entity
 /// constructor that would throw is called.
 /// </summary>
-public static partial class ExtractedOfferParser
+public static class ExtractedOfferParser
 {
     /// <summary>The longest contract type the storage accepts.</summary>
     public const int MaxContractTypeLength = 50;
@@ -115,6 +114,9 @@ public static partial class ExtractedOfferParser
         {
             return ExtractionParseResult.Fail(companyFailure);
         }
+
+        // The company is free text without a value rule: a blank one is stored as unknown.
+        company = string.IsNullOrWhiteSpace(company) ? null : company;
 
         if (OptionalString(root, "seniority", out var seniority) is { } seniorityFailure)
         {
@@ -206,7 +208,11 @@ public static partial class ExtractedOfferParser
             return $"{Snake(name)}_not_string";
         }
 
-        var text = element.GetString();
+        if (!TryDecode(element, out var text))
+        {
+            return $"{Snake(name)}_not_decodable";
+        }
+
         if (string.IsNullOrWhiteSpace(text))
         {
             return $"{Snake(name)}_blank";
@@ -234,13 +240,18 @@ public static partial class ExtractedOfferParser
             return $"{Snake(name)}_not_string";
         }
 
-        var text = element.GetString();
-        if (text is not null && text.Contains('\0', StringComparison.Ordinal))
+        if (!TryDecode(element, out var text))
+        {
+            return $"{Snake(name)}_not_decodable";
+        }
+
+        if (text.Contains('\0', StringComparison.Ordinal))
         {
             return $"{Snake(name)}_contains_nul";
         }
 
-        value = string.IsNullOrWhiteSpace(text) ? null : text;
+        // A blank string is not null: it is kept so the enum and date rules reject it.
+        value = text;
         return null;
     }
 
@@ -264,7 +275,11 @@ public static partial class ExtractedOfferParser
                 return $"{Snake(name)}_item_not_string";
             }
 
-            var text = item.GetString();
+            if (!TryDecode(item, out var text))
+            {
+                return $"{Snake(name)}_item_not_decodable";
+            }
+
             if (string.IsNullOrWhiteSpace(text))
             {
                 return $"{Snake(name)}_item_blank";
@@ -339,7 +354,7 @@ public static partial class ExtractedOfferParser
             return "salary_range_contract_type_too_long";
         }
 
-        if (!CurrencyPattern().IsMatch(currency))
+        if (!IsCurrencyCode(currency))
         {
             return "salary_range_currency_invalid";
         }
@@ -384,6 +399,28 @@ public static partial class ExtractedOfferParser
         return null;
     }
 
+    /// <summary>
+    /// Decodes a JSON string. Valid JSON can still hold an escape that is no valid UTF-16 text (an unpaired
+    /// surrogate such as <c>\uD800</c>); <see cref="JsonElement.GetString"/> throws on it, so that is a failure here.
+    /// </summary>
+    private static bool TryDecode(JsonElement element, out string text)
+    {
+        try
+        {
+            text = element.GetString() ?? string.Empty;
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            text = string.Empty;
+            return false;
+        }
+    }
+
+    /// <summary>Exactly three ASCII capital letters; unlike a <c>$</c>-anchored regex, no trailing newline passes.</summary>
+    private static bool IsCurrencyCode(string currency) =>
+        currency.Length == 3 && currency.All(char.IsAsciiLetterUpper);
+
     private static string Snake(string name) => name switch
     {
         "workMode" => "work_mode",
@@ -394,9 +431,6 @@ public static partial class ExtractedOfferParser
         "contractType" => "contract_type",
         _ => name,
     };
-
-    [GeneratedRegex("^[A-Z]{3}$", RegexOptions.CultureInvariant)]
-    private static partial Regex CurrencyPattern();
 
     private const string SchemaJson = """
         {
