@@ -95,6 +95,47 @@ namespace JobRadar.Core.Storage.Migrations
                     b.ToTable("offers", (string)null);
                 });
 
+            modelBuilder.Entity("JobRadar.Core.Storage.OfferExtraction", b =>
+                {
+                    b.Property<long>("RawOfferId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("raw_offer_id");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("attempts");
+
+                    b.Property<string>("ContentHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .HasColumnName("content_hash")
+                        .IsFixedLength();
+
+                    b.Property<decimal?>("CostUsd")
+                        .HasColumnType("numeric")
+                        .HasColumnName("cost_usd");
+
+                    b.Property<DateTimeOffset>("ExtractedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("extracted_at");
+
+                    b.Property<string>("FailureReason")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("failure_reason");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("status");
+
+                    b.HasKey("RawOfferId");
+
+                    b.ToTable("offer_extractions", (string)null);
+                });
+
             modelBuilder.Entity("JobRadar.Core.Storage.RawOffer", b =>
                 {
                     b.Property<long>("Id")
@@ -197,6 +238,15 @@ namespace JobRadar.Core.Storage.Migrations
                     b.HasOne("JobRadar.Core.Storage.RawOffer", null)
                         .WithOne()
                         .HasForeignKey("JobRadar.Core.Storage.Offer", "RawOfferId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("JobRadar.Core.Storage.OfferExtraction", b =>
+                {
+                    b.HasOne("JobRadar.Core.Storage.RawOffer", null)
+                        .WithOne()
+                        .HasForeignKey("JobRadar.Core.Storage.OfferExtraction", "RawOfferId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
