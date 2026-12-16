@@ -45,36 +45,9 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         var offers = await context.Offers.AsNoTracking().Include(o => o.SalaryRanges).ToListAsync();
         Assert.Equal(3, offers.Count);
 
-        var stored = offers.Single(o => o.RawOfferId == full.Id);
-        Assert.Equal("Senior .NET Engineer", stored.Title);
-        Assert.Equal(full.Url, stored.Url);
-        Assert.Equal("Example Corp", stored.Company);
-        Assert.Equal("senior", stored.Seniority);
-        Assert.Equal(["B2B", "UoP"], stored.ContractTypes);
-        Assert.Equal("hybrid", stored.WorkMode);
-        Assert.Equal(["Warsaw", "Remote Poland"], stored.Locations);
-        Assert.Equal(["C#", ".NET", "PostgreSQL"], stored.RequiredSkills);
-        Assert.Equal(["Python"], stored.NiceToHaveSkills);
-        Assert.Equal(new DateOnly(2026, 12, 1), stored.PostedDate);
-        Assert.Collection(
-            stored.SalaryRanges.OrderBy(r => r.Position),
-            r => Assert.Equal((0, "B2B", 180m, (decimal?)220m, "PLN", SalaryPeriod.Hour), (r.Position, r.ContractType, r.Min, r.Max, r.Currency, r.Period)),
-            r => Assert.Equal((1, "UoP", 20000m, (decimal?)26000m, "PLN", SalaryPeriod.Month), (r.Position, r.ContractType, r.Min, r.Max, r.Currency, r.Period)),
-            r => Assert.Equal((2, "B2B", 5000m, (decimal?)null, "EUR", SalaryPeriod.Month), (r.Position, r.ContractType, r.Min, r.Max, r.Currency, r.Period)));
-
-        var empty = offers.Single(o => o.RawOfferId == sparse.Id);
-        Assert.Equal("Engineer", empty.Title);
-        Assert.Null(empty.Company);
-        Assert.Null(empty.Seniority);
-        Assert.Null(empty.WorkMode);
-        Assert.Null(empty.PostedDate);
-        Assert.Empty(empty.ContractTypes);
-        Assert.Empty(empty.Locations);
-        Assert.Empty(empty.RequiredSkills);
-        Assert.Empty(empty.NiceToHaveSkills);
-        Assert.Empty(empty.SalaryRanges);
-
-        Assert.Equal("Plain Engineer", offers.Single(o => o.RawOfferId == plain.Id).Title);
+        AssertStoredAsFullAnswer(offers.Single(o => o.RawOfferId == full.Id), full);
+        AssertStoredAsEmptyAnswer(offers.Single(o => o.RawOfferId == sparse.Id), sparse, "Engineer");
+        AssertStoredAsEmptyAnswer(offers.Single(o => o.RawOfferId == plain.Id), plain, "Plain Engineer");
 
         var outcomes = await context.OfferExtractions.AsNoTracking().ToListAsync();
         Assert.Equal(3, outcomes.Count);
@@ -152,7 +125,7 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         var broken = FullAnswer(bad);
         ExtractionRuleCases.Break(broken, rule);
         var fake = new ScriptedChatClient()
-            .On(bad.Marker, ScriptedAnswer.Reply(broken.ToJsonString()))
+            .On(bad.Marker, ScriptedAnswer.Reply(ExtractionRuleCases.ToAnswerJson(broken)))
             .On(good.Marker, ScriptedAnswer.Reply(FullAnswer(good).ToJsonString()));
         await using var services = BuildServices(db, fake, maxAttempts: 2);
 
@@ -186,9 +159,7 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         Assert.Equal(2, fake.Calls.Count);
         Assert.Equal(fake.Calls[0].Messages.Select(m => (m.Role, m.Text)), fake.Calls[1].Messages.Select(m => (m.Role, m.Text)));
         await using var context = PostgresContainerFixture.NewContext(db);
-        var stored = await context.Offers.AsNoTracking().Include(o => o.SalaryRanges).SingleAsync(o => o.RawOfferId == offer.Id);
-        Assert.Equal("Senior .NET Engineer", stored.Title);
-        Assert.Equal(3, stored.SalaryRanges.Count);
+        AssertStoredAsFullAnswer(await context.Offers.AsNoTracking().Include(o => o.SalaryRanges).SingleAsync(o => o.RawOfferId == offer.Id), offer);
         var outcome = await context.OfferExtractions.AsNoTracking().SingleAsync(e => e.RawOfferId == offer.Id);
         Assert.Equal((ExtractionStatus.Succeeded, 2), (outcome.Status, outcome.Attempts));
     }
@@ -294,10 +265,22 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
             offerId = offer.Id;
         }
 
-        var updated = await ReingestAsync(db, changed, "now with a new salary");
-        var newAnswer = Answer(updated, "Staff .NET Engineer");
-        newAnswer["company"] = "Other Corp";
-        newAnswer["salaryRanges"] = new JsonArray(new JsonObject { ["contractType"] = "B2B", ["min"] = 200, ["max"] = 240, ["currency"] = "PLN", ["period"] = "hour" });
+        var newUrl = $"https://example.test/offers/{changed.ExternalId}/v2";
+        var updated = await ReingestAsync(db, changed, "now with a new salary", newUrl);
+        var newAnswer = new JsonObject
+        {
+            ["title"] = "Staff .NET Engineer",
+            ["company"] = "Other Corp",
+            ["seniority"] = "lead",
+            ["contractTypes"] = new JsonArray("UoP"),
+            ["salaryRanges"] = new JsonArray(new JsonObject { ["contractType"] = "UoP", ["min"] = 300000, ["max"] = 360000, ["currency"] = "USD", ["period"] = "year" }),
+            ["workMode"] = "remote",
+            ["locations"] = new JsonArray(),
+            ["requiredSkills"] = new JsonArray("Go"),
+            ["niceToHaveSkills"] = new JsonArray(),
+            ["postedDate"] = null,
+            ["url"] = newUrl,
+        };
         var fake = new ScriptedChatClient()
             .On(updated.Marker, ScriptedAnswer.Reply(newAnswer.ToJsonString()))
             .On(other.Marker, ScriptedAnswer.Reply(Answer(other, "Other").ToJsonString()));
@@ -310,12 +293,20 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         Assert.Equal((1, 1, 1), (summary.Processed, summary.Succeeded, summary.Skipped));
         await using var reloaded = PostgresContainerFixture.NewContext(db);
         var stored = await reloaded.Offers.AsNoTracking().Include(o => o.SalaryRanges).SingleAsync(o => o.RawOfferId == changed.Id);
-        Assert.Equal(offerId, stored.Id);
+        Assert.Equal((offerId, changed.Id), (stored.Id, stored.RawOfferId));
         Assert.Equal("Staff .NET Engineer", stored.Title);
+        Assert.Equal(newUrl, stored.Url);
         Assert.Equal("Other Corp", stored.Company);
+        Assert.Equal("lead", stored.Seniority);
+        Assert.Equal(["UoP"], stored.ContractTypes);
+        Assert.Equal("remote", stored.WorkMode);
+        Assert.Empty(stored.Locations);
+        Assert.Equal(["Go"], stored.RequiredSkills);
+        Assert.Empty(stored.NiceToHaveSkills);
+        Assert.Null(stored.PostedDate);
         Assert.Null(stored.DedupGroupId);
         var range = Assert.Single(await reloaded.SalaryRanges.AsNoTracking().Where(r => r.OfferId == offerId).ToListAsync());
-        Assert.Equal((0, "B2B", 200m, (decimal?)240m), (range.Position, range.ContractType, range.Min, range.Max));
+        Assert.Equal((0, "UoP", 300000m, (decimal?)360000m, "USD", SalaryPeriod.Year), (range.Position, range.ContractType, range.Min, range.Max, range.Currency, range.Period));
         var outcome = await reloaded.OfferExtractions.AsNoTracking().SingleAsync(e => e.RawOfferId == changed.Id);
         Assert.Equal((ExtractionStatus.Succeeded, updated.ContentHash), (outcome.Status, outcome.ContentHash));
     }
@@ -382,8 +373,9 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         Assert.Equal(1.25m, summary.CostPerThousandOffersUsd);
         await using var context = PostgresContainerFixture.NewContext(db);
         var costs = await context.OfferExtractions.AsNoTracking().ToDictionaryAsync(e => e.RawOfferId, e => e.CostUsd);
-        Assert.Equal(0.002m, costs[retried.Id]);
-        Assert.Equal(0.001m, costs[a.Id]);
+        Assert.Equal(
+            new Dictionary<long, decimal?> { [a.Id] = 0.001m, [b.Id] = 0.001m, [c.Id] = 0.001m, [retried.Id] = 0.002m },
+            costs);
         var info = Assert.Single(logs.Entries, e => e.Level == LogLevel.Information && e.State.Any(p => p.Key == "CostPerThousandOffersUsd"));
         var state = info.State.ToDictionary(p => p.Key, p => p.Value);
         Assert.Equal(4, state["Processed"]);
@@ -540,11 +532,12 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
     }
 
     /// <summary>Saves new content under the same raw offer, as ingestion does when an offer changes.</summary>
-    private static async Task<Seeded> ReingestAsync(string connectionString, Seeded offer, string change)
+    private static async Task<Seeded> ReingestAsync(string connectionString, Seeded offer, string change, string? newUrl = null)
     {
         var marker = $"marker-{Guid.NewGuid():N}";
-        var payload = $$"""{ "externalId": "{{offer.ExternalId}}", "url": "{{offer.Url}}", "content": "Made-up offer for tests {{marker}}, {{change}}." }""";
-        var saved = await SaveAsync(connectionString, offer.ExternalId, marker, offer.Url, payload);
+        var url = newUrl ?? offer.Url;
+        var payload = $$"""{ "externalId": "{{offer.ExternalId}}", "url": "{{url}}", "content": "Made-up offer for tests {{marker}}, {{change}}." }""";
+        var saved = await SaveAsync(connectionString, offer.ExternalId, marker, url, payload);
         Assert.Equal(offer.Id, saved.Id);
         return saved;
     }
@@ -592,6 +585,45 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         ["postedDate"] = "2026-12-01",
         ["url"] = offer.Url,
     };
+
+    /// <summary>Every stored field and salary range equals <see cref="FullAnswer"/>, read back from the database.</summary>
+    private static void AssertStoredAsFullAnswer(Offer stored, Seeded offer)
+    {
+        Assert.Equal(offer.Id, stored.RawOfferId);
+        Assert.Equal("Senior .NET Engineer", stored.Title);
+        Assert.Equal(offer.Url, stored.Url);
+        Assert.Equal("Example Corp", stored.Company);
+        Assert.Equal("senior", stored.Seniority);
+        Assert.Equal(["B2B", "UoP"], stored.ContractTypes);
+        Assert.Equal("hybrid", stored.WorkMode);
+        Assert.Equal(["Warsaw", "Remote Poland"], stored.Locations);
+        Assert.Equal(["C#", ".NET", "PostgreSQL"], stored.RequiredSkills);
+        Assert.Equal(["Python"], stored.NiceToHaveSkills);
+        Assert.Equal(new DateOnly(2026, 12, 1), stored.PostedDate);
+        Assert.Null(stored.DedupGroupId);
+        Assert.Collection(
+            stored.SalaryRanges.OrderBy(r => r.Position),
+            r => Assert.Equal((0, "B2B", 180m, (decimal?)220m, "PLN", SalaryPeriod.Hour), (r.Position, r.ContractType, r.Min, r.Max, r.Currency, r.Period)),
+            r => Assert.Equal((1, "UoP", 20000m, (decimal?)26000m, "PLN", SalaryPeriod.Month), (r.Position, r.ContractType, r.Min, r.Max, r.Currency, r.Period)),
+            r => Assert.Equal((2, "B2B", 5000m, (decimal?)null, "EUR", SalaryPeriod.Month), (r.Position, r.ContractType, r.Min, r.Max, r.Currency, r.Period)));
+    }
+
+    /// <summary>The stored offer equals <see cref="Answer"/>: the title and URL, every nullable field null and every list empty.</summary>
+    private static void AssertStoredAsEmptyAnswer(Offer stored, Seeded offer, string title)
+    {
+        Assert.Equal(offer.Id, stored.RawOfferId);
+        Assert.Equal(title, stored.Title);
+        Assert.Equal(offer.Url, stored.Url);
+        Assert.Null(stored.Company);
+        Assert.Null(stored.Seniority);
+        Assert.Null(stored.WorkMode);
+        Assert.Null(stored.PostedDate);
+        Assert.Empty(stored.ContractTypes);
+        Assert.Empty(stored.Locations);
+        Assert.Empty(stored.RequiredSkills);
+        Assert.Empty(stored.NiceToHaveSkills);
+        Assert.Empty(stored.SalaryRanges);
+    }
 
     private static string EmbeddedPrompt()
     {
