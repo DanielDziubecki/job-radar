@@ -30,7 +30,23 @@ public static class ExtractionRuleCases
         "postedDate not yyyy-MM-dd",
         "NUL in title",
         "NUL in a skill",
+        "currency with a trailing newline",
+        "blank seniority",
+        "blank workMode",
+        "blank postedDate",
+        "unpaired surrogate in title",
+        "unpaired surrogate in a skill",
     ];
+
+    /// <summary>
+    /// Stands in for an unpaired UTF-16 surrogate escape: a JsonObject can't serialize one, so
+    /// <see cref="ToAnswerJson"/> swaps it for the raw <c>\uD800</c> escape in the JSON text.
+    /// </summary>
+    private const string LoneSurrogatePlaceholder = "LONE-SURROGATE-PLACEHOLDER";
+
+    /// <summary>The answer as the model's JSON text, with any surrogate placeholder turned into a raw escape.</summary>
+    public static string ToAnswerJson(JsonObject answer) =>
+        answer.ToJsonString().Replace(LoneSurrogatePlaceholder, "\\uD800", StringComparison.Ordinal);
 
     public static void Break(JsonObject answer, string rule)
     {
@@ -62,6 +78,12 @@ public static class ExtractionRuleCases
             case "postedDate not yyyy-MM-dd": answer["postedDate"] = "01.12.2026"; break;
             case "NUL in title": answer["title"] = "Senior\0Engineer"; break;
             case "NUL in a skill": answer["requiredSkills"] = new JsonArray("C#", "Do\0cker"); break;
+            case "currency with a trailing newline": range["currency"] = "PLN\n"; break;
+            case "blank seniority": answer["seniority"] = " "; break;
+            case "blank workMode": answer["workMode"] = ""; break;
+            case "blank postedDate": answer["postedDate"] = "  "; break;
+            case "unpaired surrogate in title": answer["title"] = "Senior " + LoneSurrogatePlaceholder + " Engineer"; break;
+            case "unpaired surrogate in a skill": answer["requiredSkills"] = new JsonArray("C#", LoneSurrogatePlaceholder); break;
             default: throw new ArgumentOutOfRangeException(nameof(rule), rule, "Unknown rule case.");
         }
     }

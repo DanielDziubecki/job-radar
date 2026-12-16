@@ -108,7 +108,7 @@ public sealed class ExtractionValidatorTests
         var answer = ValidAnswer();
         ExtractionRuleCases.Break(answer, rule);
 
-        var result = ExtractedOfferParser.Parse(answer.ToJsonString(), Payload);
+        var result = ExtractedOfferParser.Parse(ExtractionRuleCases.ToAnswerJson(answer), Payload);
 
         Assert.Null(result.Offer);
         Assert.False(string.IsNullOrWhiteSpace(result.FailureReason));
