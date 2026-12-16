@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -13,6 +12,7 @@ using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 using OpenTelemetry;
 using OpenTelemetry.Trace;
 
@@ -216,6 +216,26 @@ public sealed class DeduplicationJobTests(PostgresContainerFixture postgres) : I
         await AddOfferAsync(db, "board-b", "1", "https://board-b.test/offers/1", "Acme", "Developer", ["Warszawa"]);
         await AddOfferAsync(db, "board-a", "2", "https://board-a.test/offers/2", "Acme", "Tester", ["Warszawa"]);
         await AddOfferAsync(db, "board-a", "3", "https://board-a.test/offers/3", null, "Tester", []);
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            var payload = $"Made-up offer for tests {Guid.NewGuid():N}";
+            var raw = new RawOffer("board-c", "full", DateTimeOffset.UtcNow, payload, Hash(payload));
+            await new RawOfferStore(context).AddAsync(raw, CancellationToken.None);
+            context.Offers.Add(new Offer("Senior .NET / AI Engineer", "https://board-c.test/offers/full", raw.Id)
+            {
+                Company = "Acme",
+                Seniority = "Senior",
+                ContractTypes = ["B2B", "UoP"],
+                SalaryRanges = [new SalaryRange("B2B", 180.50m, 220.75m, "PLN", SalaryPeriod.Hour), new SalaryRange("UoP", 20000m, null, "PLN", SalaryPeriod.Month)],
+                WorkMode = "Hybrid",
+                Locations = ["Warszawa", "Kraków"],
+                RequiredSkills = ["C#", "Postgres"],
+                NiceToHaveSkills = ["LangGraph"],
+                PostedDate = new DateOnly(2026, 12, 1),
+            });
+            await context.SaveChangesAsync();
+        }
+
         await using var services = BuildServices(db);
         var job = services.GetRequiredService<IDeduplicationJob>();
         await job.RunAsync(CancellationToken.None);
@@ -269,7 +289,7 @@ public sealed class DeduplicationJobTests(PostgresContainerFixture postgres) : I
         await ExtractAsync(db, matchesAnotherGroup ? (updated, "GLOBEX", "tester", ["Gdansk"]) : (updated, "Initech", "Architect", ["Poznań"]));
         Assert.Null((await GroupsByRawAsync(db))[moved.Id]);
 
-        await job.RunAsync(CancellationToken.None);
+        var summary = await job.RunAsync(CancellationToken.None);
 
         var after = await GroupsByRawAsync(db);
         Assert.Equal(before[p.Id], after[p.Id]);
@@ -278,12 +298,23 @@ public sealed class DeduplicationJobTests(PostgresContainerFixture postgres) : I
         if (matchesAnotherGroup)
         {
             Assert.Equal(before[other.Id], after[moved.Id]);
+            Assert.Equal(new DeduplicationRunSummary(1, 0, 0, 0), summary);
         }
         else
         {
             Assert.NotNull(after[moved.Id]);
             Assert.DoesNotContain(after[moved.Id], new[] { before[p.Id], before[other.Id] });
+            Assert.Equal(new DeduplicationRunSummary(1, 1, 0, 0), summary);
         }
+
+        // p stays canonical of its group. The moved offer was extracted before "other", so its offers.id is lower
+        // and it leads the group it joins.
+        var offerIds = await OfferIdsByRawAsync(db);
+        Assert.True(offerIds[moved.Id] < offerIds[other.Id]);
+        var expectedCanonical = matchesAnotherGroup
+            ? new[] { offerIds[p.Id], offerIds[moved.Id] }
+            : new[] { offerIds[p.Id], offerIds[moved.Id], offerIds[other.Id] };
+        Assert.Equal(expectedCanonical.Order(), await CanonicalIdsAsync(db));
     }
 
     // ---- AC11: removing the bridge splits a merged group ------------------------------------------------
@@ -416,13 +447,13 @@ public sealed class DeduplicationJobTests(PostgresContainerFixture postgres) : I
         _ = services.GetRequiredService<TracerProvider>();
 
         var summary = await services.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
-        await spans.WaitForAsync(s => s.Activity.OperationName == DeduplicationJob.SpanName);
+        await spans.WaitForAsync(s => s.Activity.OperationName == "deduplication.run");
 
         Assert.Equal(new DeduplicationRunSummary(3, 2, 0, 0), summary);
         var info = Assert.Single(logs.Entries, e => e.Level == LogLevel.Information && e.Category == typeof(DeduplicationJob).FullName);
         var state = info.State.ToDictionary(p => p.Key, p => p.Value);
         Assert.Equal((3, 2, 0, 0), (state["OffersAssigned"], state["GroupsCreated"], state["GroupsMerged"], state["GroupsSplit"]));
-        var span = Assert.Single(spans.Spans, s => s.Activity.OperationName == DeduplicationJob.SpanName);
+        var span = Assert.Single(spans.Spans, s => s.Activity.OperationName == "deduplication.run");
         Assert.Equal("3", span.Tag("jobradar.deduplication.offers_assigned"));
         Assert.Equal("2", span.Tag("jobradar.deduplication.groups_created"));
 
@@ -567,12 +598,29 @@ public sealed class DeduplicationJobTests(PostgresContainerFixture postgres) : I
         return await DedupGroupQueries.CanonicalOffers(context).ToDictionaryAsync(o => o.DedupGroupId ?? Guid.Empty, o => o.Id);
     }
 
+    /// <summary>
+    /// Every column of every offer and salary range row, with each row's version (<c>xmin</c>), so that even an
+    /// UPDATE writing back the same values shows up as a change.
+    /// </summary>
     private static async Task<List<string>> OffersSnapshotAsync(string connectionString)
     {
-        await using var context = PostgresContainerFixture.NewContext(connectionString);
-        var offers = await context.Offers.AsNoTracking().OrderBy(o => o.Id).ToListAsync();
-        return offers
-            .Select(o => string.Create(CultureInfo.InvariantCulture, $"offer {o.Id} {o.RawOfferId} {o.Title} {o.Url} {o.Company} {string.Join('|', o.Locations)} {o.DedupGroupId}"))
-            .ToList();
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT 'offer ' || o.xmin::text || ' ' || to_jsonb(o)::text FROM offers o
+            UNION ALL SELECT 'range ' || r.xmin::text || ' ' || to_jsonb(r)::text FROM offer_salary_ranges r
+            ORDER BY 1
+            """,
+            connection);
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            rows.Add(reader.GetString(0));
+        }
+
+        Assert.Equal(7, rows.Count);
+        return rows;
     }
 }
