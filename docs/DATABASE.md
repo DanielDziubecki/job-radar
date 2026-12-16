@@ -19,9 +19,11 @@ Deduplication pass 1 (`IDeduplicationJob`, `src/JobRadar.Core/Deduplication`) fi
 `dedup_group_id` from exact keys, computed in memory and never stored:
 
 - the normalized URL (scheme and host lowercased, http = https, no `www.`, default port,
-  fragment, `utm_*` parameters or trailing `/`; an IPv6 host keeps its brackets);
-- a SHA-256 over the normalized company, title and set of locations (case-folded without
-  regard to culture, so `Σ`/`ς`/`σ` and `ß`/`ss` match, without diacritics, whitespace collapsed). An offer without a company has no such key.
+  fragment, `utm_*` parameters or trailing `/`; an IPv6 host keeps its brackets and user info
+  such as `tenant-a@` is kept, so different user info never matches);
+- a SHA-256 over the normalized company, title and set of locations (Unicode full case folding
+  from a pinned `CaseFolding.txt` table, so `Σ`/`ς`/`σ`, `ß`/`ss` and `ﬃ`/`ffi` match, without
+  diacritics, whitespace collapsed). An offer without a company has no such key.
 
 Each run links every two offers that share either key; linked offers form one group, however
 old the earlier offer is. Groups follow the current keys: they merge when a new offer bridges
