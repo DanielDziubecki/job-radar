@@ -165,3 +165,76 @@ public sealed class RecordingHttpHandler : HttpMessageHandler
         return response;
     }
 }
+
+/// <summary>One scripted answer of the <see cref="ScriptedChatClient"/>: a text with an optional reported cost, or an exception.</summary>
+public sealed record ScriptedAnswer(string? Text, double? Cost, Exception? Exception)
+{
+    public static ScriptedAnswer Reply(string text, double? cost = null) => new(text, cost, null);
+
+    public static ScriptedAnswer Throw(Exception exception) => new(null, null, exception);
+}
+
+/// <summary>
+/// A scripted <see cref="IChatClient"/> for extraction tests: each script is keyed by a marker string; a call
+/// whose user message contains the marker gets the script's next answer (the last one repeats). The cost is
+/// reported through <see cref="LlmUsage.CostKey"/>, like the OpenRouter client. Records every call.
+/// </summary>
+public sealed class ScriptedChatClient : IChatClient
+{
+    private readonly ConcurrentQueue<FakeChatCall> _calls = new();
+    private readonly Dictionary<string, Queue<ScriptedAnswer>> _scripts = new(StringComparer.Ordinal);
+    private readonly Lock _gate = new();
+
+    public IReadOnlyList<FakeChatCall> Calls => _calls.ToArray();
+
+    /// <summary>Scripts the answers to calls whose user message contains <paramref name="marker"/>.</summary>
+    public ScriptedChatClient On(string marker, params ScriptedAnswer[] answers)
+    {
+        lock (_gate)
+        {
+            _scripts[marker] = new Queue<ScriptedAnswer>(answers);
+        }
+
+        return this;
+    }
+
+    /// <summary>The calls whose user message contains <paramref name="marker"/>.</summary>
+    public IReadOnlyList<FakeChatCall> CallsFor(string marker) =>
+        Calls.Where(c => c.Messages.Any(m => m.Role == ChatRole.User && m.Text.Contains(marker, StringComparison.Ordinal))).ToList();
+
+    public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        var received = messages.ToList();
+        _calls.Enqueue(new FakeChatCall(received, options, options.CarriesProfileData()));
+        var user = string.Join('\n', received.Where(m => m.Role == ChatRole.User).Select(m => m.Text));
+        ScriptedAnswer answer;
+        lock (_gate)
+        {
+            var script = _scripts.FirstOrDefault(s => user.Contains(s.Key, StringComparison.Ordinal)).Value
+                ?? throw new InvalidOperationException("No script matches the call.");
+            answer = script.Count > 1 ? script.Dequeue() : script.Peek();
+        }
+
+        if (answer.Exception is { } exception)
+        {
+            throw exception;
+        }
+
+        var response = new ChatResponse(new ChatMessage(ChatRole.Assistant, answer.Text));
+        if (answer.Cost is { } cost)
+        {
+            response.AdditionalProperties = new AdditionalPropertiesDictionary { [LlmUsage.CostKey] = cost };
+        }
+
+        return Task.FromResult(response);
+    }
+
+    public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("The scripted chat client does not stream.");
+
+    public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+    public void Dispose()
+    {
+    }
+}
