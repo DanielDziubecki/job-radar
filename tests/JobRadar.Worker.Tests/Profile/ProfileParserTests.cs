@@ -167,6 +167,11 @@ public sealed class ProfileParserTests
             "Deal-breakers", 6, "salary-below currency is not 3 ASCII letters"
         },
         {
+            "salary currency with a non-ASCII letter",
+            Valid.Replace("work-mode: Vothric lantern duty", "salary-below: 120 Z\u00d8R/hour", StringComparison.Ordinal),
+            "Deal-breakers", 6, "salary-below currency is not 3 ASCII letters"
+        },
+        {
             "salary period",
             Valid.Replace("work-mode: Vothric lantern duty", "salary-below: 120 PLN/fortnightish", StringComparison.Ordinal),
             "Deal-breakers", 6, "salary-below period is not hour, day, month or year"
