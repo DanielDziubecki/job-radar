@@ -15,7 +15,7 @@ public static partial class ExactDedupKeys
     /// <summary>
     /// Normalizes an offer URL: trims it, lowercases the scheme and host, treats http and https as equal, drops a
     /// leading <c>www.</c>, the default port, the fragment and <c>utm_*</c> query parameters (keeping the others in
-    /// their order), and one trailing <c>/</c> of the path. A value that is not an absolute http(s) URL is only trimmed.
+    /// their order), and one trailing <c>/</c> of the path. User info is kept as written. A value that is not an absolute http(s) URL is only trimmed.
     /// </summary>
     public static string NormalizeUrl(string url)
     {
@@ -38,7 +38,14 @@ public static partial class ExactDedupKeys
             host = host[4..];
         }
 
-        var builder = new StringBuilder("https://").Append(host);
+        var builder = new StringBuilder("https://");
+        if (uri.UserInfo.Length > 0)
+        {
+            // User info can name an account context, so offers under different user info stay apart.
+            builder.Append(uri.UserInfo).Append('@');
+        }
+
+        builder.Append(host);
         if (!uri.IsDefaultPort)
         {
             builder.Append(':').Append(uri.Port.ToString(CultureInfo.InvariantCulture));
@@ -128,13 +135,66 @@ public static partial class ExactDedupKeys
     }
 
     /// <summary>
-    /// Culture-independent case folding. Lowercasing alone misses letters whose case forms are not a simple
-    /// lower/upper pair (final sigma ς stays ς while Σ lowercases to σ), so each value goes to upper case and back
-    /// to lower case, which brings every case-fold equivalent to one form. Sharp s (ß, ẞ) has no single-letter
-    /// fold and is expanded to "ss", as Unicode full case folding does.
+    /// Unicode Default Case Folding with full mappings (CaseFolding.txt statuses C and F), as in canonical caseless
+    /// matching: the value is decomposed first so a precomposed letter folds like its parts. It folds Σ and ς to σ,
+    /// ß to "ss" and the ligature ﬃ to "ffi". The table is pinned in the assembly, so a runtime upgrade can't
+    /// change the keys.
     /// </summary>
-    private static string CaseFold(string value) =>
-        value.ToUpperInvariant().ToLowerInvariant().Replace("ß", "ss", StringComparison.Ordinal);
+    private static string CaseFold(string value)
+    {
+        var decomposed = value.Normalize(NormalizationForm.FormD);
+        var builder = new StringBuilder(decomposed.Length);
+        foreach (var rune in decomposed.EnumerateRunes())
+        {
+            if (FullCaseFolding.TryGetValue(rune.Value, out var folded))
+            {
+                builder.Append(folded);
+            }
+            else
+            {
+                builder.Append(rune.ToString());
+            }
+        }
+
+        return builder.ToString();
+    }
+
+    private static readonly Dictionary<int, string> FullCaseFolding = LoadCaseFolding();
+
+    private static Dictionary<int, string> LoadCaseFolding()
+    {
+        using var stream = typeof(ExactDedupKeys).Assembly.GetManifestResourceStream(CaseFoldingResource)
+            ?? throw new InvalidOperationException($"The embedded resource {CaseFoldingResource} is missing.");
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        var table = new Dictionary<int, string>();
+        while (reader.ReadLine() is { } line)
+        {
+            if (line.Length == 0 || line.StartsWith('#'))
+            {
+                continue;
+            }
+
+            // "<code>; <status>; <mapping code points>;"
+            var fields = line.Split(';', StringSplitOptions.TrimEntries);
+            if (fields[1] is not ("C" or "F"))
+            {
+                continue;
+            }
+
+            var code = int.Parse(fields[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+            var mapping = new StringBuilder();
+            foreach (var part in fields[2].Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                mapping.Append(char.ConvertFromUtf32(int.Parse(part, NumberStyles.HexNumber, CultureInfo.InvariantCulture)));
+            }
+
+            table[code] = mapping.ToString();
+        }
+
+        return table;
+    }
+
+    private const string CaseFoldingResource = "JobRadar.Core.Deduplication.CaseFolding.txt";
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex Whitespace();

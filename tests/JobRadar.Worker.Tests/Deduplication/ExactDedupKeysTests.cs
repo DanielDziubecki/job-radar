@@ -42,6 +42,25 @@ public sealed class ExactDedupKeysTests
     }
 
     [Fact]
+    public void UrlsWithDifferentUserInfoStayDistinct()
+    {
+        Assert.NotEqual(
+            ExactDedupKeys.NormalizeUrl("https://tenant-a@example.test/offers/1"),
+            ExactDedupKeys.NormalizeUrl("https://tenant-b@example.test/offers/1"));
+        Assert.NotEqual(
+            ExactDedupKeys.NormalizeUrl("https://tenant-a@example.test/offers/1"),
+            ExactDedupKeys.NormalizeUrl("https://example.test/offers/1"));
+    }
+
+    [Fact]
+    public void UserInfoIsKeptWhileTheRestOfTheUrlIsNormalized()
+    {
+        Assert.Equal(
+            "https://tenant-a@example.test/offers/1",
+            ExactDedupKeys.NormalizeUrl("http://tenant-a@WWW.Example.test:80/offers/1/?utm_source=x#top"));
+    }
+
+    [Fact]
     public void ANonDefaultPortIsKept()
     {
         Assert.Equal("https://example.test:8443/offers/1", ExactDedupKeys.NormalizeUrl("https://example.test:8443/offers/1"));
@@ -80,6 +99,9 @@ public sealed class ExactDedupKeysTests
         { "Acme", "Developer", [], "acme", "developer", [] },
         { "ΟΔΟΣ", "Developer", ["Αθήνα"], "οδος", "Developer", ["ΑΘΗΝΑ"] },
         { "Großmann", "Developer", [], "GROSSMANN", "Developer", [] },
+        { "Acme", "O\uFB03ce Manager", [], "Acme", "Office Manager", [] },
+        { "Acme", "\uFB01nance Analyst", [], "Acme", "FINANCE ANALYST", [] },
+        { "Acme", "Developer", ["\u0130stanbul"], "Acme", "Developer", ["istanbul"] },
     };
 
     [Theory]

@@ -129,6 +129,23 @@ public sealed class DeduplicationJobTests(PostgresContainerFixture postgres) : I
         Assert.Equal(groups[upper], groups[lower]);
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task OffersWhoseTextDiffersOnlyByALigatureThatFullCaseFoldingExpandsShareOneGroup()
+    {
+        // The "ffi" ligature (U+FB03) has no lower/upper pair and no canonical decomposition; full case folding expands it.
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var ligature = await AddOfferAsync(db, "board-a", "1", "https://board-a.test/offers/1", "Acme", "O\uFB03ce Manager", ["Warszawa"]);
+        var plain = await AddOfferAsync(db, "board-b", "1", "https://board-b.test/offers/1", "Acme", "Office Manager", ["Warszawa"]);
+        await using var services = BuildServices(db);
+
+        await services.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
+
+        var groups = await GroupsAsync(db);
+        Assert.NotNull(groups[ligature]);
+        Assert.Equal(groups[ligature], groups[plain]);
+    }
+
     // ---- AC5: no company, and location boundaries ------------------------------------------------------
 
     [Theory]
