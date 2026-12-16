@@ -237,6 +237,105 @@ public static class Otlp
         from record in scope.Messages(2)
         select new LogRecord(service, record.Message(5)?.Text(1) ?? string.Empty, Attributes(record, 6));
 
+    /// <summary>An attribute value: its text (string, int or bool as text), or the elements of a string array.</summary>
+    public sealed record Value(string Text, IReadOnlyList<string>? Elements)
+    {
+        /// <summary>The text, or every array element.</summary>
+        public IEnumerable<string> Texts => Elements ?? [Text];
+    }
+
+    /// <summary>One span event: its name and attribute values.</summary>
+    public sealed record SpanEvent(string Name, IReadOnlyDictionary<string, Value> Attributes);
+
+    /// <summary>
+    /// One span with every text field redaction cares about: name, status code and message, attribute values
+    /// (string arrays kept as elements), events and the attributes of its links.
+    /// </summary>
+    public sealed record DetailedSpan(
+        string ServiceName,
+        string Name,
+        ulong StatusCode,
+        string StatusMessage,
+        IReadOnlyDictionary<string, Value> Attributes,
+        IReadOnlyList<KeyValuePair<string, Value>> AttributeEntries,
+        IReadOnlyList<SpanEvent> Events,
+        IReadOnlyList<IReadOnlyDictionary<string, Value>> Links)
+    {
+        /// <summary>Every decoded text value of the span: name, status message, attribute (every repeated entry), event and link attribute values.</summary>
+        public IEnumerable<string> AllValues =>
+            new[] { Name, StatusMessage }
+                .Concat(AttributeEntries.SelectMany(e => e.Value.Texts))
+                .Concat(Events.SelectMany(e => e.Attributes.Values.SelectMany(v => v.Texts)))
+                .Concat(Links.SelectMany(l => l.Values.SelectMany(v => v.Texts)));
+    }
+
+    // Span.name=5, attributes=9, events=11, links=13, status=15; Status.message=2, code=3;
+    // Span.Event.name=2, attributes=3; Span.Link.attributes=4.
+    public static IEnumerable<DetailedSpan> DetailedSpans(IEnumerable<OtlpRequest> requests) =>
+        from request in requests
+        from resource in request.Payload.Messages(1)
+        let service = ServiceName(resource)
+        from scope in resource.Messages(2)
+        from span in scope.Messages(2)
+        select new DetailedSpan(
+            service,
+            span.Text(5) ?? string.Empty,
+            span.Message(15)?.Varint(3) ?? 0,
+            span.Message(15)?.Text(2) ?? string.Empty,
+            Values(span, 9),
+            Entries(span, 9),
+            span.Messages(11).Select(e => new SpanEvent(e.Text(2) ?? string.Empty, Values(e, 3))).ToList(),
+            span.Messages(13).Select(l => (IReadOnlyDictionary<string, Value>)Values(l, 4)).ToList());
+
+    /// <summary>One log record with its body and every attribute entry in wire order (repeated keys and string arrays kept).</summary>
+    public sealed record DetailedLog(string ServiceName, string Body, IReadOnlyList<KeyValuePair<string, Value>> AttributeEntries)
+    {
+        /// <summary>The attribute values by key (the last entry wins for a repeated key).</summary>
+        public IReadOnlyDictionary<string, Value> Attributes =>
+            AttributeEntries.GroupBy(e => e.Key, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Last().Value, StringComparer.Ordinal);
+
+        /// <summary>Every decoded text value of the record: body and attribute values (array elements included).</summary>
+        public IEnumerable<string> AllValues => AttributeEntries.SelectMany(e => e.Value.Texts).Prepend(Body);
+    }
+
+    // LogRecord.body=5 (AnyValue.string_value=1), attributes=6.
+    public static IEnumerable<DetailedLog> DetailedLogs(IEnumerable<OtlpRequest> requests) =>
+        from request in requests
+        from resource in request.Payload.Messages(1)
+        let service = ServiceName(resource)
+        from scope in resource.Messages(2)
+        from record in scope.Messages(2)
+        select new DetailedLog(service, record.Message(5)?.Text(1) ?? string.Empty, Entries(record, 6));
+
+    private static Dictionary<string, Value> Values(ProtoMessage owner, int field)
+    {
+        var values = new Dictionary<string, Value>(StringComparer.Ordinal);
+        foreach (var (key, value) in Entries(owner, field))
+        {
+            values[key] = value;
+        }
+
+        return values;
+    }
+
+    // KeyValue.key=1, value=2; AnyValue.string_value=1, bool_value=2, int_value=3, array_value=5; ArrayValue.values=1.
+    private static List<KeyValuePair<string, Value>> Entries(ProtoMessage owner, int field)
+    {
+        var entries = new List<KeyValuePair<string, Value>>();
+        foreach (var pair in owner.Messages(field))
+        {
+            var value = pair.Message(2);
+            var elements = value?.Message(5)?.Messages(1).Select(element => element.Text(1) ?? string.Empty).ToList();
+            var text = value?.Text(1)
+                ?? value?.Varint(3)?.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                ?? value?.Varint(2)?.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                ?? string.Empty;
+            entries.Add(new KeyValuePair<string, Value>(pair.Text(1) ?? string.Empty, new Value(text, elements)));
+        }
+
+        return entries;
+    }
+
     // Resource.attributes=1; KeyValue.key=1, value=2; AnyValue.string_value=1, int_value=3.
     private static string ServiceName(ProtoMessage resourceGroup) =>
         Attributes(resourceGroup.Message(1), 1).GetValueOrDefault("service.name", string.Empty);
