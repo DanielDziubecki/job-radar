@@ -82,13 +82,15 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
         var connectionString = await postgres.CreateEmptyDatabaseAsync();
         Assert.Equal(0, (await RunMigrateAsync(connectionString)).ExitCode);
         var before = await SchemaSnapshotAsync(connectionString);
+        var historyBefore = await HistoryRowsAsync(connectionString);
 
         var run = await RunMigrateAsync(connectionString);
 
         Assert.Equal(0, run.ExitCode);
         Assert.Equal(before, await SchemaSnapshotAsync(connectionString));
         Assert.NotEmpty(before);
-        Assert.Equal(3, (await HistoryAsync(connectionString)).Count);
+        Assert.Equal(3, historyBefore.Count);
+        Assert.Equal(historyBefore, await HistoryRowsAsync(connectionString));
     }
 
     [Fact]
@@ -185,6 +187,13 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
                 connectionString,
                 connection => new NpgsqlCommand("SELECT \"MigrationId\" FROM \"__EFMigrationsHistory\" ORDER BY \"MigrationId\"", connection));
     }
+
+    /// <summary>Every column of every migration history row with its row version (<c>xmin</c>), so a rewrite shows.</summary>
+    private static Task<List<string>> HistoryRowsAsync(string connectionString) => QueryStringsAsync(
+        connectionString,
+        connection => new NpgsqlCommand(
+            "SELECT h.xmin::text || ' ' || to_jsonb(h)::text FROM \"__EFMigrationsHistory\" h ORDER BY \"MigrationId\"",
+            connection));
 
     private static Task<List<string>> SchemaSnapshotAsync(string connectionString) => QueryStringsAsync(
         connectionString,
