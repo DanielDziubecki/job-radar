@@ -58,6 +58,31 @@ public sealed class ProfileRedactionExportTests
     }
 
     [Fact]
+    public async Task EveryRepeatedOccurrenceOfATagKeyIsRedactedOnItsOwnAndCleanOccurrencesStayUnchanged()
+    {
+        await using var langfuse = new OtlpTestReceiver();
+        await using var otlp = new OtlpTestReceiver();
+        await RunHostAsync(langfuse, otlp, new FixtureProfileSource(), (_, _) => EmitDuplicateTags());
+
+        var arrived = await BothHaveSpans(langfuse, otlp, "dup");
+
+        Assert.True(arrived, "the duplicate-tag span did not reach both receivers");
+        foreach (var receiver in new[] { langfuse, otlp })
+        {
+            var span = Assert.Single(SpansAt(receiver, "dup"));
+            Assert.Equal(
+                [
+                    (TestCaseTag, "dup"),
+                    ("dup.value", "a clean first value"),
+                    ("dup.value", Marker(Profile)),
+                    ("dup.other", "another clean value"),
+                    ("dup.value", Marker(Ac4TemplateLine)),
+                ],
+                span.AttributeEntries.Select(e => (e.Key, e.Value.Text)));
+        }
+    }
+
+    [Fact]
     public async Task EveryFixtureLineAsASpanTagOrALogPropertyIsExportedAsTheMarkerOfThatLine()
     {
         await using var langfuse = new OtlpTestReceiver();
@@ -215,20 +240,34 @@ public sealed class ProfileRedactionExportTests
             EmitAc5();
             EmitAc6();
             EmitAc7(logger);
+            EmitDuplicateTags();
+            Log(logger, "Profile items {Items} for {TestCase}", ("Items", Ac8LogArray), (TestCaseProperty, "ac8.array"));
         });
 
-        var arrived = await BothHaveSpans(langfuse, otlp, "ac6.sibling")
-            && await BothHaveSpans(langfuse, otlp, "ac7")
-            && await otlp.WaitUntilAsync(_ => LogsAt(otlp, "ac7").Any() && LogsAt(otlp, "ac4.c").Any());
+        var arrived = true;
+        foreach (var testCase in new[] { "ac1", "ac2", "ac3", "ac5.1", "ac5.2", "ac6.sibling", "ac7", "dup" })
+        {
+            arrived = arrived && await BothHaveSpans(langfuse, otlp, testCase);
+        }
+
+        string[] logCases = ["ac4.a", "ac4.b", "ac4.c", "ac7", "ac8.array"];
+        arrived = arrived && await otlp.WaitUntilAsync(_ =>
+            LogsAt(otlp, "ac2").Count() == FixtureLines.Count
+            && logCases.All(testCase => LogsAt(otlp, testCase).Any()));
 
         Assert.True(arrived, "the scenarios did not reach both receivers");
+        var arrayLog = Assert.Single(Otlp.DetailedLogs(otlp.On("/v1/logs")), log => log.Attributes.TryGetValue(TestCaseProperty, out var v) && v.Text == "ac8.array");
+        Assert.Equal(
+            [Ac8LogArray[0], Marker(Ac8LogArray[1]), Ac8LogArray[2]],
+            arrayLog.Attributes["Items"].Elements);
+
         var decoded = new List<string>();
         foreach (var receiver in new[] { langfuse, otlp })
         {
             decoded.AddRange(Otlp.DetailedSpans(receiver.On("/v1/traces")).SelectMany(span => span.AllValues));
         }
 
-        decoded.AddRange(Otlp.Logs(otlp.On("/v1/logs")).SelectMany(log => log.Attributes.Values.Prepend(log.Body)));
+        decoded.AddRange(Otlp.DetailedLogs(otlp.On("/v1/logs")).SelectMany(log => log.AllValues));
         Assert.Contains(NineteenCharValue, decoded);
 
         var normalizedProfile = ProfileMatcher.Normalize(Profile);
@@ -281,22 +320,30 @@ public sealed class ProfileRedactionExportTests
         foreach (var receiver in new[] { langfuse, otlp })
         {
             var heartbeat = Assert.Single(Otlp.DetailedSpans(receiver.On("/v1/traces")), s => s.Name == "worker.heartbeat");
-            Assert.Empty(heartbeat.Attributes);
+            Assert.Empty(heartbeat.AttributeEntries);
+            Assert.Empty(heartbeat.Events);
+            Assert.Empty(heartbeat.Links);
+            Assert.Equal(string.Empty, heartbeat.StatusMessage);
             var span = Assert.Single(SpansAt(receiver, "ac9"));
             Assert.Equal("ac9 clean span", span.Name);
+            Assert.Equal(2UL, span.StatusCode); // STATUS_CODE_ERROR
             Assert.Equal("a clean failure description", span.StatusMessage);
-            Assert.Equal("an ordinary value", span.Attributes["ac9.note"].Text);
+            Assert.Equal(
+                [(TestCaseTag, "ac9"), ("ac9.note", "an ordinary value")],
+                span.AttributeEntries.Select(e => (e.Key, e.Value.Text)));
             var spanEvent = Assert.Single(span.Events);
             Assert.Equal("ac9.event", spanEvent.Name);
-            Assert.Equal("a clean event value", spanEvent.Attributes["detail"].Text);
-            Assert.Equal("a clean link value", Assert.Single(span.Links)["reason"].Text);
+            Assert.Equal([("detail", "a clean event value")], spanEvent.Attributes.Select(a => (a.Key, a.Value.Text)));
+            Assert.Equal([("reason", "a clean link value")], Assert.Single(span.Links).Select(a => (a.Key, a.Value.Text)));
             Assert.DoesNotContain(heartbeat.AllValues.Concat(span.AllValues), IsMarker);
         }
 
-        var log = Assert.Single(LogsAt(otlp, "ac9"));
+        var log = Assert.Single(Otlp.DetailedLogs(otlp.On("/v1/logs")), l => l.Attributes.TryGetValue(TestCaseProperty, out var v) && v.Text == "ac9");
         Assert.Equal("Clean entry {Detail} for {TestCase}", log.Body);
-        Assert.Equal("an ordinary detail", log.Attributes["Detail"]);
-        Assert.DoesNotContain(log.Attributes.Values.Prepend(log.Body), IsMarker);
+        Assert.Equal(
+            [("Detail", "an ordinary detail"), (TestCaseProperty, "ac9")],
+            log.AttributeEntries.Select(e => (e.Key, e.Value.Text)));
+        Assert.DoesNotContain(log.AllValues, IsMarker);
     }
 
     [Fact]
@@ -338,6 +385,10 @@ public sealed class ProfileRedactionExportTests
 
     // --- Scenarios (shared by their own test and by the AC8 scan over all of them) ---
 
+    // AC8: a log array whose 2nd element matches only once whitespace is normalized (its spacing differs from the fixture's).
+    private static readonly string[] Ac8LogArray =
+        ["a clean item", "see:  Remote-first   team with at\tmost two office  days", "another clean item"];
+
     private static void EmitAc1()
     {
         using var span = JobRadarActivitySources.ActivitySource.StartActivity("ac1");
@@ -347,6 +398,17 @@ public sealed class ProfileRedactionExportTests
         span.SetTag("ac1.profile", Profile);
         span.SetTag("ac1.array", new[] { "first clean element", Profile, "third clean element" });
         span.SetTag(TestCaseTag, "ac1");
+    }
+
+    private static void EmitDuplicateTags()
+    {
+        using var span = JobRadarActivitySources.ActivitySource.StartActivity("duplicate tag keys");
+        Assert.NotNull(span);
+        span.SetTag(TestCaseTag, "dup");
+        span.AddTag("dup.value", "a clean first value");
+        span.AddTag("dup.value", Profile);
+        span.AddTag("dup.other", "another clean value");
+        span.AddTag("dup.value", Ac4TemplateLine);
     }
 
     private static void EmitAc2(ILogger logger)
