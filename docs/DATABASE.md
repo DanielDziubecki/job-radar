@@ -49,8 +49,11 @@ group (exact keys link however old the earlier offer is). Groups follow the curr
 them and split when a re-extraction (which resets `dedup_group_id` to null) removes the only
 link. A group id that existed at the start of the run stays with the group holding its
 lowest-`id` holder at that moment; a merged group keeps the id of the side with the lowest such
-holder, and a group without one gets a new id. All writes of a run happen in one transaction,
-and only changed rows are updated. After a run every offer has a group, alone if it matches
+holder, and a group without one gets a new id. All group-id writes of a run happen in one
+transaction, and only changed rows are updated; the embedding batches before it commit on their
+own. Similarity pairs are checked only within the time window: representatives are scanned in
+`fetched_at` order, so a run's cost grows with the offers inside each window, not with every
+pair in the archive. After a run every offer has a group, alone if it matches
 nothing.
 
 The canonical offer of a group is not stored: it is the member with the lowest `offers.id`

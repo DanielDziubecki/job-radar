@@ -94,7 +94,7 @@ public sealed partial class DeduplicationJob(
             await using (transaction.ConfigureAwait(false))
             {
                 var current = await LoadAsync(context, cancellationToken).ConfigureAwait(false);
-                var plan = Plan(current, model, similarity);
+                var plan = Plan(current, model, similarity, cancellationToken);
                 foreach (var (groupId, ids) in plan.Writes)
                 {
                     await context.Offers.Where(o => ids.Contains(o.Id))
@@ -290,28 +290,40 @@ public sealed partial class DeduplicationJob(
             normB += (double)b[i] * b[i];
         }
 
-        return normA == 0 || normB == 0 ? null : dot / (Math.Sqrt(normA) * Math.Sqrt(normB));
+        // One square root of the product keeps identical vectors at exactly 1 (sqrt(d * d) == d), so Threshold = 1
+        // still links them; the clamp absorbs any remaining rounding above 1.
+        return normA == 0 || normB == 0 ? null : Math.Min(1d, dot / Math.Sqrt(normA * normB));
     }
 
     /// <summary>Computes the group of every offer (given in ascending id order) and the writes and counts of the run.</summary>
-    private static RunPlan Plan(Snapshot snapshot, string? model, DeduplicationSimilarityOptions similarity)
+    private static RunPlan Plan(Snapshot snapshot, string? model, DeduplicationSimilarityOptions similarity, CancellationToken cancellationToken)
     {
         var offers = snapshot.Offers;
         var parent = ExactComponents(offers);
 
-        // Pass 2: link representatives with a current embedding whose fetch times fall within the window.
+        // Pass 2: link representatives with a current embedding whose fetch times fall within the window. They are
+        // scanned in fetch-time order, so each inner scan stops at the first one outside the window and only pairs
+        // within the window are compared. Links are unions, so the scan order does not change the components, and
+        // the anchor rules below still work in ascending id order.
         var window = TimeSpan.FromDays(similarity.WindowDays);
         var representatives = Enumerable.Range(0, offers.Count)
             .Where(i => Find(parent, i) == i && IsCurrent(snapshot.Embeddings, offers[i], model))
+            .OrderBy(i => offers[i].FetchedAt)
+            .ThenBy(i => i)
             .ToList();
         for (var x = 0; x < representatives.Count; x++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var a = representatives[x];
             for (var y = x + 1; y < representatives.Count; y++)
             {
                 var b = representatives[y];
-                if ((offers[a].FetchedAt - offers[b].FetchedAt).Duration() <= window
-                    && Cosine(snapshot.Embeddings[offers[a].Id].Vector, snapshot.Embeddings[offers[b].Id].Vector) is { } cosine
+                if (offers[b].FetchedAt - offers[a].FetchedAt > window)
+                {
+                    break;
+                }
+
+                if (Cosine(snapshot.Embeddings[offers[a].Id].Vector, snapshot.Embeddings[offers[b].Id].Vector) is { } cosine
                     && cosine >= similarity.Threshold)
                 {
                     Union(parent, a, b);
