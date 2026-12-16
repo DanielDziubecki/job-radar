@@ -172,6 +172,24 @@ DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOfferExtracti
 COMMIT;
 ```
 
-To keep the extraction state instead, take a dump first (step 2 above) and restore
-`offer_extractions` with the data-only restore after `migrate` has applied `AddOfferExtractions`
-again.
+To keep the extraction state instead, take a dump first (step 2 above) before reverting. After
+`migrate` has applied `AddOfferExtractions` again, restore **only** `offer_extractions`, with the
+worker still stopped. Do not use the full data-only restore above here: `raw_offers`, `offers` and
+`offer_salary_ranges` still hold their rows, so reloading them fails on duplicate keys.
+
+```bash
+ConnectionStrings__JobRadar='…' dotnet run --project src/JobRadar.Worker -- migrate
+
+pg_restore --data-only --single-transaction --exit-on-error \
+  --table=offer_extractions \
+  --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
+```
+
+`--disable-triggers` is not needed: the foreign key's target, `raw_offers`, still holds every row.
+`offer_extractions` has no identity sequence to move. Verify only this table: the count of
+`offer_extractions` must equal the one from step 3, and the other three counts must be unchanged:
+
+```bash
+psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
+  "SELECT (SELECT count(*) FROM raw_offers), (SELECT count(*) FROM offers), (SELECT count(*) FROM offer_salary_ranges), (SELECT count(*) FROM offer_extractions);"
+```
