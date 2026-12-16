@@ -179,7 +179,7 @@ public sealed class WorkerTelemetryTests
         CollectingLoggerProvider logs,
         InMemorySpans? spans = null)
     {
-        var builder = WorkerHost.CreateBuilder([]);
+        var builder = WorkerHost.CreateBuilder(["--environment", "Production"]);
         // The last configuration layer: every telemetry setting blank unless this test sets it.
         builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings));
 

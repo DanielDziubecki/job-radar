@@ -169,7 +169,7 @@ public sealed class IngestionHostTests
     /// </summary>
     private static IHost BuildHost(TimeProvider time, RecordingIngestionJob job, Dictionary<string, string?> overrides)
     {
-        var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory]);
+        var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory, "--environment", "Production"]);
         foreach (var (key, value) in overrides.Where(p => p.Value is not null))
         {
             builder.Configuration[key] = value;
