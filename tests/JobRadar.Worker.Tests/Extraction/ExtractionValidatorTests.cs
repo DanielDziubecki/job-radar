@@ -114,6 +114,18 @@ public sealed class ExtractionValidatorTests
         Assert.False(string.IsNullOrWhiteSpace(result.FailureReason));
     }
 
+    [Theory]
+    [InlineData("{\"title\": \"Engineer\", \"\\uD800\": 1}")]
+    [InlineData("{\"\\u0074itl\\uDC00\": 1}")]
+    [InlineData("{\"salaryRanges\": [{\"min\": 1, \"x\\uD800\": 2}]}")]
+    public void AnAnswerWithAnUndecodablePropertyNameIsRejectedWithAFixedReason(string answer)
+    {
+        var result = ExtractedOfferParser.Parse(answer, Payload);
+
+        Assert.Null(result.Offer);
+        Assert.Equal("answer_property_name_not_decodable", result.FailureReason);
+    }
+
     [Fact]
     public void AContractTypeIsStoredTrimmed()
     {

@@ -94,6 +94,12 @@ public static class ExtractedOfferParser
                 return ExtractionParseResult.Fail("answer_not_object");
             }
 
+            // A property lookup unescapes member names, so an undecodable one would throw inside Validate.
+            if (!PropertyNamesDecodable(root))
+            {
+                return ExtractionParseResult.Fail("answer_property_name_not_decodable");
+            }
+
             return Validate(root, payload);
         }
     }
@@ -414,6 +420,48 @@ public static class ExtractedOfferParser
         {
             text = string.Empty;
             return false;
+        }
+    }
+
+    /// <summary>
+    /// True when every member name in <paramref name="element"/> and below is valid UTF-16 text. Valid JSON can
+    /// escape an unpaired surrogate in a name (<c>\uD800</c>), and reading or matching that name throws.
+    /// </summary>
+    private static bool PropertyNamesDecodable(JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    try
+                    {
+                        _ = property.Name;
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        return false;
+                    }
+
+                    if (!PropertyNamesDecodable(property.Value))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    if (!PropertyNamesDecodable(item))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            default:
+                return true;
         }
     }
 
