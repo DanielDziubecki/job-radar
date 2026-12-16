@@ -50,7 +50,14 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
     [Trait("Category", "Integration")]
     public async Task RevertingAddOfferExtractionsDropsOnlyTheExtractionStateAndReapplyingKeepsTheOfferRows()
     {
-        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        // Scoped to its own target schema: the database starts at AddOfferExtractions, not at the latest migration.
+        var connectionString = await postgres.CreateEmptyDatabaseAsync();
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await context.GetService<IMigrator>().MigrateAsync("AddOfferExtractions");
+        }
+
+        Assert.Equal(ExtractionTables, await OfferTablesPresentAsync(connectionString));
         await SeedAllFourTablesAsync(connectionString);
         var before = await OfferRowsAsync(connectionString);
 
@@ -64,15 +71,15 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
 
         await using (var context = PostgresContainerFixture.NewContext(connectionString))
         {
-            await context.Database.MigrateAsync();
+            await context.GetService<IMigrator>().MigrateAsync("AddOfferExtractions");
         }
 
-        Assert.Equal(OfferTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(ExtractionTables, await OfferTablesPresentAsync(connectionString));
         Assert.Equal(before, await OfferRowsAsync(connectionString));
         await using (var context = PostgresContainerFixture.NewContext(connectionString))
         {
             Assert.Equal(0, await context.OfferExtractions.CountAsync());
-            Assert.Equal(3, (await context.Database.GetAppliedMigrationsAsync()).Count());
+            Assert.Equal(2, (await context.Database.GetAppliedMigrationsAsync()).Count());
         }
     }
 
