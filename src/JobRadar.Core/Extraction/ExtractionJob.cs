@@ -11,7 +11,11 @@ using Microsoft.Extensions.Options;
 
 namespace JobRadar.Core.Extraction;
 
-/// <summary>One extraction run over every raw offer that is due.</summary>
+/// <summary>
+/// One extraction run over every raw offer that is due. Runs must not overlap: the due offers are read as a
+/// snapshot without claiming them, so two concurrent runs would pay for the same offers and one would fail
+/// on the unique offer rows. The caller that schedules it (the daily pipeline) runs it one at a time.
+/// </summary>
 public interface IExtractionJob
 {
     /// <summary>Extracts every new or changed raw offer into a typed <see cref="Offer"/>; returns the run's counts and cost.</summary>

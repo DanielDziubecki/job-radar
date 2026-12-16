@@ -36,6 +36,8 @@ public static class ExtractionRuleCases
         "blank postedDate",
         "unpaired surrogate in title",
         "unpaired surrogate in a skill",
+        "unpaired surrogate in a property name",
+        "unpaired surrogate in a salary range property name",
     ];
 
     /// <summary>
@@ -43,6 +45,9 @@ public static class ExtractionRuleCases
     /// <see cref="ToAnswerJson"/> swaps it for the raw <c>\uD800</c> escape in the JSON text.
     /// </summary>
     private const string LoneSurrogatePlaceholder = "LONE-SURROGATE-PLACEHOLDER";
+
+    // A member whose escaped name holds the surrogate is added last: property lookups compare names from
+    // the last member backwards, so every lookup has to unescape it.
 
     /// <summary>The answer as the model's JSON text, with any surrogate placeholder turned into a raw escape.</summary>
     public static string ToAnswerJson(JsonObject answer) =>
@@ -84,6 +89,8 @@ public static class ExtractionRuleCases
             case "blank postedDate": answer["postedDate"] = "  "; break;
             case "unpaired surrogate in title": answer["title"] = "Senior " + LoneSurrogatePlaceholder + " Engineer"; break;
             case "unpaired surrogate in a skill": answer["requiredSkills"] = new JsonArray("C#", LoneSurrogatePlaceholder); break;
+            case "unpaired surrogate in a property name": answer[LoneSurrogatePlaceholder] = "extra"; break;
+            case "unpaired surrogate in a salary range property name": range[LoneSurrogatePlaceholder] = 1; break;
             default: throw new ArgumentOutOfRangeException(nameof(rule), rule, "Unknown rule case.");
         }
     }

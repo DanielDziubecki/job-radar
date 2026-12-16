@@ -132,6 +132,7 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         var summary = await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
 
         Assert.Equal((1, 1), (summary.Succeeded, summary.Failed));
+        Assert.Equal(2, fake.CallsFor(bad.Marker).Count);
         await using var context = PostgresContainerFixture.NewContext(db);
         Assert.False(await context.Offers.AnyAsync(o => o.RawOfferId == bad.Id));
         Assert.Equal(3, (await context.Offers.Include(o => o.SalaryRanges).SingleAsync(o => o.RawOfferId == good.Id)).SalaryRanges.Count);
