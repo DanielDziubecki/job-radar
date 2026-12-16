@@ -1,0 +1,125 @@
+using JobRadar.Core.Deduplication;
+
+namespace JobRadar.Worker.Tests.Deduplication;
+
+/// <summary>The exact deduplication keys: the normalized URL and the company/title/locations key, without a database.</summary>
+public sealed class ExactDedupKeysTests
+{
+    // ---- URL normalization ------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("https://EXAMPLE.test/offers/1", "https://example.test/offers/1")]
+    [InlineData("HTTPS://example.test/offers/1", "https://example.test/offers/1")]
+    [InlineData("https://www.example.test/offers/1", "https://example.test/offers/1")]
+    [InlineData("http://example.test/offers/1", "https://example.test/offers/1")]
+    [InlineData("https://example.test:443/offers/1", "https://example.test/offers/1")]
+    [InlineData("http://example.test:80/offers/1", "https://example.test/offers/1")]
+    [InlineData("https://example.test/offers/1#apply", "https://example.test/offers/1")]
+    [InlineData("https://example.test/offers/1?utm_source=x&utm_medium=y", "https://example.test/offers/1")]
+    [InlineData("https://example.test/offers/1/", "https://example.test/offers/1")]
+    [InlineData("  https://example.test/offers/1  ", "https://example.test/offers/1")]
+    [InlineData("https://www.Example.test/offers/1/?utm_source=x#top", "https://example.test/offers/1")]
+    public void EquivalentUrlsNormalizeToTheSameUrl(string url, string expected)
+    {
+        Assert.Equal(expected, ExactDedupKeys.NormalizeUrl(url));
+    }
+
+    [Fact]
+    public void NonUtmQueryParametersAreKeptInTheirOrder()
+    {
+        Assert.Equal(
+            "https://example.test/offers?b=2&a=1",
+            ExactDedupKeys.NormalizeUrl("https://example.test/offers?b=2&utm_campaign=z&a=1"));
+    }
+
+    [Fact]
+    public void ANonDefaultPortIsKept()
+    {
+        Assert.Equal("https://example.test:8443/offers/1", ExactDedupKeys.NormalizeUrl("https://example.test:8443/offers/1"));
+    }
+
+    [Fact]
+    public void ThePathKeepsItsCase()
+    {
+        Assert.NotEqual(ExactDedupKeys.NormalizeUrl("https://example.test/Offers/1"), ExactDedupKeys.NormalizeUrl("https://example.test/offers/1"));
+    }
+
+    [Fact]
+    public void DifferentPathsStayDifferent()
+    {
+        Assert.NotEqual(ExactDedupKeys.NormalizeUrl("https://example.test/offers/1"), ExactDedupKeys.NormalizeUrl("https://example.test/offers/2"));
+    }
+
+    // ---- Company/title/locations key --------------------------------------------------------------------
+
+    public static TheoryData<string, string, string[], string, string, string[]> EquivalentTextCases => new()
+    {
+        { "Acme Sp. z o.o.", "Senior .NET Developer", ["Warszawa"], "ACME SP. Z O.O.", "senior .net developer", ["WARSZAWA"] },
+        { "Acme Sp. z o.o.", "Senior .NET Developer", ["Warszawa"], "  acme  sp.  z o.o. ", "Senior\t.NET   Developer ", [" Warszawa "] },
+        { "Zażółć Gęślą", "Inżynier", ["Kraków", "Łódź"], "Zazolc Gesla", "Inzynier", ["Krakow", "Lodz"] },
+        { "Acme", "Developer", ["Kraków", "Warszawa"], "Acme", "Developer", ["warszawa", "Krakow"] },
+        { "Acme", "Developer", ["Warszawa", "Warszawa"], "Acme", "Developer", ["Warszawa"] },
+        { "Acme", "Developer", [], "acme", "developer", [] },
+    };
+
+    [Theory]
+    [MemberData(nameof(EquivalentTextCases))]
+    public void EquivalentCompanyTitleAndLocationsGiveTheSameKey(string company1, string title1, string[] locations1, string company2, string title2, string[] locations2)
+    {
+        var first = ExactDedupKeys.TextKey(company1, title1, locations1);
+        var second = ExactDedupKeys.TextKey(company2, title2, locations2);
+
+        Assert.NotNull(first);
+        Assert.Equal(first, second);
+    }
+
+    [Fact]
+    public void TheKeyIsALowercaseSha256Hex()
+    {
+        var key = ExactDedupKeys.TextKey("Acme", "Developer", ["Warszawa"]);
+
+        Assert.NotNull(key);
+        Assert.Matches("^[0-9a-f]{64}$", key);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void ABlankCompanyGivesNoKey(string? company)
+    {
+        Assert.Null(ExactDedupKeys.TextKey(company, "Developer", ["Warszawa"]));
+    }
+
+    [Fact]
+    public void LocationBoundariesAreKept()
+    {
+        Assert.NotEqual(
+            ExactDedupKeys.TextKey("Acme", "Developer", ["Paris, France"]),
+            ExactDedupKeys.TextKey("Acme", "Developer", ["Paris", "France"]));
+    }
+
+    [Fact]
+    public void FieldBoundariesAreKept()
+    {
+        Assert.NotEqual(
+            ExactDedupKeys.TextKey("Acme Senior", "Developer", []),
+            ExactDedupKeys.TextKey("Acme", "Senior Developer", []));
+    }
+
+    [Fact]
+    public void DifferentTitlesGiveDifferentKeys()
+    {
+        Assert.NotEqual(
+            ExactDedupKeys.TextKey("Acme", "Backend Developer", ["Warszawa"]),
+            ExactDedupKeys.TextKey("Acme", "Frontend Developer", ["Warszawa"]));
+    }
+
+    [Fact]
+    public void DisjointLocationsGiveDifferentKeys()
+    {
+        Assert.NotEqual(
+            ExactDedupKeys.TextKey("Acme", "Developer", ["Warszawa"]),
+            ExactDedupKeys.TextKey("Acme", "Developer", ["Gdańsk"]));
+    }
+}
