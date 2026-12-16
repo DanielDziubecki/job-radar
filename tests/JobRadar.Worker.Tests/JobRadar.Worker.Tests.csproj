@@ -32,6 +32,8 @@
   <ItemGroup>
     <None Include="Ingestion/Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Redaction/Fixtures/*.md" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The committed example profile at the repository root (#16). -->
+    <None Include="../../profile.example.md" Link="Profile/profile.example.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
