@@ -34,6 +34,18 @@ public sealed class ProfileMatcherTests
         Assert.True(matcher.Matches(line));
     }
 
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    [InlineData("\r")]
+    public void AShortLineMatchesAsAWholeValueWhateverTheProfileLineEnding(string lineEnding)
+    {
+        var matcher = new ProfileMatcher(string.Join(lineEnding, "# Profile of Quillon Barrowmere", "Quillon", "Kestrel-9", "Deal-breakers: night shifts on the lunar relay desk"));
+
+        Assert.True(matcher.Matches("Quillon"));
+        Assert.True(matcher.Matches("Kestrel-9"));
+    }
+
     [Fact]
     public void ALineWithDifferentWhitespaceStillMatchesAsAWholeValue()
     {

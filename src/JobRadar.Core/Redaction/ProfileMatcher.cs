@@ -28,12 +28,16 @@ public sealed class ProfileMatcher
 
         var raw = profileText!;
         _wholeValues.Add(normalized);
-        foreach (var line in raw.Split('\n'))
+        // StringReader.ReadLine ends a line at LF, CR or CRLF, so every profile line counts whatever its line ending.
+        using (var reader = new StringReader(raw))
         {
-            var normalizedLine = Normalize(line);
-            if (normalizedLine.Length > 0)
+            while (reader.ReadLine() is { } line)
             {
-                _wholeValues.Add(normalizedLine);
+                var normalizedLine = Normalize(line);
+                if (normalizedLine.Length > 0)
+                {
+                    _wholeValues.Add(normalizedLine);
+                }
             }
         }
 
