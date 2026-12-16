@@ -224,7 +224,9 @@ DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOfferEmbeddin
 COMMIT;
 ```
 
-To keep the embeddings instead, take a dump first (step 2 above) before reverting. After
+To keep the embeddings instead, take a dump first (step 2 above) before reverting. If you will
+also revert `AddOfferExtractions` (below), this one dump serves both rollbacks: do not take
+another one over it. After
 `migrate` has applied `AddOfferEmbeddings` again, restore **only** `offer_embeddings`, with the
 worker still stopped:
 
@@ -242,10 +244,19 @@ four counts are unchanged.
 ## Reverting `AddOfferExtractions` (deliberate rollback)
 
 This rollback starts from the `AddOfferExtractions` schema. On a database at the latest
-migration, first revert `AddOfferEmbeddings` (above): the EF command below targets
+migration, `offer_embeddings` has to go first: the EF command below targets
 `InitialOfferStorage`, so from the latest schema it would also run `AddOfferEmbeddings`' `Down`
-and drop `offer_embeddings`, while the SQL below drops only `offer_extractions`. Both procedures
-then do the same thing.
+and drop `offer_embeddings`, while the SQL below drops only `offer_extractions`. Reverting
+`AddOfferEmbeddings` first (its command or SQL above) makes both procedures do the same thing.
+
+**One dump for both rollbacks.** From the latest migration, take and verify the dump (steps 1–3
+above) **once, before dropping either table**, so it holds both `offer_extractions` and
+`offer_embeddings`. Do not take a second dump between the two reverts: a dump taken after
+`offer_embeddings` is dropped has no embeddings to restore, and writing it to
+`jobradar-before-revert.dump` would overwrite the only copy that has them. If you want a dump at
+each step anyway, give each its own file name and restore `offer_embeddings` only from the one
+taken before `AddOfferEmbeddings` was reverted. Keep the dump until both tables are restored and
+verified.
 
 Its `Down` **drops `offer_extractions` and with it the whole extraction state**. `raw_offers`,
 `offers` and `offer_salary_ranges` and their rows are kept.
@@ -271,7 +282,8 @@ DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOfferExtracti
 COMMIT;
 ```
 
-To keep the extraction state instead, take a dump first (step 2 above) before reverting. After
+To keep the extraction state instead, use the dump taken before either revert (above). Starting
+from the `AddOfferExtractions` schema, a dump taken now (step 2) is enough. After
 `migrate` has applied `AddOfferExtractions` again, restore **only** `offer_extractions`, with the
 worker still stopped. Do not use the full data-only restore above here: `raw_offers`, `offers` and
 `offer_salary_ranges` still hold their rows, so reloading them fails on duplicate keys.
@@ -293,5 +305,7 @@ psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
   "SELECT (SELECT count(*) FROM raw_offers), (SELECT count(*) FROM offers), (SELECT count(*) FROM offer_salary_ranges), (SELECT count(*) FROM offer_extractions);"
 ```
 
-Then apply `AddOfferEmbeddings` again with `migrate` as well (it is part of the same `migrate`
-run) and, if you kept them, restore `offer_embeddings` as in the section above.
+The same `migrate` run applies `AddOfferEmbeddings` again as well. If you kept the embeddings,
+restore `offer_embeddings` as in the section above **from the same dump**
+(`jobradar-before-revert.dump`, taken before either table was dropped), and check that its count
+equals the one from step 3.
