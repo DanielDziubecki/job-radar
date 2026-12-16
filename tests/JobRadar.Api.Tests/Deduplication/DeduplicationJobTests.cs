@@ -18,7 +18,7 @@ using OpenTelemetry.Trace;
 
 namespace JobRadar.Api.Tests.Deduplication;
 
-/// <summary>Deduplication pass 1 (exact keys) against a real Postgres database.</summary>
+/// <summary>Deduplication pass 1 (exact keys) against a real Postgres database; pass 2 sees only dissimilar vectors.</summary>
 public sealed class DeduplicationJobTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
     // ---- AC1: two sources and a repost end up in one group --------------------------------------------
@@ -522,7 +522,10 @@ public sealed class DeduplicationJobTests(PostgresContainerFixture postgres) : I
             spans.AttachTo(services);
         }
 
-        services.AddJobRadarDeduplication();
+        // Pass 2 sees mutually orthogonal vectors, so only exact keys link offers here.
+        services.AddSingleton(new LlmOptions { Embeddings = new LlmModelOptions { Model = "fake/embed-a" } });
+        services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(new ScriptedEmbeddingGenerator());
+        services.AddJobRadarDeduplication(new ConfigurationBuilder().Build());
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
     }
 

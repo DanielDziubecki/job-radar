@@ -31,7 +31,7 @@ public static class WorkerHost
         builder.Services.AddJobRadarIngestion(builder.Configuration);
         builder.Services.AddJobRadarLlm(builder.Configuration);
         builder.Services.AddJobRadarExtraction(builder.Configuration);
-        builder.Services.AddJobRadarDeduplication();
+        builder.Services.AddJobRadarDeduplication(builder.Configuration);
         return builder;
     }
 
