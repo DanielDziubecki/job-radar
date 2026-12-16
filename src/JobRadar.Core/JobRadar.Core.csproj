@@ -10,4 +10,8 @@
     <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
     <PackageReference Include="OpenTelemetry.Instrumentation.Http" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The extraction system prompt (repo copy; Langfuse prompt management replaces it in M2). -->
+    <EmbeddedResource Include="Extraction/Prompts/extraction.md" LogicalName="JobRadar.Core.Extraction.Prompts.extraction.md" />
+  </ItemGroup>
 </Project>

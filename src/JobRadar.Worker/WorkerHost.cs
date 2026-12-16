@@ -1,4 +1,5 @@
 using JobRadar.Core.Database;
+using JobRadar.Core.Extraction;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Telemetry;
 using JobRadar.Worker.Ingestion;
@@ -26,6 +27,7 @@ public static class WorkerHost
         builder.Services.AddJobRadarDatabase();
         builder.Services.AddJobRadarIngestion(builder.Configuration);
         builder.Services.AddJobRadarLlm(builder.Configuration);
+        builder.Services.AddJobRadarExtraction(builder.Configuration);
         return builder;
     }
 

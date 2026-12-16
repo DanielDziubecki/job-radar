@@ -163,6 +163,12 @@ internal sealed class OpenRouterChatClient(OpenRouterConnection connection, stri
             using var inner = client.GetChatClient(model).AsIChatClient();
             var response = await inner.GetResponseAsync(messages, sent, cancellationToken).ConfigureAwait(false);
             OpenRouterConnection.RecordUsage(activity, call);
+            if (call.Cost is { } cost)
+            {
+                response.AdditionalProperties ??= [];
+                response.AdditionalProperties[LlmUsage.CostKey] = cost;
+            }
+
             return response;
         }
         catch (Exception exception) when (!OpenRouterConnection.CanceledByCaller(exception, cancellationToken))

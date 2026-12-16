@@ -54,4 +54,48 @@ public sealed class Offer
 
     /// <summary>The group of duplicate offers this one belongs to, once deduplicated.</summary>
     public Guid? DedupGroupId { get; set; }
+
+    /// <summary>
+    /// Replaces every extracted field and the salary ranges with a new extraction of the same raw offer. Keeps
+    /// <see cref="Id"/> and <see cref="RawOfferId"/>; resets <see cref="DedupGroupId"/>, since the content changed.
+    /// </summary>
+    public void ReplaceExtractedFields(
+        string title,
+        string url,
+        string? company,
+        string? seniority,
+        IEnumerable<string> contractTypes,
+        IEnumerable<SalaryRange> salaryRanges,
+        string? workMode,
+        IEnumerable<string> locations,
+        IEnumerable<string> requiredSkills,
+        IEnumerable<string> niceToHaveSkills,
+        DateOnly? postedDate)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(title);
+        ArgumentException.ThrowIfNullOrWhiteSpace(url);
+        Title = title;
+        Url = url;
+        Company = company;
+        Seniority = seniority;
+        Replace(ContractTypes, contractTypes);
+        Replace(SalaryRanges, salaryRanges);
+        WorkMode = workMode;
+        Replace(Locations, locations);
+        Replace(RequiredSkills, requiredSkills);
+        Replace(NiceToHaveSkills, niceToHaveSkills);
+        PostedDate = postedDate;
+        DedupGroupId = null;
+    }
+
+    private static void Replace<T>(IList<T> target, IEnumerable<T> items)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        var copy = items.ToList();
+        target.Clear();
+        foreach (var item in copy)
+        {
+            target.Add(item);
+        }
+    }
 }

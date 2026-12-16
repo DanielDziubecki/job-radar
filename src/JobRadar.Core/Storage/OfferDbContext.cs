@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace JobRadar.Core.Storage;
 
-/// <summary>The offer tables: raw_offers, offers and offer_salary_ranges.</summary>
+/// <summary>The offer tables: raw_offers, offers, offer_salary_ranges and offer_extractions.</summary>
 public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : DbContext(options)
 {
     /// <summary>Raw offers as fetched.</summary>
@@ -14,6 +14,9 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
 
     /// <summary>Salary ranges of normalized offers.</summary>
     public DbSet<SalaryRange> SalaryRanges => Set<SalaryRange>();
+
+    /// <summary>The extraction outcome per raw offer.</summary>
+    public DbSet<OfferExtraction> OfferExtractions => Set<OfferExtraction>();
 
     /// <inheritdoc />
     public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
@@ -72,6 +75,19 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             range.Property(r => r.Currency).HasMaxLength(3).IsFixedLength();
             range.Property(r => r.Period).HasConversion<string>().HasMaxLength(10);
             range.HasIndex(r => new { r.OfferId, r.Position }).IsUnique();
+        });
+
+        modelBuilder.Entity<OfferExtraction>(extraction =>
+        {
+            extraction.ToTable("offer_extractions");
+            extraction.HasKey(e => e.RawOfferId);
+            extraction.Property(e => e.RawOfferId).ValueGeneratedNever();
+            extraction.Property(e => e.ContentHash).HasMaxLength(64).IsFixedLength();
+            extraction.Property(e => e.Status).HasConversion<string>().HasMaxLength(10);
+            extraction.Property(e => e.FailureReason).HasMaxLength(100);
+            extraction.Property(e => e.CostUsd).HasColumnType("numeric");
+            extraction.Property(e => e.ExtractedAt).HasColumnType("timestamp with time zone");
+            extraction.HasOne<RawOffer>().WithOne().HasForeignKey<OfferExtraction>(e => e.RawOfferId).OnDelete(DeleteBehavior.Restrict);
         });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())
