@@ -1,13 +1,15 @@
 # Database: offer storage and migrations
 
-JobRadar stores offers in Postgres in three tables, created by one EF Core migration
-(`InitialOfferStorage`, in `src/JobRadar.Core/Storage/Migrations`):
+JobRadar stores offers in Postgres in four tables, created by two EF Core migrations in
+`src/JobRadar.Core/Storage/Migrations`: `InitialOfferStorage` creates the first three, and
+`AddOfferExtractions` adds `offer_extractions`:
 
 | Table | Holds |
 | --- | --- |
 | `raw_offers` | Each offer as fetched: source, external id, `fetched_at` (UTC), payload (verbatim text), content hash. Unique on `(source, external_id)`. |
 | `offers` | The normalized extraction record, a nullable `dedup_group_id` and `raw_offer_id`, a required, unique link to its raw offer. |
 | `offer_salary_ranges` | The salary ranges of an offer, in order: contract type, min, optional max, ISO 4217 currency, period (`Hour`, `Day`, `Month`, `Year`). |
+| `offer_extractions` | The extraction state, one row per extracted raw offer (`raw_offer_id` is the key): the content hash it was extracted from, status (`Succeeded` or `Failed`), attempts, a failure reason code, the reported cost in USD (`cost_usd`, null when none was reported) and `extracted_at`. A raw offer with no row here, or with a row for another content hash, is extracted (at LLM cost) on the next extraction run. |
 
 EF Core records applied migrations in `__EFMigrationsHistory`.
 
@@ -45,9 +47,10 @@ schema. Without them `migrate` exits non-zero and applies nothing.
 Neither the API nor the worker applies migrations when it starts. Run `migrate` before you start
 a new version that needs a new migration. Until then the app fails on the missing tables.
 
-## Reverting the initial migration
+## Reverting all offer migrations
 
-Reverting `InitialOfferStorage` (its `Down`) **drops `raw_offers`, `offers` and
+Reverting to before `InitialOfferStorage` runs the `Down` of `AddOfferExtractions` and then of
+`InitialOfferStorage`, and **drops `offer_extractions`, `raw_offers`, `offers` and
 `offer_salary_ranges` with all their data**. `migrate` cannot revert. Reverting is a manual
 operator step with the EF Core tools, for example:
 
@@ -55,26 +58,31 @@ operator step with the EF Core tools, for example:
 dotnet ef database update 0 --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
 ```
 
-or the same in plain SQL, which is what the migration's `Down` does:
+or the same in plain SQL, which is what the two migrations' `Down` do. `offer_extractions`
+references `raw_offers`, so it is dropped first, and both history entries go in the same
+transaction:
 
 ```sql
 BEGIN;
+DROP TABLE offer_extractions;
 DROP TABLE offer_salary_ranges;
 DROP TABLE offers;
 DROP TABLE raw_offers;
+DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOfferExtractions';
 DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_InitialOfferStorage';
 COMMIT;
 ```
 
 Revert only in one of these two cases:
 
-1. **The three offer tables are empty.** Check first:
+1. **The four offer tables are empty.** Check first:
    ```sql
    SELECT (SELECT count(*) FROM raw_offers)          AS raw_offers,
           (SELECT count(*) FROM offers)              AS offers,
-          (SELECT count(*) FROM offer_salary_ranges) AS offer_salary_ranges;
+          (SELECT count(*) FROM offer_salary_ranges) AS offer_salary_ranges,
+          (SELECT count(*) FROM offer_extractions)   AS offer_extractions;
    ```
-   If all three are `0`, reverting loses nothing.
+   If all four are `0`, reverting loses nothing.
 2. **Otherwise, follow this procedure exactly**, so no committed offer is lost:
    1. **Stop every offer writer**: the worker and the API, every instance. Confirm none are
       running (for example `docker compose ps` shows them stopped, and
@@ -90,10 +98,10 @@ Revert only in one of these two cases:
       pg_restore --no-owner --exit-on-error --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar_restore_check" jobradar-before-revert.dump
       for db in jobradar jobradar_restore_check; do
         psql "postgresql://jobradar@127.0.0.1:5432/$db" --tuples-only --command \
-          "SELECT '$db', (SELECT count(*) FROM raw_offers), (SELECT count(*) FROM offers), (SELECT count(*) FROM offer_salary_ranges);"
+          "SELECT '$db', (SELECT count(*) FROM raw_offers), (SELECT count(*) FROM offers), (SELECT count(*) FROM offer_salary_ranges), (SELECT count(*) FROM offer_extractions);"
       done
       ```
-      The three counts must be equal for both databases. If not, stop: do not revert.
+      The four counts must be equal for both databases. If not, stop: do not revert.
    4. **Only then revert** the migration (the command above).
    5. **Keep every writer stopped** until the data is restored into the target database (below)
       and its row counts are verified.
@@ -101,7 +109,9 @@ Revert only in one of these two cases:
 ## Restoring the data
 
 To restore the offers into the target database after a revert (for example once the fixed
-migration is applied again), with writers still stopped:
+migration is applied again), with writers still stopped. A dump taken at the
+`AddOfferExtractions` schema is restored with all four tables, `offer_extractions` included:
+without it every raw offer would be extracted again, at LLM cost, on the next run.
 
 ```bash
 # Recreate the schema at the migration the dump was taken from
@@ -109,7 +119,7 @@ ConnectionStrings__JobRadar='…' dotnet run --project src/JobRadar.Worker -- mi
 
 # Load only the data, into the existing tables, in one transaction
 pg_restore --data-only --single-transaction --disable-triggers --exit-on-error \
-  --table=raw_offers --table=offers --table=offer_salary_ranges \
+  --table=raw_offers --table=offers --table=offer_salary_ranges --table=offer_extractions \
   --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
 
 # Move the identity sequences past the restored ids
@@ -120,9 +130,11 @@ SELECT setval(pg_get_serial_sequence('offer_salary_ranges', 'id'), coalesce(max(
 SQL
 ```
 
+`offer_extractions` has no identity sequence: its key is the raw offer's id.
+
 `--disable-triggers` needs a superuser. Then compare the row counts of `raw_offers`,
-`offers` and `offer_salary_ranges` with the counts from step 3. Start the worker and the API
-again only when they match.
+`offers`, `offer_salary_ranges` and `offer_extractions` with the counts from step 3. Start the
+worker and the API again only when they match.
 
 To restore the whole database instead (schema, history and data, for example onto a new server):
 
@@ -132,3 +144,34 @@ pg_restore --no-owner --exit-on-error --dbname="postgresql://jobradar@127.0.0.1:
 ```
 
 Pass passwords through `PGPASSWORD` or a `~/.pgpass` file, never on the command line.
+
+## Reverting only `AddOfferExtractions` (deliberate rollback)
+
+Reverting only the latest migration is a separate, deliberate rollback, not part of a restore.
+Its `Down` **drops `offer_extractions` and with it the whole extraction state**. `raw_offers`,
+`offers` and `offer_salary_ranges` and their rows are kept.
+
+Know the cost before you do it: once `AddOfferExtractions` is applied again, `offer_extractions`
+is empty, so **every raw offer is due again and is re-extracted by the LLM, and paid for, on the
+next extraction run**. That includes offers recorded as `Failed`, which are otherwise never
+retried. A re-extraction replaces the offer's fields and salary ranges in place and resets
+its `dedup_group_id`.
+
+Stop the worker first, so no extraction run writes while you revert. Then, with the EF Core tools:
+
+```bash
+dotnet ef database update InitialOfferStorage --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
+```
+
+or the same in plain SQL:
+
+```sql
+BEGIN;
+DROP TABLE offer_extractions;
+DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOfferExtractions';
+COMMIT;
+```
+
+To keep the extraction state instead, take a dump first (step 2 above) and restore
+`offer_extractions` with the data-only restore after `migrate` has applied `AddOfferExtractions`
+again.
