@@ -13,6 +13,28 @@ JobRadar stores offers in Postgres in four tables, created by two EF Core migrat
 
 EF Core records applied migrations in `__EFMigrationsHistory`.
 
+## Deduplication groups: `offers.dedup_group_id`
+
+Deduplication pass 1 (`IDeduplicationJob`, `src/JobRadar.Core/Deduplication`) fills
+`dedup_group_id` from exact keys, computed in memory and never stored:
+
+- the normalized URL (scheme and host lowercased, http = https, no `www.`, default port,
+  fragment, `utm_*` parameters or trailing `/`);
+- a SHA-256 over the normalized company, title and set of locations (case-folded, without
+  diacritics, whitespace collapsed). An offer without a company has no such key.
+
+Each run links every two offers that share either key; linked offers form one group, however
+old the earlier offer is. Groups follow the current keys: they merge when a new offer bridges
+them and split when a re-extraction (which resets `dedup_group_id` to null) removes the only
+link. A group id that existed at the start of the run stays with the group holding its
+lowest-`id` holder at that moment; a merged group keeps the id of the side with the lowest such
+holder, and a group without one gets a new id. All writes of a run happen in one transaction,
+and only changed rows are updated. After a run every offer has a group, alone if it matches
+nothing.
+
+The canonical offer of a group is not stored: it is the member with the lowest `offers.id`
+(`DedupGroupQueries.CanonicalOffers`).
+
 ## Applying migrations: the `migrate` command
 
 Migrations are applied only by the worker's explicit `migrate` command. It applies every pending
