@@ -8,7 +8,8 @@ namespace JobRadar.Api.Tests.Storage;
 
 public sealed class MigrationReversibilityTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
-    private static readonly string[] OfferTables = ["offer_salary_ranges", "offers", "raw_offers"];
+    private static readonly string[] OfferTables = ["offer_extractions", "offer_salary_ranges", "offers", "raw_offers"];
+    private static readonly string[] InitialTables = ["offer_salary_ranges", "offers", "raw_offers"];
 
     [Fact]
     [Trait("Category", "Integration")]
@@ -20,6 +21,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             Assert.Equal(0, await context.RawOffers.CountAsync());
             Assert.Equal(0, await context.Offers.CountAsync());
             Assert.Equal(0, await context.SalaryRanges.CountAsync());
+            Assert.Equal(0, await context.OfferExtractions.CountAsync());
 
             await context.GetService<IMigrator>().MigrateAsync(Migration.InitialDatabase);
         }
@@ -38,8 +40,80 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         Assert.Equal(OfferTables, await OfferTablesPresentAsync(connectionString));
         await using (var context = PostgresContainerFixture.NewContext(connectionString))
         {
-            Assert.Single(await context.Database.GetAppliedMigrationsAsync());
+            Assert.Equal(2, (await context.Database.GetAppliedMigrationsAsync()).Count());
         }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddOfferExtractionsDropsOnlyTheExtractionStateAndReapplyingKeepsTheOfferRows()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        await SeedAllFourTablesAsync(connectionString);
+        var before = await OfferRowsAsync(connectionString);
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await context.GetService<IMigrator>().MigrateAsync("InitialOfferStorage");
+        }
+
+        Assert.Equal(InitialTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(before, await OfferRowsAsync(connectionString));
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await context.Database.MigrateAsync();
+        }
+
+        Assert.Equal(OfferTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(before, await OfferRowsAsync(connectionString));
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            Assert.Equal(0, await context.OfferExtractions.CountAsync());
+            Assert.Equal(2, (await context.Database.GetAppliedMigrationsAsync()).Count());
+        }
+    }
+
+    private static async Task SeedAllFourTablesAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            INSERT INTO raw_offers (id, source, external_id, fetched_at, payload, content_hash)
+                VALUES (1, 'fixture', 'x-1', now(), 'Made-up offer https://example.test/1', repeat('a', 64));
+            INSERT INTO offers (id, raw_offer_id, title, url, contract_types, locations, required_skills, nice_to_have_skills)
+                VALUES (1, 1, 'Engineer', 'https://example.test/1', '{B2B}', '{}', '{C#}', '{}');
+            INSERT INTO offer_salary_ranges (id, offer_id, position, contract_type, min, max, currency, period)
+                VALUES (1, 1, 0, 'B2B', 180, 220, 'PLN', 'Hour');
+            INSERT INTO offer_extractions (raw_offer_id, content_hash, status, attempts, cost_usd, extracted_at)
+                VALUES (1, repeat('a', 64), 'Succeeded', 1, 0.001, now());
+            """,
+            connection);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task<List<string>> OfferRowsAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT 'raw ' || id || ' ' || source || ' ' || external_id || ' ' || payload || ' ' || content_hash FROM raw_offers
+            UNION ALL SELECT 'offer ' || id || ' ' || raw_offer_id || ' ' || title || ' ' || url || ' ' || array_to_string(contract_types, '|') FROM offers
+            UNION ALL SELECT 'range ' || id || ' ' || offer_id || ' ' || position || ' ' || contract_type || ' ' || min || ' ' || coalesce(max::text, '') || ' ' || currency || ' ' || period FROM offer_salary_ranges
+            ORDER BY 1
+            """,
+            connection);
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            rows.Add(reader.GetString(0));
+        }
+
+        Assert.Equal(3, rows.Count);
+        return rows;
     }
 
     private static async Task<List<string>> OfferTablesPresentAsync(string connectionString)
