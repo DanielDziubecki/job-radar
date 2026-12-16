@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace JobRadar.Core.Storage;
 
-/// <summary>The offer tables: raw_offers, offers, offer_salary_ranges, offer_extractions and offer_embeddings.</summary>
+/// <summary>The offer tables: raw_offers, offers, offer_salary_ranges, offer_extractions, offer_embeddings and offer_scores.</summary>
 public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : DbContext(options)
 {
     /// <summary>Raw offers as fetched.</summary>
@@ -20,6 +20,9 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
 
     /// <summary>The deduplication embedding per offer.</summary>
     public DbSet<OfferEmbedding> OfferEmbeddings => Set<OfferEmbedding>();
+
+    /// <summary>The ranking outcome per offer and profile version.</summary>
+    public DbSet<OfferScore> OfferScores => Set<OfferScore>();
 
     /// <inheritdoc />
     public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
@@ -103,6 +106,22 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             embedding.PrimitiveCollection(e => e.Vector).HasColumnType("real[]");
             embedding.Property(e => e.EmbeddedAt).HasColumnType("timestamp with time zone");
             embedding.HasOne<Offer>().WithOne().HasForeignKey<OfferEmbedding>(e => e.OfferId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<OfferScore>(score =>
+        {
+            score.ToTable("offer_scores");
+            score.HasKey(s => new { s.OfferId, s.ProfileVersion });
+            score.Property(s => s.OfferId).ValueGeneratedNever();
+            score.Property(s => s.ProfileVersion).HasMaxLength(64).IsFixedLength();
+            score.Property(s => s.ContentHash).HasMaxLength(64).IsFixedLength();
+            score.Property(s => s.Status).HasConversion<string>().HasMaxLength(10);
+            score.Property(s => s.Reason).HasColumnType("text");
+            score.PrimitiveCollection(s => s.Gaps).HasColumnType("text[]");
+            score.Property(s => s.FailureReason).HasMaxLength(100);
+            score.Property(s => s.CostUsd).HasColumnType("numeric");
+            score.Property(s => s.ScoredAt).HasColumnType("timestamp with time zone");
+            score.HasOne<Offer>().WithMany().HasForeignKey(s => s.OfferId).OnDelete(DeleteBehavior.Cascade);
         });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())

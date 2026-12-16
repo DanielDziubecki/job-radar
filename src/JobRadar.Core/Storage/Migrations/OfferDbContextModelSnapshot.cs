@@ -168,6 +168,65 @@ namespace JobRadar.Core.Storage.Migrations
                     b.ToTable("offer_extractions", (string)null);
                 });
 
+            modelBuilder.Entity("JobRadar.Core.Storage.OfferScore", b =>
+                {
+                    b.Property<long>("OfferId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("offer_id");
+
+                    b.Property<string>("ProfileVersion")
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .HasColumnName("profile_version")
+                        .IsFixedLength();
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("attempts");
+
+                    b.Property<string>("ContentHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .HasColumnName("content_hash")
+                        .IsFixedLength();
+
+                    b.Property<decimal?>("CostUsd")
+                        .HasColumnType("numeric")
+                        .HasColumnName("cost_usd");
+
+                    b.Property<string>("FailureReason")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("failure_reason");
+
+                    b.PrimitiveCollection<string[]>("Gaps")
+                        .HasColumnType("text[]")
+                        .HasColumnName("gaps");
+
+                    b.Property<string>("Reason")
+                        .HasColumnType("text")
+                        .HasColumnName("reason");
+
+                    b.Property<int?>("Score")
+                        .HasColumnType("integer")
+                        .HasColumnName("score");
+
+                    b.Property<DateTimeOffset>("ScoredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("scored_at");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("status");
+
+                    b.HasKey("OfferId", "ProfileVersion");
+
+                    b.ToTable("offer_scores", (string)null);
+                });
+
             modelBuilder.Entity("JobRadar.Core.Storage.RawOffer", b =>
                 {
                     b.Property<long>("Id")
@@ -289,6 +348,15 @@ namespace JobRadar.Core.Storage.Migrations
                         .WithOne()
                         .HasForeignKey("JobRadar.Core.Storage.OfferExtraction", "RawOfferId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("JobRadar.Core.Storage.OfferScore", b =>
+                {
+                    b.HasOne("JobRadar.Core.Storage.Offer", null)
+                        .WithMany()
+                        .HasForeignKey("OfferId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 
