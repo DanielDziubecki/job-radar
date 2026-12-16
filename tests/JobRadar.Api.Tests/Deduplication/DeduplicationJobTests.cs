@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -480,14 +481,23 @@ public sealed class DeduplicationJobTests(PostgresContainerFixture postgres) : I
         await using var services = BuildServices(db, logs, spans);
         _ = services.GetRequiredService<TracerProvider>();
 
-        var summary = await services.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
-        await spans.WaitForAsync(s => s.Activity.OperationName == "deduplication.run");
+        // Other test classes run dedup jobs in parallel and tracer providers listen process-wide, so this run's
+        // span is told apart by the trace of a sampled root activity the test starts around it.
+        DeduplicationRunSummary summary;
+        ActivityTraceId traceId;
+        using (var root = new Activity("test-root") { ActivityTraceFlags = ActivityTraceFlags.Recorded }.Start())
+        {
+            traceId = root.TraceId;
+            summary = await services.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
+        }
+
+        await spans.WaitForAsync(s => s.Activity.OperationName == "deduplication.run" && s.Activity.TraceId == traceId);
 
         Assert.Equal(new DeduplicationRunSummary(3, 2, 0, 0), summary);
         var info = Assert.Single(logs.Entries, e => e.Level == LogLevel.Information && e.Category == typeof(DeduplicationJob).FullName);
         var state = info.State.ToDictionary(p => p.Key, p => p.Value);
         Assert.Equal((3, 2, 0, 0), (state["OffersAssigned"], state["GroupsCreated"], state["GroupsMerged"], state["GroupsSplit"]));
-        var span = Assert.Single(spans.Spans, s => s.Activity.OperationName == "deduplication.run");
+        var span = Assert.Single(spans.Spans, s => s.Activity.OperationName == "deduplication.run" && s.Activity.TraceId == traceId);
         Assert.Equal("3", span.Tag("jobradar.deduplication.offers_assigned"));
         Assert.Equal("2", span.Tag("jobradar.deduplication.groups_created"));
 

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -99,6 +100,27 @@ public sealed class SimilarityDeduplicationTests(PostgresContainerFixture postgr
         Assert.Equal(merged, groups[first] == groups[second]);
     }
 
+    // ---- Threshold = 1 (the inclusive upper bound) still merges identical vectors ----------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task OffersWithIdenticalVectorsShareOneGroupAtTheStrictestThresholdOfOne()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var m1 = Marker();
+        var m2 = Marker();
+        var first = await AddOfferAsync(db, "board-a", "https://board-a.test/offers/1", "Acme", $"Backend Developer {m1}", ["Warszawa"], Day0);
+        var second = await AddOfferAsync(db, "board-b", "https://board-b.test/offers/2", "Acme Corp", $"Backend Engineer {m2}", ["Warsaw"], Day0);
+        var generator = new ScriptedEmbeddingGenerator().On(m1, 1f, 1f).On(m2, 1f, 1f);
+        await using var services = BuildServices(db, generator, threshold: "1");
+
+        await services.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
+
+        var groups = await GroupsAsync(db);
+        Assert.NotNull(groups[first]);
+        Assert.Equal(groups[first], groups[second]);
+    }
+
     // ---- AC4: a new singleton bridges two exact groups -----------------------------------------------------
 
     [Fact]
@@ -109,10 +131,15 @@ public sealed class SimilarityDeduplicationTests(PostgresContainerFixture postgr
         var ma = Marker();
         var mb = Marker();
         var mc = Marker();
-        var a1 = await AddOfferAsync(db, "board-a", "https://board-a.test/offers/a1", "Acme", $"Backend Developer {ma}", ["Warszawa"], Day0);
-        var a2 = await AddOfferAsync(db, "board-b", "https://board-b.test/offers/a2", "Acme", $"Backend Developer {ma}", ["Warszawa"], Day0);
-        var b1 = await AddOfferAsync(db, "board-a", "https://board-a.test/offers/b1", "Globex", $"Platform Engineer {mb}", ["Gdańsk"], Day0);
-        var b2 = await AddOfferAsync(db, "board-b", "https://board-b.test/offers/b2", "Globex", $"Platform Engineer {mb}", ["Gdańsk"], Day0);
+        // Each copy shares its representative's exact key but carries its own payload marker, so its text is told apart.
+        var a1Text = Marker();
+        var a2Text = Marker();
+        var b1Text = Marker();
+        var b2Text = Marker();
+        var a1 = await AddOfferAsync(db, "board-a", "https://board-a.test/offers/a1", "Acme", $"Backend Developer {ma}", ["Warszawa"], Day0, payload: $"Made-up offer {a1Text}");
+        var a2 = await AddOfferAsync(db, "board-b", "https://board-b.test/offers/a2", "Acme", $"Backend Developer {ma}", ["Warszawa"], Day0, payload: $"Made-up offer {a2Text}");
+        var b1 = await AddOfferAsync(db, "board-a", "https://board-a.test/offers/b1", "Globex", $"Platform Engineer {mb}", ["Gdańsk"], Day0, payload: $"Made-up offer {b1Text}");
+        var b2 = await AddOfferAsync(db, "board-b", "https://board-b.test/offers/b2", "Globex", $"Platform Engineer {mb}", ["Gdańsk"], Day0, payload: $"Made-up offer {b2Text}");
         // a1 and b1 are 60° apart (cosine 0.5); c sits between them, 30° from each (cosine 0.866).
         var generator = new ScriptedEmbeddingGenerator()
             .On(ma, 1f, 0f)
@@ -124,6 +151,10 @@ public sealed class SimilarityDeduplicationTests(PostgresContainerFixture postgr
         var before = await GroupsAsync(db);
         Assert.NotEqual(before[a1], before[b1]);
         var firstRunCalls = generator.Calls.Count;
+        var firstRunInputs = generator.Calls.SelectMany(call => call.Inputs).ToList();
+        Assert.Equal(2, firstRunInputs.Count);
+        Assert.Single(firstRunInputs, i => i.Contains(a1Text, StringComparison.Ordinal));
+        Assert.Single(firstRunInputs, i => i.Contains(b1Text, StringComparison.Ordinal));
         var c = await AddOfferAsync(db, "board-c", "https://board-c.test/offers/c", "Initech", $"Backend/Platform Dev {mc}", ["Remote"], Day0.AddDays(1));
 
         var summary = await job.RunAsync(CancellationToken.None);
@@ -137,6 +168,8 @@ public sealed class SimilarityDeduplicationTests(PostgresContainerFixture postgr
         Assert.Equal(3, generator.Inputs.Count);
         Assert.Single(generator.InputsFor(ma));
         Assert.Single(generator.InputsFor(mb));
+        Assert.DoesNotContain(generator.Inputs, i => i.Contains(a2Text, StringComparison.Ordinal));
+        Assert.DoesNotContain(generator.Inputs, i => i.Contains(b2Text, StringComparison.Ordinal));
         Assert.Equal(new[] { a1, b1, c }.Order(), await EmbeddedOfferIdsAsync(db));
         Assert.DoesNotContain(a2, await EmbeddedOfferIdsAsync(db));
         Assert.DoesNotContain(b2, await EmbeddedOfferIdsAsync(db));
@@ -413,8 +446,16 @@ public sealed class SimilarityDeduplicationTests(PostgresContainerFixture postgr
         await using var services = BuildServices(db, generator, logs: logs, spans: spans);
         _ = services.GetRequiredService<TracerProvider>();
 
-        await services.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
-        await spans.WaitForAsync(s => s.Activity.OperationName == DeduplicationJob.SpanName);
+        // Other test classes run dedup jobs in parallel and tracer providers listen process-wide, so this run's
+        // span is told apart by the trace of a sampled root activity the test starts around it.
+        ActivityTraceId traceId;
+        using (var root = new Activity("test-root") { ActivityTraceFlags = ActivityTraceFlags.Recorded }.Start())
+        {
+            traceId = root.TraceId;
+            await services.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
+        }
+
+        await spans.WaitForAsync(s => s.Activity.OperationName == DeduplicationJob.SpanName && s.Activity.TraceId == traceId);
 
         var jsonInput = Assert.Single(generator.InputsFor(title));
         Assert.Contains(company, jsonInput, StringComparison.Ordinal);
@@ -442,7 +483,7 @@ public sealed class SimilarityDeduplicationTests(PostgresContainerFixture postgr
 
             Assert.All(texts, text => Assert.All(markers, m => Assert.DoesNotContain(m, text, StringComparison.Ordinal)));
         });
-        var span = Assert.Single(spans.Spans, s => s.Activity.OperationName == DeduplicationJob.SpanName);
+        var span = Assert.Single(spans.Spans, s => s.Activity.OperationName == DeduplicationJob.SpanName && s.Activity.TraceId == traceId);
         Assert.Equal("2", span.Tag("jobradar.deduplication.offers_embedded"));
         var info = Assert.Single(logs.Entries, e => e.Level == LogLevel.Information && e.Category == typeof(DeduplicationJob).FullName);
         Assert.Equal(2, info.State.Single(p => p.Key == "OffersEmbedded").Value);
@@ -469,7 +510,8 @@ public sealed class SimilarityDeduplicationTests(PostgresContainerFixture postgr
         ScriptedEmbeddingGenerator generator,
         string? model = ModelA,
         CollectingLoggerProvider? logs = null,
-        InMemorySpans? spans = null)
+        InMemorySpans? spans = null,
+        string threshold = "0.80")
     {
         var services = new ServiceCollection();
         services.AddLogging(logging => logging.ClearProviders().AddProvider(logs ?? new CollectingLoggerProvider()).SetMinimumLevel(LogLevel.Trace));
@@ -485,7 +527,7 @@ public sealed class SimilarityDeduplicationTests(PostgresContainerFixture postgr
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["Deduplication:Similarity:Threshold"] = "0.80",
+                ["Deduplication:Similarity:Threshold"] = threshold,
                 ["Deduplication:Similarity:WindowDays"] = "7",
             })
             .Build();
