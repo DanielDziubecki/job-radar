@@ -105,15 +105,23 @@ public sealed class HeartbeatTests
         Assert.Equal(2, telemetryStatus.Count);
         Assert.Contains(telemetryStatus, e => e.Message.StartsWith("Langfuse export is disabled", StringComparison.Ordinal));
         Assert.Contains(telemetryStatus, e => e.Message.StartsWith("OTLP export is disabled", StringComparison.Ordinal));
+        // And exactly one LLM status line: no embedding model is configured (#11 AC8).
+        Assert.Single(logs.Entries, IsLlmNotConfiguredStatus);
         Assert.DoesNotContain(logs.Entries, e => e.Category.StartsWith("JobRadar", StringComparison.Ordinal)
             && e.Template != HeartbeatTemplate
-            && !IsTelemetryDisabledStatus(e));
+            && !IsTelemetryDisabledStatus(e)
+            && !IsLlmNotConfiguredStatus(e));
     }
 
     private static bool IsTelemetryDisabledStatus(CapturedLogEntry entry) =>
         entry.Category == typeof(JobRadar.Core.Telemetry.ResolvedTelemetry).FullName
         && entry.Level == LogLevel.Information
         && entry.Template == "{Exporter} export is disabled ({Reason})";
+
+    private static bool IsLlmNotConfiguredStatus(CapturedLogEntry entry) =>
+        entry.Category.StartsWith("JobRadar", StringComparison.Ordinal)
+        && entry.Level == LogLevel.Information
+        && entry.Template == "LLM embedding model is not configured";
 
     private static IHost BuildHost(string? configuredInterval, TimeProvider time, CollectingLoggerProvider logs)
     {
