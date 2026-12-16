@@ -398,6 +398,81 @@ public sealed class ProfileRedactionExportTests
         Assert.Equal("Clean entry for {TestCase}", Assert.Single(LogsAt(otlp, "ac10")).Body);
     }
 
+    [Fact]
+    public async Task TheConfiguredProfileFileIsWhatTheWorkerRedactsInSpansAndLogs()
+    {
+        var directory = Directory.CreateTempSubdirectory("job-radar-redaction-profile-").FullName;
+        try
+        {
+            var path = Path.Combine(directory, "profile.md");
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Profile", "profile.example.md"), path);
+            var line = Assert.Single(ReadNonBlankLines(File.ReadAllText(path)), l => l.StartsWith("- Retrieval and ranking", StringComparison.Ordinal));
+            await using var langfuse = new OtlpTestReceiver();
+            await using var otlp = new OtlpTestReceiver();
+            await RunHostAsync(langfuse, otlp, source: null, (_, logger) =>
+            {
+                using (var span = JobRadarActivitySources.ActivitySource.StartActivity("example line"))
+                {
+                    Assert.NotNull(span);
+                    span.SetTag(TestCaseTag, "example");
+                    span.SetTag("example.line", line);
+                }
+
+                Log(logger, "Profile line {Line} for {TestCase}", ("Line", line), (TestCaseProperty, "example"));
+            }, profilePath: path);
+
+            var arrived = await BothHaveSpans(langfuse, otlp, "example") && await otlp.WaitUntilAsync(_ => LogsAt(otlp, "example").Any());
+
+            Assert.True(arrived, "the example span and log did not arrive");
+            foreach (var receiver in new[] { langfuse, otlp })
+            {
+                Assert.Equal(Marker(line), Assert.Single(SpansAt(receiver, "example")).Attributes["example.line"].Text);
+            }
+
+            Assert.Equal(Marker(line), Assert.Single(LogsAt(otlp, "example")).Attributes["Line"]);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AMalformedProfileThatStopsStartupIsStillRedactedFromTelemetryEmittedThroughTheHost()
+    {
+        const string Malformed =
+            "## CV summary\nRestores Ombrecliff semaphore towers for the Pellingham coast guild.\n" +
+            "## Must-haves\nThis line is not a bullet: Quillfeather drafting tables\n";
+        const string Line = "Restores Ombrecliff semaphore towers for the Pellingham coast guild.";
+        var directory = Directory.CreateTempSubdirectory("job-radar-redaction-malformed-").FullName;
+        try
+        {
+            var path = Path.Combine(directory, "profile.md");
+            File.WriteAllText(path, Malformed);
+            await using var langfuse = new OtlpTestReceiver();
+            await using var otlp = new OtlpTestReceiver();
+            await RunFailingHostAsync(langfuse, otlp, path, () =>
+            {
+                using var span = JobRadarActivitySources.ActivitySource.StartActivity("malformed line");
+                Assert.NotNull(span);
+                span.SetTag(TestCaseTag, "malformed");
+                span.SetTag("malformed.line", Line);
+            });
+
+            var arrived = await BothHaveSpans(langfuse, otlp, "malformed");
+
+            Assert.True(arrived, "the malformed-profile span did not reach both receivers");
+            foreach (var receiver in new[] { langfuse, otlp })
+            {
+                Assert.Equal(Marker(Line), Assert.Single(SpansAt(receiver, "malformed")).Attributes["malformed.line"].Text);
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     // --- Scenarios (shared by their own test and by the AC8 scan over all of them) ---
 
     // AC8: a log array whose 2nd element matches only once whitespace is normalized (its spacing differs from the fixture's).
@@ -563,18 +638,20 @@ public sealed class ProfileRedactionExportTests
         OtlpTestReceiver otlp,
         ISensitiveTextSource? source,
         Action<FakeTimeProvider, ILogger> emit,
-        Func<CollectingLoggerProvider, Task>? beforeStop = null)
+        Func<CollectingLoggerProvider, Task>? beforeStop = null,
+        string? profilePath = null)
     {
         var keys = SyntheticLangfuseKeys.Create("redaction");
         var logs = new CollectingLoggerProvider();
         var time = new FakeTimeProvider();
-        var builder = WorkerHost.CreateBuilder([]);
+        var builder = WorkerHost.CreateBuilder(["--environment", "Production"]);
         builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(new Dictionary<string, string?>
         {
             [TelemetryTestSettings.LangfusePublicKey] = keys.PublicValue,
             [TelemetryTestSettings.LangfuseSecretKey] = keys.SecretValue,
             [TelemetryTestSettings.LangfuseEndpoint] = langfuse.BaseUrl,
             [TelemetryTestSettings.OtlpEndpoint] = otlp.BaseUrl,
+            [TelemetryTestSettings.ProfilePath] = profilePath ?? string.Empty,
         }));
         builder.Services.AddSingleton<TimeProvider>(time);
         builder.Logging.AddProvider(logs).SetMinimumLevel(LogLevel.Trace);
@@ -596,6 +673,29 @@ public sealed class ProfileRedactionExportTests
         }
 
         return logs;
+    }
+
+    /// <summary>
+    /// Builds a worker host whose Profile:Path points to a malformed file, expects StartAsync to fail with
+    /// <see cref="JobRadar.Core.Profile.ProfileLoadException"/>, runs <paramref name="emit"/> through the built
+    /// host's pipeline, then disposes the host, which flushes the exporters.
+    /// </summary>
+    private static async Task RunFailingHostAsync(OtlpTestReceiver langfuse, OtlpTestReceiver otlp, string profilePath, Action emit)
+    {
+        var keys = SyntheticLangfuseKeys.Create("redaction-malformed");
+        var builder = WorkerHost.CreateBuilder(["--environment", "Production"]);
+        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(new Dictionary<string, string?>
+        {
+            [TelemetryTestSettings.LangfusePublicKey] = keys.PublicValue,
+            [TelemetryTestSettings.LangfuseSecretKey] = keys.SecretValue,
+            [TelemetryTestSettings.LangfuseEndpoint] = langfuse.BaseUrl,
+            [TelemetryTestSettings.OtlpEndpoint] = otlp.BaseUrl,
+            [TelemetryTestSettings.ProfilePath] = profilePath,
+        }));
+        builder.Services.AddSingleton<TimeProvider>(new FakeTimeProvider());
+        using var host = builder.Build();
+        await Assert.ThrowsAsync<JobRadar.Core.Profile.ProfileLoadException>(() => host.StartAsync());
+        emit();
     }
 
     private static async Task<bool> BothHaveSpans(OtlpTestReceiver langfuse, OtlpTestReceiver otlp, string testCase) =>
