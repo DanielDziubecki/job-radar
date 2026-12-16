@@ -112,6 +112,23 @@ public sealed class DeduplicationJobTests(PostgresContainerFixture postgres) : I
         Assert.Equal(groups[original], groups[variantOffer]);
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task OffersWhoseTextDiffersOnlyByACaseFoldEquivalentThatLowercasingMissesShareOneGroup()
+    {
+        // Capital sigma lowercases to σ while final sigma stays ς, yet both fold to σ.
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var upper = await AddOfferAsync(db, "board-a", "1", "https://board-a.test/offers/1", "ΟΔΟΣ", "Senior Developer", ["Warszawa"]);
+        var lower = await AddOfferAsync(db, "board-b", "1", "https://board-b.test/offers/1", "οδος", "Senior Developer", ["Warszawa"]);
+        await using var services = BuildServices(db);
+
+        await services.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
+
+        var groups = await GroupsAsync(db);
+        Assert.NotNull(groups[upper]);
+        Assert.Equal(groups[upper], groups[lower]);
+    }
+
     // ---- AC5: no company, and location boundaries ------------------------------------------------------
 
     [Theory]
