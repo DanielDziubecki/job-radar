@@ -12,8 +12,10 @@ public sealed record ProfileOptions(string? Path, bool IsExplicit)
     public const string PathSetting = "Profile:Path";
 
     /// <summary>
-    /// A relative <c>Profile:Path</c> resolves against the content root, an absolute one is used as is. A blank
-    /// setting means <c>&lt;content root&gt;/private/profile.md</c> in Development and nothing elsewhere.
+    /// A fully qualified <c>Profile:Path</c> is used as is; any other path (relative, or on Windows drive- or
+    /// root-relative such as <c>C:profile.md</c> or <c>\profile.md</c>) resolves against the content root, never
+    /// the process's current directory. A blank setting means <c>&lt;content root&gt;/private/profile.md</c> in
+    /// Development and nothing elsewhere.
     /// </summary>
     public static ProfileOptions Resolve(IConfiguration configuration, IHostEnvironment environment)
     {
@@ -23,9 +25,9 @@ public sealed record ProfileOptions(string? Path, bool IsExplicit)
         if (!string.IsNullOrWhiteSpace(configured))
         {
             // Whitespace only decides blankness: a filename may legally start or end with a space.
-            var path = System.IO.Path.IsPathRooted(configured)
+            var path = System.IO.Path.IsPathFullyQualified(configured)
                 ? configured
-                : FullPathOrCombined(System.IO.Path.Combine(environment.ContentRootPath, configured));
+                : FullPathOrConfigured(configured, environment.ContentRootPath);
             return new ProfileOptions(path, IsExplicit: true);
         }
 
@@ -35,18 +37,19 @@ public sealed record ProfileOptions(string? Path, bool IsExplicit)
     }
 
     /// <summary>
-    /// Normalizes <paramref name="combined"/>; a path that cannot be normalized (e.g. it holds a NUL) is kept
-    /// as is, so reading it fails later as an unreadable file instead of while services are resolved.
+    /// Resolves <paramref name="configured"/> against <paramref name="contentRoot"/>; a path that cannot be
+    /// resolved (e.g. it holds a NUL) is kept combined, so reading it fails later as an unreadable file instead
+    /// of while services are resolved.
     /// </summary>
-    private static string FullPathOrCombined(string combined)
+    private static string FullPathOrConfigured(string configured, string contentRoot)
     {
         try
         {
-            return System.IO.Path.GetFullPath(combined);
+            return System.IO.Path.GetFullPath(configured, contentRoot);
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException or System.Security.SecurityException)
         {
-            return combined;
+            return System.IO.Path.Combine(contentRoot, configured);
         }
     }
 }
