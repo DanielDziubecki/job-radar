@@ -57,9 +57,9 @@ public static class ProfileParser
         {
             var number = i + 1;
             var line = lines[i].TrimEnd();
-            if (line.StartsWith("## ", StringComparison.Ordinal))
+            if (line == "##" || line.StartsWith("## ", StringComparison.Ordinal))
             {
-                var heading = line[3..].Trim();
+                var heading = line[2..].Trim();
                 var section = Array.Find(Sections, s => string.Equals(s, heading, StringComparison.OrdinalIgnoreCase))
                     ?? throw new ProfileFormatException(UnknownSectionHeading, number, "level-2 heading is not a known section");
                 if (bodies.ContainsKey(section))
@@ -87,9 +87,9 @@ public static class ProfileParser
             throw new ProfileFormatException(CvSummarySection, null, "section is blank");
         }
 
-        var mustHaves = Bullets(MustHavesSection, bodies[MustHavesSection]).Select(b => b.Text).ToList();
-        var dealBreakers = Bullets(DealBreakersSection, bodies[DealBreakersSection]).Select(ParseDealBreaker).ToList();
-        var preferences = Bullets(PreferencesSection, bodies[PreferencesSection]).Select(b => b.Text).ToList();
+        var mustHaves = Bullets(MustHavesSection, bodies[MustHavesSection]).Select(b => b.Text).ToList().AsReadOnly();
+        var dealBreakers = Bullets(DealBreakersSection, bodies[DealBreakersSection]).Select(ParseDealBreaker).ToList().AsReadOnly();
+        var preferences = Bullets(PreferencesSection, bodies[PreferencesSection]).Select(b => b.Text).ToList().AsReadOnly();
         return new Profile(cvSummary, mustHaves, dealBreakers, preferences);
     }
 
@@ -143,7 +143,7 @@ public static class ProfileParser
             throw new ProfileFormatException(DealBreakersSection, number, "deal-breaker has an empty value");
         }
 
-        return new DealBreaker(kind, values, null);
+        return new DealBreaker(kind, values.AsReadOnly(), null);
     }
 
     private static SalaryFloor ParseSalaryFloor(int number, string value)
