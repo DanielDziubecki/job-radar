@@ -204,7 +204,8 @@ public sealed class ProfileLoadingHostTests : IDisposable
         var elsewhere = Directory.CreateTempSubdirectory("job-radar-profile-abs-").FullName;
         try
         {
-            var path = Path.Combine(elsewhere, "mine.md");
+            // A trailing space is a valid filename character on Linux and macOS; the path must not be trimmed.
+            var path = Path.Combine(elsewhere, OperatingSystem.IsWindows() ? "mine.md" : "mine.md ");
             File.Copy(ExamplePath, path);
 
             var span = await StartDevelopmentHostAsync(path);
@@ -239,6 +240,50 @@ public sealed class ProfileLoadingHostTests : IDisposable
         Assert.Single(logs.Entries, e => e.Template == NotConfiguredTemplate);
         var span = Assert.Single(spans.Spans, IsProfileLoad);
         Assert.Null(span.Tag("profile.path"));
+        Assert.Equal("False", span.Tag("profile.present"));
+    }
+
+    [Fact]
+    public void TheLeakScanFindsAProfileLineInsideAStructuredSpanOrLogValue()
+    {
+        const string text = "## CV summary\nOrrimbel quarry-lantern cartographer of Hesk.\n";
+        const string line = "Orrimbel quarry-lantern cartographer of Hesk.";
+        using var span = new Activity("synthetic");
+        span.SetTag("synthetic.values", new[] { "harmless", line });
+        var log = new CapturedLogEntry("synthetic", LogLevel.Information, "fixed", [new("Values", new[] { "harmless", line })]);
+
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertNoProfileText(text, [], [span]));
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertNoProfileText(text, [log], []));
+    }
+
+    [Fact]
+    public void TheLeakScanFindsAProfileLineUsedAsAnEventOrLinkAttributeKey()
+    {
+        const string text = "## CV summary\nOrrimbel quarry-lantern cartographer of Hesk.\n";
+        const string line = "Orrimbel quarry-lantern cartographer of Hesk.";
+        using var withEvent = new Activity("synthetic");
+        withEvent.AddEvent(new ActivityEvent("fixed", tags: new ActivityTagsCollection { [line] = "harmless" }));
+        using var withLink = new Activity("synthetic");
+        withLink.AddLink(new ActivityLink(default, new ActivityTagsCollection { [line] = "harmless" }));
+
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertNoProfileText(text, [], [withEvent]));
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertNoProfileText(text, [], [withLink]));
+    }
+
+    [Fact]
+    public async Task ARelativePathThatCannotBeResolvedStopsStartupAsUnreadable()
+    {
+        var invalid = "x\0/profile.md";
+        var spans = new InMemorySpans();
+        using var host = BuildHost(invalid, new CollectingLoggerProvider(), spans);
+
+        var error = await Assert.ThrowsAsync<ProfileLoadException>(() => host.StartAsync());
+
+        Assert.Contains("Profile:Path", error.Message, StringComparison.Ordinal);
+        Assert.Contains("file could not be read", error.Message, StringComparison.Ordinal);
+        Assert.All(host.Services.GetServices<ISensitiveTextSource>(), source => Assert.Null(source.GetSensitiveText()));
+        var span = Assert.Single(spans.Spans, IsProfileLoad);
+        Assert.Equal(ActivityStatusCode.Error, span.Activity.Status);
         Assert.Equal("False", span.Tag("profile.present"));
     }
 
@@ -289,17 +334,43 @@ public sealed class ProfileLoadingHostTests : IDisposable
     private static string? State(CapturedLogEntry entry, string key) =>
         entry.State.FirstOrDefault(p => p.Key == key).Value?.ToString();
 
-    private static void AssertNoProfileText(string text, CollectingLoggerProvider logs, InMemorySpans spans)
+    private static void AssertNoProfileText(string text, CollectingLoggerProvider logs, InMemorySpans spans) =>
+        AssertNoProfileText(text, logs.Entries, spans.Spans.Select(s => s.Activity));
+
+    private static void AssertNoProfileText(string text, IEnumerable<CapturedLogEntry> logs, IEnumerable<Activity> spans)
     {
-        var captured = logs.Entries.SelectMany(e => e.AllText()).ToList();
-        foreach (var span in spans.Spans.Select(s => s.Activity))
+        var captured = new List<string>();
+        foreach (var entry in logs)
+        {
+            captured.Add(entry.Message);
+            foreach (var pair in entry.State)
+            {
+                captured.Add(pair.Key);
+                captured.AddRange(Texts(pair.Value));
+            }
+
+            for (var exception = entry.Exception; exception is not null; exception = exception.InnerException)
+            {
+                captured.Add(exception.ToString());
+            }
+        }
+
+        foreach (var span in spans)
         {
             captured.Add(span.DisplayName);
             captured.Add(span.OperationName);
             captured.Add(span.StatusDescription ?? string.Empty);
-            captured.AddRange(span.TagObjects.SelectMany(t => new[] { t.Key, Convert.ToString(t.Value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty }));
-            captured.AddRange(span.Events.SelectMany(e => e.Tags.Select(t => Convert.ToString(t.Value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty).Append(e.Name)));
-            captured.AddRange(span.Links.SelectMany(l => l.Tags ?? []).Select(t => Convert.ToString(t.Value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty));
+            captured.AddRange(Attributes(span.TagObjects));
+            foreach (var spanEvent in span.Events)
+            {
+                captured.Add(spanEvent.Name);
+                captured.AddRange(Attributes(spanEvent.Tags));
+            }
+
+            foreach (var link in span.Links)
+            {
+                captured.AddRange(Attributes(link.Tags ?? []));
+            }
         }
 
         Assert.NotEmpty(captured);
@@ -307,6 +378,36 @@ public sealed class ProfileLoadingHostTests : IDisposable
         {
             ProfileParserTests.AssertNoContent(text, value, "capture");
             Assert.DoesNotContain("[REDACTED profile", value, StringComparison.Ordinal);
+        }
+    }
+
+    private static IEnumerable<string> Attributes(IEnumerable<KeyValuePair<string, object?>> attributes) =>
+        attributes.SelectMany(a => Texts(a.Value).Prepend(a.Key));
+
+    /// <summary>A value's text, and for a structured value (array, list, pairs) the text of every element.</summary>
+    private static IEnumerable<string> Texts(object? value)
+    {
+        yield return Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+        if (value is System.Collections.IEnumerable items and not string)
+        {
+            foreach (var item in items)
+            {
+                if (item is KeyValuePair<string, object?> pair)
+                {
+                    yield return pair.Key;
+                    foreach (var inner in Texts(pair.Value))
+                    {
+                        yield return inner;
+                    }
+                }
+                else
+                {
+                    foreach (var inner in Texts(item))
+                    {
+                        yield return inner;
+                    }
+                }
+            }
         }
     }
 

@@ -22,15 +22,31 @@ public sealed record ProfileOptions(string? Path, bool IsExplicit)
         var configured = configuration[PathSetting];
         if (!string.IsNullOrWhiteSpace(configured))
         {
-            var trimmed = configured.Trim();
-            var path = System.IO.Path.IsPathRooted(trimmed)
-                ? trimmed
-                : System.IO.Path.GetFullPath(System.IO.Path.Combine(environment.ContentRootPath, trimmed));
+            // Whitespace only decides blankness: a filename may legally start or end with a space.
+            var path = System.IO.Path.IsPathRooted(configured)
+                ? configured
+                : FullPathOrCombined(System.IO.Path.Combine(environment.ContentRootPath, configured));
             return new ProfileOptions(path, IsExplicit: true);
         }
 
         return environment.IsDevelopment()
             ? new ProfileOptions(System.IO.Path.Combine(environment.ContentRootPath, "private", "profile.md"), IsExplicit: false)
             : new ProfileOptions(null, IsExplicit: false);
+    }
+
+    /// <summary>
+    /// Normalizes <paramref name="combined"/>; a path that cannot be normalized (e.g. it holds a NUL) is kept
+    /// as is, so reading it fails later as an unreadable file instead of while services are resolved.
+    /// </summary>
+    private static string FullPathOrCombined(string combined)
+    {
+        try
+        {
+            return System.IO.Path.GetFullPath(combined);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException or System.Security.SecurityException)
+        {
+            return combined;
+        }
     }
 }

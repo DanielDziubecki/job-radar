@@ -15,8 +15,11 @@ public sealed class ProfileParserTests
     {
         var profile = ProfileParser.Parse(Example);
 
-        Assert.StartsWith("Marisol Quenneby (fictional) has eleven years", profile.CvSummary, StringComparison.Ordinal);
-        Assert.EndsWith("event-sourced ledger.", profile.CvSummary, StringComparison.Ordinal);
+        Assert.Equal(
+            "Marisol Quenneby (fictional) has eleven years building lighthouse-keeping rota planners\n" +
+            "for the imaginary Dunwhistle Harbour Authority, most recently as a staff engineer\n" +
+            "moving a barnacle-survey archive onto an event-sourced ledger.",
+            profile.CvSummary);
         Assert.Equal(
             [
                 "Retrieval and ranking work on large text collections",
@@ -89,6 +92,17 @@ public sealed class ProfileParserTests
         Assert.Equal(new ParsedProfile("Repairs clocktowers.", [], [], []), profile);
     }
 
+    [Fact]
+    public void TheParsedProfileCannotBeChangedThroughItsLists()
+    {
+        var profile = ProfileParser.Parse(Example);
+
+        Assert.Throws<NotSupportedException>(() => ((IList<string>)profile.MustHaves)[0] = "changed");
+        Assert.Throws<NotSupportedException>(() => ((ICollection<string>)profile.Preferences).Add("added"));
+        Assert.Throws<NotSupportedException>(() => ((ICollection<DealBreaker>)profile.DealBreakers).Clear());
+        Assert.Throws<NotSupportedException>(() => ((IList<string>)profile.DealBreakers[0].Values)[0] = "changed");
+    }
+
     private const string Valid =
         "## CV summary\nQuorvane plinth-weaver of the Zelbrisk marshes.\n" +
         "## Must-haves\n- Yarrowind tessellation drills every fortnight\n" +
@@ -121,6 +135,16 @@ public sealed class ProfileParserTests
             "non-bullet line",
             Valid.Replace("- Yarrowind", "Yarrowind", StringComparison.Ordinal),
             "Must-haves", 4, "line is not a '- ' or '* ' bullet"
+        },
+        {
+            "empty heading before the first section",
+            "## \n" + Valid,
+            ProfileParser.UnknownSectionHeading, 1, "level-2 heading is not a known section"
+        },
+        {
+            "empty heading inside the cv summary",
+            Valid.Replace("## Must-haves", "##\n## Must-haves", StringComparison.Ordinal),
+            ProfileParser.UnknownSectionHeading, 3, "level-2 heading is not a known section"
         },
         {
             "unknown key",

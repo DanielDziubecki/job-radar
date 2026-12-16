@@ -28,7 +28,7 @@ case-insensitively:
 | `## Preferences` | Bullets only. May be empty. |
 
 - Lines before the first `## ` heading (a title, notes) are ignored.
-- Any other level-2 heading is an error (`unknown section heading`).
+- Any other level-2 heading, including an empty `##`, is an error (`unknown section heading`).
 - A bullet is a line starting with `- ` or `* `; both markers work in every section. Blank lines
   are allowed. Any other line in a bullet section is an error. Bullet text is trimmed.
 - LF and CRLF line endings both work.
@@ -65,6 +65,10 @@ Values are separated by commas, trimmed, kept in order, and none may be empty
 | relative path | any | resolved against the content root |
 | blank | Development | `<content root>/private/profile.md`; if that file is missing, **not configured** |
 | blank | anything else | **not configured** |
+
+A setting that is only whitespace counts as blank; any other value is used exactly as written,
+leading or trailing spaces included. A path that can't be resolved (for example, one holding a NUL)
+fails as `file could not be read`.
 
 Not configured: the worker starts and logs `Profile is not configured` once at Information. Asking
 for the profile (`IProfileProvider.GetProfile`) then throws `ProfileLoadException` saying
