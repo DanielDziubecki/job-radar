@@ -1,8 +1,9 @@
 # Database: offer storage and migrations
 
-JobRadar stores offers in Postgres in five tables, created by three EF Core migrations in
+JobRadar stores offers in Postgres in six tables, created by four EF Core migrations in
 `src/JobRadar.Core/Storage/Migrations`: `InitialOfferStorage` creates the first three,
-`AddOfferExtractions` adds `offer_extractions`, and `AddOfferEmbeddings` adds `offer_embeddings`:
+`AddOfferExtractions` adds `offer_extractions`, `AddOfferEmbeddings` adds `offer_embeddings`, and
+`AddOfferScores` adds `offer_scores`:
 
 | Table | Holds |
 | --- | --- |
@@ -11,8 +12,27 @@ JobRadar stores offers in Postgres in five tables, created by three EF Core migr
 | `offer_salary_ranges` | The salary ranges of an offer, in order: contract type, min, optional max, ISO 4217 currency, period (`Hour`, `Day`, `Month`, `Year`). |
 | `offer_extractions` | The extraction state, one row per extracted raw offer (`raw_offer_id` is the key): the content hash it was extracted from, status (`Succeeded` or `Failed`), attempts, a failure reason code, the reported cost in USD (`cost_usd`, null when none was reported) and `extracted_at`. A raw offer with no row here, or with a row for another content hash, is extracted (at LLM cost) on the next extraction run. |
 | `offer_embeddings` | The deduplication embedding, one row per embedded offer (`offer_id` is the key; deleted with its offer): the embedding `model` id that made it, `text_hash` (lowercase SHA-256 hex of the embedded text), the `vector` (`real[]`) and `embedded_at`. A row is used only while its model is the pinned `Llm:Embeddings:Model` and its hash matches the offer's current text; otherwise the offer is embedded again (at LLM cost) on the next deduplication run. |
+| `offer_scores` | The ranking outcome, one row per scored offer and profile version (key `(offer_id, profile_version)`; deleted with its offer): `profile_version` (the lowercase SHA-256 hex of the profile file), the raw offer's `content_hash` it was scored from, status (`Succeeded` or `Failed`), `score` (0–100), `reason` (one paragraph), `gaps` (`text[]`, the missing skills in answer order), attempts, a failure reason code, `cost_usd` (null when none was reported) and `scored_at`. Score, reason and gaps are null on a `Failed` row. See "When an offer is scored" below. |
 
 EF Core records applied migrations in `__EFMigrationsHistory`.
+
+## When an offer is scored: `offer_scores`
+
+The ranking job (`IRankingJob`, not scheduled yet) looks only at canonical offers (the lowest
+`offers.id` of each `dedup_group_id`; offers without a group are not ranked). A canonical offer is:
+
+- **ineligible** when its raw offer's `offer_extractions` row is not `Succeeded` for the raw offer's
+  current `content_hash` (not extracted yet, or a re-extraction failed and the offer keeps its old
+  fields). It is not sent and its existing score rows are left as they are;
+- **skipped** when it has an `offer_scores` row for the current profile version whose
+  `content_hash` equals the raw offer's current one. `Failed` rows count as done and are not retried;
+- **rejected** when a deal-breaker rejects it (`HardFilter`). Rejections are not stored;
+- otherwise **due**: it is sent to the ranking model and its row for this profile version is
+  written or replaced.
+
+Changing the offer's content (and re-extracting and re-deduplicating it) or editing the profile
+file makes offers due again, at LLM cost. Rows of older profile versions stay. A change to the
+ranking prompt alone does not make anything due.
 
 ## Deduplication groups: `offers.dedup_group_id`
 
@@ -95,26 +115,29 @@ a new version that needs a new migration. Until then the app fails on the missin
 
 ## Reverting all offer migrations
 
-Reverting to before `InitialOfferStorage` runs the `Down` of `AddOfferEmbeddings`, then of
-`AddOfferExtractions` and then of `InitialOfferStorage`, and **drops `offer_embeddings`,
-`offer_extractions`, `raw_offers`, `offers` and `offer_salary_ranges` with all their data**. `migrate` cannot revert. Reverting is a manual
+Reverting to before `InitialOfferStorage` runs the `Down` of `AddOfferScores`, then of
+`AddOfferEmbeddings`, then of `AddOfferExtractions` and then of `InitialOfferStorage`, and **drops
+`offer_scores`, `offer_embeddings`, `offer_extractions`, `raw_offers`, `offers` and
+`offer_salary_ranges` with all their data**. `migrate` cannot revert. Reverting is a manual
 operator step with the EF Core tools, for example:
 
 ```bash
 dotnet ef database update 0 --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
 ```
 
-or the same in plain SQL, which is what the three migrations' `Down` do. `offer_embeddings`
-references `offers` and `offer_extractions` references `raw_offers`, so they are dropped first,
-and all three history entries go in the same transaction:
+or the same in plain SQL, which is what the four migrations' `Down` do. `offer_scores` and
+`offer_embeddings` reference `offers` and `offer_extractions` references `raw_offers`, so they are
+dropped first, and all four history entries go in the same transaction:
 
 ```sql
 BEGIN;
+DROP TABLE offer_scores;
 DROP TABLE offer_embeddings;
 DROP TABLE offer_extractions;
 DROP TABLE offer_salary_ranges;
 DROP TABLE offers;
 DROP TABLE raw_offers;
+DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOfferScores';
 DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOfferEmbeddings';
 DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOfferExtractions';
 DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_InitialOfferStorage';
@@ -123,15 +146,16 @@ COMMIT;
 
 Revert only in one of these two cases:
 
-1. **The five offer tables are empty.** Check first:
+1. **The six offer tables are empty.** Check first:
    ```sql
    SELECT (SELECT count(*) FROM raw_offers)          AS raw_offers,
           (SELECT count(*) FROM offers)              AS offers,
           (SELECT count(*) FROM offer_salary_ranges) AS offer_salary_ranges,
           (SELECT count(*) FROM offer_extractions)   AS offer_extractions,
-          (SELECT count(*) FROM offer_embeddings)    AS offer_embeddings;
+          (SELECT count(*) FROM offer_embeddings)    AS offer_embeddings,
+          (SELECT count(*) FROM offer_scores)        AS offer_scores;
    ```
-   If all five are `0`, reverting loses nothing.
+   If all six are `0`, reverting loses nothing.
 2. **Otherwise, follow this procedure exactly**, so no committed offer is lost:
    1. **Stop every offer writer**: the worker and the API, every instance. Confirm none are
       running (for example `docker compose ps` shows them stopped, and
@@ -147,10 +171,10 @@ Revert only in one of these two cases:
       pg_restore --no-owner --exit-on-error --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar_restore_check" jobradar-before-revert.dump
       for db in jobradar jobradar_restore_check; do
         psql "postgresql://jobradar@127.0.0.1:5432/$db" --tuples-only --command \
-          "SELECT '$db', (SELECT count(*) FROM raw_offers), (SELECT count(*) FROM offers), (SELECT count(*) FROM offer_salary_ranges), (SELECT count(*) FROM offer_extractions), (SELECT count(*) FROM offer_embeddings);"
+          "SELECT '$db', (SELECT count(*) FROM raw_offers), (SELECT count(*) FROM offers), (SELECT count(*) FROM offer_salary_ranges), (SELECT count(*) FROM offer_extractions), (SELECT count(*) FROM offer_embeddings), (SELECT count(*) FROM offer_scores);"
       done
       ```
-      The five counts must be equal for both databases. If not, stop: do not revert.
+      The six counts must be equal for both databases. If not, stop: do not revert.
    4. **Only then revert** the migration (the command above).
    5. **Keep every writer stopped** until the data is restored into the target database (below)
       and its row counts are verified.
@@ -159,9 +183,10 @@ Revert only in one of these two cases:
 
 To restore the offers into the target database after a revert (for example once the fixed
 migration is applied again), with writers still stopped. A dump taken at the
-`AddOfferEmbeddings` schema is restored with all five tables, `offer_extractions` and
-`offer_embeddings` included: without them every raw offer would be extracted again, and every
-representative offer embedded again, at LLM cost, on the next runs.
+`AddOfferScores` schema is restored with all six tables, `offer_extractions`, `offer_embeddings`
+and `offer_scores` included: without them every raw offer would be extracted again, every
+representative offer embedded again, and every passing offer scored again, at LLM cost, on the
+next runs.
 
 ```bash
 # Recreate the schema at the migration the dump was taken from
@@ -169,7 +194,7 @@ ConnectionStrings__JobRadar='…' dotnet run --project src/JobRadar.Worker -- mi
 
 # Load only the data, into the existing tables, in one transaction
 pg_restore --data-only --single-transaction --disable-triggers --exit-on-error \
-  --table=raw_offers --table=offers --table=offer_salary_ranges --table=offer_extractions --table=offer_embeddings \
+  --table=raw_offers --table=offers --table=offer_salary_ranges --table=offer_extractions --table=offer_embeddings --table=offer_scores \
   --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
 
 # Move the identity sequences past the restored ids
@@ -180,12 +205,12 @@ SELECT setval(pg_get_serial_sequence('offer_salary_ranges', 'id'), coalesce(max(
 SQL
 ```
 
-`offer_extractions` and `offer_embeddings` have no identity sequence: their keys are the raw
-offer's and the offer's id.
+`offer_extractions`, `offer_embeddings` and `offer_scores` have no identity sequence: their keys
+are the raw offer's id, the offer's id, and the offer's id with the profile version.
 
 `--disable-triggers` needs a superuser. Then compare the row counts of `raw_offers`,
-`offers`, `offer_salary_ranges`, `offer_extractions` and `offer_embeddings` with the counts from
-step 3. Start the
+`offers`, `offer_salary_ranges`, `offer_extractions`, `offer_embeddings` and `offer_scores` with
+the counts from step 3. Start the
 worker and the API again only when they match.
 
 To restore the whole database instead (schema, history and data, for example onto a new server):
@@ -197,9 +222,57 @@ pg_restore --no-owner --exit-on-error --dbname="postgresql://jobradar@127.0.0.1:
 
 Pass passwords through `PGPASSWORD` or a `~/.pgpass` file, never on the command line.
 
-## Reverting only `AddOfferEmbeddings` (deliberate rollback)
+## Reverting only `AddOfferScores` (deliberate rollback)
 
 Reverting only the latest migration is a separate, deliberate rollback, not part of a restore.
+Its `Down` **drops `offer_scores` and with it every stored score, reason and gaps**.
+`raw_offers`, `offers`, `offer_salary_ranges`, `offer_extractions` and `offer_embeddings` and
+their rows are kept.
+
+Know the cost before you do it: once `AddOfferScores` is applied again, `offer_scores` is empty,
+so **every passing canonical offer is scored again by the ranking model, and paid for, on the
+next ranking run**. That includes offers recorded as `Failed`, which are otherwise never retried.
+
+Stop the worker first, so no ranking run writes while you revert. Then, with the EF Core tools:
+
+```bash
+dotnet ef database update AddOfferEmbeddings --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
+```
+
+or the same in plain SQL:
+
+```sql
+BEGIN;
+DROP TABLE offer_scores;
+DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOfferScores';
+COMMIT;
+```
+
+To keep the scores instead, take and verify a dump first (steps 1–3 above) before reverting. If
+you will also revert `AddOfferEmbeddings` or `AddOfferExtractions` (below), this one dump serves
+every rollback: do not take another one over it. After `migrate` has applied `AddOfferScores`
+again, restore **only** `offer_scores`, with the worker still stopped:
+
+```bash
+ConnectionStrings__JobRadar='…' dotnet run --project src/JobRadar.Worker -- migrate
+
+pg_restore --data-only --single-transaction --exit-on-error \
+  --table=offer_scores \
+  --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
+```
+
+`--disable-triggers` is not needed: the foreign key's target, `offers`, still holds every row.
+Then check that the count of `offer_scores` equals the one from step 3 and that the other five
+counts are unchanged.
+
+## Reverting `AddOfferEmbeddings` (deliberate rollback)
+
+This rollback starts from the `AddOfferEmbeddings` schema: on a database at the latest migration,
+revert `AddOfferScores` first (above), using **the same dump**, taken and verified once before
+`offer_scores` was dropped. The EF command below targets `AddOfferExtractions`, so from the latest
+schema it would also run `AddOfferScores`' `Down`, while the SQL below drops only
+`offer_embeddings`; reverting `AddOfferScores` first makes both procedures do the same thing.
+
 Its `Down` **drops `offer_embeddings` and with it every stored deduplication embedding**.
 `raw_offers`, `offers`, `offer_salary_ranges` and `offer_extractions` and their rows are kept,
 and so are the `dedup_group_id` values already written.
@@ -224,9 +297,10 @@ DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOfferEmbeddin
 COMMIT;
 ```
 
-To keep the embeddings instead, take a dump first (step 2 above) before reverting. If you will
-also revert `AddOfferExtractions` (below), this one dump serves both rollbacks: do not take
-another one over it. After
+To keep the embeddings instead, use the dump taken before `AddOfferScores` was reverted; starting
+from the `AddOfferEmbeddings` schema, take one first (step 2 above). If you will also revert
+`AddOfferExtractions` (below), this one dump serves both rollbacks: do not take another one over
+it. After
 `migrate` has applied `AddOfferEmbeddings` again, restore **only** `offer_embeddings`, with the
 worker still stopped:
 
@@ -239,19 +313,21 @@ pg_restore --data-only --single-transaction --exit-on-error \
 ```
 
 Then check that the count of `offer_embeddings` equals the one from step 3 and that the other
-four counts are unchanged.
+four counts are unchanged. The same `migrate` run applies `AddOfferScores` again as well: restore
+`offer_scores` from the same dump as in the section above.
 
 ## Reverting `AddOfferExtractions` (deliberate rollback)
 
 This rollback starts from the `AddOfferExtractions` schema. On a database at the latest
-migration, `offer_embeddings` has to go first: the EF command below targets
+migration, `offer_scores` and then `offer_embeddings` have to go first (both sections above, with
+the same dump): the EF command below targets
 `InitialOfferStorage`, so from the latest schema it would also run `AddOfferEmbeddings`' `Down`
 and drop `offer_embeddings`, while the SQL below drops only `offer_extractions`. Reverting
 `AddOfferEmbeddings` first (its command or SQL above) makes both procedures do the same thing.
 
-**One dump for both rollbacks.** From the latest migration, take and verify the dump (steps 1–3
-above) **once, before dropping either table**, so it holds both `offer_extractions` and
-`offer_embeddings`. Do not take a second dump between the two reverts: a dump taken after
+**One dump for every rollback.** From the latest migration, take and verify the dump (steps 1–3
+above) **once, before dropping any table**, so it holds `offer_extractions`, `offer_embeddings`
+and `offer_scores`. Do not take a second dump between the two reverts: a dump taken after
 `offer_embeddings` is dropped has no embeddings to restore, and writing it to
 `jobradar-before-revert.dump` would overwrite the only copy that has them. If you want a dump at
 each step anyway, give each its own file name and restore `offer_embeddings` only from the one
@@ -282,7 +358,7 @@ DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOfferExtracti
 COMMIT;
 ```
 
-To keep the extraction state instead, use the dump taken before either revert (above). Starting
+To keep the extraction state instead, use the dump taken before any revert (above). Starting
 from the `AddOfferExtractions` schema, a dump taken now (step 2) is enough. After
 `migrate` has applied `AddOfferExtractions` again, restore **only** `offer_extractions`, with the
 worker still stopped. Do not use the full data-only restore above here: `raw_offers`, `offers` and
@@ -305,7 +381,7 @@ psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
   "SELECT (SELECT count(*) FROM raw_offers), (SELECT count(*) FROM offers), (SELECT count(*) FROM offer_salary_ranges), (SELECT count(*) FROM offer_extractions);"
 ```
 
-The same `migrate` run applies `AddOfferEmbeddings` again as well. If you kept the embeddings,
-restore `offer_embeddings` as in the section above **from the same dump**
-(`jobradar-before-revert.dump`, taken before either table was dropped), and check that its count
-equals the one from step 3.
+The same `migrate` run applies `AddOfferEmbeddings` and `AddOfferScores` again as well. If you
+kept the embeddings and scores, restore `offer_embeddings` and then `offer_scores` as in the
+sections above **from the same dump** (`jobradar-before-revert.dump`, taken before any table was
+dropped), and check that their counts equal the ones from step 3.
