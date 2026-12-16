@@ -13,6 +13,8 @@
   <ItemGroup>
     <!-- The extraction system prompt (repo copy; Langfuse prompt management replaces it in M2). -->
     <EmbeddedResource Include="Extraction/Prompts/extraction.md" LogicalName="JobRadar.Core.Extraction.Prompts.extraction.md" />
+    <!-- The ranking system prompt (repo copy; Langfuse prompt management replaces it in M2). -->
+    <EmbeddedResource Include="Ranking/Prompts/ranking.md" LogicalName="JobRadar.Core.Ranking.Prompts.ranking.md" />
     <!-- Pinned Unicode full case folding table for the dedup text key. -->
     <EmbeddedResource Include="Deduplication/CaseFolding.txt" LogicalName="JobRadar.Core.Deduplication.CaseFolding.txt" />
   </ItemGroup>

@@ -1,0 +1,431 @@
+using System.Data;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using JobRadar.Core.Deduplication;
+using JobRadar.Core.Llm;
+using JobRadar.Core.Profile;
+using JobRadar.Core.Storage;
+using JobRadar.Core.Telemetry;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace JobRadar.Core.Ranking;
+
+/// <summary>
+/// One ranking run over every canonical offer that is due for the current profile version. Runs must not overlap:
+/// the due offers are read as a snapshot without claiming them. The caller that schedules it (the daily pipeline)
+/// runs it one at a time.
+/// </summary>
+public interface IRankingJob
+{
+    /// <summary>Scores every due canonical offer that passes the hard filter; returns the run's counts and cost.</summary>
+    Task<RankingRunSummary> RunAsync(CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// The outcome of one run. <see cref="Processed"/> = <see cref="Scored"/> + <see cref="Failed"/>.
+/// <see cref="Deferred"/> offers hit an LLM request failure and are tried again next run. <see cref="Rejected"/>
+/// offers failed a deal-breaker and were not sent. <see cref="Ineligible"/> canonical offers have no Succeeded
+/// extraction for their raw offer's current content. <see cref="Skipped"/> offers already have a row for their
+/// current content and this profile version. <see cref="TotalCostUsd"/> sums every cost the model reported
+/// (deferred offers included); <see cref="CallsWithoutReportedCost"/> counts responses without one.
+/// <see cref="CostPerThousandOffersUsd"/> is the total cost per 1,000 processed offers, null when none was processed.
+/// </summary>
+public sealed record RankingRunSummary(
+    int Processed,
+    int Scored,
+    int Failed,
+    int Deferred,
+    int Rejected,
+    int Ineligible,
+    int Skipped,
+    decimal TotalCostUsd,
+    int CallsWithoutReportedCost,
+    decimal? CostPerThousandOffersUsd);
+
+/// <summary>
+/// Takes each canonical offer (<see cref="DedupGroupQueries.CanonicalOffers"/>) whose raw offer was extracted
+/// successfully for its current content, applies <see cref="HardFilter"/>, and sends the offers that pass to the
+/// <see cref="IChatClient"/> keyed <see cref="LlmSteps.Ranking"/> with the embedded ranking prompt, a JSON-schema
+/// response format and the profile-data marker. A valid answer is stored in <c>offer_scores</c> for the offer and
+/// the profile version (the SHA-256 of the profile file); an answer that stays invalid after
+/// <see cref="RankingOptions.MaxAttempts"/> calls is stored as Failed. An <see cref="LlmRequestFailedException"/>
+/// writes nothing, so the next run tries again; <see cref="LlmNotConfiguredException"/> and
+/// <see cref="ProfileLoadException"/> stop the run. Logs and spans carry ids, counts and reason codes, never
+/// profile, offer or answer text.
+/// </summary>
+public sealed partial class RankingJob(
+    IServiceScopeFactory scopes,
+    IProfileProvider profileProvider,
+    ProfileFile profileFile,
+    IOptions<RankingOptions> options,
+    TimeProvider timeProvider,
+    ILogger<RankingJob> logger) : IRankingJob
+{
+    /// <summary>The line before the CV summary in the user message.</summary>
+    public const string CvSummaryStart = "<<<PROFILE CV SUMMARY START>>>";
+
+    /// <summary>The line after the CV summary in the user message.</summary>
+    public const string CvSummaryEnd = "<<<PROFILE CV SUMMARY END>>>";
+
+    /// <summary>The line before the must-haves in the user message.</summary>
+    public const string MustHavesStart = "<<<PROFILE MUST-HAVES START>>>";
+
+    /// <summary>The line after the must-haves in the user message.</summary>
+    public const string MustHavesEnd = "<<<PROFILE MUST-HAVES END>>>";
+
+    /// <summary>The line before the preferences in the user message.</summary>
+    public const string PreferencesStart = "<<<PROFILE PREFERENCES START>>>";
+
+    /// <summary>The line after the preferences in the user message.</summary>
+    public const string PreferencesEnd = "<<<PROFILE PREFERENCES END>>>";
+
+    /// <summary>The line before the offer's typed fields (JSON) in the user message.</summary>
+    public const string OfferFieldsStart = "<<<OFFER FIELDS START>>>";
+
+    /// <summary>The line after the offer's typed fields in the user message.</summary>
+    public const string OfferFieldsEnd = "<<<OFFER FIELDS END>>>";
+
+    /// <summary>The line before the raw payload in the user message.</summary>
+    public const string PayloadStart = "<<<OFFER PAYLOAD START>>>";
+
+    /// <summary>The line after the raw payload in the user message.</summary>
+    public const string PayloadEnd = "<<<OFFER PAYLOAD END>>>";
+
+    /// <summary>The name of the span of one offer's scoring.</summary>
+    public const string SpanName = "ranking.offer";
+
+    /// <summary>The span tag holding the offer id.</summary>
+    public const string OfferIdTag = "jobradar.offer.id";
+
+    /// <summary>The span tag holding the profile version (the profile file's SHA-256).</summary>
+    public const string ProfileVersionTag = "jobradar.ranking.profile_version";
+
+    /// <summary>The span tag holding the outcome: Succeeded, Failed or Deferred.</summary>
+    public const string StatusTag = "jobradar.ranking.status";
+
+    /// <summary>The span tag holding the number of model calls.</summary>
+    public const string AttemptsTag = "jobradar.ranking.attempts";
+
+    /// <summary>The span tag holding the stored score.</summary>
+    public const string ScoreTag = "jobradar.ranking.score";
+
+    /// <summary>The span tag holding the failure reason code.</summary>
+    public const string FailureReasonTag = "jobradar.ranking.failure_reason";
+
+    /// <summary>The ranking system prompt, embedded from <c>Ranking/Prompts/ranking.md</c>.</summary>
+    public static string SystemPrompt { get; } = LoadPrompt();
+
+    private static readonly JsonSerializerOptions FieldsJson = new() { WriteIndented = true };
+
+    /// <inheritdoc />
+    public async Task<RankingRunSummary> RunAsync(CancellationToken cancellationToken)
+    {
+        var profile = profileProvider.GetProfile();
+        var profileVersion = profileFile.Sha256
+            ?? throw new ProfileLoadException(profileFile.Options.Path, FileProfileProvider.NotConfiguredReason);
+        var maxAttempts = options.Value.MaxAttempts;
+        var tally = new Tally();
+        var due = new List<DueOffer>();
+        var scope = scopes.CreateAsyncScope();
+        await using (scope.ConfigureAwait(false))
+        {
+            var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
+
+            // Both queries read one snapshot; it ends before any model call.
+            var snapshot = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
+            await using var snapshotScope = snapshot.ConfigureAwait(false);
+            var canonical = await DedupGroupQueries.CanonicalOffers(context)
+                .AsNoTracking()
+                .Include(o => o.SalaryRanges)
+                .OrderBy(o => o.Id)
+                .ToListAsync(cancellationToken).ConfigureAwait(false);
+            var ids = canonical.Select(o => o.Id).ToList();
+            var states = await (
+                from offer in context.Offers
+                where ids.Contains(offer.Id)
+                join raw in context.RawOffers on offer.RawOfferId equals raw.Id
+                join extraction in context.OfferExtractions on raw.Id equals extraction.RawOfferId into extractions
+                from extraction in extractions.DefaultIfEmpty()
+                join score in context.OfferScores.Where(s => s.ProfileVersion == profileVersion) on offer.Id equals score.OfferId into scores
+                from score in scores.DefaultIfEmpty()
+                select new OfferState(
+                    offer.Id,
+                    raw.Payload,
+                    raw.ContentHash,
+                    extraction == null ? null : extraction.Status,
+                    extraction == null ? null : extraction.ContentHash,
+                    score == null ? null : score.ContentHash))
+                .ToDictionaryAsync(s => s.OfferId, cancellationToken).ConfigureAwait(false);
+            await snapshot.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+            foreach (var offer in canonical)
+            {
+                var state = states[offer.Id];
+                if (state.ExtractionStatus != ExtractionStatus.Succeeded || state.ExtractionHash != state.ContentHash)
+                {
+                    tally.Ineligible++;
+                }
+                else if (state.ScoreHash == state.ContentHash)
+                {
+                    tally.Skipped++;
+                }
+                else if (!HardFilter.Evaluate(offer, profile.DealBreakers).Passed)
+                {
+                    tally.Rejected++;
+                }
+                else
+                {
+                    due.Add(new DueOffer(offer, state.Payload, state.ContentHash));
+                }
+            }
+        }
+
+        if (due.Count > 0)
+        {
+            var clientScope = scopes.CreateAsyncScope();
+            await using (clientScope.ConfigureAwait(false))
+            {
+                var client = clientScope.ServiceProvider.GetRequiredKeyedService<IChatClient>(LlmSteps.Ranking);
+                foreach (var offer in due)
+                {
+                    await ScoreAsync(client, profile, profileVersion, offer, maxAttempts, tally, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+
+        var processed = tally.Scored + tally.Failed;
+        decimal? perThousand = processed == 0 ? null : tally.TotalCost / processed * 1000m;
+        var summary = new RankingRunSummary(
+            processed, tally.Scored, tally.Failed, tally.Deferred, tally.Rejected, tally.Ineligible, tally.Skipped,
+            tally.TotalCost, tally.CallsWithoutCost, perThousand);
+        LogRunSummary(logger, summary.Processed, summary.Scored, summary.Failed, summary.Deferred, summary.Rejected, summary.Ineligible,
+            summary.Skipped, summary.TotalCostUsd, summary.CostPerThousandOffersUsd, summary.CallsWithoutReportedCost);
+        return summary;
+    }
+
+    private async Task ScoreAsync(
+        IChatClient client, Profile.Profile profile, string profileVersion, DueOffer offer, int maxAttempts, Tally tally, CancellationToken cancellationToken)
+    {
+        var offerId = offer.Offer.Id;
+        using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
+        activity?.SetTag(OfferIdTag, offerId);
+        activity?.SetTag(ProfileVersionTag, profileVersion);
+        decimal? offerCost = null;
+        var attempts = 0;
+        string? failureReason = null;
+        RankingAnswer? answer = null;
+        var messages = Messages(profile, offer);
+        while (attempts < maxAttempts)
+        {
+            attempts++;
+            var chatOptions = new ChatOptions { ResponseFormat = RankingAnswerParser.ResponseFormat }.WithProfileData();
+            ChatResponse response;
+            try
+            {
+                response = await client.GetResponseAsync(messages, chatOptions, cancellationToken).ConfigureAwait(false);
+            }
+            catch (LlmRequestFailedException exception)
+            {
+                tally.Deferred++;
+                activity?.SetTag(AttemptsTag, attempts);
+                activity?.SetTag(StatusTag, "Deferred");
+                activity?.SetStatus(ActivityStatusCode.Error, nameof(LlmRequestFailedException));
+                LogDeferred(logger, offerId, attempts, exception.Status);
+                return;
+            }
+            catch (LlmNotConfiguredException)
+            {
+                activity?.SetStatus(ActivityStatusCode.Error, nameof(LlmNotConfiguredException));
+                throw;
+            }
+
+            if (ReportedCost(response) is { } cost)
+            {
+                offerCost = (offerCost ?? 0m) + cost;
+                tally.TotalCost += cost;
+            }
+            else
+            {
+                tally.CallsWithoutCost++;
+            }
+
+            var result = RankingAnswerParser.Parse(response.Text);
+            if (result.Answer is { } valid)
+            {
+                answer = valid;
+                break;
+            }
+
+            failureReason = result.FailureReason ?? "invalid";
+            LogAttemptRejected(logger, offerId, attempts, maxAttempts, failureReason);
+        }
+
+        activity?.SetTag(AttemptsTag, attempts);
+        var scoredAt = timeProvider.GetUtcNow().ToUniversalTime();
+        if (answer is not null)
+        {
+            await SaveAsync(offerId, profileVersion, offer.ContentHash, ScoreStatus.Succeeded, answer, attempts, null, offerCost, scoredAt, cancellationToken)
+                .ConfigureAwait(false);
+            tally.Scored++;
+            activity?.SetTag(StatusTag, nameof(ScoreStatus.Succeeded));
+            activity?.SetTag(ScoreTag, answer.Score);
+            return;
+        }
+
+        var reason = failureReason ?? "invalid";
+        await SaveAsync(offerId, profileVersion, offer.ContentHash, ScoreStatus.Failed, null, attempts, reason, offerCost, scoredAt, cancellationToken)
+            .ConfigureAwait(false);
+        tally.Failed++;
+        activity?.SetTag(StatusTag, nameof(ScoreStatus.Failed));
+        activity?.SetTag(FailureReasonTag, reason);
+        activity?.SetStatus(ActivityStatusCode.Error, reason);
+        LogFailed(logger, offerId, attempts, reason);
+    }
+
+    private async Task SaveAsync(
+        long offerId,
+        string profileVersion,
+        string contentHash,
+        ScoreStatus status,
+        RankingAnswer? answer,
+        int attempts,
+        string? failureReason,
+        decimal? cost,
+        DateTimeOffset scoredAt,
+        CancellationToken cancellationToken)
+    {
+        var scope = scopes.CreateAsyncScope();
+        await using (scope.ConfigureAwait(false))
+        {
+            var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
+            var row = await context.OfferScores
+                .SingleOrDefaultAsync(s => s.OfferId == offerId && s.ProfileVersion == profileVersion, cancellationToken).ConfigureAwait(false);
+            if (row is null)
+            {
+                context.OfferScores.Add(new OfferScore(
+                    offerId, profileVersion, contentHash, status, answer?.Score, answer?.Reason, answer?.Gaps, attempts, failureReason, cost, scoredAt));
+            }
+            else
+            {
+                row.Record(contentHash, status, answer?.Score, answer?.Reason, answer?.Gaps, attempts, failureReason, cost, scoredAt);
+            }
+
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// The system message is exactly the prompt; the user message holds the profile (without deal-breakers) and
+    /// the offer, each part between fixed delimiter lines.
+    /// </summary>
+    private static List<ChatMessage> Messages(Profile.Profile profile, DueOffer offer)
+    {
+        var user = new StringBuilder()
+            .Append(CvSummaryStart).Append('\n').Append(profile.CvSummary).Append('\n').Append(CvSummaryEnd).Append('\n')
+            .Append(MustHavesStart).Append('\n').Append(Bullets(profile.MustHaves)).Append(MustHavesEnd).Append('\n')
+            .Append(PreferencesStart).Append('\n').Append(Bullets(profile.Preferences)).Append(PreferencesEnd).Append('\n')
+            .Append(OfferFieldsStart).Append('\n').Append(OfferFields(offer.Offer)).Append('\n').Append(OfferFieldsEnd).Append('\n')
+            .Append(PayloadStart).Append('\n').Append(offer.Payload).Append('\n').Append(PayloadEnd)
+            .ToString();
+        return
+        [
+            new(ChatRole.System, SystemPrompt),
+            new(ChatRole.User, user),
+        ];
+    }
+
+    private static string Bullets(IEnumerable<string> items) =>
+        string.Concat(items.Select(item => $"- {item}\n"));
+
+    private static string OfferFields(Offer offer) => JsonSerializer.Serialize(
+        new
+        {
+            title = offer.Title,
+            company = offer.Company,
+            seniority = offer.Seniority,
+            contractTypes = offer.ContractTypes,
+            salaryRanges = offer.SalaryRanges.OrderBy(r => r.Position).Select(r => new
+            {
+                contractType = r.ContractType,
+                min = r.Min,
+                max = r.Max,
+                currency = r.Currency,
+                period = r.Period.ToString().ToLowerInvariant(),
+            }),
+            workMode = offer.WorkMode,
+            locations = offer.Locations,
+            requiredSkills = offer.RequiredSkills,
+            niceToHaveSkills = offer.NiceToHaveSkills,
+            postedDate = offer.PostedDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            url = offer.Url,
+        },
+        FieldsJson);
+
+    private static decimal? ReportedCost(ChatResponse response)
+    {
+        if (response.AdditionalProperties is null || !response.AdditionalProperties.TryGetValue(LlmUsage.CostKey, out var value))
+        {
+            return null;
+        }
+
+        return value switch
+        {
+            double d when double.IsFinite(d) && Math.Abs(d) < 1e15 => (decimal)d,
+            decimal m => m,
+            _ => null,
+        };
+    }
+
+    private static string LoadPrompt()
+    {
+        const string name = "JobRadar.Core.Ranking.Prompts.ranking.md";
+        using var stream = typeof(RankingJob).Assembly.GetManifestResourceStream(name)
+            ?? throw new InvalidOperationException($"The embedded resource {name} is missing.");
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    private sealed record OfferState(
+        long OfferId, string Payload, string ContentHash, ExtractionStatus? ExtractionStatus, string? ExtractionHash, string? ScoreHash);
+
+    private sealed record DueOffer(Offer Offer, string Payload, string ContentHash);
+
+    private sealed class Tally
+    {
+        public int Scored { get; set; }
+
+        public int Failed { get; set; }
+
+        public int Deferred { get; set; }
+
+        public int Rejected { get; set; }
+
+        public int Ineligible { get; set; }
+
+        public int Skipped { get; set; }
+
+        public decimal TotalCost { get; set; }
+
+        public int CallsWithoutCost { get; set; }
+    }
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Ranking of offer {OfferId}: attempt {Attempt} of {MaxAttempts} rejected ({FailureReason})")]
+    private static partial void LogAttemptRejected(ILogger logger, long offerId, int attempt, int maxAttempts, string failureReason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Ranking of offer {OfferId} failed after {Attempts} attempts: {FailureReason}")]
+    private static partial void LogFailed(ILogger logger, long offerId, int attempts, string failureReason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Ranking of offer {OfferId} deferred: the LLM request failed on attempt {Attempt} (HTTP status {Status})")]
+    private static partial void LogDeferred(ILogger logger, long offerId, int attempt, int? status);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Ranking run: {Processed} processed ({Scored} scored, {Failed} failed), {Deferred} deferred, {Rejected} rejected, {Ineligible} ineligible, {Skipped} skipped; total cost {TotalCostUsd} USD, {CostPerThousandOffersUsd} USD per 1,000 offers, {CallsWithoutReportedCost} calls without reported cost")]
+    private static partial void LogRunSummary(
+        ILogger logger, int processed, int scored, int failed, int deferred, int rejected, int ineligible, int skipped,
+        decimal totalCostUsd, decimal? costPerThousandOffersUsd, int callsWithoutReportedCost);
+}
