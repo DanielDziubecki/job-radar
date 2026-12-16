@@ -42,7 +42,7 @@ public sealed class ExtractionOptionsTests
 
     private static IHost BuildHost(Dictionary<string, string?> settings)
     {
-        var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory]);
+        var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory, "--environment", "Production"]);
         builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings));
         builder.Logging.ClearProviders();
         return builder.Build();
