@@ -1,0 +1,338 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Profile;
+using JobRadar.Core.Redaction;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace JobRadar.Worker.Tests.Profile;
+
+/// <summary>
+/// Profile loading in the real worker host: Profile:Path resolution, the profile.load span and log, startup
+/// failures, and that nothing from the file reaches logs or spans. Hosts here run with redaction off (a
+/// null-returning sensitive-text source), so the captures show what the code itself emits.
+/// </summary>
+[Collection(HostTestsGroup.Name)]
+public sealed class ProfileLoadingHostTests : IDisposable
+{
+    private const string LoadedTemplate = "Profile loaded from {ProfilePath} sha256={ProfileSha256}";
+    private const string NotConfiguredTemplate = "Profile is not configured";
+
+    private static readonly string ExamplePath = Path.Combine(AppContext.BaseDirectory, "Profile", "profile.example.md");
+
+    private readonly string _root = Directory.CreateTempSubdirectory("job-radar-profile-").FullName;
+
+    public void Dispose() => Directory.Delete(_root, recursive: true);
+
+    [Fact]
+    public async Task AConfiguredExampleProfileLoadsAndOnlyItsPathAndHashAreLoggedAndTraced()
+    {
+        var path = CopyExample();
+        var logs = new CollectingLoggerProvider();
+        var spans = new InMemorySpans();
+        using var host = BuildHost(path, logs, spans);
+
+        await host.StartAsync();
+        var profile = host.Services.GetRequiredService<IProfileProvider>().GetProfile();
+        await host.StopAsync();
+
+        Assert.Equal(ProfileParser.Parse(File.ReadAllText(ExamplePath)), profile);
+        var sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
+        var loaded = Assert.Single(logs.Entries, e => e.Template == LoadedTemplate);
+        Assert.Equal(LogLevel.Information, loaded.Level);
+        Assert.Equal(path, State(loaded, "ProfilePath"));
+        Assert.Equal(sha256, State(loaded, "ProfileSha256"));
+        var span = Assert.Single(spans.Spans, IsProfileLoad);
+        Assert.Equal(path, span.Tag("profile.path"));
+        Assert.Equal("True", span.Tag("profile.present"));
+        Assert.Equal(sha256, span.Tag("profile.sha256"));
+        Assert.Equal(ActivityStatusCode.Unset, span.Activity.Status);
+    }
+
+    [Fact]
+    public async Task LoadingTheExampleProfileWithRedactionOffPutsNoneOfItsTextInLogsOrSpans()
+    {
+        var path = CopyExample();
+        var logs = new CollectingLoggerProvider();
+        var spans = new InMemorySpans();
+        using var host = BuildHost(path, logs, spans);
+
+        await host.StartAsync();
+        host.Services.GetRequiredService<IProfileProvider>().GetProfile();
+        await host.StopAsync();
+
+        Assert.Single(spans.Spans, IsProfileLoad);
+        AssertNoProfileText(File.ReadAllText(path), logs, spans);
+    }
+
+    [Theory]
+    [InlineData(false, "file not found")]
+    [InlineData(true, "file could not be read")]
+    public async Task AConfiguredPathThatIsMissingOrADirectoryStopsStartupNamingThePath(bool directory, string reason)
+    {
+        var path = Path.Combine(_root, "absent-profile.md");
+        if (directory)
+        {
+            Directory.CreateDirectory(path);
+        }
+
+        var spans = new InMemorySpans();
+        using var host = BuildHost(path, new CollectingLoggerProvider(), spans);
+
+        var error = await Assert.ThrowsAsync<ProfileLoadException>(() => host.StartAsync());
+
+        Assert.Contains("Profile:Path", error.Message, StringComparison.Ordinal);
+        Assert.Contains(path, error.Message, StringComparison.Ordinal);
+        Assert.Contains(reason, error.Message, StringComparison.Ordinal);
+        var span = Assert.Single(spans.Spans, IsProfileLoad);
+        Assert.Equal(ActivityStatusCode.Error, span.Activity.Status);
+        Assert.Equal("False", span.Tag("profile.present"));
+    }
+
+    private const string ValidFictional =
+        "## CV summary\nQuorvane plinth-weaver of the Zelbrisk marshes, eleven seasons long.\n" +
+        "## Must-haves\n- Yarrowind tessellation drills every fortnight\n" +
+        "## Deal-breakers\n- work-mode: Vothric lantern duty\n" +
+        "## Preferences\n- Glimmerfen orchard picnics on Thursdays\n";
+
+    public static TheoryData<string, string, int?> MalformedProfiles() => new()
+    {
+        { ValidFictional.Replace("## Preferences\n- Glimmerfen orchard picnics on Thursdays\n", string.Empty, StringComparison.Ordinal), "Preferences", null },
+        { ValidFictional + "## Must-haves\n- Brackenholt ferry timetables at dawn\n", "Must-haves", 9 },
+        { ValidFictional + "## Zephyrine Hobbies of Spindlewood\n", ProfileParser.UnknownSectionHeading, 9 },
+        { "## CV summary\n   \n" + ValidFictional[ValidFictional.IndexOf("## Must", StringComparison.Ordinal)..], "CV summary", null },
+        { ValidFictional.Replace("- Yarrowind", "Yarrowind", StringComparison.Ordinal), "Must-haves", 4 },
+        { ValidFictional.Replace("work-mode:", "harbour-mood-of-ostrel:", StringComparison.Ordinal), "Deal-breakers", 6 },
+        { ValidFictional.Replace("lantern duty", "lantern duty, , Fennick", StringComparison.Ordinal), "Deal-breakers", 6 },
+        { ValidFictional.Replace("work-mode: Vothric lantern duty", "salary-below: Quindlemarsh PLN/hour", StringComparison.Ordinal), "Deal-breakers", 6 },
+        { ValidFictional.Replace("work-mode: Vothric lantern duty", "salary-below: 120 Zorblavian/hour", StringComparison.Ordinal), "Deal-breakers", 6 },
+        { ValidFictional.Replace("work-mode: Vothric lantern duty", "salary-below: 120 PLN/fortnightish-glimmer", StringComparison.Ordinal), "Deal-breakers", 6 },
+    };
+
+    [Theory]
+    [MemberData(nameof(MalformedProfiles))]
+    public async Task AMalformedProfileStopsStartupWithSectionAndLineButNoContentAnywhere(string text, string section, int? line)
+    {
+        var path = Path.Combine(_root, "profile.md");
+        File.WriteAllText(path, text);
+        var logs = new CollectingLoggerProvider();
+        var spans = new InMemorySpans();
+        using var host = BuildHost(path, logs, spans);
+
+        var error = await Assert.ThrowsAsync<ProfileLoadException>(() => host.StartAsync());
+
+        Assert.Contains("Profile:Path", error.Message, StringComparison.Ordinal);
+        Assert.Contains(path, error.Message, StringComparison.Ordinal);
+        Assert.Contains("file is malformed", error.Message, StringComparison.Ordinal);
+        Assert.Contains($"'{section}'", error.Message, StringComparison.Ordinal);
+        if (line is { } number)
+        {
+            Assert.Contains($"line {number}", error.Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.DoesNotContain("line", error.Message, StringComparison.Ordinal);
+        }
+
+        ProfileParserTests.AssertNoContent(text, error.ToString(), "exception");
+        var span = Assert.Single(spans.Spans, IsProfileLoad);
+        Assert.Equal(ActivityStatusCode.Error, span.Activity.Status);
+        AssertNoProfileText(text, logs, spans);
+    }
+
+    [Fact]
+    public async Task WithoutAProfilePathInProductionTheHostStartsAndAskingForTheProfileFails()
+    {
+        var logs = new CollectingLoggerProvider();
+        var spans = new InMemorySpans();
+        using var host = BuildHost(string.Empty, logs, spans);
+
+        await host.StartAsync();
+        var error = Assert.Throws<ProfileLoadException>(() => host.Services.GetRequiredService<IProfileProvider>().GetProfile());
+        await host.StopAsync();
+
+        Assert.Contains("Profile:Path is not set", error.Message, StringComparison.Ordinal);
+        var status = Assert.Single(logs.Entries, e => e.Template == NotConfiguredTemplate);
+        Assert.Equal(LogLevel.Information, status.Level);
+        var span = Assert.Single(spans.Spans, IsProfileLoad);
+        Assert.Equal("False", span.Tag("profile.present"));
+    }
+
+    [Fact]
+    public async Task InDevelopmentABlankPathReadsPrivateProfileUnderTheContentRoot()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "private"));
+        var expected = Path.Combine(_root, "private", "profile.md");
+        File.Copy(ExamplePath, expected);
+
+        var span = await StartDevelopmentHostAsync(string.Empty);
+
+        Assert.Equal(expected, span.Tag("profile.path"));
+        Assert.Equal("True", span.Tag("profile.present"));
+    }
+
+    [Fact]
+    public async Task InDevelopmentABlankPathWithoutTheDefaultFileIsNotConfiguredRatherThanAFailure()
+    {
+        var logs = new CollectingLoggerProvider();
+
+        var span = await StartDevelopmentHostAsync(string.Empty, logs);
+
+        Assert.Equal(Path.Combine(_root, "private", "profile.md"), span.Tag("profile.path"));
+        Assert.Equal("False", span.Tag("profile.present"));
+        Assert.Single(logs.Entries, e => e.Template == NotConfiguredTemplate);
+    }
+
+    [Fact]
+    public async Task ARelativePathResolvesAgainstTheContentRoot()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "x"));
+        File.Copy(ExamplePath, Path.Combine(_root, "x", "profile.md"));
+
+        var span = await StartDevelopmentHostAsync("x/profile.md");
+
+        Assert.Equal(Path.Combine(_root, "x", "profile.md"), span.Tag("profile.path"));
+        Assert.Equal("True", span.Tag("profile.present"));
+    }
+
+    [Fact]
+    public async Task AnAbsolutePathIsUsedUnchanged()
+    {
+        var elsewhere = Directory.CreateTempSubdirectory("job-radar-profile-abs-").FullName;
+        try
+        {
+            var path = Path.Combine(elsewhere, "mine.md");
+            File.Copy(ExamplePath, path);
+
+            var span = await StartDevelopmentHostAsync(path);
+
+            Assert.Equal(path, span.Tag("profile.path"));
+            Assert.Equal("True", span.Tag("profile.present"));
+        }
+        finally
+        {
+            Directory.Delete(elsewhere, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AnAmbientProfilePathAndDevelopmentEnvironmentDoNotReachAnOrdinaryTestHost()
+    {
+        var sentinel = Path.Combine(_root, "sentinel.md");
+        File.WriteAllText(sentinel, "## Zephyrine sentinel heading that must never be read\n");
+        using var ambient = new AmbientProfileEnvironment(sentinel);
+        var logs = new CollectingLoggerProvider();
+        var spans = new InMemorySpans();
+        var builder = WorkerHost.CreateBuilder(["--environment", "Production"]);
+        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated());
+        builder.Logging.AddProvider(logs).SetMinimumLevel(LogLevel.Trace);
+        spans.AttachTo(builder.Services);
+        using var host = builder.Build();
+
+        await host.StartAsync();
+        await host.StopAsync();
+
+        Assert.True(host.Services.GetRequiredService<IHostEnvironment>().IsProduction());
+        Assert.Single(logs.Entries, e => e.Template == NotConfiguredTemplate);
+        var span = Assert.Single(spans.Spans, IsProfileLoad);
+        Assert.Null(span.Tag("profile.path"));
+        Assert.Equal("False", span.Tag("profile.present"));
+    }
+
+    // --- Helpers ---
+
+    private string CopyExample()
+    {
+        var path = Path.Combine(_root, "profile.md");
+        File.Copy(ExamplePath, path);
+        return path;
+    }
+
+    private static IHost BuildHost(string profilePath, CollectingLoggerProvider logs, InMemorySpans spans)
+    {
+        var builder = WorkerHost.CreateBuilder(["--environment", "Production"]);
+        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(new Dictionary<string, string?>
+        {
+            [TelemetryTestSettings.ProfilePath] = profilePath,
+        }));
+        builder.Logging.AddProvider(logs).SetMinimumLevel(LogLevel.Trace);
+        spans.AttachTo(builder.Services);
+        // Redaction off, so captures show exactly what the code emits.
+        builder.Services.AddSingleton<ISensitiveTextSource>(new NoSensitiveText());
+        return builder.Build();
+    }
+
+    private async Task<CapturedSpan> StartDevelopmentHostAsync(string profilePath, CollectingLoggerProvider? logs = null)
+    {
+        var spans = new InMemorySpans();
+        var builder = WorkerHost.CreateBuilder(["--environment", "Development", "--contentRoot", _root]);
+        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(new Dictionary<string, string?>
+        {
+            [TelemetryTestSettings.ProfilePath] = profilePath,
+            ["Ingestion:UserAgent"] = "JobRadar-tests/0.1 (fictional)",
+        }));
+        builder.Logging.AddProvider(logs ?? new CollectingLoggerProvider()).SetMinimumLevel(LogLevel.Trace);
+        spans.AttachTo(builder.Services);
+        builder.Services.AddSingleton<ISensitiveTextSource>(new NoSensitiveText());
+        using var host = builder.Build();
+        await host.StartAsync();
+        await host.StopAsync();
+        return Assert.Single(spans.Spans, IsProfileLoad);
+    }
+
+    private static bool IsProfileLoad(CapturedSpan span) =>
+        span.Activity.Source.Name == "JobRadar" && span.Activity.OperationName == "profile.load";
+
+    private static string? State(CapturedLogEntry entry, string key) =>
+        entry.State.FirstOrDefault(p => p.Key == key).Value?.ToString();
+
+    private static void AssertNoProfileText(string text, CollectingLoggerProvider logs, InMemorySpans spans)
+    {
+        var captured = logs.Entries.SelectMany(e => e.AllText()).ToList();
+        foreach (var span in spans.Spans.Select(s => s.Activity))
+        {
+            captured.Add(span.DisplayName);
+            captured.Add(span.OperationName);
+            captured.Add(span.StatusDescription ?? string.Empty);
+            captured.AddRange(span.TagObjects.SelectMany(t => new[] { t.Key, Convert.ToString(t.Value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty }));
+            captured.AddRange(span.Events.SelectMany(e => e.Tags.Select(t => Convert.ToString(t.Value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty).Append(e.Name)));
+            captured.AddRange(span.Links.SelectMany(l => l.Tags ?? []).Select(t => Convert.ToString(t.Value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty));
+        }
+
+        Assert.NotEmpty(captured);
+        foreach (var value in captured)
+        {
+            ProfileParserTests.AssertNoContent(text, value, "capture");
+            Assert.DoesNotContain("[REDACTED profile", value, StringComparison.Ordinal);
+        }
+    }
+
+    private sealed class NoSensitiveText : ISensitiveTextSource
+    {
+        public string? GetSensitiveText() => null;
+    }
+
+    /// <summary>Profile__Path and DOTNET_ENVIRONMENT as process variables for one test; restored on dispose.</summary>
+    private sealed class AmbientProfileEnvironment : IDisposable
+    {
+        private static readonly string[] Names = ["Profile__Path", "DOTNET_ENVIRONMENT"];
+        private readonly Dictionary<string, string?> _previous = Names.ToDictionary(n => n, Environment.GetEnvironmentVariable);
+
+        public AmbientProfileEnvironment(string profilePath)
+        {
+            Environment.SetEnvironmentVariable(Names[0], profilePath);
+            Environment.SetEnvironmentVariable(Names[1], "Development");
+        }
+
+        public void Dispose()
+        {
+            foreach (var (name, value) in _previous)
+            {
+                Environment.SetEnvironmentVariable(name, value);
+            }
+        }
+    }
+}

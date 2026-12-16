@@ -859,7 +859,7 @@ public sealed class OpenRouterClientTests
                 settings[name] = value;
             }
 
-            var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory, .. args ?? []]);
+            var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory, "--environment", "Production", .. args ?? []]);
             builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings));
 
             var handler = new RecordingHttpHandler();
@@ -913,7 +913,7 @@ public sealed class OpenRouterClientTests
         public IChatClient Chat(string step) => Services.GetRequiredKeyedService<IChatClient>(step);
 
         public List<CapturedSpan> JobRadarSpans() =>
-            _spans.Spans.Where(s => s.Activity.Source.Name == "JobRadar" && s.Activity.OperationName != "worker.heartbeat").ToList();
+            _spans.Spans.Where(s => s.Activity.Source.Name == "JobRadar" && s.Activity.OperationName is not "worker.heartbeat" and not "profile.load").ToList();
 
         public void AssertTraceProbesCaptured()
         {
