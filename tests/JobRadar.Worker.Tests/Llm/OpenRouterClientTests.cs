@@ -352,6 +352,30 @@ public sealed class OpenRouterClientTests
     }
 
     [Fact]
+    public async Task AChatCallReturnsTheReportedCostOnTheResponseAndKeepsItOnTheSpan()
+    {
+        await using var host = await LlmHost.StartAsync();
+
+        var response = await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello");
+
+        Assert.NotNull(response.AdditionalProperties);
+        Assert.Equal(0.00042, response.AdditionalProperties[LlmUsage.CostKey]);
+        var span = Assert.Single(host.JobRadarSpans());
+        Assert.Equal(0.00042, span.Activity.GetTagItem("gen_ai.usage.cost"));
+    }
+
+    [Fact]
+    public async Task AChatAnswerWithoutUsageHasNoCostOnTheResponse()
+    {
+        await using var host = await LlmHost.StartAsync();
+        host.Handler.Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.ChatJson("plain answer", null));
+
+        var response = await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello");
+
+        Assert.False(response.AdditionalProperties?.ContainsKey(LlmUsage.CostKey) ?? false);
+    }
+
+    [Fact]
     public async Task AnEmbeddingCallRecordsUsageAndCostOnOneJobRadarSpan()
     {
         await using var host = await LlmHost.StartAsync();
