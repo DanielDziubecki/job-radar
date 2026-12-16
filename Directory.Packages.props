@@ -12,6 +12,10 @@
     <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
     <PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.21.0" />
     <PackageVersion Include="OpenTelemetry.Instrumentation.Http" Version="1.21.0" />
+    <!-- runtime: LLM access through OpenRouter (D6): Microsoft.Extensions.AI, its OpenAI adapter and IHttpClientFactory -->
+    <PackageVersion Include="Microsoft.Extensions.AI" Version="10.11.1" />
+    <PackageVersion Include="Microsoft.Extensions.AI.OpenAI" Version="10.11.1" />
+    <PackageVersion Include="Microsoft.Extensions.Http" Version="10.0.15" />
   </ItemGroup>
   <ItemGroup>
     <!-- tests: xUnit, the test runner, and an in-memory host for the API -->
