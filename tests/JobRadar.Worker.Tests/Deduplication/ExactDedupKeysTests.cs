@@ -48,6 +48,15 @@ public sealed class ExactDedupKeysTests
     }
 
     [Fact]
+    public void AnIpv6HostKeepsItsBracketsSoThePortStaysApartFromTheAddress()
+    {
+        Assert.Equal("https://[2001:db8::1]:8080/offers/1", ExactDedupKeys.NormalizeUrl("https://[2001:db8::1]:8080/offers/1"));
+        Assert.NotEqual(
+            ExactDedupKeys.NormalizeUrl("https://[2001:db8::1]:8080/offers/1"),
+            ExactDedupKeys.NormalizeUrl("https://[2001:db8::1:8080]/offers/1"));
+    }
+
+    [Fact]
     public void ThePathKeepsItsCase()
     {
         Assert.NotEqual(ExactDedupKeys.NormalizeUrl("https://example.test/Offers/1"), ExactDedupKeys.NormalizeUrl("https://example.test/offers/1"));
@@ -69,6 +78,8 @@ public sealed class ExactDedupKeysTests
         { "Acme", "Developer", ["Kraków", "Warszawa"], "Acme", "Developer", ["warszawa", "Krakow"] },
         { "Acme", "Developer", ["Warszawa", "Warszawa"], "Acme", "Developer", ["Warszawa"] },
         { "Acme", "Developer", [], "acme", "developer", [] },
+        { "ΟΔΟΣ", "Developer", ["Αθήνα"], "οδος", "Developer", ["ΑΘΗΝΑ"] },
+        { "Großmann", "Developer", [], "GROSSMANN", "Developer", [] },
     };
 
     [Theory]

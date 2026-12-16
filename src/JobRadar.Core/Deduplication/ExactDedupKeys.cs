@@ -28,7 +28,12 @@ public static partial class ExactDedupKeys
         }
 
         var host = uri.IdnHost.ToLowerInvariant();
-        if (host.StartsWith("www.", StringComparison.Ordinal))
+        if (uri.HostNameType == UriHostNameType.IPv6)
+        {
+            // IdnHost drops the brackets; without them a port would read as part of the address.
+            host = "[" + host + "]";
+        }
+        else if (host.StartsWith("www.", StringComparison.Ordinal))
         {
             host = host[4..];
         }
@@ -95,11 +100,11 @@ public static partial class ExactDedupKeys
         return Convert.ToHexStringLower(SHA256.HashData(buffer.ToArray()));
     }
 
-    /// <summary>Trims, case-folds (invariant), removes diacritics (Kraków = Krakow, Łódź = Lodz) and collapses whitespace.</summary>
+    /// <summary>Trims, case-folds (culture-independent), removes diacritics (Kraków = Krakow, Łódź = Lodz) and collapses whitespace.</summary>
     public static string NormalizeText(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        var decomposed = value.ToLowerInvariant().Normalize(NormalizationForm.FormD);
+        var decomposed = CaseFold(value).Normalize(NormalizationForm.FormD);
         var builder = new StringBuilder(decomposed.Length);
         foreach (var c in decomposed)
         {
@@ -121,6 +126,15 @@ public static partial class ExactDedupKeys
         var stripped = builder.ToString().Normalize(NormalizationForm.FormC);
         return Whitespace().Replace(stripped, " ").Trim();
     }
+
+    /// <summary>
+    /// Culture-independent case folding. Lowercasing alone misses letters whose case forms are not a simple
+    /// lower/upper pair (final sigma ς stays ς while Σ lowercases to σ), so each value goes to upper case and back
+    /// to lower case, which brings every case-fold equivalent to one form. Sharp s (ß, ẞ) has no single-letter
+    /// fold and is expanded to "ss", as Unicode full case folding does.
+    /// </summary>
+    private static string CaseFold(string value) =>
+        value.ToUpperInvariant().ToLowerInvariant().Replace("ß", "ss", StringComparison.Ordinal);
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex Whitespace();
