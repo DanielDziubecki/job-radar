@@ -60,11 +60,11 @@ public sealed class MigratePostgresFixture : IAsyncLifetime
 [Collection(ConsoleCaptureGroup.Name)]
 public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClassFixture<MigratePostgresFixture>
 {
-    private static readonly string[] OfferTables = ["offer_extractions", "offer_salary_ranges", "offers", "raw_offers"];
+    private static readonly string[] OfferTables = ["offer_embeddings", "offer_extractions", "offer_salary_ranges", "offers", "raw_offers"];
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task MigrateOnAnEmptyDatabaseExitsZeroAndCreatesTheOfferTablesWithTwoHistoryEntries()
+    public async Task MigrateOnAnEmptyDatabaseExitsZeroAndCreatesTheOfferTablesWithThreeHistoryEntries()
     {
         var connectionString = await postgres.CreateEmptyDatabaseAsync();
 
@@ -72,7 +72,7 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
 
         Assert.Equal(0, run.ExitCode);
         Assert.Equal(OfferTables, await OfferTablesAsync(connectionString));
-        Assert.Equal(2, (await HistoryAsync(connectionString)).Count);
+        Assert.Equal(3, (await HistoryAsync(connectionString)).Count);
     }
 
     [Fact]
@@ -82,13 +82,15 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
         var connectionString = await postgres.CreateEmptyDatabaseAsync();
         Assert.Equal(0, (await RunMigrateAsync(connectionString)).ExitCode);
         var before = await SchemaSnapshotAsync(connectionString);
+        var historyBefore = await HistoryRowsAsync(connectionString);
 
         var run = await RunMigrateAsync(connectionString);
 
         Assert.Equal(0, run.ExitCode);
         Assert.Equal(before, await SchemaSnapshotAsync(connectionString));
         Assert.NotEmpty(before);
-        Assert.Equal(2, (await HistoryAsync(connectionString)).Count);
+        Assert.Equal(3, historyBefore.Count);
+        Assert.Equal(historyBefore, await HistoryRowsAsync(connectionString));
     }
 
     [Fact]
@@ -172,7 +174,7 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
 
     private static Task<List<string>> OfferTablesAsync(string connectionString) => QueryStringsAsync(
         connectionString,
-        connection => new NpgsqlCommand("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('raw_offers', 'offers', 'offer_salary_ranges', 'offer_extractions') ORDER BY table_name", connection));
+        connection => new NpgsqlCommand("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('raw_offers', 'offers', 'offer_salary_ranges', 'offer_extractions', 'offer_embeddings') ORDER BY table_name", connection));
 
     private static async Task<List<string>> HistoryAsync(string connectionString)
     {
@@ -185,6 +187,13 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
                 connectionString,
                 connection => new NpgsqlCommand("SELECT \"MigrationId\" FROM \"__EFMigrationsHistory\" ORDER BY \"MigrationId\"", connection));
     }
+
+    /// <summary>Every column of every migration history row with its row version (<c>xmin</c>), so a rewrite shows.</summary>
+    private static Task<List<string>> HistoryRowsAsync(string connectionString) => QueryStringsAsync(
+        connectionString,
+        connection => new NpgsqlCommand(
+            "SELECT h.xmin::text || ' ' || to_jsonb(h)::text FROM \"__EFMigrationsHistory\" h ORDER BY \"MigrationId\"",
+            connection));
 
     private static Task<List<string>> SchemaSnapshotAsync(string connectionString) => QueryStringsAsync(
         connectionString,

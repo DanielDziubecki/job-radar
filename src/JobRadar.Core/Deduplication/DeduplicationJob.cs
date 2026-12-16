@@ -1,19 +1,30 @@
 using System.Data;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using JobRadar.Core.Llm;
 using JobRadar.Core.Storage;
 using JobRadar.Core.Telemetry;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace JobRadar.Core.Deduplication;
 
 /// <summary>
-/// Deduplication pass 1: groups offers by exact keys. Runs must not overlap with each other or with extraction;
-/// the caller that schedules it (the daily pipeline) runs them one at a time.
+/// Deduplication: groups offers by exact keys (pass 1) and embedding similarity (pass 2). Runs must not overlap
+/// with each other or with extraction; the caller that schedules it (the daily pipeline) runs them one at a time.
 /// </summary>
 public interface IDeduplicationJob
 {
-    /// <summary>Assigns a <see cref="Offer.DedupGroupId"/> to every offer from its current keys; returns the run's counts.</summary>
+    /// <summary>
+    /// Assigns a <see cref="Offer.DedupGroupId"/> to every offer from its current keys and embeddings; returns the
+    /// run's counts. Throws <see cref="LlmNotConfiguredException"/> when an offer needs embedding and the embedding
+    /// model is blank, and rethrows a failed embedding call; in both cases no group id changes.
+    /// </summary>
     Task<DeduplicationRunSummary> RunAsync(CancellationToken cancellationToken);
 }
 
@@ -26,36 +37,64 @@ public interface IDeduplicationJob
 public sealed record DeduplicationRunSummary(int OffersAssigned, int GroupsCreated, int GroupsMerged, int GroupsSplit);
 
 /// <summary>
-/// Loads the keys and the stored group id of every offer and links two offers when they share the normalized
-/// URL or the company/title/locations key (<see cref="ExactDedupKeys"/>); links are transitive. Each connected
-/// component becomes one group. A group id held at the start is kept by the component that holds its anchor, the
-/// lowest offer id carrying it at the start; a component holding several anchors keeps the id with the lowest
-/// anchor (a merge), and a component holding none gets a fresh id. Only changed rows are written, in one
-/// transaction. Logs and spans carry counts only, never offer text.
+/// Pass 1 links two offers when they share the normalized URL or the company/title/locations key
+/// (<see cref="ExactDedupKeys"/>); links are transitive. Pass 2 embeds each pass-1 component once, through its
+/// representative (the lowest offer id), and links two representatives whose raw offers were fetched at most
+/// <see cref="DeduplicationSimilarityOptions.WindowDays"/> days apart and whose cosine similarity reaches
+/// <see cref="DeduplicationSimilarityOptions.Threshold"/>. Vectors are stored in <c>offer_embeddings</c> with the
+/// model id and the hash of the embedded text, and are compared only while both match the pinned model and the
+/// current text; any other row is embedded again. Each connected component becomes one group. A group id held at
+/// the start is kept by the component that holds its anchor, the lowest offer id carrying it at the start; a
+/// component holding several anchors keeps the id with the lowest anchor (a merge), and a component holding none
+/// gets a fresh id. Embeddings are committed per batch; the group ids are written in one transaction after all
+/// embedding calls succeeded, and only changed rows are updated. Logs and spans carry counts only, never offer text.
 /// </summary>
-public sealed partial class DeduplicationJob(IServiceScopeFactory scopes, ILogger<DeduplicationJob> logger) : IDeduplicationJob
+public sealed partial class DeduplicationJob(
+    IServiceScopeFactory scopes,
+    IEmbeddingGenerator<string, Embedding<float>> embeddings,
+    LlmOptions llmOptions,
+    IOptions<DeduplicationOptions> options,
+    TimeProvider timeProvider,
+    ILogger<DeduplicationJob> logger) : IDeduplicationJob
 {
     /// <summary>The name of the run's span.</summary>
     public const string SpanName = "deduplication.run";
+
+    /// <summary>The most inputs sent in one embedding call; each batch's rows are committed on their own.</summary>
+    public const int EmbeddingBatchSize = 16;
+
+    /// <summary>The longest description part of the canonical text, in characters.</summary>
+    public const int MaxDescriptionLength = 1000;
 
     /// <inheritdoc />
     public async Task<DeduplicationRunSummary> RunAsync(CancellationToken cancellationToken)
     {
         using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
+        var similarity = options.Value.Similarity;
+        var model = llmOptions.EmbeddingModel;
         DeduplicationRunSummary summary;
+        int embedded;
         var scope = scopes.CreateAsyncScope();
         await using (scope.ConfigureAwait(false))
         {
             var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
+
+            // Phase 1: read, and find the representatives without a current embedding.
+            var snapshot = await LoadAsync(context, cancellationToken).ConfigureAwait(false);
+            var due = Representatives(snapshot.Offers)
+                .Select(i => snapshot.Offers[i])
+                .Where(o => !IsCurrent(snapshot.Embeddings, o, model))
+                .ToList();
+
+            // Phase 2: embed them in batches, committing each batch's rows on its own.
+            embedded = await EmbedAsync(context, due, model, cancellationToken).ConfigureAwait(false);
+
+            // Phase 3: plan exact and similarity links and write the group ids in one transaction.
             var transaction = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
             await using (transaction.ConfigureAwait(false))
             {
-                var offers = await context.Offers.AsNoTracking()
-                    .OrderBy(o => o.Id)
-                    .Select(o => new OfferKeys(o.Id, o.Url, o.Company, o.Title, o.Locations, o.DedupGroupId))
-                    .ToListAsync(cancellationToken).ConfigureAwait(false);
-
-                var plan = Plan(offers);
+                var current = await LoadAsync(context, cancellationToken).ConfigureAwait(false);
+                var plan = Plan(current, model, similarity, cancellationToken);
                 foreach (var (groupId, ids) in plan.Writes)
                 {
                     await context.Offers.Where(o => ids.Contains(o.Id))
@@ -72,12 +111,155 @@ public sealed partial class DeduplicationJob(IServiceScopeFactory scopes, ILogge
         activity?.SetTag("jobradar.deduplication.groups_created", summary.GroupsCreated);
         activity?.SetTag("jobradar.deduplication.groups_merged", summary.GroupsMerged);
         activity?.SetTag("jobradar.deduplication.groups_split", summary.GroupsSplit);
-        LogRunSummary(logger, summary.OffersAssigned, summary.GroupsCreated, summary.GroupsMerged, summary.GroupsSplit);
+        activity?.SetTag("jobradar.deduplication.offers_embedded", embedded);
+        LogRunSummary(logger, summary.OffersAssigned, summary.GroupsCreated, summary.GroupsMerged, summary.GroupsSplit, embedded);
         return summary;
     }
 
-    /// <summary>Computes the group of every offer (given in ascending id order) and the writes and counts of the run.</summary>
-    private static RunPlan Plan(List<OfferKeys> offers)
+    /// <summary>
+    /// The canonical text embedded for an offer: labelled lines for the title, company, required skills and a
+    /// description, each with whitespace collapsed. The description is the payload's string <c>content</c> field
+    /// when the payload is a JSON object that has one, otherwise the whole payload, cut to
+    /// <see cref="MaxDescriptionLength"/> characters.
+    /// </summary>
+    public static string CanonicalText(string title, string? company, IEnumerable<string> requiredSkills, string payload)
+    {
+        ArgumentNullException.ThrowIfNull(title);
+        ArgumentNullException.ThrowIfNull(requiredSkills);
+        ArgumentNullException.ThrowIfNull(payload);
+        var description = Collapse(Description(payload));
+        if (description.Length > MaxDescriptionLength)
+        {
+            var cut = MaxDescriptionLength;
+            if (char.IsHighSurrogate(description[cut - 1]))
+            {
+                cut--;
+            }
+
+            description = description[..cut].TrimEnd();
+        }
+
+        return new StringBuilder()
+            .Append("Title: ").Append(Collapse(title)).Append('\n')
+            .Append("Company: ").Append(Collapse(company ?? string.Empty)).Append('\n')
+            .Append("Skills: ").AppendJoin(", ", requiredSkills.Select(Collapse)).Append('\n')
+            .Append("Description: ").Append(description)
+            .ToString();
+    }
+
+    private static string Description(string payload)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(payload);
+            if (document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("content", out var content)
+                && content.ValueKind == JsonValueKind.String)
+            {
+                return content.GetString() ?? string.Empty;
+            }
+        }
+        catch (JsonException)
+        {
+            // Not JSON: the whole payload is the description.
+        }
+        catch (InvalidOperationException)
+        {
+            // Valid JSON whose content string can't be decoded (e.g. an unpaired surrogate escape): the whole
+            // payload is the description, so one malformed offer never stops the run.
+        }
+
+        return payload;
+    }
+
+    private static string Collapse(string value) => Whitespace().Replace(value, " ").Trim();
+
+    private static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    private static bool IsCurrent(Dictionary<long, StoredEmbedding> stored, OfferRow offer, string? model) =>
+        model is not null
+        && stored.TryGetValue(offer.Id, out var row)
+        && row.Model == model
+        && row.TextHash == offer.TextHash;
+
+    /// <summary>Reads every offer (ascending id) with its raw offer's fetch time and text hash, and every stored embedding.</summary>
+    private static async Task<Snapshot> LoadAsync(OfferDbContext context, CancellationToken cancellationToken)
+    {
+        var rows = await (
+                from o in context.Offers.AsNoTracking()
+                join r in context.RawOffers.AsNoTracking() on o.RawOfferId equals r.Id
+                orderby o.Id
+                select new { o.Id, o.Url, o.Company, o.Title, o.Locations, o.RequiredSkills, o.DedupGroupId, r.FetchedAt, r.Payload })
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        var offers = rows.Select(r =>
+            {
+                var text = CanonicalText(r.Title, r.Company, r.RequiredSkills, r.Payload);
+                return new OfferRow(r.Id, r.Url, r.Company, r.Title, r.Locations, r.DedupGroupId, r.FetchedAt, text, Hash(text));
+            })
+            .ToList();
+        var stored = await context.OfferEmbeddings.AsNoTracking()
+            .Select(e => new StoredEmbedding(e.OfferId, e.Model, e.TextHash, e.Vector))
+            .ToDictionaryAsync(e => e.OfferId, cancellationToken).ConfigureAwait(false);
+        return new Snapshot(offers, stored);
+    }
+
+    /// <summary>Embeds <paramref name="due"/> (ascending id) in batches; returns how many offers were embedded.</summary>
+    private async Task<int> EmbedAsync(OfferDbContext context, List<OfferRow> due, string? model, CancellationToken cancellationToken)
+    {
+        if (due.Count == 0)
+        {
+            return 0;
+        }
+
+        if (model is null)
+        {
+            throw new LlmNotConfiguredException(LlmOptions.EmbeddingModelSetting, "is blank");
+        }
+
+        var embedded = 0;
+        foreach (var batch in due.Chunk(EmbeddingBatchSize))
+        {
+            // Offer text is public board data, so the call does not carry the profile-data (ZDR) marker.
+            var vectors = await embeddings.GenerateAsync(batch.Select(o => o.Text), null, cancellationToken).ConfigureAwait(false);
+            if (vectors.Count != batch.Length)
+            {
+                throw new InvalidOperationException($"The embedding generator returned {vectors.Count} vectors for {batch.Length} inputs.");
+            }
+
+            var ids = batch.Select(o => o.Id).ToList();
+            var existing = await context.OfferEmbeddings.Where(e => ids.Contains(e.OfferId))
+                .ToDictionaryAsync(e => e.OfferId, cancellationToken).ConfigureAwait(false);
+            var now = timeProvider.GetUtcNow();
+            for (var i = 0; i < batch.Length; i++)
+            {
+                var vector = vectors[i].Vector.ToArray();
+                if (existing.TryGetValue(batch[i].Id, out var row))
+                {
+                    row.Replace(model, batch[i].TextHash, vector, now);
+                }
+                else
+                {
+                    context.OfferEmbeddings.Add(new OfferEmbedding(batch[i].Id, model, batch[i].TextHash, vector, now));
+                }
+            }
+
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            context.ChangeTracker.Clear();
+            embedded += batch.Length;
+        }
+
+        return embedded;
+    }
+
+    /// <summary>The index of each pass-1 component's representative (its lowest offer id), in ascending order.</summary>
+    private static List<int> Representatives(List<OfferRow> offers)
+    {
+        var parent = ExactComponents(offers);
+        return Enumerable.Range(0, offers.Count).Where(i => Find(parent, i) == i).ToList();
+    }
+
+    /// <summary>Union-find over the exact keys; each root is the lowest index of its component.</summary>
+    private static int[] ExactComponents(List<OfferRow> offers)
     {
         var parent = Enumerable.Range(0, offers.Count).ToArray();
         var byUrl = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -88,6 +270,69 @@ public sealed partial class DeduplicationJob(IServiceScopeFactory scopes, ILogge
             if (ExactDedupKeys.TextKey(offers[i].Company, offers[i].Title, offers[i].Locations) is { } textKey)
             {
                 Link(parent, byText, textKey, i);
+            }
+        }
+
+        return parent;
+    }
+
+    /// <summary>
+    /// Cosine similarity of two vectors, or null when they can't be compared: either is empty or all zeros, or
+    /// their dimensions differ.
+    /// </summary>
+    private static double? Cosine(IList<float> a, IList<float> b)
+    {
+        if (a.Count == 0 || a.Count != b.Count)
+        {
+            return null;
+        }
+
+        double dot = 0, normA = 0, normB = 0;
+        for (var i = 0; i < a.Count; i++)
+        {
+            dot += (double)a[i] * b[i];
+            normA += (double)a[i] * a[i];
+            normB += (double)b[i] * b[i];
+        }
+
+        // One square root of the product keeps identical vectors at exactly 1 (sqrt(d * d) == d), so Threshold = 1
+        // still links them; the clamp absorbs any remaining rounding above 1.
+        return normA == 0 || normB == 0 ? null : Math.Min(1d, dot / Math.Sqrt(normA * normB));
+    }
+
+    /// <summary>Computes the group of every offer (given in ascending id order) and the writes and counts of the run.</summary>
+    private static RunPlan Plan(Snapshot snapshot, string? model, DeduplicationSimilarityOptions similarity, CancellationToken cancellationToken)
+    {
+        var offers = snapshot.Offers;
+        var parent = ExactComponents(offers);
+
+        // Pass 2: link representatives with a current embedding whose fetch times fall within the window. They are
+        // scanned in fetch-time order, so each inner scan stops at the first one outside the window and only pairs
+        // within the window are compared. Links are unions, so the scan order does not change the components, and
+        // the anchor rules below still work in ascending id order.
+        var window = TimeSpan.FromDays(similarity.WindowDays);
+        var representatives = Enumerable.Range(0, offers.Count)
+            .Where(i => Find(parent, i) == i && IsCurrent(snapshot.Embeddings, offers[i], model))
+            .OrderBy(i => offers[i].FetchedAt)
+            .ThenBy(i => i)
+            .ToList();
+        for (var x = 0; x < representatives.Count; x++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var a = representatives[x];
+            for (var y = x + 1; y < representatives.Count; y++)
+            {
+                var b = representatives[y];
+                if (offers[b].FetchedAt - offers[a].FetchedAt > window)
+                {
+                    break;
+                }
+
+                if (Cosine(snapshot.Embeddings[offers[a].Id].Vector, snapshot.Embeddings[offers[b].Id].Vector) is { } cosine
+                    && cosine >= similarity.Threshold)
+                {
+                    Union(parent, a, b);
+                }
             }
         }
 
@@ -200,10 +445,18 @@ public sealed partial class DeduplicationJob(IServiceScopeFactory scopes, ILogge
         return root;
     }
 
-    private sealed record OfferKeys(long Id, string Url, string? Company, string Title, IList<string> Locations, Guid? GroupId);
+    private sealed record OfferRow(
+        long Id, string Url, string? Company, string Title, IList<string> Locations, Guid? GroupId, DateTimeOffset FetchedAt, string Text, string TextHash);
+
+    private sealed record StoredEmbedding(long OfferId, string Model, string TextHash, IList<float> Vector);
+
+    private sealed record Snapshot(List<OfferRow> Offers, Dictionary<long, StoredEmbedding> Embeddings);
 
     private sealed record RunPlan(Dictionary<Guid, List<long>> Writes, DeduplicationRunSummary Summary);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Deduplication run: {OffersAssigned} offers assigned, {GroupsCreated} groups created, {GroupsMerged} merged, {GroupsSplit} split")]
-    private static partial void LogRunSummary(ILogger logger, int offersAssigned, int groupsCreated, int groupsMerged, int groupsSplit);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Deduplication run: {OffersAssigned} offers assigned, {GroupsCreated} groups created, {GroupsMerged} merged, {GroupsSplit} split, {OffersEmbedded} offers embedded")]
+    private static partial void LogRunSummary(ILogger logger, int offersAssigned, int groupsCreated, int groupsMerged, int groupsSplit, int offersEmbedded);
+
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex Whitespace();
 }
