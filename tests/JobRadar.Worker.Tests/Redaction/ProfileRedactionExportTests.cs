@@ -27,8 +27,23 @@ public sealed class ProfileRedactionExportTests
     private static readonly string Profile =
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Redaction", "Fixtures", "profile.example.md"));
 
-    private static readonly List<string> FixtureLines =
-        Profile.Split('\n').Where(line => !string.IsNullOrWhiteSpace(line)).ToList();
+    // StringReader.ReadLine ends lines at LF, CR or CRLF, so no line keeps a trailing CR on a CRLF checkout.
+    private static readonly List<string> FixtureLines = ReadNonBlankLines(Profile);
+
+    private static List<string> ReadNonBlankLines(string text)
+    {
+        var lines = new List<string>();
+        using var reader = new StringReader(text);
+        while (reader.ReadLine() is { } line)
+        {
+            if (!string.IsNullOrWhiteSpace(line))
+            {
+                lines.Add(line);
+            }
+        }
+
+        return lines;
+    }
 
     // AC3 (c): 19 consecutive chars from the middle of a 40+ char line without whitespace runs.
     private const string NineteenCharLine = "Prefers async written proposals over status meetings";
