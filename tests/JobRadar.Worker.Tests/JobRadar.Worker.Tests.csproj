@@ -26,6 +26,8 @@
     <!-- The fake LLM clients, recording OpenRouter handler and ambient LLM key helper. -->
     <Compile Include="../JobRadar.Api.Tests/Support/FakeLlmClients.cs" Link="Support/FakeLlmClients.cs" />
     <Compile Include="../JobRadar.Api.Tests/Support/AmbientLlmEnvironment.cs" Link="Support/AmbientLlmEnvironment.cs" />
+    <!-- The extraction rule cases (AC4), shared with the extraction storage tests. -->
+    <Compile Include="../JobRadar.Api.Tests/Support/ExtractionRuleCases.cs" Link="Support/ExtractionRuleCases.cs" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Ingestion/Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
