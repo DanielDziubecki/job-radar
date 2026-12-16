@@ -489,6 +489,33 @@ public sealed class SimilarityDeduplicationTests(PostgresContainerFixture postgr
         Assert.Equal(2, info.State.Single(p => p.Key == "OffersEmbedded").Value);
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AJsonPayloadWhoseContentCannotBeDecodedFallsBackToTheWholePayloadAndTheRunStillGroupsEveryOffer()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var broken = Marker();
+        var other = Marker();
+        // A JSON string holding an unpaired surrogate escape parses, but cannot be decoded to a .NET string.
+        var undecodablePayload = "{\"externalId\":\"synthetic-broken\",\"content\":\"\\ud800 " + broken + " " + new string('b', 1500) + "\"}";
+        var first = await AddOfferAsync(db, "board-a", "https://board-a.test/offers/broken", "Acme", $"Backend Developer {broken}", ["Warszawa"], Day0, undecodablePayload);
+        var copy = await AddOfferAsync(db, "board-a", "https://board-a.test/offers/broken", "Acme", $"Backend Developer {broken}", ["Warszawa"], Day0, undecodablePayload);
+        var second = await AddOfferAsync(db, "board-b", "https://board-b.test/offers/other", "Globex", $"Data Engineer {other}", ["Gdańsk"], Day0);
+        var generator = new ScriptedEmbeddingGenerator().On(broken, 1f, 0f).On(other, 0f, 1f);
+        await using var services = BuildServices(db, generator);
+
+        await services.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
+
+        var brokenInput = Assert.Single(generator.InputsFor($"Backend Developer {broken}"));
+        Assert.StartsWith("{\"externalId\":\"synthetic-broken\"", DescriptionOf(brokenInput), StringComparison.Ordinal);
+        Assert.InRange(DescriptionOf(brokenInput).Length, 1, 1000);
+        var groups = await GroupsAsync(db);
+        Assert.NotNull(groups[first]);
+        Assert.Equal(groups[first], groups[copy]);
+        Assert.NotNull(groups[second]);
+        Assert.NotEqual(groups[first], groups[second]);
+    }
+
     // ---- helpers ----------------------------------------------------------------------------------------
 
     private sealed record SeededRaw(long Id, string ExternalId, string Marker, string Url);
