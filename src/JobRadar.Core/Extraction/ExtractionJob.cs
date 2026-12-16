@@ -1,3 +1,4 @@
+using System.Data;
 using System.Diagnostics;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Storage;
@@ -75,6 +76,11 @@ public sealed partial class ExtractionJob(
         await using (scope.ConfigureAwait(false))
         {
             var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
+
+            // Both queries read one snapshot, so offers ingested in between can't skew Skipped. The snapshot
+            // ends before any model call.
+            var snapshot = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
+            await using var snapshotScope = snapshot.ConfigureAwait(false);
             total = await context.RawOffers.CountAsync(cancellationToken).ConfigureAwait(false);
             due = await (
                 from raw in context.RawOffers
@@ -84,6 +90,7 @@ public sealed partial class ExtractionJob(
                 orderby raw.Id
                 select new DueOffer(raw.Id, raw.Source, raw.ExternalId, raw.Payload, raw.ContentHash))
                 .ToListAsync(cancellationToken).ConfigureAwait(false);
+            await snapshot.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
 
         tally.Skipped = total - due.Count;
