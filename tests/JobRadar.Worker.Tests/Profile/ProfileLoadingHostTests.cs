@@ -98,23 +98,24 @@ public sealed class ProfileLoadingHostTests : IDisposable
         "## Deal-breakers\n- work-mode: Vothric lantern duty\n" +
         "## Preferences\n- Glimmerfen orchard picnics on Thursdays\n";
 
-    public static TheoryData<string, string, int?> MalformedProfiles() => new()
+    public static TheoryData<string, string, int?, string> MalformedProfiles() => new()
     {
-        { ValidFictional.Replace("## Preferences\n- Glimmerfen orchard picnics on Thursdays\n", string.Empty, StringComparison.Ordinal), "Preferences", null },
-        { ValidFictional + "## Must-haves\n- Brackenholt ferry timetables at dawn\n", "Must-haves", 9 },
-        { ValidFictional + "## Zephyrine Hobbies of Spindlewood\n", ProfileParser.UnknownSectionHeading, 9 },
-        { "## CV summary\n   \n" + ValidFictional[ValidFictional.IndexOf("## Must", StringComparison.Ordinal)..], "CV summary", null },
-        { ValidFictional.Replace("- Yarrowind", "Yarrowind", StringComparison.Ordinal), "Must-haves", 4 },
-        { ValidFictional.Replace("work-mode:", "harbour-mood-of-ostrel:", StringComparison.Ordinal), "Deal-breakers", 6 },
-        { ValidFictional.Replace("lantern duty", "lantern duty, , Fennick", StringComparison.Ordinal), "Deal-breakers", 6 },
-        { ValidFictional.Replace("work-mode: Vothric lantern duty", "salary-below: Quindlemarsh PLN/hour", StringComparison.Ordinal), "Deal-breakers", 6 },
-        { ValidFictional.Replace("work-mode: Vothric lantern duty", "salary-below: 120 Zorblavian/hour", StringComparison.Ordinal), "Deal-breakers", 6 },
-        { ValidFictional.Replace("work-mode: Vothric lantern duty", "salary-below: 120 PLN/fortnightish-glimmer", StringComparison.Ordinal), "Deal-breakers", 6 },
+        { ValidFictional.Replace("## Preferences\n- Glimmerfen orchard picnics on Thursdays\n", string.Empty, StringComparison.Ordinal), "Preferences", null, "section is missing" },
+        { ValidFictional + "## Must-haves\n- Brackenholt ferry timetables at dawn\n", "Must-haves", 9, "section appears more than once" },
+        { ValidFictional + "## Zephyrine Hobbies of Spindlewood\n", ProfileParser.UnknownSectionHeading, 9, "level-2 heading is not a known section" },
+        { "## CV summary\n   \n" + ValidFictional[ValidFictional.IndexOf("## Must", StringComparison.Ordinal)..], "CV summary", null, "section is blank" },
+        { ValidFictional.Replace("- Yarrowind", "Yarrowind", StringComparison.Ordinal), "Must-haves", 4, "line is not a '- ' or '* ' bullet" },
+        { ValidFictional.Replace("work-mode:", "harbour-mood-of-ostrel:", StringComparison.Ordinal), "Deal-breakers", 6, "unknown deal-breaker key" },
+        { ValidFictional.Replace("lantern duty", "lantern duty, , Fennick", StringComparison.Ordinal), "Deal-breakers", 6, "deal-breaker has an empty value" },
+        { ValidFictional.Replace("work-mode: Vothric lantern duty", "salary-below: Quindlemarsh PLN/hour", StringComparison.Ordinal), "Deal-breakers", 6, "salary-below amount is not a number of at least 0" },
+        { ValidFictional.Replace("work-mode: Vothric lantern duty", "salary-below: 120 Zorblavian/hour", StringComparison.Ordinal), "Deal-breakers", 6, "salary-below currency is not 3 ASCII letters" },
+        { ValidFictional.Replace("work-mode: Vothric lantern duty", "salary-below: 120 Z\u00d8R/hour", StringComparison.Ordinal), "Deal-breakers", 6, "salary-below currency is not 3 ASCII letters" },
+        { ValidFictional.Replace("work-mode: Vothric lantern duty", "salary-below: 120 PLN/fortnightish-glimmer", StringComparison.Ordinal), "Deal-breakers", 6, "salary-below period is not hour, day, month or year" },
     };
 
     [Theory]
     [MemberData(nameof(MalformedProfiles))]
-    public async Task AMalformedProfileStopsStartupWithSectionAndLineButNoContentAnywhere(string text, string section, int? line)
+    public async Task AMalformedProfileStopsStartupWithSectionAndLineButNoContentAnywhere(string text, string section, int? line, string reason)
     {
         var path = Path.Combine(_root, "profile.md");
         File.WriteAllText(path, text);
@@ -127,6 +128,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
         Assert.Contains("Profile:Path", error.Message, StringComparison.Ordinal);
         Assert.Contains(path, error.Message, StringComparison.Ordinal);
         Assert.Contains("file is malformed", error.Message, StringComparison.Ordinal);
+        Assert.Contains(reason, error.Message, StringComparison.Ordinal);
         Assert.Contains($"'{section}'", error.Message, StringComparison.Ordinal);
         if (line is { } number)
         {
@@ -178,12 +180,37 @@ public sealed class ProfileLoadingHostTests : IDisposable
     public async Task InDevelopmentABlankPathWithoutTheDefaultFileIsNotConfiguredRatherThanAFailure()
     {
         var logs = new CollectingLoggerProvider();
+        ProfileLoadException? error = null;
 
-        var span = await StartDevelopmentHostAsync(string.Empty, logs);
+        var span = await StartDevelopmentHostAsync(
+            string.Empty,
+            logs,
+            host => error = Assert.Throws<ProfileLoadException>(() => host.Services.GetRequiredService<IProfileProvider>().GetProfile()));
 
         Assert.Equal(Path.Combine(_root, "private", "profile.md"), span.Tag("profile.path"));
         Assert.Equal("False", span.Tag("profile.present"));
-        Assert.Single(logs.Entries, e => e.Template == NotConfiguredTemplate);
+        var status = Assert.Single(logs.Entries, e => e.Template == NotConfiguredTemplate);
+        Assert.Equal(LogLevel.Information, status.Level);
+        Assert.NotNull(error);
+        Assert.Contains("Profile:Path is not set", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ADriveRelativePathResolvesAgainstTheContentRootNotTheWorkingDirectory()
+    {
+        Assert.NotEqual(Path.GetFullPath(_root), Path.GetFullPath(Environment.CurrentDirectory));
+        Directory.CreateDirectory(Path.Combine(_root, "x"));
+        File.Copy(ExamplePath, Path.Combine(_root, "x", "profile.md"));
+        // On Windows "C:x\profile.md" is rooted but not fully qualified: it must not resolve against the process's
+        // current directory on that drive. Elsewhere the same setting is an ordinary relative path.
+        var configured = OperatingSystem.IsWindows()
+            ? _root[..2] + Path.Combine("x", "profile.md")
+            : Path.Combine("x", "profile.md");
+
+        var span = await StartDevelopmentHostAsync(configured);
+
+        Assert.Equal(Path.Combine(_root, "x", "profile.md"), span.Tag("profile.path"));
+        Assert.Equal("True", span.Tag("profile.present"));
     }
 
     [Fact]
@@ -310,7 +337,8 @@ public sealed class ProfileLoadingHostTests : IDisposable
         return builder.Build();
     }
 
-    private async Task<CapturedSpan> StartDevelopmentHostAsync(string profilePath, CollectingLoggerProvider? logs = null)
+    private async Task<CapturedSpan> StartDevelopmentHostAsync(
+        string profilePath, CollectingLoggerProvider? logs = null, Action<IHost>? whileRunning = null)
     {
         var spans = new InMemorySpans();
         var builder = WorkerHost.CreateBuilder(["--environment", "Development", "--contentRoot", _root]);
@@ -324,6 +352,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
         builder.Services.AddSingleton<ISensitiveTextSource>(new NoSensitiveText());
         using var host = builder.Build();
         await host.StartAsync();
+        whileRunning?.Invoke(host);
         await host.StopAsync();
         return Assert.Single(spans.Spans, IsProfileLoad);
     }
