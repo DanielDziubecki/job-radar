@@ -41,14 +41,14 @@ Each bullet is `<key>: <value>[, <value>...]`. The key is lower case and one of:
 | --- | --- |
 | `company` | Reject offers from these companies |
 | `seniority` | Reject offers at these seniority levels |
-| `contract-type` | Reject offers with these contract types |
+| `contract-type` | Reject offers whose every known contract type is excluded |
 | `work-mode` | Reject offers with these work modes |
-| `location` | Reject offers in these locations |
+| `location` | Reject offers whose every known location is excluded |
 | `skill` | Reject offers requiring these skills |
 | `salary-below` | Reject offers paying below a floor (see below) |
 
 Values are separated by commas, trimmed, kept in order, and none may be empty
-(`work-mode: on-site, hybrid`). Applying deal-breakers to offers is the ranking step's job.
+(`work-mode: on-site, hybrid`). See "Applying deal-breakers" below for how they are matched.
 
 `salary-below` takes exactly `<amount> <CCY>/<period>`, e.g. `salary-below: 180.50 PLN/hour`:
 
@@ -56,6 +56,36 @@ Values are separated by commas, trimmed, kept in order, and none may be empty
 - `CCY`: exactly 3 ASCII letters, stored upper case (`pln` becomes `PLN`). Like the offer
   storage, it is not checked against the ISO 4217 list;
 - `period`: `hour`, `day`, `month` or `year` (lower case).
+
+### Applying deal-breakers
+
+`HardFilter.Evaluate` (`src/JobRadar.Core/Ranking/HardFilter.cs`) checks one normalized offer
+against `Profile.DealBreakers` before any LLM scoring. It returns `Passed` and every rule that
+rejected the offer as its kind and 0-based index in the deal-breaker list, in profile order. It
+is a pure function: no I/O, logging or spans, and the result holds no profile text.
+
+- **Matching:** values match by equality after normalization (case, diacritics and extra
+  whitespace are ignored: `Kraków` = `krakow`). There is no substring matching: `Java` does not
+  match `JavaScript`.
+- **`company`, `seniority`, `work-mode`:** reject when the offer's value is one of the listed
+  values. For `work-mode`, `on-site` and `onsite` also match the extracted value `office`.
+- **`skill`:** rejects when any required skill is listed. Nice-to-have skills never reject.
+- **`contract-type` and `location`:** all bullets of the same key form one excluded set. The offer
+  is rejected only when **every** one of its values of that kind is excluded; then every bullet
+  that matched one of them is recorded. An offer with one acceptable option (`UoP` and `B2B`
+  against `contract-type: UoP`) passes.
+- **Contract types** of an offer are its contract types plus the contract type of each salary
+  range.
+- Several bullets of another key each reject on their own match and are each recorded.
+- **Missing data passes:** a missing company, seniority or work mode, no contract types, no
+  locations or no required skills never reject.
+
+**Missing salary rule (`salary-below`):** only salary ranges in the floor's currency
+(case-insensitive) and period are compared; there is no currency or period conversion. A range's
+upper amount is its max, or its min when the max is unknown. The offer is rejected only when at
+least one comparable range exists and every comparable upper amount is below the floor (an amount
+equal to the floor passes). An offer with no salary ranges, or only ranges in another currency or
+period, passes. The floor applies to ranges of every contract type.
 
 ## Where the file is: `Profile:Path`
 
