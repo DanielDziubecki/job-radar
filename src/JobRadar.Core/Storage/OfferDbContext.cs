@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace JobRadar.Core.Storage;
 
-/// <summary>The offer tables: raw_offers, offers, offer_salary_ranges and offer_extractions.</summary>
+/// <summary>The offer tables: raw_offers, offers, offer_salary_ranges, offer_extractions and offer_embeddings.</summary>
 public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : DbContext(options)
 {
     /// <summary>Raw offers as fetched.</summary>
@@ -17,6 +17,9 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
 
     /// <summary>The extraction outcome per raw offer.</summary>
     public DbSet<OfferExtraction> OfferExtractions => Set<OfferExtraction>();
+
+    /// <summary>The deduplication embedding per offer.</summary>
+    public DbSet<OfferEmbedding> OfferEmbeddings => Set<OfferEmbedding>();
 
     /// <inheritdoc />
     public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
@@ -88,6 +91,18 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             extraction.Property(e => e.CostUsd).HasColumnType("numeric");
             extraction.Property(e => e.ExtractedAt).HasColumnType("timestamp with time zone");
             extraction.HasOne<RawOffer>().WithOne().HasForeignKey<OfferExtraction>(e => e.RawOfferId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<OfferEmbedding>(embedding =>
+        {
+            embedding.ToTable("offer_embeddings");
+            embedding.HasKey(e => e.OfferId);
+            embedding.Property(e => e.OfferId).ValueGeneratedNever();
+            embedding.Property(e => e.Model);
+            embedding.Property(e => e.TextHash).HasMaxLength(64).IsFixedLength();
+            embedding.PrimitiveCollection(e => e.Vector).HasColumnType("real[]");
+            embedding.Property(e => e.EmbeddedAt).HasColumnType("timestamp with time zone");
+            embedding.HasOne<Offer>().WithOne().HasForeignKey<OfferEmbedding>(e => e.OfferId).OnDelete(DeleteBehavior.Cascade);
         });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())

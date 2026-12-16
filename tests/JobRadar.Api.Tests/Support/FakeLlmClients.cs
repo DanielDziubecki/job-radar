@@ -238,3 +238,106 @@ public sealed class ScriptedChatClient : IChatClient
     {
     }
 }
+
+/// <summary>
+/// A scripted <see cref="IEmbeddingGenerator{TInput, TEmbedding}"/> for deduplication tests: an input that
+/// contains a scripted marker gets that marker's vector; any other input gets a one-hot vector of its own (the
+/// same input always the same one), so unscripted inputs are mutually orthogonal. Can throw on its Nth call
+/// (counted from 1). Records every call's inputs; never touches the network.
+/// </summary>
+public sealed class ScriptedEmbeddingGenerator : IEmbeddingGenerator<string, Embedding<float>>
+{
+    public const int DefaultDimensions = 64;
+
+    private readonly ConcurrentQueue<FakeLlmCall> _calls = new();
+    private readonly Dictionary<string, float[]> _scripts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _defaults = new(StringComparer.Ordinal);
+    private readonly Lock _gate = new();
+    private int _callCount;
+    private int _throwOnCall;
+    private Exception? _exception;
+
+    public IReadOnlyList<FakeLlmCall> Calls => _calls.ToArray();
+
+    /// <summary>Every input of every call, in call order.</summary>
+    public IReadOnlyList<string> Inputs => Calls.SelectMany(c => c.Inputs).ToList();
+
+    /// <summary>Scripts the vector of inputs that contain <paramref name="marker"/>.</summary>
+    public ScriptedEmbeddingGenerator On(string marker, params float[] vector)
+    {
+        lock (_gate)
+        {
+            _scripts[marker] = vector;
+        }
+
+        return this;
+    }
+
+    /// <summary>Throws <paramref name="exception"/> on the <paramref name="callNumber"/>th call (from 1); the call is still recorded.</summary>
+    public ScriptedEmbeddingGenerator ThrowOnCall(int callNumber, Exception exception)
+    {
+        lock (_gate)
+        {
+            _throwOnCall = callNumber;
+            _exception = exception;
+        }
+
+        return this;
+    }
+
+    /// <summary>The inputs that contain <paramref name="marker"/>.</summary>
+    public IReadOnlyList<string> InputsFor(string marker) =>
+        Inputs.Where(i => i.Contains(marker, StringComparison.Ordinal)).ToList();
+
+    public Task<GeneratedEmbeddings<Embedding<float>>> GenerateAsync(IEnumerable<string> values, EmbeddingGenerationOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        var inputs = values.ToList();
+        _calls.Enqueue(new FakeLlmCall(inputs, options, options.CarriesProfileData()));
+        var vectors = new List<Embedding<float>>(inputs.Count);
+        lock (_gate)
+        {
+            _callCount++;
+            if (_callCount == _throwOnCall && _exception is { } exception)
+            {
+                throw exception;
+            }
+
+            foreach (var input in inputs)
+            {
+                vectors.Add(new Embedding<float>(VectorFor(input)));
+            }
+        }
+
+        return Task.FromResult(new GeneratedEmbeddings<Embedding<float>>(vectors));
+    }
+
+    public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+    public void Dispose()
+    {
+    }
+
+    private float[] VectorFor(string input)
+    {
+        var scripted = _scripts.FirstOrDefault(s => input.Contains(s.Key, StringComparison.Ordinal)).Value;
+        if (scripted is not null)
+        {
+            return (float[])scripted.Clone();
+        }
+
+        if (!_defaults.TryGetValue(input, out var index))
+        {
+            index = _defaults.Count;
+            if (index >= DefaultDimensions)
+            {
+                throw new InvalidOperationException("Too many unscripted inputs for orthogonal default vectors.");
+            }
+
+            _defaults[input] = index;
+        }
+
+        var vector = new float[DefaultDimensions];
+        vector[index] = 1f;
+        return vector;
+    }
+}
