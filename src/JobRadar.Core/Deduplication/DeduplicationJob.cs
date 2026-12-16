@@ -163,6 +163,11 @@ public sealed partial class DeduplicationJob(
         {
             // Not JSON: the whole payload is the description.
         }
+        catch (InvalidOperationException)
+        {
+            // Valid JSON whose content string can't be decoded (e.g. an unpaired surrogate escape): the whole
+            // payload is the description, so one malformed offer never stops the run.
+        }
 
         return payload;
     }
