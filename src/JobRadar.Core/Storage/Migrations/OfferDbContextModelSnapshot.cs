@@ -95,6 +95,38 @@ namespace JobRadar.Core.Storage.Migrations
                     b.ToTable("offers", (string)null);
                 });
 
+            modelBuilder.Entity("JobRadar.Core.Storage.OfferEmbedding", b =>
+                {
+                    b.Property<long>("OfferId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("offer_id");
+
+                    b.Property<DateTimeOffset>("EmbeddedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("embedded_at");
+
+                    b.Property<string>("Model")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("model");
+
+                    b.Property<string>("TextHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .HasColumnName("text_hash")
+                        .IsFixedLength();
+
+                    b.PrimitiveCollection<float[]>("Vector")
+                        .IsRequired()
+                        .HasColumnType("real[]")
+                        .HasColumnName("vector");
+
+                    b.HasKey("OfferId");
+
+                    b.ToTable("offer_embeddings", (string)null);
+                });
+
             modelBuilder.Entity("JobRadar.Core.Storage.OfferExtraction", b =>
                 {
                     b.Property<long>("RawOfferId")
@@ -239,6 +271,15 @@ namespace JobRadar.Core.Storage.Migrations
                         .WithOne()
                         .HasForeignKey("JobRadar.Core.Storage.Offer", "RawOfferId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("JobRadar.Core.Storage.OfferEmbedding", b =>
+                {
+                    b.HasOne("JobRadar.Core.Storage.Offer", null)
+                        .WithOne()
+                        .HasForeignKey("JobRadar.Core.Storage.OfferEmbedding", "OfferId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 
