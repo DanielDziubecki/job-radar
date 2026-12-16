@@ -61,8 +61,8 @@ Values are separated by commas, trimmed, kept in order, and none may be empty
 
 | `Profile:Path` (env `Profile__Path`) | Environment | Result |
 | --- | --- | --- |
-| absolute path | any | used as is |
-| relative path | any | resolved against the content root |
+| fully qualified path (`/srv/profile.md`, `C:\profile\profile.md`) | any | used as is |
+| any other path (relative, or on Windows drive- or root-relative such as `C:profile.md`) | any | resolved against the content root, never the working directory |
 | blank | Development | `<content root>/private/profile.md`; if that file is missing, **not configured** |
 | blank | anything else | **not configured** |
 
