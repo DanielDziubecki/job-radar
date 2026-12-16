@@ -31,13 +31,13 @@ public enum DealBreakerKind
     /// <summary><c>seniority</c>: offers at these seniority levels are rejected.</summary>
     Seniority,
 
-    /// <summary><c>contract-type</c>: offers with these contract types are rejected.</summary>
+    /// <summary><c>contract-type</c>: offers whose every known contract type is excluded are rejected.</summary>
     ContractType,
 
     /// <summary><c>work-mode</c>: offers with these work modes are rejected.</summary>
     WorkMode,
 
-    /// <summary><c>location</c>: offers in these locations are rejected.</summary>
+    /// <summary><c>location</c>: offers whose every known location is excluded are rejected.</summary>
     Location,
 
     /// <summary><c>skill</c>: offers requiring these skills are rejected.</summary>
