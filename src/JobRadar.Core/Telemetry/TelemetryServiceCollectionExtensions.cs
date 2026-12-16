@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using JobRadar.Core.Redaction;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -40,9 +41,18 @@ public static class TelemetryServiceCollectionExtensions
         services.AddSingleton(provider => TelemetryOptions.FromConfiguration(provider.GetRequiredService<IConfiguration>()).Resolve());
         services.AddHostedService<TelemetryStatusLogger>();
         services.TryAddSingleton<TelemetryHostResolver>();
+        // The profile is read once, from the optional source; without one, or with blank text, nothing is redacted.
+        services.TryAddSingleton(provider => new TelemetryRedaction(
+            new ProfileMatcher(provider.GetService<ISensitiveTextSource>()?.GetSensitiveText())));
 
         services.ConfigureOpenTelemetryTracerProvider((provider, tracing) =>
         {
+            // First, so its OnEnd rewrites (or withholds) a span before any export processor sees it.
+            if (provider.GetRequiredService<TelemetryRedaction>().Matcher is { IsActive: true } matcher)
+            {
+                tracing.AddProcessor(new ProfileRedactingActivityProcessor(matcher));
+            }
+
             var resolved = provider.GetRequiredService<ResolvedTelemetry>();
             if (resolved.LangfuseTracesEndpoint is { } langfuse)
             {
@@ -65,6 +75,12 @@ public static class TelemetryServiceCollectionExtensions
         });
         services.ConfigureOpenTelemetryLoggerProvider((provider, logging) =>
         {
+            // First, so its OnEnd rewrites a log record before the export processor sees it.
+            if (provider.GetRequiredService<TelemetryRedaction>().Matcher is { IsActive: true } matcher)
+            {
+                logging.AddProcessor(new ProfileRedactingLogProcessor(matcher));
+            }
+
             if (provider.GetRequiredService<ResolvedTelemetry>().OtlpLogsEndpoint is { } otlp)
             {
                 logging.AddProcessor(new BatchLogRecordExportProcessor(new OtlpLogExporter(HttpProtobuf(otlp))));
@@ -158,6 +174,9 @@ public static class TelemetryServiceCollectionExtensions
 
         throw new HttpRequestException("No loopback address of the endpoint host accepted the connection.", last);
     }
+
+    /// <summary>The one matcher both providers share, built from the optional <see cref="ISensitiveTextSource"/>.</summary>
+    private sealed record TelemetryRedaction(ProfileMatcher Matcher);
 
     /// <summary>Logs at startup which exporters are on, through <see cref="ResolvedTelemetry.LogStatus"/>.</summary>
     private sealed class TelemetryStatusLogger(ResolvedTelemetry resolved, ILogger<ResolvedTelemetry> logger) : IHostedService

@@ -26,6 +26,7 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="Ingestion/Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Redaction/Fixtures/*.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
