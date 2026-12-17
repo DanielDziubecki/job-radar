@@ -256,7 +256,8 @@ and every restore below sets them back.
 5. **Keep every writer stopped** until the data is restored into the target database (below)
    and its row counts and digest sequences are verified.
 
-This dump is "the one dump" that every rollback below uses ("One dump for every rollback").
+This dump is "the one dump" that every combined rollback below uses ("One dump for every
+rollback"); the standalone path of "Reverting `AddOfferExtractions`" uses its own dump instead.
 
 ## Restoring the data
 
@@ -353,7 +354,9 @@ dropped holds neither their rows nor their sequence positions, and writing it to
 `$HOME/jobradar-backups/jobradar-before-revert.dump` would overwrite the only copy that has them. Keep the dump until
 every dropped table is restored and verified.
 
-Each rollback of an older migration has two parts:
+Each combined rollback of an older migration (every one except the standalone
+`AddOfferExtractions` path, which runs no `migrate` and restores only `offer_extractions`) has
+two parts:
 
 1. **Prerequisite reverts**, from the latest schema down to the migration being reverted: the
    revert commands (EF or SQL) of `AddDigestFeedback`, then of `AddDigests`, then of each newer
@@ -866,69 +869,115 @@ dotnet add "$HOME/jobradar-ef" package Microsoft.EntityFrameworkCore.Design --ve
 dotnet tool install --global dotnet-ef --version 10.0.*   # if `dotnet ef` is not installed yet
 ```
 
-Pass the target database explicitly with `--connection` on every EF command (the repository's
-design-time factory has no credentials and never connects on its own).
+**One target for every step.** Every command in this path, the Postgres tools and the EF tools
+alike, reaches the database through the same four variables, set once in one shell, and runs in
+that shell with `set -euo pipefail`, so **any failing command stops the procedure** (it ends the
+shell: open it with `bash` from your login shell, so you land back there). Run every step below in
+this one shell. If it stops before step 4, nothing was changed: find the cause, delete the
+standalone dump and start again at step 1. If it stops at step 4 or later, keep every writer
+stopped, open a new shell, run the block below again, set `DUMP` as in step 2 and
+`SOURCE_COUNTS` to the four counts you wrote down in step 3, and continue at the step that
+stopped; never take a new dump then. Never use
+`$ConnectionStrings__JobRadar` or a URI typed by hand in this path: a connection string left over
+from another database would revert a database that was never checked or dumped.
 
-1. **Stop every writer.** Stop the worker and the API (every instance). Confirm none are running
-   (`docker compose ps` shows them stopped, and
-   `SELECT pid, usename, application_name, client_addr FROM pg_stat_activity WHERE datname = 'jobradar';`
-   shows no app connections apart from your own session).
+```bash
+set -euo pipefail
+export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=jobradar PGDATABASE=jobradar   # the database to roll back
+EF_CONNECTION="Host=$PGHOST;Port=$PGPORT;Username=$PGUSER;Database=$PGDATABASE"
+PSQL=(psql --no-psqlrc --set=ON_ERROR_STOP=1 --tuples-only --no-align)
+COUNTS="SELECT (SELECT count(*) FROM raw_offers) || ' ' || (SELECT count(*) FROM offers) || ' ' || (SELECT count(*) FROM offer_salary_ranges) || ' ' || (SELECT count(*) FROM offer_extractions);"
+NEWEST='SELECT "MigrationId" FROM "__EFMigrationsHistory" ORDER BY "MigrationId" DESC LIMIT 1;'
+```
+
+The password never goes on a command line or into `EF_CONNECTION`: keep it in `~/.pgpass` (mode
+600, a line `127.0.0.1:5432:*:jobradar:<password>`), which `psql`, `pg_dump`, `pg_restore`,
+`createdb`, `dropdb` and Npgsql (the EF tools) all read. The `*` in it covers the scratch database
+too. `PGDATABASE` is the only database name the steps use, apart from the scratch database.
+
+1. **Stop every writer and check the target.** Stop the worker and the API (every instance).
+   Confirm none are running and that the target is at the `AddOfferExtractions` schema:
+   ```bash
+   docker compose ps   # the worker and the API are stopped
+   "${PSQL[@]}" --command "SELECT pid, usename, application_name, client_addr FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid();"
+   NEWEST_NOW="$("${PSQL[@]}" --command "$NEWEST")"
+   echo "$PGHOST:$PGPORT/$PGDATABASE is at $NEWEST_NOW"
+   [[ "$NEWEST_NOW" == *_AddOfferExtractions ]]
+   ```
+   The `pg_stat_activity` query must show no app connections. The last line stops the shell
+   unless the newest migration ends in `_AddOfferExtractions`.
 2. **Take the standalone dump** into the private backup directory `$HOME/jobradar-backups`,
-   outside the repository checkout (as in step 2 of "Reverting all offer migrations"):
+   outside the repository checkout (as in step 2 of "Reverting all offer migrations"). The dump
+   file must not exist yet, so an old dump can never pass for this one; `test` stops the shell if
+   it does.
    ```bash
    install -d -m 700 "$HOME/jobradar-backups"
-   (umask 077 && pg_dump --format=custom --no-owner --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" --file="$HOME/jobradar-backups/jobradar-before-revert-extractions.dump")
+   DUMP="$HOME/jobradar-backups/jobradar-before-revert-extractions.dump"
+   test ! -e "$DUMP"
+   (umask 077 && pg_dump --format=custom --no-owner --file="$DUMP")
    ```
-3. **Prove the dump restores** into a scratch database, and compare the four counts with the
-   source:
+3. **Prove the dump restores** into a new, empty scratch database, and compare the four counts
+   with the target. The scratch database is dropped first and created fresh, so a database left
+   from an earlier attempt can never pass for this restore:
    ```bash
-   createdb --host=127.0.0.1 --username=jobradar jobradar_restore_check_extractions
-   pg_restore --no-owner --exit-on-error --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar_restore_check_extractions" "$HOME/jobradar-backups/jobradar-before-revert-extractions.dump"
-   for db in jobradar jobradar_restore_check_extractions; do
-     psql "postgresql://jobradar@127.0.0.1:5432/$db" --tuples-only --command \
-       "SELECT '$db', (SELECT count(*) FROM raw_offers), (SELECT count(*) FROM offers), (SELECT count(*) FROM offer_salary_ranges), (SELECT count(*) FROM offer_extractions);"
-   done
+   SCRATCH=jobradar_restore_check_extractions
+   dropdb --if-exists "$SCRATCH"
+   createdb "$SCRATCH"
+   pg_restore --no-owner --exit-on-error --single-transaction --dbname="$SCRATCH" "$DUMP"
+   SOURCE_COUNTS="$("${PSQL[@]}" --command "$COUNTS")"
+   SCRATCH_COUNTS="$("${PSQL[@]}" --dbname="$SCRATCH" --command "$COUNTS")"
+   echo "target: $SOURCE_COUNTS  scratch: $SCRATCH_COUNTS"
+   test -n "$SOURCE_COUNTS"
+   test "$SOURCE_COUNTS" = "$SCRATCH_COUNTS"
+   dropdb "$SCRATCH"
    ```
-   The four counts must be equal for both databases. **If any count differs, stop: do not
-   revert.** Write the four counts down: step 6 checks against them. Drop the scratch database
-   afterwards (`dropdb --host=127.0.0.1 --username=jobradar jobradar_restore_check_extractions`).
-4. **Only then revert `AddOfferExtractions`**, with every writer still stopped:
+   The four counts (`raw_offers`, `offers`, `offer_salary_ranges`, `offer_extractions`) must be
+   equal for both databases. **If any command above fails or any count differs, the shell stops:
+   do not revert.** Find the cause and start again at step 1. Write the four counts down;
+   `SOURCE_COUNTS` keeps them for step 6.
+4. **Only then revert `AddOfferExtractions`**, with every writer still stopped. Check the target
+   once more, immediately before: `EF_CONNECTION` is built from the same `PGHOST`, `PGPORT`,
+   `PGUSER` and `PGDATABASE` as this check, so it is the database the EF tools revert:
+   ```bash
+   NEWEST_NOW="$("${PSQL[@]}" --command "$NEWEST")"
+   [[ "$NEWEST_NOW" == *_AddOfferExtractions ]]
+   dotnet ef database update InitialOfferStorage --project src/JobRadar.Core --startup-project "$HOME/jobradar-ef" --connection "$EF_CONNECTION"
+   ```
+
+   or, after the same two check lines, the same in plain SQL (step 3 of the combined path):
 
    ```bash
-   dotnet ef database update InitialOfferStorage --project src/JobRadar.Core --startup-project "$HOME/jobradar-ef" --connection "$ConnectionStrings__JobRadar"
-   ```
-
-   or the same in plain SQL (step 3 of the combined path):
-
-   ```sql
+   "${PSQL[@]}" <<'SQL'
    BEGIN;
    DROP TABLE offer_extractions;
    DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOfferExtractions';
    COMMIT;
+   SQL
    ```
 5. **Reapply only `AddOfferExtractions`**, with every writer still stopped. Do **not** use the
    worker's `migrate` command here: it applies every pending migration, up to the latest schema,
    not just this one.
 
    ```bash
-   dotnet ef database update AddOfferExtractions --project src/JobRadar.Core --startup-project "$HOME/jobradar-ef" --connection "$ConnectionStrings__JobRadar"
-   psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
-     "SELECT \"MigrationId\" FROM \"__EFMigrationsHistory\" ORDER BY \"MigrationId\" DESC LIMIT 1;"
+   dotnet ef database update AddOfferExtractions --project src/JobRadar.Core --startup-project "$HOME/jobradar-ef" --connection "$EF_CONNECTION"
+   NEWEST_NOW="$("${PSQL[@]}" --command "$NEWEST")"
+   [[ "$NEWEST_NOW" == *_AddOfferExtractions ]]
    ```
 
-   The newest migration must end in `_AddOfferExtractions` again.
+   The newest migration must end in `_AddOfferExtractions` again; otherwise the shell stops.
 6. **Restore only `offer_extractions`** from the standalone dump (its foreign key's target,
    `raw_offers`, still holds every row; it has no identity sequence), then check all four counts:
 
    ```bash
-   pg_restore --data-only --single-transaction --exit-on-error --table=offer_extractions \
-     --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" "$HOME/jobradar-backups/jobradar-before-revert-extractions.dump"
-   psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
-     "SELECT (SELECT count(*) FROM raw_offers), (SELECT count(*) FROM offers), (SELECT count(*) FROM offer_salary_ranges), (SELECT count(*) FROM offer_extractions);"
+   pg_restore --data-only --single-transaction --exit-on-error --table=offer_extractions --dbname="$PGDATABASE" "$DUMP"
+   RESTORED_COUNTS="$("${PSQL[@]}" --command "$COUNTS")"
+   echo "before: $SOURCE_COUNTS  after: $RESTORED_COUNTS"
+   test "$RESTORED_COUNTS" = "$SOURCE_COUNTS"
    ```
 
    The `offer_extractions` count must equal the one from step 3, and the other three must be
    unchanged from step 3. Do not reload `raw_offers`, `offers` or `offer_salary_ranges`: they
-   kept their rows.
+   kept their rows. If the restore fails or a count differs, the shell stops: keep every writer
+   stopped and restore again from the same dump.
 7. **Keep every writer stopped until all four counts pass.** Only then start the worker and the
    API again. Delete the standalone dump once the rollback is finished and verified.
