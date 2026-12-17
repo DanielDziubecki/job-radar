@@ -586,14 +586,16 @@ public sealed class SimilarityDeduplicationTests(PostgresContainerFixture postgr
         Assert.Equal(pairGroup, groups[y]);
         Assert.NotNull(groups[z]);
         Assert.NotEqual(pairGroup, groups[z]);
-        var xInput = Assert.Single(generator.InputsFor(xNew));
-        var inputs = generator.Inputs.ToList();
-        Assert.True(inputs.IndexOf(xInput) > inputs.FindIndex(i => i.Contains(zMark, StringComparison.Ordinal)));
+        var expectedXText = $"Title: Backend Developer\nCompany: Acme\nSkills: \nDescription: Made-up offer for tests {xNew}.";
         Assert.Equal(2, generator.Calls.Count);
+        var zCall = Assert.Single(generator.Calls[0].Inputs);
+        Assert.Contains(zMark, zCall, StringComparison.Ordinal);
+        Assert.Equal(expectedXText, Assert.Single(generator.Calls[1].Inputs));
+        Assert.Single(generator.InputsFor(xNew));
         var rows = await EmbeddingRowsAsync(db);
         Assert.Equal(ModelA, rows[x].Model);
         Assert.NotEqual(hashBefore, rows[x].TextHash);
-        Assert.Equal(Hash(xInput), rows[x].TextHash);
+        Assert.Equal(Hash(expectedXText), rows[x].TextHash);
         Assert.Contains(z, rows.Keys);
     }
 
@@ -626,11 +628,12 @@ public sealed class SimilarityDeduplicationTests(PostgresContainerFixture postgr
         var groups = await GroupsAsync(db);
         Assert.NotEqual(groups[x], groups[y]);
         Assert.Equal(1, summary.GroupsSplit);
-        var xInput = Assert.Single(generator.InputsFor(xNew));
+        var expectedXText = $"Title: Backend Developer\nCompany: Acme\nSkills: \nDescription: Made-up offer for tests {xNew}.";
+        Assert.Equal(expectedXText, Assert.Single(generator.InputsFor(xNew)));
         var row = (await EmbeddingRowsAsync(db))[x];
         Assert.Equal([0f, 1f], row.Vector);
         Assert.NotEqual(hashBefore, row.TextHash);
-        Assert.Equal(Hash(xInput), row.TextHash);
+        Assert.Equal(Hash(expectedXText), row.TextHash);
     }
 
     [Fact]
@@ -664,7 +667,8 @@ public sealed class SimilarityDeduplicationTests(PostgresContainerFixture postgr
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => services.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None));
 
-        Assert.Equal(DeduplicationJob.MaxSnapshotAttempts, generator.Calls.Count);
+        Assert.Equal(3, DeduplicationJob.MaxSnapshotAttempts);
+        Assert.Equal(3, generator.Calls.Count);
         Assert.Equal(before, await GroupsAsync(db));
         Assert.Contains(z, await EmbeddedOfferIdsAsync(db));
         Assert.All(resaved.Append(rMark).Append(yMark).Append(zMark), m => Assert.DoesNotContain(m, error.Message, StringComparison.Ordinal));
