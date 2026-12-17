@@ -243,7 +243,8 @@ public sealed class ScriptedChatClient : IChatClient
 /// A scripted <see cref="IEmbeddingGenerator{TInput, TEmbedding}"/> for deduplication tests: an input that
 /// contains a scripted marker gets that marker's vector; any other input gets a one-hot vector of its own (the
 /// same input always the same one), so unscripted inputs are mutually orthogonal. Can throw on its Nth call
-/// (counted from 1). Records every call's inputs; never touches the network.
+/// (counted from 1) and report a cost per call through <see cref="LlmUsage.CostKey"/>, like the OpenRouter
+/// generator. Records every call's inputs; never touches the network.
 /// </summary>
 public sealed class ScriptedEmbeddingGenerator : IEmbeddingGenerator<string, Embedding<float>>
 {
@@ -256,6 +257,7 @@ public sealed class ScriptedEmbeddingGenerator : IEmbeddingGenerator<string, Emb
     private int _callCount;
     private int _throwOnCall;
     private Exception? _exception;
+    private double? _costPerCall;
 
     public IReadOnlyList<FakeLlmCall> Calls => _calls.ToArray();
 
@@ -285,6 +287,17 @@ public sealed class ScriptedEmbeddingGenerator : IEmbeddingGenerator<string, Emb
         return this;
     }
 
+    /// <summary>Reports <paramref name="cost"/> (USD) under <see cref="LlmUsage.CostKey"/> on every successful call.</summary>
+    public ScriptedEmbeddingGenerator WithCostPerCall(double cost)
+    {
+        lock (_gate)
+        {
+            _costPerCall = cost;
+        }
+
+        return this;
+    }
+
     /// <summary>The inputs that contain <paramref name="marker"/>.</summary>
     public IReadOnlyList<string> InputsFor(string marker) =>
         Inputs.Where(i => i.Contains(marker, StringComparison.Ordinal)).ToList();
@@ -294,8 +307,10 @@ public sealed class ScriptedEmbeddingGenerator : IEmbeddingGenerator<string, Emb
         var inputs = values.ToList();
         _calls.Enqueue(new FakeLlmCall(inputs, options, options.CarriesProfileData()));
         var vectors = new List<Embedding<float>>(inputs.Count);
+        double? cost;
         lock (_gate)
         {
+            cost = _costPerCall;
             _callCount++;
             if (_callCount == _throwOnCall && _exception is { } exception)
             {
@@ -308,7 +323,13 @@ public sealed class ScriptedEmbeddingGenerator : IEmbeddingGenerator<string, Emb
             }
         }
 
-        return Task.FromResult(new GeneratedEmbeddings<Embedding<float>>(vectors));
+        var result = new GeneratedEmbeddings<Embedding<float>>(vectors);
+        if (cost is { } reported)
+        {
+            result.AdditionalProperties = new AdditionalPropertiesDictionary { [LlmUsage.CostKey] = reported };
+        }
+
+        return Task.FromResult(result);
     }
 
     public object? GetService(Type serviceType, object? serviceKey = null) => null;
