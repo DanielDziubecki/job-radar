@@ -99,7 +99,7 @@ public sealed partial class DigestComposer(
                 var text = DigestRenderer.Text(entries);
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
-                LogComposed(logger, digest.Id, digest.OfferCount, settings.MaxOffers);
+                LogComposed(logger, digest.Id, digest.OfferCount);
                 return new ComposedDigest(
                     digest.Id,
                     digest.ComposedAt,
@@ -136,8 +136,8 @@ public sealed partial class DigestComposer(
 
     private sealed record Selected(long OfferId, int Score, string Reason, IReadOnlyList<string> Gaps);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Digest {DigestId} composed: {OfferCount} offers listed (at most {MaxOffers})")]
-    private static partial void LogComposed(ILogger logger, long digestId, int offerCount, int maxOffers);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Digest {DigestId} composed: {OfferCount} offers listed")]
+    private static partial void LogComposed(ILogger logger, long digestId, int offerCount);
 }
 
 /// <summary>One offer as the renderer needs it: the stored item, the offer, its reason and gaps, and both links.</summary>

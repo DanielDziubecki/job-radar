@@ -108,7 +108,8 @@ internal static class DigestRenderer
     /// <summary><c>Missing: a, b</c>, or <c>Missing: nothing</c>.</summary>
     public static string Gaps(IReadOnlyList<string> gaps) => gaps.Count == 0 ? "Missing: nothing" : $"Missing: {string.Join(", ", gaps)}";
 
-    private static string Amount(decimal value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+    /// <summary>The stored amount without losing a digit: up to 28 fractional digits (decimal's full scale), trailing zeros dropped.</summary>
+    private static string Amount(decimal value) => value.ToString("0.############################", CultureInfo.InvariantCulture);
 
     private static bool IsHttpUrl(string url) =>
         (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))

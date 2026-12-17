@@ -158,7 +158,7 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
             db,
             "paid",
             company: "Acme Synthetic",
-            salaries: [new SalaryRange("B2B", 180m, 220m, "PLN", SalaryPeriod.Hour), new SalaryRange("UoP", 15000m, null, "PLN", SalaryPeriod.Month)]);
+            salaries: [new SalaryRange("B2B", 180.125m, 220.4999m, "PLN", SalaryPeriod.Hour), new SalaryRange("UoP", 15000m, null, "PLN", SalaryPeriod.Month)]);
         var bare = await SeedAsync(db, "bare", company: null);
         await ScoreAsync(db, paid, profile.Version, 80, "Strong fit for retrieval work.", ["LangGraph", "Python"]);
         await ScoreAsync(db, bare, profile.Version, 60, "Partial fit.", []);
@@ -169,7 +169,7 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         var html = HtmlOffers(digest.HtmlBody);
         var text = TextOffers(digest.TextBody);
         var expectedPaid = new RenderedOffer(
-            paid.Title, "Acme Synthetic", "B2B 180–220 PLN/hour; UoP 15000+ PLN/month", paid.Url,
+            paid.Title, "Acme Synthetic", "B2B 180.125–220.4999 PLN/hour; UoP 15000+ PLN/month", paid.Url,
             "Strong fit for retrieval work.", "Missing: LangGraph, Python", null, null);
         var expectedBare = new RenderedOffer(bare.Title, "Company not given", "Salary not given", bare.Url, "Partial fit.", "Missing: nothing", null, null);
         Assert.Equal([expectedPaid, expectedBare], html.Select(o => o with { UpLink = null, DownLink = null, OfferHref = null }));
@@ -177,8 +177,8 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         Assert.Equal([paid.Url, bare.Url], html.Select(o => o.OfferHref));
         foreach (var rendered in html.Concat(text))
         {
-            Assert.Matches(TokenLink(), rendered.UpLink!);
-            Assert.Matches(TokenLink(), rendered.DownLink!);
+            Assert.Matches(TokenLink(), Present(rendered.UpLink));
+            Assert.Matches(TokenLink(), Present(rendered.DownLink));
         }
 
         Assert.Equal(html.Select(o => (o.UpLink, o.DownLink)), text.Select(o => (o.UpLink, o.DownLink)));
@@ -215,8 +215,8 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
             Assert.Equal(digest.Items.Count, rendered.Count);
             for (var i = 0; i < rendered.Count; i++)
             {
-                var up = Token(rendered[i].UpLink!);
-                var down = Token(rendered[i].DownLink!);
+                var up = Token(Present(rendered[i].UpLink));
+                var down = Token(Present(rendered[i].DownLink));
                 Assert.Equal(new DigestLinkClaims(digest.Items[i].DigestItemId, DigestVote.Up), DigestLinkToken.Verify(up, Signer));
                 Assert.Equal(new DigestLinkClaims(digest.Items[i].DigestItemId, DigestVote.Down), DigestLinkToken.Verify(down, Signer));
                 tokens.Add(up);
@@ -422,9 +422,14 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
 
         var entries = logs.Entries.Where(e => e.Category.StartsWith("JobRadar", StringComparison.Ordinal)).ToList();
         var entry = Assert.Single(entries);
+        // Exactly the digest id and the count, apart from the message template the logging framework adds.
+        Assert.Equal(
+            ["DigestId", "OfferCount"],
+            entry.State.Where(p => p.Key != "{OriginalFormat}").Select(p => p.Key).Order(StringComparer.Ordinal));
         Assert.Contains(entry.State, p => p.Key == "DigestId" && Equals(p.Value, digest.DigestId));
         Assert.Contains(entry.State, p => p.Key == "OfferCount" && Equals(p.Value, 2));
-        var tokens = HtmlOffers(digest.HtmlBody).SelectMany(o => new[] { Token(o.UpLink!), Token(o.DownLink!) }).ToList();
+        Assert.DoesNotContain(profile.Version, entry.Message, StringComparison.Ordinal);
+        var tokens = HtmlOffers(digest.HtmlBody).SelectMany(o => new[] { Token(Present(o.UpLink)), Token(Present(o.DownLink)) }).ToList();
         var forbidden = tokens
             .Concat([Signer, a.Title, b.Title, a.Url, reasonSentinel, gapSentinel, profile.Sentinel])
             .Concat(profile.NonBlankLines)
@@ -470,6 +475,13 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         Assert.DoesNotContain(BaseUrl, digest.HtmlBody, StringComparison.Ordinal);
         Assert.DoesNotContain(BaseUrl, digest.TextBody, StringComparison.Ordinal);
         Assert.Empty(AllHrefs(digest.HtmlBody));
+    }
+
+    /// <summary>A link the parser found; fails the test when it is missing.</summary>
+    private static string Present(string? link)
+    {
+        Assert.NotNull(link);
+        return link;
     }
 
     private static string Token(string link) => link[(BaseUrl + "?token=").Length..];
