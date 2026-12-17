@@ -120,6 +120,63 @@ public sealed class FakeLlmClientsTests
     }
 
     [Fact]
+    public async Task TheScriptedGeneratorRunsABeforeCallHookOnceInsideTheNthCallBeforeItsVectorsAreProduced()
+    {
+        using var generator = new ScriptedEmbeddingGenerator().On("m", 1f, 0f);
+        var seen = new List<int>();
+        generator.BeforeCall(2, callNumber =>
+        {
+            seen.Add(callNumber);
+            generator.On("m", 0f, 1f);
+            return Task.CompletedTask;
+        });
+
+        var first = await generator.GenerateAsync("m");
+        var second = await generator.GenerateAsync("m");
+        var third = await generator.GenerateAsync("m");
+
+        Assert.Equal([2], seen);
+        Assert.Equal([1f, 0f], first.Vector.ToArray());
+        Assert.Equal([0f, 1f], second.Vector.ToArray());
+        Assert.Equal([0f, 1f], third.Vector.ToArray());
+        Assert.Equal(3, generator.Calls.Count);
+    }
+
+    [Fact]
+    public async Task TheScriptedGeneratorRunsAnEveryCallHookBeforeEachCallWithItsNumber()
+    {
+        using var generator = new ScriptedEmbeddingGenerator();
+        var seen = new List<int>();
+        generator.BeforeEveryCall(callNumber =>
+        {
+            seen.Add(callNumber);
+            generator.On("m", callNumber, 0f);
+            return Task.CompletedTask;
+        });
+
+        var first = await generator.GenerateAsync("m");
+        var second = await generator.GenerateAsync("m");
+
+        Assert.Equal([1, 2], seen);
+        Assert.Equal([1f, 0f], first.Vector.ToArray());
+        Assert.Equal([2f, 0f], second.Vector.ToArray());
+    }
+
+    [Fact]
+    public async Task TheScriptedGeneratorWithoutAHookGivesScriptedAndOneHotVectorsAndThrowsOnTheChosenCall()
+    {
+        using var generator = new ScriptedEmbeddingGenerator().On("m", 1f, 0f).ThrowOnCall(2, new InvalidOperationException("boom"));
+
+        var first = await generator.GenerateAsync(["m", "other"]);
+
+        Assert.Equal([1f, 0f], first[0].Vector.ToArray());
+        Assert.Equal(ScriptedEmbeddingGenerator.DefaultDimensions, first[1].Vector.Length);
+        Assert.Equal(1f, first[1].Vector.Span[0]);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => generator.GenerateAsync(["m"]));
+        Assert.Equal(2, generator.Calls.Count);
+    }
+
+    [Fact]
     public void TheFakesExposeNoHttpClientOrOtherService()
     {
         using var client = new FakeChatClient();
