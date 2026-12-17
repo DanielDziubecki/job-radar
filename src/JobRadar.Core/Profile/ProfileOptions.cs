@@ -41,12 +41,18 @@ public sealed record ProfileOptions(string? Path, bool IsExplicit)
                 return new ProfileOptions(configured, IsExplicit: true);
             }
 
-            if (OperatingSystem.IsWindows() && !HonorsContentRoot(configured, environment.ContentRootPath))
+            var relative = configured;
+            if (OperatingSystem.IsWindows())
             {
-                return new ProfileOptions(configured, IsExplicit: true) { IsRejected = true };
+                if (ContentRootRelativePart(configured, environment.ContentRootPath) is not { } part)
+                {
+                    return new ProfileOptions(configured, IsExplicit: true) { IsRejected = true };
+                }
+
+                relative = part;
             }
 
-            return new ProfileOptions(FullPathOrConfigured(configured, environment.ContentRootPath), IsExplicit: true);
+            return new ProfileOptions(FullPathOrConfigured(relative, environment.ContentRootPath), IsExplicit: true);
         }
 
         return environment.IsDevelopment()
@@ -55,20 +61,36 @@ public sealed record ProfileOptions(string? Path, bool IsExplicit)
     }
 
     /// <summary>
-    /// On Windows, whether a path that is not fully qualified can resolve against <paramref name="contentRoot"/>:
-    /// a plain relative path can, a drive-relative path only on the content root's drive (letters compared
-    /// case-insensitively), and a root-relative path never.
+    /// On Windows, the part of a not fully qualified <paramref name="configured"/> path to resolve against
+    /// <paramref name="contentRoot"/>, or null when it cannot honor the content root. A plain relative path is kept
+    /// whole; a drive-relative path keeps what follows its drive only when the drive is the content root's (letters
+    /// compared case-insensitively, the content root's <c>\\?\</c> or <c>\\.\</c> device prefix skipped); a
+    /// root-relative path never resolves.
     /// </summary>
-    private static bool HonorsContentRoot(string configured, string contentRoot)
+    private static string? ContentRootRelativePart(string configured, string contentRoot)
     {
-        if (configured.Length >= 2 && configured[1] == ':' && char.IsAsciiLetter(configured[0]))
+        if (DriveLetter(configured) is { } drive)
         {
-            return contentRoot.Length >= 2 && contentRoot[1] == ':'
-                && char.ToUpperInvariant(contentRoot[0]) == char.ToUpperInvariant(configured[0]);
+            return DriveLetter(WithoutDevicePrefix(contentRoot)) is { } rootDrive
+                && char.ToUpperInvariant(rootDrive) == char.ToUpperInvariant(drive)
+                ? configured[2..]
+                : null;
         }
 
-        return configured.Length == 0 || (configured[0] != '\\' && configured[0] != '/');
+        return configured.Length > 0 && (configured[0] == '\\' || configured[0] == '/') ? null : configured;
     }
+
+    /// <summary>The drive letter of a path that starts with <c>X:</c>, or null.</summary>
+    private static char? DriveLetter(string path) =>
+        path.Length >= 2 && path[1] == ':' && char.IsAsciiLetter(path[0]) ? path[0] : null;
+
+    /// <summary>A path without a leading DOS device prefix (<c>\\?\</c> or <c>\\.\</c>, either separator).</summary>
+    private static string WithoutDevicePrefix(string path) =>
+        path.Length >= 4 && IsSeparator(path[0]) && IsSeparator(path[1]) && (path[2] is '?' or '.') && IsSeparator(path[3])
+            ? path[4..]
+            : path;
+
+    private static bool IsSeparator(char c) => c is '\\' or '/';
 
     /// <summary>
     /// Resolves <paramref name="configured"/> against <paramref name="contentRoot"/>; a path that cannot be

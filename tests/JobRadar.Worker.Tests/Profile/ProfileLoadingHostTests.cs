@@ -217,6 +217,28 @@ public sealed class ProfileLoadingHostTests : IDisposable
     }
 
     [Fact]
+    public async Task ADriveRelativePathResolvesAgainstAnExtendedContentRootOnTheSameDrive()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "x"));
+        File.Copy(ExamplePath, Path.Combine(_root, "x", "profile.md"));
+        // On Windows a content root may use the extended \\?\ prefix; "C:x\profile.md" is still on its drive.
+        // Elsewhere there is no such form, and the same setting is an ordinary relative path.
+        var contentRoot = OperatingSystem.IsWindows() ? @"\\?\" + _root : _root;
+        var configured = OperatingSystem.IsWindows()
+            ? char.ToLowerInvariant(_root[0]) + ":" + Path.Combine("x", "profile.md")
+            : Path.Combine("x", "profile.md");
+        var spans = new InMemorySpans();
+        using var host = BuildHost(configured, new CollectingLoggerProvider(), spans, contentRoot);
+
+        await host.StartAsync();
+        await host.StopAsync();
+
+        var span = Assert.Single(spans.Spans, IsProfileLoad);
+        Assert.Equal(Path.Combine(contentRoot, "x", "profile.md"), span.Tag("profile.path"));
+        Assert.Equal("True", span.Tag("profile.present"));
+    }
+
+    [Fact]
     public async Task ARelativePathResolvesAgainstTheContentRoot()
     {
         Directory.CreateDirectory(Path.Combine(_root, "x"));
@@ -459,9 +481,9 @@ public sealed class ProfileLoadingHostTests : IDisposable
         return path;
     }
 
-    private IHost BuildHost(string profilePath, CollectingLoggerProvider logs, InMemorySpans spans)
+    private IHost BuildHost(string profilePath, CollectingLoggerProvider logs, InMemorySpans spans, string? contentRoot = null)
     {
-        var builder = WorkerHost.CreateBuilder(["--environment", "Production", "--contentRoot", _root]);
+        var builder = WorkerHost.CreateBuilder(["--environment", "Production", "--contentRoot", contentRoot ?? _root]);
         builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(new Dictionary<string, string?>
         {
             [TelemetryTestSettings.ProfilePath] = profilePath,
