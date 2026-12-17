@@ -25,6 +25,9 @@ public enum ProfileFileState
 /// </summary>
 public sealed class ProfileFile
 {
+    /// <summary>The largest profile file, in raw bytes (BOM included), that is read; a larger one is unreadable.</summary>
+    public const int MaxBytes = 262144;
+
     private readonly Lazy<Snapshot> _snapshot;
 
     /// <summary>Reads <paramref name="options"/>' path lazily.</summary>
@@ -54,7 +57,7 @@ public sealed class ProfileFile
             return new Snapshot(ProfileFileState.NotConfigured, null, null);
         }
 
-        if (Directory.Exists(path))
+        if (options.IsRejected || Directory.Exists(path))
         {
             return new Snapshot(ProfileFileState.Unreadable, null, null);
         }
@@ -62,7 +65,7 @@ public sealed class ProfileFile
         byte[] bytes;
         try
         {
-            bytes = File.ReadAllBytes(path);
+            bytes = ReadBounded(path);
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -73,10 +76,33 @@ public sealed class ProfileFile
             return new Snapshot(ProfileFileState.Unreadable, null, null);
         }
 
+        if (bytes.Length > MaxBytes)
+        {
+            return new Snapshot(ProfileFileState.Unreadable, null, null);
+        }
+
         using var reader = new StreamReader(new MemoryStream(bytes), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
         var text = reader.ReadToEnd();
         var hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
         return new Snapshot(ProfileFileState.Read, text, hash);
+    }
+
+    /// <summary>
+    /// Reads at most <see cref="MaxBytes"/> + 1 bytes, whatever length the file reports or however it grows while
+    /// read, so an oversized file is detected without reading it all.
+    /// </summary>
+    private static byte[] ReadBounded(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1, FileOptions.SequentialScan);
+        var buffer = new byte[MaxBytes + 1];
+        var total = 0;
+        int read;
+        while (total < buffer.Length && (read = stream.Read(buffer, total, buffer.Length - total)) > 0)
+        {
+            total += read;
+        }
+
+        return buffer[..total];
     }
 
     private sealed record Snapshot(ProfileFileState State, string? Text, string? Sha256);
