@@ -514,10 +514,13 @@ Its `Down` **drops `offer_scores` and with it every stored score, reason and gap
 their rows are kept.
 
 Know the cost before you do it: once `AddOfferScores` is applied again, `offer_scores` is empty
-until it is restored. That is why the restore below is required: started with `offer_scores` empty
-or with a failed restore, **every passing canonical offer would be scored again by the ranking
-model, and paid for, on the next ranking run**, including offers recorded as `Failed`, which are
-otherwise never retried. Never start the worker or the API in that state.
+until it is restored. That is why the restore below is required: started with that restore skipped
+or failed, **every passing canonical offer would be scored again by the ranking model, and paid
+for, on the next ranking run**, including offers recorded as `Failed`, which are otherwise never
+retried. Never start the worker or the API while the restore is skipped or failed. A restore that
+succeeded and whose count matches step 3 of "Reverting all offer migrations" is verified even when
+that count is 0 (the table was empty in the dump): it meets the restart requirements of step 5 like
+any other.
 
 1. **Stop every writer and take the one dump.** Stop the worker and the API (every instance) and
    take and verify the dump at the latest schema (steps 1–3 of "Reverting all offer migrations"),
@@ -573,8 +576,12 @@ with their sections: they finish with the reapply and restore. Otherwise:
    `pg_restore: error`. A failed restore is a stop, **even when the count afterwards matches**
    step 3 of "Reverting all offer migrations" (a table that was empty in the dump stays at 0 rows either way):
    do not start the worker or the API, fix the cause and run that same restore again from **the
-   same dump** (`--single-transaction` left the table empty). Never take a second dump. If a
-   count does not match, stop the same way: do not start the worker or the API.
+   same dump** (`--single-transaction` left the table empty). Never take a second dump. If every
+   restore succeeded but a count does not match, stop the same way: do not start the worker or
+   the API. That is a failed check, not a failed restore, so run no restore again: reloading a
+   table that already holds its rows fails on duplicate keys. Keep every writer stopped, find out
+   why the count differs (for example a writer that was not stopped, or the wrong database) and
+   check the counts again.
 5. **Restore the digest tables, always.** Follow "Restoring `digests` and `digest_items`" above
    with the same dump: `digests` then `digest_items`, both sequences with the dumped position as
    a lower bound, both counts and sequences checked against step 3 of "Reverting all offer migrations". This is
@@ -583,8 +590,11 @@ with their sections: they finish with the reapply and restore. Otherwise:
    `pg_restore` of steps 4 and 5 (`offer_scores`, `digests`, `digest_items`, `digest_feedback`)
    has succeeded; the `offer_scores` and six offer table count checks of step 4 have passed; and
    the digest counts, the digest sequences and the `digest_feedback` count have passed their
-   checks. If any restore failed or any check did not pass, do not start either: rerun the failed
-   restore from the same dump as step 4 says. Do not reload any other table: they kept their
+   checks. Do not start either while any restore has
+   failed or any check has not passed. A failed restore is rerun from the same dump, as step 4
+   says. A count or sequence check that fails after its restore succeeded is not fixed by
+   reloading: keep both stopped, find the cause of the mismatch and check again, without running
+   that restore a second time. Do not reload any other table: they kept their
    rows.
 
 ## Reverting `AddOfferEmbeddings` (deliberate rollback)
@@ -595,9 +605,11 @@ and so are the `dedup_group_id` values already written.
 
 Know the cost before you do it: once `AddOfferEmbeddings` is applied again, `offer_embeddings`
 and `offer_scores` are empty until they are restored. That is why the restores below are
-required: started with either table empty or with a failed restore, **every representative offer
-would be embedded again, and every passing offer scored again, and paid for, on the next runs**.
-Never start the worker or the API in that state.
+required: started with either restore skipped or failed, **every representative offer would be
+embedded again, and every passing offer scored again, and paid for, on the next runs**. Never
+start the worker or the API while a restore is skipped or failed. A restore that succeeded and
+whose count matches step 3 of "Reverting all offer migrations" is verified even when that count is
+0 (the table was empty in the dump): it meets the restart requirements of step 5 like any other.
 
 1. **Stop every writer and take the one dump.** Stop the worker and the API (every instance) and
    take and verify the dump at the latest schema (steps 1–3 of "Reverting all offer migrations"),
@@ -661,8 +673,12 @@ finishes with the reapply and restore. Otherwise:
    `pg_restore: error`. A failed restore is a stop, **even when the count afterwards matches**
    step 3 of "Reverting all offer migrations" (a table that was empty in the dump stays at 0 rows either way):
    do not start the worker or the API, fix the cause and run that same restore again from **the
-   same dump** (`--single-transaction` left the table empty). Never take a second dump. If a
-   count does not match, stop the same way: do not start the worker or the API.
+   same dump** (`--single-transaction` left the table empty). Never take a second dump. If every
+   restore succeeded but a count does not match, stop the same way: do not start the worker or
+   the API. That is a failed check, not a failed restore, so run no restore again: reloading a
+   table that already holds its rows fails on duplicate keys. Keep every writer stopped, find out
+   why the count differs (for example a writer that was not stopped, or the wrong database) and
+   check the counts again.
 5. **Restore the digest tables, always.** Follow "Restoring `digests` and `digest_items`" above
    with the same dump: `digests` then `digest_items`, both sequences with the dumped position as
    a lower bound, both counts and sequences checked against step 3 of "Reverting all offer migrations". This is
@@ -671,8 +687,11 @@ finishes with the reapply and restore. Otherwise:
    `pg_restore` of steps 4 and 5 (`offer_embeddings`, `offer_scores`, `digests`, `digest_items`,
    `digest_feedback`) has succeeded; the six offer table count checks of step 4 have passed; and
    the digest counts, the digest sequences and the `digest_feedback` count have passed their
-   checks. If any restore failed or any check did not pass, do not start either: rerun the failed
-   restore from the same dump as step 4 says. Do not reload any other table: they kept their
+   checks. Do not start either while any restore has
+   failed or any check has not passed. A failed restore is rerun from the same dump, as step 4
+   says. A count or sequence check that fails after its restore succeeded is not fixed by
+   reloading: keep both stopped, find the cause of the mismatch and check again, without running
+   that restore a second time. Do not reload any other table: they kept their
    rows.
 
 ## Reverting `AddOfferExtractions` (deliberate rollback)
@@ -682,11 +701,14 @@ Its `Down` **drops `offer_extractions` and with it the whole extraction state**.
 
 Know the cost before you do it: once `AddOfferExtractions` is applied again, `offer_extractions`,
 `offer_embeddings` and `offer_scores` are empty until they are restored. That is why the restores
-below are required: started with any of them empty or with a failed restore, **every raw offer
+below are required: started with any of these restores skipped or failed, **every raw offer
 would be due again and re-extracted by the LLM, and paid for, on the next extraction run**
 (embeddings and scores likewise), including offers recorded as `Failed`, which are otherwise never
 retried. A re-extraction replaces the offer's fields and salary ranges in place and resets its
-`dedup_group_id`. Never start the worker or the API in that state.
+`dedup_group_id`. Never start the worker or the API while a restore is skipped or failed. A
+restore that succeeded and whose count matches step 3 of "Reverting all offer migrations" is
+verified even when that count is 0 (the table was empty in the dump): it meets the restart
+requirements of step 5 like any other.
 
 1. **Stop every writer and take the one dump.** Stop the worker and the API (every instance) and
    take and verify the dump at the latest schema (steps 1–3 of "Reverting all offer migrations"),
@@ -749,8 +771,12 @@ retried. A re-extraction replaces the offer's fields and salary ranges in place 
    `pg_restore: error`. A failed restore is a stop, **even when the count afterwards matches**
    step 3 of "Reverting all offer migrations" (a table that was empty in the dump stays at 0 rows either way):
    do not start the worker or the API, fix the cause and run that same restore again from **the
-   same dump** (`--single-transaction` left the table empty). Never take a second dump. If a
-   count does not match, stop the same way: do not start the worker or the API.
+   same dump** (`--single-transaction` left the table empty). Never take a second dump. If every
+   restore succeeded but a count does not match, stop the same way: do not start the worker or
+   the API. That is a failed check, not a failed restore, so run no restore again: reloading a
+   table that already holds its rows fails on duplicate keys. Keep every writer stopped, find out
+   why the count differs (for example a writer that was not stopped, or the wrong database) and
+   check the counts again.
    If the loop stopped at a table, the tables before it are already restored: rerun the restore
    for the failed table and every table after it, in the same order, and not for the ones before
    it (reloading them fails on duplicate keys).
@@ -762,6 +788,9 @@ retried. A re-extraction replaces the offer's fields and salary ranges in place 
    `pg_restore` of steps 4 and 5 (`offer_extractions`, `offer_embeddings`, `offer_scores`,
    `digests`, `digest_items`, `digest_feedback`) has succeeded; the six offer table count checks
    of step 4 have passed; and the digest counts, the digest sequences and the `digest_feedback`
-   count have passed their checks. If any restore failed or any check did not pass, do not start
-   either: rerun the failed restore from the same dump as step 4 says. Do not reload `raw_offers`,
+   count have passed their checks. Do not start either while any restore has
+   failed or any check has not passed. A failed restore is rerun from the same dump, as step 4
+   says. A count or sequence check that fails after its restore succeeded is not fixed by
+   reloading: keep both stopped, find the cause of the mismatch and check again, without running
+   that restore a second time. Do not reload `raw_offers`,
    `offers` or `offer_salary_ranges`: they kept their rows.
