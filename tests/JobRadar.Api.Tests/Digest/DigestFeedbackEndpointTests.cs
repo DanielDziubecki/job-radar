@@ -289,7 +289,7 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task LogsAndSpansOfAValidAndATamperedRequestCarryNoTokenNoKeyAndNoItemVotePair()
+    public async Task LogsScopesAndSpansOfValidUpAndDownVotesAndATamperedRequestCarryNoTokenNoKeyAndNoItemVotePair()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         // A distinctive id, so finding it in a log entry means the entry names this item.
@@ -299,12 +299,18 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
         // Provider-specific Trace rules win over provider-agnostic filters; the request URL must stay out anyway.
         await using var factory = CreateFactory(db, new SettableTime(T1), logs: logs, spans: spans, providerTrace: true);
         using var client = factory.CreateClient();
-        var valid = DigestLinkToken.Create(Signer, item, DigestVote.Up);
+        var up = DigestLinkToken.Create(Signer, item, DigestVote.Up);
+        var down = DigestLinkToken.Create(Signer, item, DigestVote.Down);
         var tampered = Tamper(DigestLinkToken.Create(Signer, item, DigestVote.Down), item, "flipped") ?? string.Empty;
 
-        using (var ok = await client.GetAsync(FeedbackUri(valid)))
+        using (var upResponse = await client.GetAsync(FeedbackUri(up)))
         {
-            Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+            Assert.Equal(HttpStatusCode.OK, upResponse.StatusCode);
+        }
+
+        using (var downResponse = await client.GetAsync(FeedbackUri(down)))
+        {
+            Assert.Equal(HttpStatusCode.OK, downResponse.StatusCode);
         }
 
         using (var bad = await client.GetAsync(FeedbackUri(tampered)))
@@ -312,11 +318,13 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
             Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
         }
 
-        await spans.WaitForAsync(_ => FeedbackServerSpans(spans).Count >= 2);
+        await spans.WaitForAsync(_ => FeedbackServerSpans(spans).Count >= 3);
 
-        Assert.Equal(2, FeedbackServerSpans(spans).Count);
+        Assert.Equal(3, FeedbackServerSpans(spans).Count);
         Assert.NotEmpty(logs.Entries);
-        string[] forbidden = [valid, tampered, Signer];
+        // The request scope reaches the collector, so a token or vote put into a scope would be seen below.
+        Assert.Contains(logs.Entries, entry => entry.Scopes?.Any(scope => scope.Contains("/digest/feedback", StringComparison.Ordinal)) == true);
+        string[] forbidden = [up, down, tampered, Signer];
         foreach (var text in logs.Entries.SelectMany(e => e.AllText()))
         {
             Assert.All(forbidden, value => Assert.DoesNotContain(value, text, StringComparison.Ordinal));
@@ -334,11 +342,12 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
         }
 
         var id = item.ToString(CultureInfo.InvariantCulture);
+        string[] votes = [nameof(DigestVote.Up), nameof(DigestVote.Down), "👍", "👎"];
         Assert.DoesNotContain(logs.Entries, entry =>
         {
             var all = string.Join("\n", entry.AllText());
             return all.Contains(id, StringComparison.Ordinal)
-                && (all.Contains(nameof(DigestVote.Up), StringComparison.Ordinal) || all.Contains("👍", StringComparison.Ordinal));
+                && votes.Any(vote => all.Contains(vote, StringComparison.Ordinal));
         });
     }
 
