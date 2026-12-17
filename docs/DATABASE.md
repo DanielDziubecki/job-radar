@@ -1,9 +1,9 @@
 # Database: offer storage and migrations
 
-JobRadar stores offers in Postgres in six tables, created by four EF Core migrations in
-`src/JobRadar.Core/Storage/Migrations`: `InitialOfferStorage` creates the first three,
-`AddOfferExtractions` adds `offer_extractions`, `AddOfferEmbeddings` adds `offer_embeddings`, and
-`AddOfferScores` adds `offer_scores`:
+JobRadar stores offers and digests in Postgres in eight tables, created by five EF Core migrations
+in `src/JobRadar.Core/Storage/Migrations`: `InitialOfferStorage` creates the first three,
+`AddOfferExtractions` adds `offer_extractions`, `AddOfferEmbeddings` adds `offer_embeddings`,
+`AddOfferScores` adds `offer_scores`, and `AddDigests` adds `digests` and `digest_items`:
 
 | Table | Holds |
 | --- | --- |
@@ -13,6 +13,8 @@ JobRadar stores offers in Postgres in six tables, created by four EF Core migrat
 | `offer_extractions` | The extraction state, one row per extracted raw offer (`raw_offer_id` is the key): the content hash it was extracted from, status (`Succeeded` or `Failed`), attempts, a failure reason code, the reported cost in USD (`cost_usd`, null when none was reported) and `extracted_at`. A raw offer with no row here, or with a row for another content hash, is extracted (at LLM cost) on the next extraction run. |
 | `offer_embeddings` | The deduplication embedding, one row per embedded offer (`offer_id` is the key; deleted with its offer): the embedding `model` id that made it, `text_hash` (lowercase SHA-256 hex of the embedded text), the `vector` (`real[]`) and `embedded_at`. A row is used only while its model is the pinned `Llm:Embeddings:Model` and its hash matches the offer's current text; otherwise the offer is embedded again (at LLM cost) on the next deduplication run. |
 | `offer_scores` | The ranking outcome, one row per scored offer and profile version (key `(offer_id, profile_version)`; deleted with its offer): `profile_version` (the lowercase SHA-256 hex of the profile file), the raw offer's `content_hash` it was scored from, status (`Succeeded` or `Failed`), `score` (0–100), `reason` (one paragraph), `gaps` (`text[]`, the missing skills in answer order), attempts, a failure reason code, `cost_usd` (null when none was reported) and `scored_at`. Score, reason and gaps are null on a `Failed` row. See "When an offer is scored" below. |
+| `digests` | One row per composed digest, empty ones included: identity `id`, `composed_at` (UTC), `profile_version` (the profile version whose scores it used) and `offer_count`. |
+| `digest_items` | One row per offer a digest listed: identity `id` (the 👍/👎 link tokens carry it), `digest_id` (deleted with its digest), `offer_id` (an offer listed in a digest cannot be deleted), `position` from 1 (unique per digest) and the `score` it was listed with. See "Which offers a digest lists" below. |
 
 EF Core records applied migrations in `__EFMigrationsHistory`.
 
@@ -33,6 +35,22 @@ The ranking job (`IRankingJob`, not scheduled yet) looks only at canonical offer
 Changing the offer's content (and re-extracting and re-deduplicating it) or editing the profile
 file makes offers due again, at LLM cost. Rows of older profile versions stay. A change to the
 ranking prompt alone does not make anything due.
+
+## Which offers a digest lists: `digests` and `digest_items`
+
+The digest composer (`IDigestComposer`, not scheduled yet) lists a canonical offer only when it has
+a `Succeeded` `offer_scores` row for the current profile version whose `content_hash` equals its
+raw offer's current one. `Failed` rows, stale scores and scores of other profile versions never
+qualify. An offer is **shown before** when any offer now in its `dedup_group_id` appears in
+`digest_items`: a merge cannot bring back an offer already shown under another member. Of the
+qualifying offers not shown before it lists the `Digest:MaxOffers` (3–10, default 10) with the
+highest score, ties by the lowest `offers.id`, and writes the `digests` row and all its
+`digest_items` in one transaction. With none, it records an empty digest that says so.
+
+Each listed offer gets a 👍 and a 👎 link: `Digest:FeedbackBaseUrl` + `?token=` + a token signed
+with HMAC-SHA256 under `Digest:LinkSigningKey`, carrying the `digest_items` id, the vote and a
+random nonce. Tokens are not stored. The key is a secret, set only on the VPS
+(`Digest__LinkSigningKey`, at least 32 bytes); composing fails while it or the base URL is blank.
 
 ## Deduplication groups: `offers.dedup_group_id`
 
@@ -115,28 +133,32 @@ a new version that needs a new migration. Until then the app fails on the missin
 
 ## Reverting all offer migrations
 
-Reverting to before `InitialOfferStorage` runs the `Down` of `AddOfferScores`, then of
-`AddOfferEmbeddings`, then of `AddOfferExtractions` and then of `InitialOfferStorage`, and **drops
-`offer_scores`, `offer_embeddings`, `offer_extractions`, `raw_offers`, `offers` and
-`offer_salary_ranges` with all their data**. `migrate` cannot revert. Reverting is a manual
+Reverting to before `InitialOfferStorage` runs the `Down` of `AddDigests`, then of
+`AddOfferScores`, then of `AddOfferEmbeddings`, then of `AddOfferExtractions` and then of
+`InitialOfferStorage`, and **drops `digest_items`, `digests`, `offer_scores`, `offer_embeddings`,
+`offer_extractions`, `raw_offers`, `offers` and `offer_salary_ranges` with all their data**. `migrate` cannot revert. Reverting is a manual
 operator step with the EF Core tools, for example:
 
 ```bash
 dotnet ef database update 0 --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
 ```
 
-or the same in plain SQL, which is what the four migrations' `Down` do. `offer_scores` and
-`offer_embeddings` reference `offers` and `offer_extractions` references `raw_offers`, so they are
-dropped first, and all four history entries go in the same transaction:
+or the same in plain SQL, which is what the five migrations' `Down` do. `digest_items` references
+`digests` and `offers`, `offer_scores` and `offer_embeddings` reference `offers` and
+`offer_extractions` references `raw_offers`, so they are dropped first, and all five history
+entries go in the same transaction:
 
 ```sql
 BEGIN;
+DROP TABLE digest_items;
+DROP TABLE digests;
 DROP TABLE offer_scores;
 DROP TABLE offer_embeddings;
 DROP TABLE offer_extractions;
 DROP TABLE offer_salary_ranges;
 DROP TABLE offers;
 DROP TABLE raw_offers;
+DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddDigests';
 DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOfferScores';
 DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOfferEmbeddings';
 DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOfferExtractions';
@@ -146,16 +168,18 @@ COMMIT;
 
 Revert only in one of these two cases:
 
-1. **The six offer tables are empty.** Check first:
+1. **The eight tables are empty.** Check first:
    ```sql
    SELECT (SELECT count(*) FROM raw_offers)          AS raw_offers,
           (SELECT count(*) FROM offers)              AS offers,
           (SELECT count(*) FROM offer_salary_ranges) AS offer_salary_ranges,
           (SELECT count(*) FROM offer_extractions)   AS offer_extractions,
           (SELECT count(*) FROM offer_embeddings)    AS offer_embeddings,
-          (SELECT count(*) FROM offer_scores)        AS offer_scores;
+          (SELECT count(*) FROM offer_scores)        AS offer_scores,
+          (SELECT count(*) FROM digests)             AS digests,
+          (SELECT count(*) FROM digest_items)        AS digest_items;
    ```
-   If all six are `0`, reverting loses nothing.
+   If all eight are `0`, reverting loses nothing.
 2. **Otherwise, follow this procedure exactly**, so no committed offer is lost:
    1. **Stop every offer writer**: the worker and the API, every instance. Confirm none are
       running (for example `docker compose ps` shows them stopped, and
@@ -171,22 +195,23 @@ Revert only in one of these two cases:
       pg_restore --no-owner --exit-on-error --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar_restore_check" jobradar-before-revert.dump
       for db in jobradar jobradar_restore_check; do
         psql "postgresql://jobradar@127.0.0.1:5432/$db" --tuples-only --command \
-          "SELECT '$db', (SELECT count(*) FROM raw_offers), (SELECT count(*) FROM offers), (SELECT count(*) FROM offer_salary_ranges), (SELECT count(*) FROM offer_extractions), (SELECT count(*) FROM offer_embeddings), (SELECT count(*) FROM offer_scores);"
+          "SELECT '$db', (SELECT count(*) FROM raw_offers), (SELECT count(*) FROM offers), (SELECT count(*) FROM offer_salary_ranges), (SELECT count(*) FROM offer_extractions), (SELECT count(*) FROM offer_embeddings), (SELECT count(*) FROM offer_scores), (SELECT count(*) FROM digests), (SELECT count(*) FROM digest_items);"
       done
       ```
-      The six counts must be equal for both databases. If not, stop: do not revert.
+      The eight counts must be equal for both databases. If not, stop: do not revert.
    4. **Only then revert** the migration (the command above).
    5. **Keep every writer stopped** until the data is restored into the target database (below)
       and its row counts are verified.
 
 ## Restoring the data
 
-To restore the offers into the target database after a revert (for example once the fixed
-migration is applied again), with writers still stopped. A dump taken at the
-`AddOfferScores` schema is restored with all six tables, `offer_extractions`, `offer_embeddings`
-and `offer_scores` included: without them every raw offer would be extracted again, every
-representative offer embedded again, and every passing offer scored again, at LLM cost, on the
-next runs.
+To restore the offers and digests into the target database after a full revert (for example
+once the fixed migration is applied again), with writers still stopped. A dump taken at the
+`AddDigests` schema is restored with all eight tables, `offer_extractions`, `offer_embeddings`,
+`offer_scores`, `digests` and `digest_items` included: without the first three every raw offer
+would be extracted again, every representative offer embedded again, and every passing offer
+scored again, at LLM cost, on the next runs; without the digest tables every offer already sent
+would count as never shown and could appear in a digest again.
 
 ```bash
 # Recreate the schema at the migration the dump was taken from
@@ -195,6 +220,7 @@ ConnectionStrings__JobRadar='…' dotnet run --project src/JobRadar.Worker -- mi
 # Load only the data, into the existing tables, in one transaction
 pg_restore --data-only --single-transaction --disable-triggers --exit-on-error \
   --table=raw_offers --table=offers --table=offer_salary_ranges --table=offer_extractions --table=offer_embeddings --table=offer_scores \
+  --table=digests --table=digest_items \
   --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
 
 # Move the identity sequences past the restored ids
@@ -202,16 +228,30 @@ psql "postgresql://jobradar@127.0.0.1:5432/jobradar" <<'SQL'
 SELECT setval(pg_get_serial_sequence('raw_offers', 'id'), coalesce(max(id), 0) + 1, false) FROM raw_offers;
 SELECT setval(pg_get_serial_sequence('offers', 'id'), coalesce(max(id), 0) + 1, false) FROM offers;
 SELECT setval(pg_get_serial_sequence('offer_salary_ranges', 'id'), coalesce(max(id), 0) + 1, false) FROM offer_salary_ranges;
+SELECT setval(pg_get_serial_sequence('digests', 'id'), coalesce(max(id), 0) + 1, false) FROM digests;
+SELECT setval(pg_get_serial_sequence('digest_items', 'id'), coalesce(max(id), 0) + 1, false) FROM digest_items;
 SQL
 ```
 
 `offer_extractions`, `offer_embeddings` and `offer_scores` have no identity sequence: their keys
 are the raw offer's id, the offer's id, and the offer's id with the profile version.
 
-`--disable-triggers` needs a superuser. Then compare the row counts of `raw_offers`,
-`offers`, `offer_salary_ranges`, `offer_extractions`, `offer_embeddings` and `offer_scores` with
-the counts from step 3. Start the
-worker and the API again only when they match.
+`--disable-triggers` needs a superuser; it switches the foreign keys off during the load, so the
+order in which the tables load does not matter here. Then compare the row counts of all eight
+tables (`raw_offers`, `offers`, `offer_salary_ranges`, `offer_extractions`, `offer_embeddings`,
+`offer_scores`, `digests` and `digest_items`) with the counts from step 3:
+
+```bash
+psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
+  "SELECT (SELECT count(*) FROM raw_offers), (SELECT count(*) FROM offers), (SELECT count(*) FROM offer_salary_ranges), (SELECT count(*) FROM offer_extractions), (SELECT count(*) FROM offer_embeddings), (SELECT count(*) FROM offer_scores), (SELECT count(*) FROM digests), (SELECT count(*) FROM digest_items);"
+```
+
+Start the worker and the API again only when they match.
+
+This full data-only restore is only for a database whose eight tables are all empty after a full
+revert. After a deliberate rollback of one migration (the sections below), the tables that kept
+their rows are never reloaded: reloading them fails on duplicate keys. Restore only the dropped
+tables, as each section says.
 
 To restore the whole database instead (schema, history and data, for example onto a new server):
 
@@ -222,9 +262,92 @@ pg_restore --no-owner --exit-on-error --dbname="postgresql://jobradar@127.0.0.1:
 
 Pass passwords through `PGPASSWORD` or a `~/.pgpass` file, never on the command line.
 
-## Reverting only `AddOfferScores` (deliberate rollback)
+## One dump for every rollback
+
+Every deliberate rollback below starts from a database at the latest migration (`AddDigests`).
+Take and verify the dump (steps 1–3 above) **once, before dropping any table**, so it holds
+`digests`, `digest_items`, `offer_scores`, `offer_embeddings` and `offer_extractions`. Do not take a
+second dump between two reverts: a dump taken after a table was dropped has no rows of it to
+restore, and writing it to `jobradar-before-revert.dump` would overwrite the only copy that has
+them. If you want a dump at each step anyway, give each its own file name and restore each table
+only from the one taken before its table was dropped. Keep the dump until every dropped table is
+restored and verified.
+
+Every rollback of an older migration reverts `AddDigests` first (the next section), with this
+same dump, and after `migrate` has applied `AddDigests` again it restores `digests` and then
+`digest_items` from this same dump, as the next section says, before any writer restarts. Tables
+whose rows survived a revert are never reloaded.
+
+## Reverting `AddDigests` (deliberate rollback)
 
 Reverting only the latest migration is a separate, deliberate rollback, not part of a restore.
+Its `Down` **drops `digest_items` and then `digests`, and with them the record of every digest and
+of which offers it listed**. `raw_offers`, `offers`, `offer_salary_ranges`, `offer_extractions`,
+`offer_embeddings` and `offer_scores` and their rows are kept.
+
+Know the cost before you do it: once `AddDigests` is applied again, both tables are empty, so
+**every qualifying offer counts as never shown and can appear in a digest again**, and the 👍/👎
+links already sent point at `digest_items` ids that no longer exist.
+
+Stop the worker and the API first (every instance), so no digest is composed and no feedback is
+handled while you revert. Take and verify the dump (steps 1–3 above), then, with the EF Core tools:
+
+```bash
+dotnet ef database update AddOfferScores --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
+```
+
+or the same in plain SQL:
+
+```sql
+BEGIN;
+DROP TABLE digest_items;
+DROP TABLE digests;
+DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddDigests';
+COMMIT;
+```
+
+To keep the digests, after `migrate` has applied `AddDigests` again, restore **only** `digests`
+and then `digest_items` from the dump, with every writer still stopped. They are two separate
+`pg_restore` runs, `digests` first: the foreign keys stay on, and `digest_items` references
+`digests` (the order of `--table` options in one run does not set the load order). Do not use the
+full data-only restore above: the other six tables still hold their rows.
+
+```bash
+ConnectionStrings__JobRadar='…' dotnet run --project src/JobRadar.Worker -- migrate
+
+pg_restore --data-only --single-transaction --exit-on-error \
+  --table=digests \
+  --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
+
+pg_restore --data-only --single-transaction --exit-on-error \
+  --table=digest_items \
+  --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
+
+# Move both identity sequences past the restored ids
+psql "postgresql://jobradar@127.0.0.1:5432/jobradar" <<'SQL'
+SELECT setval(pg_get_serial_sequence('digests', 'id'), coalesce(max(id), 0) + 1, false) FROM digests;
+SELECT setval(pg_get_serial_sequence('digest_items', 'id'), coalesce(max(id), 0) + 1, false) FROM digest_items;
+SQL
+```
+
+`--disable-triggers` is not needed: `digests` is loaded before `digest_items`, and the other
+target, `offers`, still holds every row. Then check that the counts of `digests` and
+`digest_items` equal the ones from step 3, before any writer restarts:
+
+```bash
+psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
+  "SELECT (SELECT count(*) FROM digests), (SELECT count(*) FROM digest_items);"
+```
+
+## Reverting `AddOfferScores` (deliberate rollback)
+
+This rollback starts from the `AddOfferScores` schema: on a database at the latest migration,
+revert `AddDigests` first (above), using **the same dump**, taken and verified once before any
+table was dropped ("One dump for every rollback"). The EF command below targets
+`AddOfferEmbeddings`, so from the latest schema it would also run `AddDigests`' `Down`, while the
+SQL below drops only `offer_scores`; reverting `AddDigests` first makes both procedures do the
+same thing.
+
 Its `Down` **drops `offer_scores` and with it every stored score, reason and gaps**.
 `raw_offers`, `offers`, `offer_salary_ranges`, `offer_extractions` and `offer_embeddings` and
 their rows are kept.
@@ -248,10 +371,10 @@ DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOfferScores';
 COMMIT;
 ```
 
-To keep the scores instead, take and verify a dump first (steps 1–3 above) before reverting. If
-you will also revert `AddOfferEmbeddings` or `AddOfferExtractions` (below), this one dump serves
-every rollback: do not take another one over it. After `migrate` has applied `AddOfferScores`
-again, restore **only** `offer_scores`, with the worker still stopped:
+To keep the scores instead, use the dump taken before `AddDigests` was reverted. If you will also
+revert `AddOfferEmbeddings` or `AddOfferExtractions` (below), this one dump serves every rollback:
+do not take another one over it. After `migrate` has applied `AddOfferScores` again, restore
+**only** `offer_scores`, with every writer still stopped:
 
 ```bash
 ConnectionStrings__JobRadar='…' dotnet run --project src/JobRadar.Worker -- migrate
@@ -263,15 +386,21 @@ pg_restore --data-only --single-transaction --exit-on-error \
 
 `--disable-triggers` is not needed: the foreign key's target, `offers`, still holds every row.
 Then check that the count of `offer_scores` equals the one from step 3 and that the other five
-counts are unchanged.
+offer table counts are unchanged.
+
+The same `migrate` run applies `AddDigests` again as well. Restore `digests` and then
+`digest_items` from **the same dump**, set both identity sequences and check both counts against
+step 3, exactly as in "Reverting `AddDigests`" above, before the worker and the API restart. Do
+not reload any other table: they kept their rows.
 
 ## Reverting `AddOfferEmbeddings` (deliberate rollback)
 
 This rollback starts from the `AddOfferEmbeddings` schema: on a database at the latest migration,
-revert `AddOfferScores` first (above), using **the same dump**, taken and verified once before
-`offer_scores` was dropped. The EF command below targets `AddOfferExtractions`, so from the latest
-schema it would also run `AddOfferScores`' `Down`, while the SQL below drops only
-`offer_embeddings`; reverting `AddOfferScores` first makes both procedures do the same thing.
+revert `AddDigests` and then `AddOfferScores` first (above), using **the same dump**, taken and
+verified once before any table was dropped ("One dump for every rollback"). The EF command below
+targets `AddOfferExtractions`, so from the latest schema it would also run the `Down` of
+`AddDigests` and `AddOfferScores`, while the SQL below drops only `offer_embeddings`; reverting
+those two first makes both procedures do the same thing.
 
 Its `Down` **drops `offer_embeddings` and with it every stored deduplication embedding**.
 `raw_offers`, `offers`, `offer_salary_ranges` and `offer_extractions` and their rows are kept,
@@ -297,7 +426,7 @@ DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOfferEmbeddin
 COMMIT;
 ```
 
-To keep the embeddings instead, use the dump taken before `AddOfferScores` was reverted; starting
+To keep the embeddings instead, use the dump taken before `AddDigests` was reverted; starting
 from the `AddOfferEmbeddings` schema, take one first (step 2 above). If you will also revert
 `AddOfferExtractions` (below), this one dump serves both rollbacks: do not take another one over
 it. After
@@ -313,26 +442,24 @@ pg_restore --data-only --single-transaction --exit-on-error \
 ```
 
 Then check that the count of `offer_embeddings` equals the one from step 3 and that the other
-four counts are unchanged. The same `migrate` run applies `AddOfferScores` again as well: restore
-`offer_scores` from the same dump as in the section above.
+four counts are unchanged. The same `migrate` run applies `AddOfferScores` and `AddDigests` again
+as well: restore `offer_scores` from the same dump as in the section above, then `digests` and
+then `digest_items`, with both identity sequences set and both counts checked against step 3, as
+in "Reverting `AddDigests`", before the worker and the API restart. Do not reload any other table.
 
 ## Reverting `AddOfferExtractions` (deliberate rollback)
 
 This rollback starts from the `AddOfferExtractions` schema. On a database at the latest
-migration, `offer_scores` and then `offer_embeddings` have to go first (both sections above, with
-the same dump): the EF command below targets
-`InitialOfferStorage`, so from the latest schema it would also run `AddOfferEmbeddings`' `Down`
-and drop `offer_embeddings`, while the SQL below drops only `offer_extractions`. Reverting
-`AddOfferEmbeddings` first (its command or SQL above) makes both procedures do the same thing.
+migration, `digest_items` and `digests`, then `offer_scores`, then `offer_embeddings` have to go
+first (the `AddDigests`, `AddOfferScores` and `AddOfferEmbeddings` sections above, in that order,
+with the same dump): the EF command below targets `InitialOfferStorage`, so from the latest schema
+it would also run those migrations' `Down`, while the SQL below drops only `offer_extractions`.
+Reverting them first (their commands or SQL above) makes both procedures do the same thing.
 
 **One dump for every rollback.** From the latest migration, take and verify the dump (steps 1–3
-above) **once, before dropping any table**, so it holds `offer_extractions`, `offer_embeddings`
-and `offer_scores`. Do not take a second dump between the two reverts: a dump taken after
-`offer_embeddings` is dropped has no embeddings to restore, and writing it to
-`jobradar-before-revert.dump` would overwrite the only copy that has them. If you want a dump at
-each step anyway, give each its own file name and restore `offer_embeddings` only from the one
-taken before `AddOfferEmbeddings` was reverted. Keep the dump until both tables are restored and
-verified.
+above) **once, before dropping any table**, so it holds `offer_extractions`, `offer_embeddings`,
+`offer_scores`, `digests` and `digest_items` ("One dump for every rollback" above). Do not take a
+second dump between the reverts. Keep the dump until every dropped table is restored and verified.
 
 Its `Down` **drops `offer_extractions` and with it the whole extraction state**. `raw_offers`,
 `offers` and `offer_salary_ranges` and their rows are kept.
@@ -381,7 +508,9 @@ psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
   "SELECT (SELECT count(*) FROM raw_offers), (SELECT count(*) FROM offers), (SELECT count(*) FROM offer_salary_ranges), (SELECT count(*) FROM offer_extractions);"
 ```
 
-The same `migrate` run applies `AddOfferEmbeddings` and `AddOfferScores` again as well. If you
-kept the embeddings and scores, restore `offer_embeddings` and then `offer_scores` as in the
-sections above **from the same dump** (`jobradar-before-revert.dump`, taken before any table was
-dropped), and check that their counts equal the ones from step 3.
+The same `migrate` run applies `AddOfferEmbeddings`, `AddOfferScores` and `AddDigests` again as
+well. Restore `offer_embeddings`, then `offer_scores`, then `digests` and then `digest_items` as in
+the sections above **from the same dump** (`jobradar-before-revert.dump`, taken before any table
+was dropped), set the `digests` and `digest_items` identity sequences, and check that all four
+counts equal the ones from step 3 before the worker and the API restart. Do not reload
+`raw_offers`, `offers` or `offer_salary_ranges`: they kept their rows.
