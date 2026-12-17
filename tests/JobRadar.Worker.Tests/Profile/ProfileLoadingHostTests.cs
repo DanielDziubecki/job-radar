@@ -1,12 +1,14 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Ingestion;
 using JobRadar.Core.Profile;
 using JobRadar.Core.Redaction;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace JobRadar.Worker.Tests.Profile;
 
@@ -20,6 +22,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
 {
     private const string LoadedTemplate = "Profile loaded from {ProfilePath} sha256={ProfileSha256}";
     private const string NotConfiguredTemplate = "Profile is not configured";
+    private const string FictionalUserAgent = "JobRadar-tests/0.1 (fictional)";
 
     private static readonly string ExamplePath = Path.Combine(AppContext.BaseDirectory, "Profile", "profile.example.md");
 
@@ -214,6 +217,61 @@ public sealed class ProfileLoadingHostTests : IDisposable
     }
 
     [Fact]
+    public async Task ADriveRelativePathResolvesAgainstAnExtendedContentRootOnTheSameDrive()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "x"));
+        File.Copy(ExamplePath, Path.Combine(_root, "x", "profile.md"));
+        // On Windows a content root may use the extended \\?\ prefix; "C:x\profile.md" is still on its drive.
+        // Elsewhere there is no such form, and the same setting is an ordinary relative path.
+        var contentRoot = OperatingSystem.IsWindows() ? @"\\?\" + _root : _root;
+        var configured = OperatingSystem.IsWindows()
+            ? char.ToLowerInvariant(_root[0]) + ":" + Path.Combine("x", "profile.md")
+            : Path.Combine("x", "profile.md");
+        var spans = new InMemorySpans();
+        using var host = BuildHost(configured, new CollectingLoggerProvider(), spans, contentRoot);
+
+        await host.StartAsync();
+        await host.StopAsync();
+
+        var span = Assert.Single(spans.Spans, IsProfileLoad);
+        Assert.Equal(Path.Combine(contentRoot, "x", "profile.md"), span.Tag("profile.path"));
+        Assert.Equal("True", span.Tag("profile.present"));
+    }
+
+    [Fact]
+    public async Task ASameDrivePrefixFollowedByAnotherDriveNeverResolvesOffTheContentRoot()
+    {
+        // On Windows "C:D:x\profile.md" starts on the content root's drive, but what follows ("D:x\profile.md") is
+        // itself drive-relative on another drive: it must stop startup as unreadable, reported as configured.
+        // Elsewhere the same setting is an ordinary relative file name under the content root.
+        var otherDrive = char.ToUpperInvariant(_root[0]) == 'Q' ? "R" : "Q";
+        var configured = OperatingSystem.IsWindows()
+            ? _root[..2] + otherDrive + @":x\profile.md"
+            : "C:" + otherDrive + @":x\profile.md";
+        var spans = new InMemorySpans();
+        using var host = BuildHost(configured, new CollectingLoggerProvider(), spans);
+
+        var error = await Assert.ThrowsAsync<ProfileLoadException>(() => host.StartAsync());
+
+        var span = Assert.Single(spans.Spans, IsProfileLoad);
+        Assert.Equal(ActivityStatusCode.Error, span.Activity.Status);
+        Assert.Equal("False", span.Tag("profile.present"));
+        Assert.Null(span.Tag("profile.sha256"));
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Contains(configured, error.Message, StringComparison.Ordinal);
+            Assert.Contains("file could not be read", error.Message, StringComparison.Ordinal);
+            Assert.Equal(configured, span.Tag("profile.path"));
+        }
+        else
+        {
+            var expected = Path.Combine(_root, configured);
+            Assert.Contains("file not found", error.Message, StringComparison.Ordinal);
+            Assert.Equal(expected, span.Tag("profile.path"));
+        }
+    }
+
+    [Fact]
     public async Task ARelativePathResolvesAgainstTheContentRoot()
     {
         Directory.CreateDirectory(Path.Combine(_root, "x"));
@@ -314,6 +372,139 @@ public sealed class ProfileLoadingHostTests : IDisposable
         Assert.Equal("False", span.Tag("profile.present"));
     }
 
+    public static TheoryData<string> VolumeRelativeForms() => new() { "different-drive", "\\x\\profile.md", "/x/profile.md" };
+
+    [Theory]
+    [MemberData(nameof(VolumeRelativeForms))]
+    public async Task AVolumeRelativePathThatCannotHonorTheContentRootStopsStartupAsUnreadable(string form)
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "x"));
+        File.Copy(ExamplePath, Path.Combine(_root, "x", "profile.md"));
+        var absentDirectory = "/job-radar-absent-" + Guid.NewGuid().ToString("N");
+        var configured = form switch
+        {
+            "different-drive" when OperatingSystem.IsWindows() =>
+                (char.ToUpperInvariant(_root[0]) == 'Q' ? "R" : "Q") + @":x\profile.md",
+            "different-drive" => @"Q:x\profile.md",
+            "/x/profile.md" when !OperatingSystem.IsWindows() => absentDirectory + "/profile.md",
+            _ => form,
+        };
+        var spans = new InMemorySpans();
+        using var host = BuildHost(configured, new CollectingLoggerProvider(), spans);
+
+        var error = await Assert.ThrowsAsync<ProfileLoadException>(() => host.StartAsync());
+
+        var span = Assert.Single(spans.Spans, IsProfileLoad);
+        Assert.Contains("Profile:Path", error.Message, StringComparison.Ordinal);
+        Assert.Equal(ActivityStatusCode.Error, span.Activity.Status);
+        Assert.Equal("False", span.Tag("profile.present"));
+        Assert.Null(span.Tag("profile.sha256"));
+        Assert.All(host.Services.GetServices<ISensitiveTextSource>(), source => Assert.Null(source.GetSensitiveText()));
+        if (OperatingSystem.IsWindows())
+        {
+            // AC1, AC2: reported exactly as configured, never read from the volume root or the content root.
+            Assert.Contains(configured, error.Message, StringComparison.Ordinal);
+            Assert.Contains("file could not be read", error.Message, StringComparison.Ordinal);
+            Assert.Equal(configured, span.Tag("profile.path"));
+        }
+        else if (form == "/x/profile.md")
+        {
+            // AC4: fully qualified here, so used exactly as written.
+            Assert.Contains(configured, error.Message, StringComparison.Ordinal);
+            Assert.Contains("file not found", error.Message, StringComparison.Ordinal);
+            Assert.Equal(configured, span.Tag("profile.path"));
+        }
+        else
+        {
+            // AC3: an ordinary relative file name here, resolved against the content root.
+            var expected = Path.Combine(_root, configured);
+            Assert.StartsWith(_root, expected, StringComparison.Ordinal);
+            Assert.Contains(expected, error.Message, StringComparison.Ordinal);
+            Assert.Contains("file not found", error.Message, StringComparison.Ordinal);
+            Assert.Equal(expected, span.Tag("profile.path"));
+        }
+    }
+
+    [Fact]
+    public async Task AProfileFileOverTheSizeLimitStopsStartupAsUnreadable()
+    {
+        const string line = "- Quillfeather marsh-lantern polishing at Drumvelt sluice\n";
+        var path = Path.Combine(_root, "oversized.md");
+        var bytes = new byte[ProfileFile.MaxBytes + 1];
+        var pattern = System.Text.Encoding.ASCII.GetBytes(line);
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            bytes[i] = pattern[i % pattern.Length];
+        }
+
+        File.WriteAllBytes(path, bytes);
+        var logs = new CollectingLoggerProvider();
+        var spans = new InMemorySpans();
+        using var host = BuildHost(path, logs, spans);
+
+        var error = await Assert.ThrowsAsync<ProfileLoadException>(() => host.StartAsync());
+
+        Assert.Contains("Profile:Path", error.Message, StringComparison.Ordinal);
+        Assert.Contains(path, error.Message, StringComparison.Ordinal);
+        Assert.Contains("file could not be read", error.Message, StringComparison.Ordinal);
+        // The file is one line repeated: two copies hold every line and every 20-character window of it.
+        var distinct = line + line;
+        ProfileParserTests.AssertNoContent(distinct, error.ToString(), "exception");
+        var span = Assert.Single(spans.Spans, IsProfileLoad);
+        Assert.Equal(ActivityStatusCode.Error, span.Activity.Status);
+        Assert.Equal("False", span.Tag("profile.present"));
+        Assert.Null(span.Tag("profile.sha256"));
+        Assert.All(host.Services.GetServices<ISensitiveTextSource>(), source => Assert.Null(source.GetSensitiveText()));
+        AssertNoProfileText(distinct, logs, spans);
+    }
+
+    [Fact]
+    public async Task AProfileFileExactlyAtTheSizeLimitLoads()
+    {
+        var example = File.ReadAllBytes(ExamplePath);
+        var bytes = new byte[ProfileFile.MaxBytes];
+        example.CopyTo(bytes, 0);
+        bytes.AsSpan(example.Length).Fill((byte)'\n');
+        var path = Path.Combine(_root, "at-limit.md");
+        File.WriteAllBytes(path, bytes);
+        var spans = new InMemorySpans();
+        using var host = BuildHost(path, new CollectingLoggerProvider(), spans);
+
+        await host.StartAsync();
+        await host.StopAsync();
+
+        var span = Assert.Single(spans.Spans, IsProfileLoad);
+        Assert.Equal("True", span.Tag("profile.present"));
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), span.Tag("profile.sha256"));
+    }
+
+    [Fact]
+    public async Task AmbientIngestionSettingsDoNotReachEitherProfileTestHost()
+    {
+        using var ambient = new AmbientIngestionEnvironment();
+        IngestionOptions? developmentOptions = null;
+        IIngestionJob? developmentJob = null;
+
+        await StartDevelopmentHostAsync(string.Empty, whileRunning: host =>
+        {
+            developmentOptions = host.Services.GetRequiredService<IOptions<IngestionOptions>>().Value;
+            developmentJob = host.Services.GetRequiredService<IIngestionJob>();
+        });
+        using var production = BuildHost(string.Empty, new CollectingLoggerProvider(), new InMemorySpans());
+        await production.StartAsync();
+        var productionOptions = production.Services.GetRequiredService<IOptions<IngestionOptions>>().Value;
+        var productionJob = production.Services.GetRequiredService<IIngestionJob>();
+        await production.StopAsync();
+
+        foreach (var (options, job) in new[] { (developmentOptions, developmentJob), (productionOptions, productionJob) })
+        {
+            Assert.NotNull(options);
+            Assert.Equal(FictionalUserAgent, options.UserAgent);
+            Assert.Empty(options.Sources);
+            Assert.IsType<NoOpIngestionJob>(job);
+        }
+    }
+
     // --- Helpers ---
 
     private string CopyExample()
@@ -323,9 +514,9 @@ public sealed class ProfileLoadingHostTests : IDisposable
         return path;
     }
 
-    private static IHost BuildHost(string profilePath, CollectingLoggerProvider logs, InMemorySpans spans)
+    private IHost BuildHost(string profilePath, CollectingLoggerProvider logs, InMemorySpans spans, string? contentRoot = null)
     {
-        var builder = WorkerHost.CreateBuilder(["--environment", "Production"]);
+        var builder = WorkerHost.CreateBuilder(["--environment", "Production", "--contentRoot", contentRoot ?? _root]);
         builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(new Dictionary<string, string?>
         {
             [TelemetryTestSettings.ProfilePath] = profilePath,
@@ -334,6 +525,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
         spans.AttachTo(builder.Services);
         // Redaction off, so captures show exactly what the code emits.
         builder.Services.AddSingleton<ISensitiveTextSource>(new NoSensitiveText());
+        IsolateIngestion(builder.Services);
         return builder.Build();
     }
 
@@ -345,16 +537,39 @@ public sealed class ProfileLoadingHostTests : IDisposable
         builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(new Dictionary<string, string?>
         {
             [TelemetryTestSettings.ProfilePath] = profilePath,
-            ["Ingestion:UserAgent"] = "JobRadar-tests/0.1 (fictional)",
         }));
         builder.Logging.AddProvider(logs ?? new CollectingLoggerProvider()).SetMinimumLevel(LogLevel.Trace);
         spans.AttachTo(builder.Services);
         builder.Services.AddSingleton<ISensitiveTextSource>(new NoSensitiveText());
+        IsolateIngestion(builder.Services);
         using var host = builder.Build();
         await host.StartAsync();
         whileRunning?.Invoke(host);
         await host.StopAsync();
         return Assert.Single(spans.Spans, IsProfileLoad);
+    }
+
+    /// <summary>
+    /// A no-op ingestion job and a fixed ingestion configuration with no sources, so nothing in appsettings,
+    /// environment variables or user secrets reaches the ingestion binder or validator, and no real ingestion runs.
+    /// </summary>
+    private static void IsolateIngestion(IServiceCollection services)
+    {
+        services.AddSingleton<IIngestionJob>(new NoOpIngestionJob());
+        var bindings = services
+            .Where(d => d.ServiceType == typeof(IConfigureOptions<IngestionOptions>)
+                || d.ServiceType == typeof(IOptionsChangeTokenSource<IngestionOptions>))
+            .ToList();
+        foreach (var binding in bindings)
+        {
+            services.Remove(binding);
+        }
+
+        services.Configure<IngestionOptions>(options =>
+        {
+            options.UserAgent = FictionalUserAgent;
+            options.Sources.Clear();
+        });
     }
 
     private static bool IsProfileLoad(CapturedSpan span) =>
@@ -443,6 +658,43 @@ public sealed class ProfileLoadingHostTests : IDisposable
     private sealed class NoSensitiveText : ISensitiveTextSource
     {
         public string? GetSensitiveText() => null;
+    }
+
+    private sealed class NoOpIngestionJob : IIngestionJob
+    {
+        public Task<IngestionRunSummary> RunAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(new IngestionRunSummary([]));
+    }
+
+    /// <summary>An invalid ingestion configuration (blank user agent, an enabled source) as process variables; restored on dispose.</summary>
+    private sealed class AmbientIngestionEnvironment : IDisposable
+    {
+        private static readonly string[] Names =
+        [
+            "Ingestion__UserAgent",
+            "Ingestion__Sources__ambient__Enabled",
+            "Ingestion__Sources__ambient__Kind",
+            "Ingestion__Sources__ambient__RateLimit",
+        ];
+
+        private readonly Dictionary<string, string?> _previous = Names.ToDictionary(n => n, Environment.GetEnvironmentVariable);
+
+        public AmbientIngestionEnvironment()
+        {
+            // Whitespace, not empty: an empty value would delete the variable.
+            Environment.SetEnvironmentVariable(Names[0], " ");
+            Environment.SetEnvironmentVariable(Names[1], "true");
+            Environment.SetEnvironmentVariable(Names[2], "Zorblavian");
+            Environment.SetEnvironmentVariable(Names[3], "0");
+        }
+
+        public void Dispose()
+        {
+            foreach (var (name, value) in _previous)
+            {
+                Environment.SetEnvironmentVariable(name, value);
+            }
+        }
     }
 
     /// <summary>Profile__Path and DOTNET_ENVIRONMENT as process variables for one test; restored on dispose.</summary>
