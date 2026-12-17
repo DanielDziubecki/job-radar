@@ -205,15 +205,23 @@ and every restore below sets them back.
    running (for example `docker compose ps` shows them stopped, and
    `SELECT pid, usename, application_name, client_addr FROM pg_stat_activity WHERE datname = 'jobradar';`
    shows no app connections apart from your own session).
-2. **Take a dump** of the database:
+2. **Take a dump** of the database into the private backup directory
+   `$HOME/jobradar-backups`, **outside the repository checkout**. The dump holds personal data
+   (the 👍/👎 ratings in `digest_feedback`), and this repository is public: never write it inside
+   the checkout, where it could be staged by mistake. Run every command below from any directory;
+   they all use this one absolute path. If your checkout is `$HOME` itself, pick another private
+   directory outside it and use that path in every command instead.
    ```bash
-   pg_dump --format=custom --no-owner --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" --file=jobradar-before-revert.dump
+   install -d -m 700 "$HOME/jobradar-backups"
+   (umask 077 && pg_dump --format=custom --no-owner --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" --file="$HOME/jobradar-backups/jobradar-before-revert.dump")
    ```
+   Only your user can read the directory and the file. Delete the dump once the rollback is
+   finished and verified.
 3. **Prove the dump restores** into a scratch database, and compare row counts and the digest
    sequence positions with the source:
    ```bash
    createdb --host=127.0.0.1 --username=jobradar jobradar_restore_check
-   pg_restore --no-owner --exit-on-error --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar_restore_check" jobradar-before-revert.dump
+   pg_restore --no-owner --exit-on-error --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar_restore_check" "$HOME/jobradar-backups/jobradar-before-revert.dump"
    for db in jobradar jobradar_restore_check; do
      psql "postgresql://jobradar@127.0.0.1:5432/$db" --tuples-only --command \
        "SELECT '$db', (SELECT count(*) FROM raw_offers), (SELECT count(*) FROM offers), (SELECT count(*) FROM offer_salary_ranges), (SELECT count(*) FROM offer_extractions), (SELECT count(*) FROM offer_embeddings), (SELECT count(*) FROM offer_scores), (SELECT count(*) FROM digests), (SELECT count(*) FROM digest_items), (SELECT count(*) FROM digest_feedback);"
@@ -251,7 +259,7 @@ ConnectionStrings__JobRadar='…' dotnet run --project src/JobRadar.Worker -- mi
 pg_restore --data-only --single-transaction --disable-triggers --exit-on-error \
   --table=raw_offers --table=offers --table=offer_salary_ranges --table=offer_extractions --table=offer_embeddings --table=offer_scores \
   --table=digests --table=digest_items --table=digests_id_seq --table=digest_items_id_seq \
-  --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
+  --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" "$HOME/jobradar-backups/jobradar-before-revert.dump"
 
 # Move the identity sequences past the restored ids (the digest ones never below their dumped position)
 psql "postgresql://jobradar@127.0.0.1:5432/jobradar" <<'SQL'
@@ -304,7 +312,7 @@ To restore the whole database instead (schema, history and data, for example ont
 
 ```bash
 createdb --host=127.0.0.1 --username=jobradar jobradar
-pg_restore --no-owner --exit-on-error --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
+pg_restore --no-owner --exit-on-error --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" "$HOME/jobradar-backups/jobradar-before-revert.dump"
 ```
 
 Pass passwords through `PGPASSWORD` or a `~/.pgpass` file, never on the command line.
@@ -319,7 +327,7 @@ table**, so it holds `digest_feedback`, `digests`, `digest_items`, `offer_scores
 all tables) are empty: the sequence positions still have to be restored. **Never take a second
 dump during a rollback**, at any intermediate schema: a dump taken after the digest tables were
 dropped holds neither their rows nor their sequence positions, and writing it to
-`jobradar-before-revert.dump` would overwrite the only copy that has them. Keep the dump until
+`$HOME/jobradar-backups/jobradar-before-revert.dump` would overwrite the only copy that has them. Keep the dump until
 every dropped table is restored and verified.
 
 Each rollback of an older migration has two parts:
@@ -382,7 +390,7 @@ rows first; `--disable-triggers` is not needed.
 ```bash
 pg_restore --data-only --single-transaction --exit-on-error \
   --table=digest_feedback \
-  --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
+  --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" "$HOME/jobradar-backups/jobradar-before-revert.dump"
 psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
   "SELECT count(*) FROM digest_feedback;"
 ```
@@ -452,11 +460,11 @@ restore above: the other tables still hold their rows, and reloading them fails 
    ```bash
    pg_restore --data-only --single-transaction --exit-on-error \
      --table=digests --table=digests_id_seq \
-     --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
+     --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" "$HOME/jobradar-backups/jobradar-before-revert.dump"
 
    pg_restore --data-only --single-transaction --exit-on-error \
      --table=digest_items --table=digest_items_id_seq \
-     --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
+     --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" "$HOME/jobradar-backups/jobradar-before-revert.dump"
    ```
 
    The `*_id_seq` entries set each identity sequence to its position in the dump, which can be
@@ -486,7 +494,7 @@ restore above: the other tables still hold their rows, and reloading them fails 
      "SELECT (SELECT count(*) FROM digests), (SELECT count(*) FROM digest_items);"
    psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
      "SELECT last_value, is_called FROM digests_id_seq UNION ALL SELECT last_value, is_called FROM digest_items_id_seq;"
-   pg_restore --data-only --table=digests_id_seq --table=digest_items_id_seq --file=- jobradar-before-revert.dump | grep setval
+   pg_restore --data-only --table=digests_id_seq --table=digest_items_id_seq --file=- "$HOME/jobradar-backups/jobradar-before-revert.dump" | grep setval
    ```
 
    `is_called` is `f` after step 2, so `last_value` is the next id. It must be greater than the
@@ -549,7 +557,7 @@ with their sections: they finish with the reapply and restore. Otherwise:
    ```bash
    pg_restore --data-only --single-transaction --exit-on-error \
      --table=offer_scores \
-     --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
+     --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" "$HOME/jobradar-backups/jobradar-before-revert.dump"
    ```
 
    Check that the count of `offer_scores` equals the one from step 3 and that the other five
@@ -576,7 +584,7 @@ the next deduplication run**.
    before any table is dropped ("One dump for every rollback"). Take no other dump in this
    rollback, not even when the database reaches the `AddOfferEmbeddings` schema: by then the
    digest tables and `offer_scores` are gone, and a dump written over
-   `jobradar-before-revert.dump` would destroy the only copy of them.
+   `$HOME/jobradar-backups/jobradar-before-revert.dump` would destroy the only copy of them.
 2. **Prerequisite reverts: `AddDigestFeedback`, then `AddDigests`, then `AddOfferScores`.** Run
    only their revert commands
    (EF or SQL, from their sections above), in that order. Do not run `migrate` or restore anything
@@ -617,11 +625,11 @@ finishes with the reapply and restore. Otherwise:
    ```bash
    pg_restore --data-only --single-transaction --exit-on-error \
      --table=offer_embeddings \
-     --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
+     --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" "$HOME/jobradar-backups/jobradar-before-revert.dump"
 
    pg_restore --data-only --single-transaction --exit-on-error \
      --table=offer_scores \
-     --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
+     --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" "$HOME/jobradar-backups/jobradar-before-revert.dump"
    ```
 
    Check that the counts of `offer_embeddings` and `offer_scores` equal the ones from step 3 and
@@ -649,7 +657,7 @@ and resets its `dedup_group_id`.
    before any table is dropped ("One dump for every rollback"). Take no other dump in this
    rollback, not even when the database reaches the `AddOfferExtractions` schema: by then the
    digest tables, `offer_scores` and `offer_embeddings` are gone, and a dump written over
-   `jobradar-before-revert.dump` would destroy the only copy of them.
+   `$HOME/jobradar-backups/jobradar-before-revert.dump` would destroy the only copy of them.
 2. **Prerequisite reverts: `AddDigestFeedback`, then `AddDigests`, then `AddOfferScores`, then
    `AddOfferEmbeddings`.** Run
    only their revert commands (EF or SQL, from their sections above), in that order. Do not run
@@ -688,7 +696,7 @@ and resets its `dedup_group_id`.
    for table in offer_extractions offer_embeddings offer_scores; do
      pg_restore --data-only --single-transaction --exit-on-error \
        --table="$table" \
-       --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
+       --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" "$HOME/jobradar-backups/jobradar-before-revert.dump"
    done
    psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
      "SELECT (SELECT count(*) FROM raw_offers), (SELECT count(*) FROM offers), (SELECT count(*) FROM offer_salary_ranges), (SELECT count(*) FROM offer_extractions), (SELECT count(*) FROM offer_embeddings), (SELECT count(*) FROM offer_scores);"
