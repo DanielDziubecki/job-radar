@@ -100,6 +100,14 @@ public sealed class HardFilterTests
     }
 
     [Fact]
+    public void AnExcludedCompanyIsRejectedWhenTheOfferCompanyCarriesASupplementaryPlaneCombiningMark()
+    {
+        var result = HardFilter.Evaluate(CompliantOffer(company: "Gloomharrow\U0001E944 Kelp Brokers"), Example.DealBreakers);
+
+        AssertRejected(result, new HardFilterRejection(DealBreakerKind.Company, 2));
+    }
+
+    [Fact]
     public void AnExcludedRequiredSkillIsRejectedRegardlessOfCase()
     {
         var result = HardFilter.Evaluate(CompliantOffer(requiredSkills: ["C#", "cobol"]), Example.DealBreakers);
