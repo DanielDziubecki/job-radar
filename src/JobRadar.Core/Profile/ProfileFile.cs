@@ -88,12 +88,13 @@ public sealed class ProfileFile
     }
 
     /// <summary>
-    /// Reads at most <see cref="MaxBytes"/> + 1 bytes, whatever length the file reports or however it grows while
-    /// read, so an oversized file is detected without reading it all.
+    /// Reads at most <see cref="MaxBytes"/> + 1 bytes from <paramref name="stream"/>, whatever length it reports or
+    /// however it grows while read, so an oversized input is detected without reading it all. A result longer than
+    /// <see cref="MaxBytes"/> means the input is over the limit.
     /// </summary>
-    private static byte[] ReadBounded(string path)
+    public static byte[] ReadBounded(Stream stream)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1, FileOptions.SequentialScan);
+        ArgumentNullException.ThrowIfNull(stream);
         var buffer = new byte[MaxBytes + 1];
         var total = 0;
         int read;
@@ -103,6 +104,12 @@ public sealed class ProfileFile
         }
 
         return buffer[..total];
+    }
+
+    private static byte[] ReadBounded(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1, FileOptions.SequentialScan);
+        return ReadBounded(stream);
     }
 
     private sealed record Snapshot(ProfileFileState State, string? Text, string? Sha256);
