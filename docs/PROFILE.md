@@ -133,3 +133,16 @@ The profile's text never appears in a log or span. In addition, the raw file tex
 malformed one) feeds the telemetry redaction, so profile text that other code puts in a span
 or log is exported as a `[REDACTED profile ...]` marker. The file is read once per process; edit
 it and restart the worker to pick up changes.
+
+## Profile version and ranking
+
+The SHA-256 of the file bytes (the `profile.sha256` above) is the **profile version** of every
+score in `offer_scores` (docs/DATABASE.md). Any edit to the file, even whitespace, gives a new
+version: after a restart, every passing canonical offer is scored again by the ranking model, at
+LLM cost. Rows of the old version stay in the table.
+
+The ranking call sends the CV summary, must-haves and preferences (not the deal-breakers, which
+`HardFilter` applies before the call) to the model with the profile-data marker, so OpenRouter
+gets `provider.zdr = true` and `data_collection = "deny"`. The `ranking.offer` span and the
+ranking logs carry only the offer id, the profile version, status, attempts, the score and a
+failure reason code.

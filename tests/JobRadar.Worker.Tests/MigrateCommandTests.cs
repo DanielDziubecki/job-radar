@@ -60,11 +60,11 @@ public sealed class MigratePostgresFixture : IAsyncLifetime
 [Collection(ConsoleCaptureGroup.Name)]
 public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClassFixture<MigratePostgresFixture>
 {
-    private static readonly string[] OfferTables = ["offer_embeddings", "offer_extractions", "offer_salary_ranges", "offers", "raw_offers"];
+    private static readonly string[] OfferTables = ["offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task MigrateOnAnEmptyDatabaseExitsZeroAndCreatesTheOfferTablesWithThreeHistoryEntries()
+    public async Task MigrateOnAnEmptyDatabaseExitsZeroAndCreatesTheSixOfferTablesWithFourHistoryEntries()
     {
         var connectionString = await postgres.CreateEmptyDatabaseAsync();
 
@@ -72,7 +72,7 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
 
         Assert.Equal(0, run.ExitCode);
         Assert.Equal(OfferTables, await OfferTablesAsync(connectionString));
-        Assert.Equal(3, (await HistoryAsync(connectionString)).Count);
+        Assert.Equal(4, (await HistoryAsync(connectionString)).Count);
     }
 
     [Fact]
@@ -89,7 +89,7 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
         Assert.Equal(0, run.ExitCode);
         Assert.Equal(before, await SchemaSnapshotAsync(connectionString));
         Assert.NotEmpty(before);
-        Assert.Equal(3, historyBefore.Count);
+        Assert.Equal(4, historyBefore.Count);
         Assert.Equal(historyBefore, await HistoryRowsAsync(connectionString));
     }
 
@@ -174,7 +174,7 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
 
     private static Task<List<string>> OfferTablesAsync(string connectionString) => QueryStringsAsync(
         connectionString,
-        connection => new NpgsqlCommand("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('raw_offers', 'offers', 'offer_salary_ranges', 'offer_extractions', 'offer_embeddings') ORDER BY table_name", connection));
+        connection => new NpgsqlCommand("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('raw_offers', 'offers', 'offer_salary_ranges', 'offer_extractions', 'offer_embeddings', 'offer_scores') ORDER BY table_name", connection));
 
     private static async Task<List<string>> HistoryAsync(string connectionString)
     {
