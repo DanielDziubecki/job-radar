@@ -65,8 +65,11 @@ public sealed partial class FileDigestSender : IDigestSender
             throw new DigestNotConfiguredException(DigestDeliveryOptions.DirectorySetting);
         }
 
-        var target = Path.Combine(directory, FileName(digest.DigestId));
-        var temporary = Path.Combine(directory, $".{FileName(digest.DigestId)}.{Guid.NewGuid():N}.tmp");
+        // The returned path keeps the configured form, but every filesystem call uses the normalized absolute path,
+        // so .NET file APIs (which normalize) and libc (which does not) see the same file.
+        var fullDirectory = Path.GetFullPath(directory);
+        var fullTarget = Path.Combine(fullDirectory, FileName(digest.DigestId));
+        var temporary = Path.Combine(fullDirectory, $".{FileName(digest.DigestId)}.{Guid.NewGuid():N}.tmp");
         try
         {
             var stream = new FileStream(temporary, CreateOptions());
@@ -76,8 +79,8 @@ public sealed partial class FileDigestSender : IDigestSender
                 await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
             }
 
-            _publish(temporary, target);
-            return target;
+            _publish(temporary, fullTarget);
+            return Path.Combine(directory, FileName(digest.DigestId));
         }
         finally
         {
@@ -88,7 +91,8 @@ public sealed partial class FileDigestSender : IDigestSender
     /// <summary>
     /// Gives the written file <paramref name="source"/> the name <paramref name="target"/>, failing atomically with an
     /// <see cref="IOException"/> when <paramref name="target"/> exists. On Unix this is link(2), which never replaces
-    /// an existing name; the caller removes <paramref name="source"/> afterwards. There is no copy or rename fallback:
+    /// an existing name; the caller removes <paramref name="source"/> afterwards. Both paths are normalized to absolute
+    /// form first, as the .NET file APIs do, because libc resolves <c>..</c> against the real directory tree. There is no copy or rename fallback:
     /// a filesystem without hard links makes the publish fail. On Windows a non-overwriting move is atomic already.
     /// </summary>
     internal static void Publish(string source, string target)
@@ -99,7 +103,7 @@ public sealed partial class FileDigestSender : IDigestSender
             return;
         }
 
-        if (Link(source, target) != 0)
+        if (Link(Path.GetFullPath(source), Path.GetFullPath(target)) != 0)
         {
             var errno = Marshal.GetLastPInvokeError();
             throw new IOException(

@@ -53,6 +53,21 @@ public sealed class FileDigestSenderTests : IDisposable
     }
 
     [Fact]
+    public async Task SendDeliversIntoAConfiguredDirectoryWhosePathHasADotDotSegmentAfterANonexistentComponent()
+    {
+        var pickup = Directory.CreateDirectory(Path.Combine(_directory, "pickup")).FullName;
+        var configured = Path.Combine(_directory, "missing", "..", "pickup");
+        var sender = Sender(configured);
+
+        var path = await sender.SendAsync(Digest(11, "<html>eleven</html>"), CancellationToken.None);
+
+        Assert.Equal(Path.Combine(configured, "digest-11.html"), path);
+        var delivered = Path.Combine(pickup, "digest-11.html");
+        Assert.Equal(new UTF8Encoding(false).GetBytes("<html>eleven</html>"), await File.ReadAllBytesAsync(delivered));
+        Assert.Equal([delivered], Directory.GetFiles(_directory, "*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
     public async Task ConcurrentSendsOfOneDigestIdDeliverExactlyOnceWithTheWinnersBytesAndNoTemporaryFiles()
     {
         // The worker and CI run on Linux; the atomic no-replace publish is a Unix guarantee.
@@ -92,17 +107,26 @@ public sealed class FileDigestSenderTests : IDisposable
     public async Task APublishFailureAfterTheTemporaryFileIsWrittenPropagatesAndLeavesNoFileBehind()
     {
         var failure = new IOException("synthetic publish failure");
+        byte[]? seenAtPublish = null;
         var sender = new FileDigestSender(
             Options.Create(new DigestDeliveryOptions { Directory = _directory }),
             (temporary, _) =>
             {
-                Assert.True(File.Exists(temporary));
+                // An exclusive open succeeds only once the writer has closed the file.
+                using (var closed = new FileStream(temporary, FileMode.Open, FileAccess.Read, FileShare.None))
+                using (var copy = new MemoryStream())
+                {
+                    closed.CopyTo(copy);
+                    seenAtPublish = copy.ToArray();
+                }
+
                 throw failure;
             });
 
         var error = await Assert.ThrowsAsync<IOException>(() => sender.SendAsync(Digest(5, "<html>five</html>"), CancellationToken.None));
 
         Assert.Same(failure, error);
+        Assert.Equal(new UTF8Encoding(false).GetBytes("<html>five</html>"), seenAtPublish);
         Assert.False(File.Exists(Path.Combine(_directory, "digest-5.html")));
         Assert.Empty(Directory.GetFiles(_directory, "*", SearchOption.AllDirectories));
     }
@@ -119,10 +143,11 @@ public sealed class FileDigestSenderTests : IDisposable
         var target = Path.Combine(_directory, "digest-3.html");
         await File.WriteAllTextAsync(source, "the newcomer");
         await File.WriteAllTextAsync(target, "the original");
+        var original = await File.ReadAllBytesAsync(target);
 
         Assert.ThrowsAny<IOException>(() => FileDigestSender.Publish(source, target));
 
-        Assert.Equal("the original", await File.ReadAllTextAsync(target));
+        Assert.Equal(original, await File.ReadAllBytesAsync(target));
     }
 
     [Fact]
