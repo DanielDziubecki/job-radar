@@ -5,11 +5,10 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using JobRadar.Worker.Pipeline;
 
 namespace JobRadar.Worker.Tests.Ranking;
 
-/// <summary>Ranking:MaxAttempts in the worker host: validated on start, 2 by default; the job is registered and run only by the daily pipeline.</summary>
+/// <summary>Ranking:MaxAttempts in the worker host: validated on start, 2 by default; the job is registered (PipelineHostTests pins which hosted services run).</summary>
 [Collection(HostTestsGroup.Name)]
 public sealed class RankingOptionsTests
 {
@@ -39,17 +38,6 @@ public sealed class RankingOptionsTests
         using var host = BuildHost([]);
 
         Assert.IsType<RankingJob>(host.Services.GetRequiredService<IRankingJob>());
-    }
-
-    [Fact]
-    public void TheRankingJobIsRegisteredAndNoHostedServiceOtherThanThePipelineSchedulerRunsIt()
-    {
-        using var host = BuildHost([]);
-
-        Assert.IsType<RankingJob>(host.Services.GetRequiredService<IRankingJob>());
-        var hosted = host.Services.GetServices<IHostedService>().Select(s => s.GetType()).ToList();
-        Assert.Contains(typeof(PipelineHostedService), hosted);
-        Assert.DoesNotContain(hosted, type => type.FullName?.Contains("Ranking", StringComparison.OrdinalIgnoreCase) == true);
     }
 
     private static IHost BuildHost(Dictionary<string, string?> settings)
