@@ -1,0 +1,70 @@
+// Job Radar on Railway, as code (docs/RAILWAY.md). `railway config plan` shows what this would
+// change in the linked environment; `railway config apply` makes it so. The same file serves
+// `production` and `staging`: nothing below differs between them, the references resolve per
+// environment.
+//
+// No secrets here. The variables in `ignore` are set once by scripts/railway-bootstrap.sh (or by
+// hand in Railway) and this file leaves them alone; every other variable on these services is
+// owned by this file, so one added by hand in Railway shows up in the plan as a removal.
+//
+// Deploys: the ai-factory deploys a named commit (staging, smoke tests, production, health,
+// rollback). Railway's IaC creates a GitHub service with an automatic-deploy trigger on the
+// default branch and has no switch for it yet, so the bootstrap asks for one click per service
+// to turn it off (docs/RAILWAY.md, step 4).
+import { defineRailway, github, postgres, project, service } from "railway/iac";
+
+const repo = "DanielDziubecki/job-radar";
+
+// Npgsql takes key=value pairs, not the postgres:// URL in DATABASE_URL; Railway resolves the
+// ${{postgres.…}} references when the service starts, over the private network.
+const connectionString =
+  "Host=${{postgres.PGHOST}};Port=${{postgres.PGPORT}};Username=${{postgres.PGUSER}};" +
+  "Password=${{postgres.PGPASSWORD}};Database=${{postgres.PGDATABASE}}";
+
+// The digest's 👍/👎 links point at the API's own public domain in each environment.
+const feedbackBaseUrl = "https://${{api.RAILWAY_PUBLIC_DOMAIN}}/digest/feedback";
+
+export default defineRailway(() => {
+  const db = postgres("postgres");
+
+  // worker first: its pre-deploy command applies the migrations before the new code runs on them
+  const worker = service("worker", {
+    source: github(repo),
+    build: { builder: "DOCKERFILE", dockerfilePath: "src/JobRadar.Worker/Dockerfile" },
+    preDeploy: "dotnet JobRadar.Worker.dll migrate",
+    replicas: 1,
+    env: {
+      ConnectionStrings__JobRadar: { value: connectionString },
+      Digest__FeedbackBaseUrl: { value: feedbackBaseUrl },
+    },
+  });
+
+  // the only public service; Railway switches traffic to a new deployment once /health answers 200
+  const api = service("api", {
+    source: github(repo),
+    build: { builder: "DOCKERFILE", dockerfilePath: "src/JobRadar.Api/Dockerfile" },
+    healthcheck: "/health",
+    healthcheckTimeout: 120,
+    replicas: 1,
+    env: {
+      ConnectionStrings__JobRadar: { value: connectionString },
+      Digest__FeedbackBaseUrl: { value: feedbackBaseUrl },
+    },
+  });
+
+  return project("job-radar", {
+    variables: {
+      managed: true,
+      ignore: [
+        "RAILWAY_*",
+        // secrets, typed into Railway by the bootstrap and never written here
+        "worker/Llm__ApiKey",
+        "Digest__LinkSigningKey",
+        // optional, set in Railway when wanted (.env.example)
+        "Telemetry__*",
+        "worker/Profile__Path",
+      ],
+    },
+    resources: [db, worker, api],
+  });
+});
