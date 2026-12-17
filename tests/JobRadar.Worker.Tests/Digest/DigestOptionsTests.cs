@@ -5,11 +5,10 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using JobRadar.Worker.Pipeline;
 
 namespace JobRadar.Worker.Tests.Digest;
 
-/// <summary>The Digest settings in the worker host: validated on start, blank by default; the composer and sender are registered and run only by the pipeline.</summary>
+/// <summary>The Digest settings in the worker host: validated on start, blank by default; the composer and file sender are registered (PipelineHostTests pins which hosted services run).</summary>
 [Collection(HostTestsGroup.Name)]
 public sealed class DigestOptionsTests
 {
@@ -117,14 +116,11 @@ public sealed class DigestOptionsTests
     }
 
     [Fact]
-    public void TheDigestComposerAndFileSenderAreRegisteredAndNoHostedServiceOtherThanThePipelineSchedulerRunsThem()
+    public void TheWorkerHostRegistersTheFileDigestSender()
     {
         using var host = BuildHost(ShippedDigestSettings());
 
         Assert.IsType<FileDigestSender>(host.Services.GetRequiredService<IDigestSender>());
-        var hosted = host.Services.GetServices<IHostedService>().Select(s => s.GetType()).ToList();
-        Assert.Contains(typeof(PipelineHostedService), hosted);
-        Assert.DoesNotContain(hosted, type => type.FullName?.Contains("Digest", StringComparison.OrdinalIgnoreCase) == true);
     }
 
     /// <summary>Valid synthetic Digest settings, with one value replaced.</summary>
