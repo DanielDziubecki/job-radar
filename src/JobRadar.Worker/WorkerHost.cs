@@ -3,6 +3,7 @@ using JobRadar.Core.Deduplication;
 using JobRadar.Core.Extraction;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Profile;
+using JobRadar.Core.Ranking;
 using JobRadar.Core.Telemetry;
 using JobRadar.Worker.Ingestion;
 using Microsoft.Extensions.DependencyInjection;
@@ -32,6 +33,7 @@ public static class WorkerHost
         builder.Services.AddJobRadarLlm(builder.Configuration);
         builder.Services.AddJobRadarExtraction(builder.Configuration);
         builder.Services.AddJobRadarDeduplication(builder.Configuration);
+        builder.Services.AddJobRadarRanking(builder.Configuration);
         return builder;
     }
 
