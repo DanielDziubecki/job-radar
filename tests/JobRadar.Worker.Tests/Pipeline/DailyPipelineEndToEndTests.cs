@@ -280,7 +280,7 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         var digestId = Assert.IsType<long>(summary.DigestId);
         var errors = run.Logs.Entries.Where(e => e.Level == LogLevel.Error).ToList();
         Assert.Contains(errors, e => e.Message.Contains(DigestDeliveryOptions.DirectorySetting, StringComparison.Ordinal)
-            && e.Message.Contains(digestId.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal));
+            && e.State.Any(p => p.Key == "DigestId" && p.Value is long id && id == digestId));
         Assert.DoesNotContain(errors, e => e.AllText().Any(t => t.Contains(_signer, StringComparison.Ordinal)));
         Assert.Equal(PipelineStageStatus.Failed, summary[PipelineStage.Delivery].Status);
         Assert.False(summary.Delivered);
