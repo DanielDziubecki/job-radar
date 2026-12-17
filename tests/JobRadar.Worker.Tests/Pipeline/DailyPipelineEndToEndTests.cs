@@ -73,11 +73,16 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
                 (Title("003"), "Same score, later offer.", "Missing: nothing"),
             ],
             offers.Select(o => (o.Title, o.Reason, o.Gaps)));
-        Assert.All(offers, o =>
+        var itemIds = await DigestItemIdsAsync(run.Database, digestId);
+        Assert.Equal(offers.Count, itemIds.Count);
+        for (var i = 0; i < offers.Count; i++)
         {
-            Assert.Matches(TokenLink(), o.UpLink);
-            Assert.Matches(TokenLink(), o.DownLink);
-        });
+            Assert.Matches(TokenLink(), offers[i].UpLink);
+            Assert.Matches(TokenLink(), offers[i].DownLink);
+            Assert.Equal(new DigestLinkClaims(itemIds[i], DigestVote.Up), DigestLinkToken.Verify(Token(offers[i].UpLink), _signer));
+            Assert.Equal(new DigestLinkClaims(itemIds[i], DigestVote.Down), DigestLinkToken.Verify(Token(offers[i].DownLink), _signer));
+        }
+
         Assert.All(summary.Stages, s => Assert.Equal(PipelineStageStatus.Succeeded, s.Status));
         Assert.Equal(Enum.GetValues<PipelineStage>(), summary.Stages.Select(s => s.Stage));
         Assert.True(summary.Delivered);
@@ -107,6 +112,7 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         foreach (var span in stages)
         {
             Assert.Equal(span.DisplayName["pipeline.".Length..], span.GetTagItem(DailyPipeline.StageTag));
+            Assert.True(span.Duration > TimeSpan.Zero, $"{span.DisplayName} has no duration");
         }
 
         double Cost(string name) => Assert.IsType<double>(stages.Single(a => a.DisplayName == name).GetTagItem(DailyPipeline.CostTag));
@@ -124,6 +130,53 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         Assert.Equal((3 * ExtractionCostPerCall) + EmbeddingCostPerCall + (3 * RankingCostPerCall), total, 9);
         Assert.Equal((double)summary.TotalCostUsd, total);
         Assert.Equal(true, root.GetTagItem(DailyPipeline.OnTimeTag));
+        Assert.Equal(true, root.GetTagItem(DailyPipeline.CostCompleteTag));
+        Assert.True(summary.CostComplete);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ADeduplicationStageThatFailsAfterAPaidEmbeddingBatchKeepsTheSubtotalAndMarksTheRunCostIncomplete()
+    {
+        // 17 offers make two embedding batches of 16 and 1; the first is paid for, the second throws.
+        var run = await ArrangeAsync(
+            offerCount: 17,
+            embeddings: new ScriptedEmbeddingGenerator()
+                .WithCostPerCall(EmbeddingCostPerCall)
+                .ThrowOnCall(2, new InvalidOperationException("synthetic embedding failure")));
+
+        var summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.Equal(2, run.Embeddings.Calls.Count);
+        Assert.Equal(PipelineStageStatus.Failed, summary[PipelineStage.Deduplication].Status);
+        Assert.False(summary.CostComplete);
+        Assert.Equal(17 * (decimal)ExtractionCostPerCall, summary.TotalCostUsd);
+        var root = SingleSpan(run, DailyPipeline.RunSpanName);
+        Assert.Equal(false, root.GetTagItem(DailyPipeline.CostCompleteTag));
+        Assert.Equal(17 * ExtractionCostPerCall, Assert.IsType<double>(root.GetTagItem(DailyPipeline.CostTag)), 9);
+        Assert.Contains(run.Logs.Entries, e => e.Level == LogLevel.Error
+            && e.Message.Contains("did not deliver", StringComparison.Ordinal)
+            && e.State.Any(p => p.Key == "CostComplete" && Equals(p.Value, false)));
+    }
+
+    // ---- A stage cancelled by its own token (not the caller's) is a failed stage --------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AStageCancelledByItsOwnTimeoutIsAFailedStageWithErrorSpansNotAnEscapedCancellation()
+    {
+        using var timedOut = new CancellationTokenSource();
+        await timedOut.CancelAsync();
+        var run = await ArrangeAsync(rankingException: new TaskCanceledException("synthetic timeout", null, timedOut.Token));
+
+        var summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.Equal(PipelineStageStatus.Failed, summary[PipelineStage.Ranking].Status);
+        Assert.Equal(nameof(TaskCanceledException), summary[PipelineStage.Ranking].ErrorType);
+        Assert.False(summary.Delivered);
+        Assert.Equal(ActivityStatusCode.Error, SingleSpan(run, "pipeline.ranking").Status);
+        Assert.Equal(ActivityStatusCode.Error, SingleSpan(run, DailyPipeline.RunSpanName).Status);
+        Assert.False(summary.CostComplete);
     }
 
     // ---- AC3, AC11: a failing ranking stage stops the run before the digest -----------------------------------
@@ -268,6 +321,23 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
 
     [Fact]
     [Trait("Category", "Integration")]
+    public async Task ADigestDeliveredAtTheDeadlineIsOnTimeEvenWhenLoggingAfterDeliveryPassesTheDeadline()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2027, 6, 1, 4, 30, 0, TimeSpan.Zero));
+        var run = await ArrangeAsync(time: time, slowLogger: new ClockAdvancingLoggerProvider(time, "Pipeline stage {Stage} succeeded", "delivery", TimeSpan.FromMinutes(5)));
+        var deadline = time.GetUtcNow();
+
+        var summary = await run.Pipeline.RunAsync(deadline, CancellationToken.None);
+
+        Assert.True(time.GetUtcNow() > deadline);
+        Assert.True(summary.Delivered);
+        Assert.True(summary.OnTime);
+        Assert.Equal(true, SingleSpan(run, DailyPipeline.RunSpanName).GetTagItem(DailyPipeline.OnTimeTag));
+        Assert.DoesNotContain(run.Logs.Entries, e => e.Level == LogLevel.Warning && e.Category == typeof(DailyPipeline).FullName);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
     public async Task ARunFinishingAfterTheDeadlineStillDeliversButIsLateAndLogsAWarningWithTheDeadline()
     {
         var time = new FakeTimeProvider(new DateTimeOffset(2027, 6, 1, 4, 30, 0, TimeSpan.Zero));
@@ -309,13 +379,20 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         bool sourceEnabled = true,
         string? sourceDirectory = null,
         string? deliveryDirectory = null,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        Exception? rankingException = null,
+        int offerCount = 0,
+        ScriptedEmbeddingGenerator? embeddings = null,
+        ILoggerProvider? slowLogger = null)
     {
         var database = await postgres.CreateMigratedDatabaseAsync();
         var fixtures = Directory.CreateDirectory(Path.Combine(_root, "fixtures")).FullName;
-        foreach (var file in Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Ingestion", "Fixtures"), "*.json"))
+        if (offerCount == 0)
         {
-            File.Copy(file, Path.Combine(fixtures, Path.GetFileName(file)));
+            foreach (var file in Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Ingestion", "Fixtures"), "*.json"))
+            {
+                File.Copy(file, Path.Combine(fixtures, Path.GetFileName(file)));
+            }
         }
 
         var delivery = deliveryDirectory ?? Directory.CreateDirectory(Path.Combine(_root, "delivery")).FullName;
@@ -332,10 +409,27 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             extraction.On(marker, ScriptedAnswer.Reply(ExtractionAnswer(fixture), ExtractionCostPerCall));
             ranking.On(marker, throwFromRanking
                 ? ScriptedAnswer.Throw(new InvalidOperationException($"synthetic ranking failure {_offerSentinel}"))
-                : ScriptedAnswer.Reply(RankingAnswer(score, reason, gaps), RankingCostPerCall));
+                : rankingException is not null
+                    ? ScriptedAnswer.Throw(rankingException)
+                    : ScriptedAnswer.Reply(RankingAnswer(score, reason, gaps), RankingCostPerCall));
         }
 
-        var embeddings = new ScriptedEmbeddingGenerator().WithCostPerCall(EmbeddingCostPerCall);
+        // Generated synthetic offers with distinct titles, companies and URLs, so none are exact duplicates.
+        for (var i = 0; i < offerCount; i++)
+        {
+            var fixture = (101 + i).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var marker = $"synthetic-{fixture}";
+            await File.WriteAllTextAsync(Path.Combine(fixtures, $"offer-{fixture}.json"), new JsonObject
+            {
+                ["externalId"] = marker,
+                ["url"] = $"https://example.test/offers/{marker}",
+                ["content"] = $"Made-up offer {marker} for tests from Fictional Company {fixture}.",
+            }.ToJsonString());
+            extraction.On(marker, ScriptedAnswer.Reply(ExtractionAnswer(fixture), ExtractionCostPerCall));
+            ranking.On(marker, ScriptedAnswer.Reply(RankingAnswer(50, "Generated offer.", []), RankingCostPerCall));
+        }
+
+        embeddings ??= new ScriptedEmbeddingGenerator().WithCostPerCall(EmbeddingCostPerCall);
         var settings = new Dictionary<string, string?>
         {
             ["ConnectionStrings:JobRadar"] = database,
@@ -361,6 +455,10 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         spans.AttachTo(builder.Services);
         var logs = new CollectingLoggerProvider();
         builder.Logging.ClearProviders().AddProvider(logs).SetMinimumLevel(LogLevel.Trace);
+        if (slowLogger is not null)
+        {
+            builder.Logging.AddProvider(slowLogger);
+        }
         var host = builder.Build();
         _hosts.Add(host);
 
@@ -418,6 +516,45 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             Assert.DoesNotContain(_profileSentinel, text, StringComparison.Ordinal);
             Assert.DoesNotContain(_offerSentinel, text, StringComparison.Ordinal);
             Assert.DoesNotContain("Synthetic Engineer", text, StringComparison.Ordinal);
+        }
+    }
+
+    private static async Task<List<long>> DigestItemIdsAsync(string database, long digestId)
+    {
+        await using var context = PostgresContainerFixture.NewContext(database);
+        return await context.DigestItems.Where(i => i.DigestId == digestId).OrderBy(i => i.Position).Select(i => i.Id).ToListAsync();
+    }
+
+    private static string Token(string link) => link[(FeedbackUrl + "?token=").Length..];
+
+    /// <summary>
+    /// A logger that stands in for a slow log sink: when an entry with <paramref name="template"/> and the given
+    /// stage is written, it advances the fake clock by <paramref name="delay"/>.
+    /// </summary>
+    private sealed class ClockAdvancingLoggerProvider(FakeTimeProvider time, string template, string stage, TimeSpan delay) : ILoggerProvider
+    {
+        public ILogger CreateLogger(string categoryName) => new Logger(time, template, stage, delay);
+
+        public void Dispose()
+        {
+        }
+
+        private sealed class Logger(FakeTimeProvider time, string template, string stage, TimeSpan delay) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            {
+                if (state is IReadOnlyList<KeyValuePair<string, object?>> pairs
+                    && pairs.Any(p => p.Key == "{OriginalFormat}" && p.Value is string format && format.StartsWith(template, StringComparison.Ordinal))
+                    && pairs.Any(p => p.Key == "Stage" && Equals(p.Value, stage)))
+                {
+                    time.Advance(delay);
+                }
+            }
         }
     }
 
