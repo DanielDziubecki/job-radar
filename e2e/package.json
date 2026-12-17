@@ -1,0 +1,14 @@
+{
+  "name": "job-radar-e2e",
+  "private": true,
+  "description": "Smoke tests against a running Job Radar API (E2E_BASE_URL): make e2e, and the factory's deploy step against staging.",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
