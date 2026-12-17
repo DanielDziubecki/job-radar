@@ -45,6 +45,9 @@ public sealed class DigestOptionsTests
     [InlineData("ftp://feedback.example.test/digest")]
     [InlineData("https://feedback.example.test/digest?source=mail")]
     [InlineData("https://feedback.example.test/digest#vote")]
+    [InlineData("https://feedback.example.test/digest/feedback ")]
+    [InlineData(" https://feedback.example.test/digest/feedback")]
+    [InlineData("https://feedback.example.test/digest/feedback\t")]
     public async Task StartupFailsNamingTheSettingWhenANonBlankFeedbackBaseUrlIsNotAnAbsoluteHttpUrlWithoutQueryOrFragment(string value)
     {
         using var host = BuildHost(ValidSettings(baseUrl: value));

@@ -42,9 +42,13 @@ public sealed class DigestOptions
     /// </summary>
     public string? FeedbackBaseUrl { get; set; }
 
-    /// <summary>True when <paramref name="value"/> is an absolute http or https URL with no query and no fragment.</summary>
+    /// <summary>
+    /// True when <paramref name="value"/> is an absolute http or https URL with no query, no fragment and no
+    /// surrounding whitespace (the token query is appended to the string as configured).
+    /// </summary>
     public static bool IsValidFeedbackBaseUrl(string value) =>
         !string.IsNullOrWhiteSpace(value)
+        && string.Equals(value, value.Trim(), StringComparison.Ordinal)
         && !value.Contains('?', StringComparison.Ordinal)
         && !value.Contains('#', StringComparison.Ordinal)
         && Uri.TryCreate(value, UriKind.Absolute, out var uri)
@@ -72,7 +76,7 @@ public sealed class DigestOptionsValidator : IValidateOptions<DigestOptions>
 
         if (!string.IsNullOrWhiteSpace(options.FeedbackBaseUrl) && !DigestOptions.IsValidFeedbackBaseUrl(options.FeedbackBaseUrl))
         {
-            failures.Add($"{DigestOptions.FeedbackBaseUrlSetting} must be blank or an absolute http(s) URL without a query or a fragment.");
+            failures.Add($"{DigestOptions.FeedbackBaseUrlSetting} must be blank or an absolute http(s) URL without a query, a fragment or surrounding whitespace.");
         }
 
         return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
