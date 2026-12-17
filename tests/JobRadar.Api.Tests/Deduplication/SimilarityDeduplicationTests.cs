@@ -380,6 +380,42 @@ public sealed class SimilarityDeduplicationTests(PostgresContainerFixture postgr
         Assert.Equal(pairGroup, afterRerun[x]);
     }
 
+    // ---- M1-T15 AC2: the run reports the embedding cost the generator reported ------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheRunSummaryTotalCostIsTheSumOfTheCostReportedByEveryEmbeddingCall()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        for (var i = 0; i < 17; i++)
+        {
+            await AddOfferAsync(db, "board-c", $"https://board-c.test/offers/{i}", $"Company {i}", $"Role {i} {Marker()}", [$"City {i}"], Day0);
+        }
+
+        var generator = new ScriptedEmbeddingGenerator().WithCostPerCall(0.0025);
+        await using var services = BuildServices(db, generator);
+
+        var summary = await services.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
+
+        Assert.Equal(2, generator.Calls.Count);
+        Assert.Equal(0.005m, summary.TotalCostUsd);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheRunSummaryTotalCostIsZeroWhenNoEmbeddingCallReportsACost()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await AddOfferAsync(db, "board-a", "https://board-a.test/offers/1", "Acme", $"Developer {Marker()}", ["Warszawa"], Day0);
+        var generator = new ScriptedEmbeddingGenerator();
+        await using var services = BuildServices(db, generator);
+
+        var summary = await services.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
+
+        Assert.Single(generator.Calls);
+        Assert.Equal(0m, summary.TotalCostUsd);
+    }
+
     // ---- AC10: a blank model ----------------------------------------------------------------------------
 
     [Fact]

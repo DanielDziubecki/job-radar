@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Ingestion;
 using Microsoft.Extensions.Configuration;
@@ -13,17 +12,11 @@ namespace JobRadar.Worker.Tests.Ingestion;
 [Collection(HostTestsGroup.Name)]
 public sealed class IngestionHostTests
 {
-    private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(5);
-
     public static TheoryData<string, string?, string> InvalidSettings => new()
     {
         { "Ingestion:UserAgent", null, "Ingestion:UserAgent" },
         { "Ingestion:UserAgent", "", "Ingestion:UserAgent" },
         { "Ingestion:Sources:fixture:Enabled", "true", "Ingestion:Sources:fixture:Directory" },
-        { "Ingestion:Interval", "00:00:00", "Ingestion:Interval" },
-        { "Ingestion:Interval", "-01:00:00", "Ingestion:Interval" },
-        { "Ingestion:Interval", "00:00:00.0005", "Ingestion:Interval" },
-        { "Ingestion:Interval", "60.00:00:00", "Ingestion:Interval" },
     };
 
     [Theory]
@@ -91,20 +84,6 @@ public sealed class IngestionHostTests
         });
 
         await host.StartAsync();
-        await WaitForRuns(job, 1);
-        await host.StopAsync();
-    }
-
-    [Theory]
-    [InlineData("00:00:00.001")]
-    [InlineData("49.00:00:00")]
-    public async Task HostStartsWithAnIntervalAtTheEdgesOfTheSupportedRange(string interval)
-    {
-        var job = new RecordingIngestionJob();
-        using var host = BuildHost(new FakeTimeProvider(), job, new Dictionary<string, string?> { ["Ingestion:Interval"] = interval });
-
-        await host.StartAsync();
-        await WaitForRuns(job, 1);
         await host.StopAsync();
     }
 
@@ -115,52 +94,11 @@ public sealed class IngestionHostTests
         using var host = BuildHost(new FakeTimeProvider(), job, new Dictionary<string, string?>());
 
         await host.StartAsync();
-        await WaitForRuns(job, 1);
         await host.StopAsync();
 
         var options = host.Services.GetRequiredService<IOptions<IngestionOptions>>().Value;
         Assert.False(options.Sources["fixture"].Enabled);
         Assert.Empty(host.Services.GetRequiredService<OfferSourceRegistry>().GetEnabledSources());
-    }
-
-    [Fact]
-    public async Task JobRunsAtStartupAndOncePerConfiguredIntervalAndNeverAfterStop()
-    {
-        var job = new RecordingIngestionJob();
-        var time = new FakeTimeProvider();
-        using var host = BuildHost(time, job, new Dictionary<string, string?> { ["Ingestion:Interval"] = "01:00:00" });
-
-        await host.StartAsync();
-        await WaitForRuns(job, 1);
-        time.Advance(TimeSpan.FromHours(1) - TimeSpan.FromSeconds(1));
-        await Task.Delay(TimeSpan.FromMilliseconds(100));
-        Assert.Equal(1, job.Runs);
-        time.Advance(TimeSpan.FromSeconds(1));
-        await WaitForRuns(job, 2);
-        await host.StopAsync();
-        time.Advance(TimeSpan.FromHours(3));
-        await Task.Delay(TimeSpan.FromMilliseconds(100));
-
-        Assert.Equal(2, job.Runs);
-    }
-
-    [Fact]
-    public async Task JobRunsAtStartupAndAgainAfter24HoursWhenIntervalIsOmitted()
-    {
-        var job = new RecordingIngestionJob();
-        var time = new FakeTimeProvider();
-        using var host = BuildHost(time, job, new Dictionary<string, string?> { ["Ingestion:Interval"] = null });
-
-        await host.StartAsync();
-        await WaitForRuns(job, 1);
-        time.Advance(TimeSpan.FromHours(24) - TimeSpan.FromSeconds(1));
-        await Task.Delay(TimeSpan.FromMilliseconds(100));
-        Assert.Equal(1, job.Runs);
-        time.Advance(TimeSpan.FromSeconds(1));
-        await WaitForRuns(job, 2);
-        await host.StopAsync();
-
-        Assert.Equal(2, job.Runs);
     }
 
     /// <summary>
@@ -196,18 +134,6 @@ public sealed class IngestionHostTests
         var sources = builder.Configuration.Sources;
         sources.Clear();
         builder.Configuration.AddInMemoryCollection(flattened);
-    }
-
-    private static async Task WaitForRuns(RecordingIngestionJob job, int count)
-    {
-        var stopwatch = Stopwatch.StartNew();
-        while (job.Runs < count)
-        {
-            Assert.True(stopwatch.Elapsed < WaitLimit, $"expected {count} runs, saw {job.Runs}");
-            await Task.Delay(TimeSpan.FromMilliseconds(10));
-        }
-
-        Assert.Equal(count, job.Runs);
     }
 
     private sealed class RecordingIngestionJob : IIngestionJob

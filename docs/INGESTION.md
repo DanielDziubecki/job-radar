@@ -13,14 +13,16 @@ directory.
 | `src/JobRadar.Core/Ingestion/OfferSourceRegistry.cs` | Creates every enabled source from configuration; disabled sources are never created |
 | `src/JobRadar.Core/Ingestion/FixtureOfferSource.cs` | The `Fixture` source |
 | `src/JobRadar.Core/Ingestion/IngestionJob.cs` | One run over every enabled source, with a per-source summary |
-| `src/JobRadar.Worker/Ingestion/IngestionHostedService.cs` | Runs the job at startup and then every `Ingestion:Interval` |
+
+The job is the first stage of the daily pipeline (`src/JobRadar.Core/Pipeline/DailyPipeline.cs`), which the
+worker runs once a day at `Pipeline:RunAt` in `Pipeline:TimeZone` (see "The daily pipeline" below). Nothing runs it
+at worker startup.
 
 ## Settings (`Ingestion` section)
 
 | Setting | Unit / format | Default | Rule |
 | --- | --- | --- | --- |
 | `Ingestion:UserAgent` | text | none | Required, non-empty. Every source gets it; use an identifiable value with a contact URL. |
-| `Ingestion:Interval` | time span (`d.hh:mm:ss`) | `1.00:00:00` (24 h) | From `00:00:00.001` (1 ms) to `49.17:02:47.2940` (2^32-2 ms, the timer's limit). The worker enforces it. |
 | `Ingestion:Sources:<name>:Enabled` | `true` / `false` | `false` | Disabled sources are skipped. |
 | `Ingestion:Sources:<name>:Kind` | text | none | Required when enabled; `Fixture` is the only kind. |
 | `Ingestion:Sources:<name>:RateLimit` | requests per minute | `10` | Must be greater than 0. Passed to the source, not enforced by the worker. |
@@ -32,7 +34,7 @@ directory.
 `fixture` source disabled. To use it, set for example
 `Ingestion__Sources__fixture__Enabled=true` and `Ingestion__Sources__fixture__Directory=/path`.
 
-`Interval` is how often the worker runs the job. `Cadence` and `RateLimit` describe how a
+`Cadence` and `RateLimit` describe how a
 source wants to be polled. Sources get them through `OfferSourceSettings` and apply them
 themselves (the fixture source makes no requests, so it ignores them).
 
@@ -74,3 +76,27 @@ Each skipped file gets a warning that names the file and the reason, never its c
 
 **Fixtures must be synthetic**: made-up offers only, never copied from a job board. The test
 fixtures live in `tests/JobRadar.Worker.Tests/Ingestion/Fixtures/`.
+
+## The daily pipeline
+
+`src/JobRadar.Worker/Pipeline/PipelineHostedService.cs` is the worker's only job scheduler. Once a day it runs
+`IDailyPipeline`: ingestion, extraction, deduplication, ranking (hard filter, then scoring), digest (compose and
+record) and delivery, in that order, one run at a time. The first stage that fails stops the run: the later stages
+don't run and nothing is delivered. Ingestion fails when any enabled source failed. A run is never started at worker
+startup and a missed or overrunning run is not caught up.
+
+| Setting | Unit / format | Default | Rule |
+| --- | --- | --- | --- |
+| `Pipeline:RunAt` | local time of day (`hh:mm:ss`) | `06:00:00` | From `00:00:00` to below `24:00:00`. A time skipped by a clock change runs at the change; a repeated one runs once, at its first occurrence. |
+| `Pipeline:Deadline` | local time of day (`hh:mm:ss`) | `07:00:00` | Same range. On the run's local date when later than `RunAt`, otherwise on the next one. The run logs whether it delivered on time. |
+| `Pipeline:TimeZone` | IANA time zone id | `Europe/Warsaw` | Must be known to the system (tzdata). |
+| `Digest:Delivery:Directory` | path | blank | Where the file sink writes `digest-<id>.html`, owner-only (`0600` on Unix). Blank passes startup; the delivery stage then fails naming it. The directory must be private to the worker's user and not writable by untrusted users: the digest holds the ranking and signed feedback links. |
+
+Invalid `Pipeline` settings stop the worker at startup with an `OptionsValidationException` naming the setting.
+Each run is one `pipeline.run` span with a child span per stage (`pipeline.<stage>`), each tagged
+`jobradar.pipeline.stage` and `jobradar.pipeline.cost_usd` (0 for stages that call no model); `pipeline.run` carries
+the total cost (extraction + deduplication + ranking), `jobradar.pipeline.cost_complete` and
+`jobradar.pipeline.on_time`. When a cost-bearing stage throws before reporting its cost (for example a second
+embedding batch failing after a paid first one), the total is only the subtotal of the stages that reported one, and
+`cost_complete` is false in the span, the run summary and the not-delivered log. On time means the sender returned by
+the deadline; logging and export after delivery don't count.

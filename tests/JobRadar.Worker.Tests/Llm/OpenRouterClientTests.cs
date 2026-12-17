@@ -389,6 +389,32 @@ public sealed class OpenRouterClientTests
         Assert.Equal(0.00001, span.Activity.GetTagItem("gen_ai.usage.cost"));
     }
 
+    [Fact]
+    public async Task AnEmbeddingCallReturnsTheReportedCostOnTheResultAndKeepsItOnTheSpan()
+    {
+        await using var host = await LlmHost.StartAsync();
+
+        var result = await host.Embeddings.GenerateAsync(["text"]);
+
+        Assert.NotNull(result.AdditionalProperties);
+        Assert.Equal(0.00001, result.AdditionalProperties[LlmUsage.CostKey]);
+        var span = Assert.Single(host.JobRadarSpans());
+        Assert.Equal(0.00001, span.Activity.GetTagItem("gen_ai.usage.cost"));
+    }
+
+    [Theory]
+    [InlineData("""{"prompt_tokens":12,"total_tokens":12}""")]
+    [InlineData(null)]
+    public async Task AnEmbeddingAnswerWithoutReportedCostHasNoCostOnTheResult(string? usage)
+    {
+        await using var host = await LlmHost.StartAsync();
+        host.Handler.Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.EmbeddingJson([1f, 2f], usage));
+
+        var result = await host.Embeddings.GenerateAsync(["text"]);
+
+        Assert.False(result.AdditionalProperties?.ContainsKey(LlmUsage.CostKey) ?? false);
+    }
+
     [Theory]
     [InlineData("""{"prompt_tokens":120,"completion_tokens":30,"total_tokens":150}""")]
     [InlineData(null)]
@@ -905,7 +931,6 @@ public sealed class OpenRouterClientTests
             services.Configure<IngestionOptions>(options =>
             {
                 options.UserAgent = "JobRadar-tests/0.1";
-                options.Interval = TimeSpan.FromDays(1);
                 options.Sources.Clear();
             });
         }

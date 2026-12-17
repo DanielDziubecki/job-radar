@@ -22,7 +22,7 @@ EF Core records applied migrations in `__EFMigrationsHistory`.
 
 ## When an offer is scored: `offer_scores`
 
-The ranking job (`IRankingJob`, not scheduled yet) looks only at canonical offers (the lowest
+The ranking job (`IRankingJob`, run by the daily pipeline; see `docs/INGESTION.md`) looks only at canonical offers (the lowest
 `offers.id` of each `dedup_group_id`; offers without a group are not ranked). A canonical offer is:
 
 - **ineligible** when its raw offer's `offer_extractions` row is not `Succeeded` for the raw offer's
@@ -40,14 +40,16 @@ ranking prompt alone does not make anything due.
 
 ## Which offers a digest lists: `digests` and `digest_items`
 
-The digest composer (`IDigestComposer`, not scheduled yet) lists a canonical offer only when it has
+The digest composer (`IDigestComposer`, run by the daily pipeline before delivery) lists a canonical offer only when it has
 a `Succeeded` `offer_scores` row for the current profile version whose `content_hash` equals its
 raw offer's current one. `Failed` rows, stale scores and scores of other profile versions never
 qualify. An offer is **shown before** when any offer now in its `dedup_group_id` appears in
 `digest_items`: a merge cannot bring back an offer already shown under another member. Of the
 qualifying offers not shown before it lists the `Digest:MaxOffers` (3–10, default 10) with the
 highest score, ties by the lowest `offers.id`, and writes the `digests` row and all its
-`digest_items` in one transaction. With none, it records an empty digest that says so.
+`digest_items` in one transaction. With none, it records an empty digest that says so. Composing records the digest
+before the pipeline delivers it, so a digest whose delivery fails stays recorded (its offers count as shown); the
+pipeline logs its id at Error.
 
 Each listed offer gets a 👍 and a 👎 link: `Digest:FeedbackBaseUrl` + `?token=` + a token signed
 with HMAC-SHA256 under `Digest:LinkSigningKey`, carrying the `digest_items` id, the vote and a
