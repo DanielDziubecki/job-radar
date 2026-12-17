@@ -188,6 +188,45 @@ public sealed class PipelineHostTests
     }
 
     [Fact]
+    public async Task ARunAtWithSecondsSkippedBySpringForwardRunsExactlyAtTheClockChange()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2027, 3, 27, 12, 0, 0, TimeSpan.Zero));
+        var pipeline = new RecordingPipeline(time);
+        using var host = BuildHost(time, pipeline, new() { ["Pipeline:RunAt"] = "02:30:45", ["Pipeline:TimeZone"] = "Europe/Warsaw" });
+
+        await host.StartAsync();
+        await Task.Delay(Settle);
+        await AdvanceTo(time, new DateTimeOffset(2027, 3, 28, 1, 0, 0, TimeSpan.Zero));
+        await WaitForRuns(pipeline, 1);
+        await host.StopAsync();
+
+        var run = Assert.Single(pipeline.Runs);
+        Assert.Equal(new DateTimeOffset(2027, 3, 28, 1, 0, 0, TimeSpan.Zero), run.StartedAt);
+    }
+
+    [Fact]
+    public async Task ADeadlineWithSecondsSkippedBySpringForwardIsTheClockChangeItself()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2027, 3, 27, 12, 0, 0, TimeSpan.Zero));
+        var pipeline = new RecordingPipeline(time);
+        using var host = BuildHost(time, pipeline, new()
+        {
+            ["Pipeline:RunAt"] = "01:00:00",
+            ["Pipeline:Deadline"] = "02:15:30",
+            ["Pipeline:TimeZone"] = "Europe/Warsaw",
+        });
+
+        await host.StartAsync();
+        await Task.Delay(Settle);
+        await AdvanceTo(time, new DateTimeOffset(2027, 3, 28, 0, 0, 0, TimeSpan.Zero));
+        await WaitForRuns(pipeline, 1);
+        await host.StopAsync();
+
+        var run = Assert.Single(pipeline.Runs);
+        Assert.Equal(new DateTimeOffset(2027, 3, 28, 1, 0, 0, TimeSpan.Zero), run.Deadline);
+    }
+
+    [Fact]
     public async Task ARunAtRepeatedByFallBackRunsOnceAtItsFirstOccurrence()
     {
         var time = new FakeTimeProvider(new DateTimeOffset(2027, 10, 30, 12, 0, 0, TimeSpan.Zero));

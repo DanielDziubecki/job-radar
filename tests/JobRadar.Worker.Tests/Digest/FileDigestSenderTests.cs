@@ -37,6 +37,20 @@ public sealed class FileDigestSenderTests : IDisposable
         Assert.Equal([existing], Directory.GetFiles(_directory, "*", SearchOption.AllDirectories));
     }
 
+    [Fact]
+    public async Task OnUnixTheDeliveredDigestFileIsReadableAndWritableByItsOwnerOnly()
+    {
+        var sender = Sender(_directory);
+
+        var path = await sender.SendAsync(Digest(9, "<html>private</html>"), CancellationToken.None);
+
+        // The worker and CI run on Linux; Windows has no Unix file modes to check.
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+        }
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
