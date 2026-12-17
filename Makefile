@@ -1,5 +1,5 @@
 # `make check` is what agents run before opening a PR. CI runs the same steps.
-.PHONY: check restore build format test audit verify-test-reports
+.PHONY: check restore build format test audit verify-test-reports e2e
 
 check: restore format build test audit
 
@@ -26,6 +26,12 @@ test:
 audit:
 	@out=$$(dotnet list package --vulnerable --include-transitive 2>&1); echo "$$out"; \
 	if echo "$$out" | grep -q "has the following vulnerable packages"; then exit 1; fi
+
+# The Playwright smoke suite (e2e/): against E2E_BASE_URL when set (the factory runs it against staging
+# after a deploy), otherwise against the local docker-compose stack. Not part of `check`: it needs Docker
+# and Node, and the stack takes longer than the unit tests. CI runs it after `check`.
+e2e:
+	bash scripts/e2e.sh
 
 # Fails unless every test project wrote a non-empty TRX in which every test passed (CI runs this).
 verify-test-reports:
