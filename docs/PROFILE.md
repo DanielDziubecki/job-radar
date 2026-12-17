@@ -93,7 +93,7 @@ period, passes. The floor applies to ranges of every contract type.
 | --- | --- | --- |
 | fully qualified path (`/srv/profile.md`, `C:\profile\profile.md`) | any | used as is |
 | any other path (relative, or on Windows drive-relative on the content root's drive such as `C:profile.md`) | any | resolved against the content root, never the working directory |
-| on Windows, drive-relative on another drive (`Q:profile.md`) or root-relative (`\profile.md`, `/profile.md`) | any | fails as `file could not be read`, reported (message and `profile.path`) exactly as configured; no file is read |
+| on Windows, drive-relative on another drive (`Q:profile.md`), root-relative (`\profile.md`, `/profile.md`), or a same-drive prefix followed by another drive (`C:Q:profile.md`) | any | fails as `file could not be read`, reported (message and `profile.path`) exactly as configured; no file is read |
 | blank | Development | `<content root>/private/profile.md`; if that file is missing, **not configured** |
 | blank | anything else | **not configured** |
 

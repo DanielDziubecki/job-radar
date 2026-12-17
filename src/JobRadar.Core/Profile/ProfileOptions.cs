@@ -65,15 +65,19 @@ public sealed record ProfileOptions(string? Path, bool IsExplicit)
     /// <paramref name="contentRoot"/>, or null when it cannot honor the content root. A plain relative path is kept
     /// whole; a drive-relative path keeps what follows its drive only when the drive is the content root's (letters
     /// compared case-insensitively, the content root's <c>\\?\</c> or <c>\\.\</c> device prefix skipped); a
-    /// root-relative path never resolves.
+    /// root-relative path never resolves. What follows a same-drive prefix must itself be plainly relative: a
+    /// remainder that is rooted (e.g. <c>C:D:profile.md</c> leaves <c>D:profile.md</c>) would resolve against another
+    /// drive's root, so it is rejected too.
     /// </summary>
     private static string? ContentRootRelativePart(string configured, string contentRoot)
     {
         if (DriveLetter(configured) is { } drive)
         {
+            var rest = configured[2..];
             return DriveLetter(WithoutDevicePrefix(contentRoot)) is { } rootDrive
                 && char.ToUpperInvariant(rootDrive) == char.ToUpperInvariant(drive)
-                ? configured[2..]
+                && !System.IO.Path.IsPathRooted(rest)
+                ? rest
                 : null;
         }
 
