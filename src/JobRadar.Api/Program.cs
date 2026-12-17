@@ -1,4 +1,5 @@
 using System.Net;
+using JobRadar.Api.Logging;
 using JobRadar.Core.Database;
 using JobRadar.Core.Digest;
 using JobRadar.Core.Health;
@@ -15,8 +16,9 @@ builder.Services.AddJobRadarDatabase();
 builder.Services.AddJobRadarDigestFeedback(builder.Configuration);
 
 // The hosting diagnostics log every request's full URL ("Request starting …?token=…"); a feedback token is a
-// capability, so that category logs only warnings and errors. Spans keep the default url.query redaction.
-builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+// capability. Filter rules can be overridden per provider, so the logger factory itself caps that category at
+// warnings, whatever the logging configuration says. Spans keep the default url.query redaction.
+builder.Services.AddRequestUrlSafeLogging();
 builder.Services.AddJobRadarTelemetry(TelemetryServiceCollectionExtensions.ApiServiceName)
     .WithTracing(tracing => tracing.AddAspNetCoreInstrumentation())
     .WithMetrics(metrics => metrics.AddAspNetCoreInstrumentation());
@@ -46,7 +48,6 @@ app.MapGet("/digest/feedback", static async (
     string? token,
     HttpContext context,
     IOptions<DigestOptions> options,
-    IDigestFeedbackRecorder recorder,
     CancellationToken cancellationToken) =>
 {
     context.Response.Headers.CacheControl = "no-store";
@@ -61,6 +62,8 @@ app.MapGet("/digest/feedback", static async (
         return FeedbackPage.Error(StatusCodes.Status400BadRequest, "This feedback link is not valid.");
     }
 
+    // Resolved only now: the recorder's DbContext needs the connection string, which a disabled endpoint may lack.
+    var recorder = context.RequestServices.GetRequiredService<IDigestFeedbackRecorder>();
     var result = await recorder.RecordAsync(claims, cancellationToken);
     return result.Outcome == DigestFeedbackOutcome.Recorded
         ? FeedbackPage.Recorded(claims.Vote, result.OfferTitle ?? string.Empty)
