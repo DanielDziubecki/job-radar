@@ -931,7 +931,6 @@ public sealed class OpenRouterClientTests
             services.Configure<IngestionOptions>(options =>
             {
                 options.UserAgent = "JobRadar-tests/0.1";
-                options.Interval = TimeSpan.FromDays(1);
                 options.Sources.Clear();
             });
         }
