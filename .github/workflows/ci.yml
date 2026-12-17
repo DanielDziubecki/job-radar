@@ -39,6 +39,8 @@ jobs:
         run: |
           cp .env.example .env
           bash scripts/compose-smoke.sh
+      - name: e2e smoke tests (Playwright against the local stack)
+        run: make e2e
       - name: Tear down compose stack
         if: always()
         run: docker compose down -v || true
