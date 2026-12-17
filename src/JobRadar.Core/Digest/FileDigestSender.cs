@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Extensions.Options;
 
@@ -23,13 +24,31 @@ public sealed class DigestDeliveryOptions
 /// <summary>
 /// The file sink: writes <see cref="ComposedDigest.HtmlBody"/> to <c>digest-&lt;DigestId&gt;.html</c> in
 /// <see cref="DigestDeliveryOptions.Directory"/>. The body goes to a temporary file in the same directory first and
-/// is then moved into place without overwriting, so the file appears whole or not at all and an existing digest
-/// file is never replaced (the call throws instead). The temporary file is removed on any failure. On Unix both files
-/// are owner-only (<see cref="FileMode"/>) from creation; the pickup directory itself must be private to the worker's
-/// user and not writable by untrusted users.
+/// is then published under its final name by <see cref="Publish"/>, an operation that fails atomically when the name
+/// already exists, so the file appears whole or not at all and an existing digest file is never replaced (the call
+/// throws an <see cref="IOException"/> instead), even when several senders publish the same digest at once. The
+/// temporary file is removed on every outcome. On Unix both files are owner-only (<see cref="FileMode"/>) from
+/// creation; the pickup directory itself must be private to the worker's user and not writable by untrusted users,
+/// and its filesystem must support hard links.
 /// </summary>
-public sealed class FileDigestSender(IOptions<DigestDeliveryOptions> options) : IDigestSender
+public sealed partial class FileDigestSender : IDigestSender
 {
+    private readonly IOptions<DigestDeliveryOptions> _options;
+    private readonly Action<string, string> _publish;
+
+    /// <summary>A sender that publishes with <see cref="Publish"/>.</summary>
+    public FileDigestSender(IOptions<DigestDeliveryOptions> options)
+        : this(options, Publish)
+    {
+    }
+
+    /// <summary>A sender with its own publish step (temporary path, target path), for tests.</summary>
+    internal FileDigestSender(IOptions<DigestDeliveryOptions> options, Action<string, string> publish)
+    {
+        _options = options;
+        _publish = publish;
+    }
+
     /// <summary>The Unix mode of a digest file: read and write for the owner only.</summary>
     public const UnixFileMode FileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
 
@@ -40,7 +59,7 @@ public sealed class FileDigestSender(IOptions<DigestDeliveryOptions> options) : 
     public async Task<string> SendAsync(ComposedDigest digest, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(digest);
-        var directory = options.Value.Directory;
+        var directory = _options.Value.Directory;
         if (string.IsNullOrWhiteSpace(directory))
         {
             throw new DigestNotConfiguredException(DigestDeliveryOptions.DirectorySetting);
@@ -57,7 +76,7 @@ public sealed class FileDigestSender(IOptions<DigestDeliveryOptions> options) : 
                 await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
             }
 
-            File.Move(temporary, target, overwrite: false);
+            _publish(temporary, target);
             return target;
         }
         finally
@@ -65,6 +84,31 @@ public sealed class FileDigestSender(IOptions<DigestDeliveryOptions> options) : 
             File.Delete(temporary);
         }
     }
+
+    /// <summary>
+    /// Gives the written file <paramref name="source"/> the name <paramref name="target"/>, failing atomically with an
+    /// <see cref="IOException"/> when <paramref name="target"/> exists. On Unix this is link(2), which never replaces
+    /// an existing name; the caller removes <paramref name="source"/> afterwards. There is no copy or rename fallback:
+    /// a filesystem without hard links makes the publish fail. On Windows a non-overwriting move is atomic already.
+    /// </summary>
+    internal static void Publish(string source, string target)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            File.Move(source, target, overwrite: false);
+            return;
+        }
+
+        if (Link(source, target) != 0)
+        {
+            var errno = Marshal.GetLastPInvokeError();
+            throw new IOException(
+                string.Create(CultureInfo.InvariantCulture, $"Could not publish the digest file '{target}': {Marshal.GetPInvokeErrorMessage(errno)} (errno {errno})."));
+        }
+    }
+
+    [LibraryImport("libc", EntryPoint = "link", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int Link(string existing, string created);
 
     /// <summary>
     /// A new file that must not exist yet, created owner-only on Unix before any byte is written, so neither the
