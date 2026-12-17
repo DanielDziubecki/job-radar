@@ -140,6 +140,32 @@ public sealed class PipelineHostTests
         Assert.Equal(DateTimeOffset.Parse(expectedDeadline, System.Globalization.CultureInfo.InvariantCulture), run.Deadline);
     }
 
+    [Fact]
+    public async Task ARunPushedPastMidnightByAClockChangeKeepsTheDeadlineOfItsScheduledDate()
+    {
+        // America/Nuuk springs forward from 23:00 to 00:00 on 2027-03-27, so 23:30 that day does not exist and the
+        // run starts at the change: 00:00 on 2027-03-28 (01:00Z). Its 01:00 deadline is the day after the scheduled
+        // date, 2027-03-28 01:00 at -01, not a day later.
+        var time = new FakeTimeProvider(new DateTimeOffset(2027, 3, 27, 12, 0, 0, TimeSpan.Zero));
+        var pipeline = new RecordingPipeline(time);
+        using var host = BuildHost(time, pipeline, new()
+        {
+            ["Pipeline:RunAt"] = "23:30:00",
+            ["Pipeline:Deadline"] = "01:00:00",
+            ["Pipeline:TimeZone"] = "America/Nuuk",
+        });
+
+        await host.StartAsync();
+        await Task.Delay(Settle);
+        await AdvanceTo(time, new DateTimeOffset(2027, 3, 28, 1, 0, 0, TimeSpan.Zero));
+        await WaitForRuns(pipeline, 1);
+        await host.StopAsync();
+
+        var run = Assert.Single(pipeline.Runs);
+        Assert.Equal(new DateTimeOffset(2027, 3, 28, 1, 0, 0, TimeSpan.Zero), run.StartedAt);
+        Assert.Equal(new DateTimeOffset(2027, 3, 28, 2, 0, 0, TimeSpan.Zero), run.Deadline);
+    }
+
     // ---- AC13: a thrown run is logged and the schedule goes on ----------------------------------------------
 
     [Fact]

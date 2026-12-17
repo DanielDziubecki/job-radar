@@ -17,7 +17,7 @@ public sealed partial class PipelineHostedService(
     TimeProvider timeProvider,
     ILogger<PipelineHostedService> logger) : BackgroundService
 {
-    private DateTimeOffset _next;
+    private ScheduledRun _next;
     private TimeZoneInfo? _zone;
 
     /// <inheritdoc />
@@ -38,14 +38,16 @@ public sealed partial class PipelineHostedService(
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                var runAt = _next;
+                var scheduled = _next;
+                var runAt = scheduled.Instant;
                 // Waits again if the timer fired early, so a run never starts before its RunAt.
                 for (var wait = runAt - timeProvider.GetUtcNow(); wait > TimeSpan.Zero; wait = runAt - timeProvider.GetUtcNow())
                 {
                     await Task.Delay(wait, timeProvider, stoppingToken).ConfigureAwait(false);
                 }
 
-                var deadline = DailySchedule.Deadline(runAt, settings.RunAt, settings.Deadline, zone);
+                // From the scheduled local date, not the instant: a clock change can push the run into the next day.
+                var deadline = DailySchedule.Deadline(scheduled.Date, settings.RunAt, settings.Deadline, zone);
                 await RunOnceAsync(deadline, stoppingToken).ConfigureAwait(false);
 
                 // The next RunAt strictly after this one and after now: an overrun is not caught up.
@@ -76,11 +78,19 @@ public sealed partial class PipelineHostedService(
     private static partial void LogRunFailed(ILogger logger, string exceptionType);
 }
 
+/// <summary>A scheduled run: the local date it belongs to and the instant it starts.</summary>
+/// <param name="Date">The local date whose RunAt this run is, even when a clock change moved it into the next day.</param>
+/// <param name="Instant">When the run starts.</param>
+internal readonly record struct ScheduledRun(DateOnly Date, DateTimeOffset Instant);
+
 /// <summary>Turns a local time of day in a time zone into instants, across clock changes.</summary>
 internal static class DailySchedule
 {
-    /// <summary>The first instant strictly after <paramref name="after"/> at which the local time is <paramref name="runAt"/>.</summary>
-    public static DateTimeOffset NextRun(DateTimeOffset after, TimeSpan runAt, TimeZoneInfo zone)
+    /// <summary>
+    /// The first run strictly after <paramref name="after"/> at local time <paramref name="runAt"/>, with the local
+    /// date it was scheduled for.
+    /// </summary>
+    public static ScheduledRun NextRun(DateTimeOffset after, TimeSpan runAt, TimeZoneInfo zone)
     {
         var localDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(after, zone).DateTime);
         for (var day = localDate.AddDays(-1); ; day = day.AddDays(1))
@@ -88,18 +98,17 @@ internal static class DailySchedule
             var candidate = Instant(day, runAt, zone);
             if (candidate > after)
             {
-                return candidate;
+                return new ScheduledRun(day, candidate);
             }
         }
     }
 
     /// <summary>
-    /// The deadline of the run that started at <paramref name="runInstant"/>: <paramref name="deadline"/> on the run's
-    /// local date when it is later than <paramref name="runAt"/>, otherwise on the next local date.
+    /// The deadline of the run scheduled for local <paramref name="runDate"/>: <paramref name="deadline"/> on that
+    /// date when it is later than <paramref name="runAt"/>, otherwise on the next local date.
     /// </summary>
-    public static DateTimeOffset Deadline(DateTimeOffset runInstant, TimeSpan runAt, TimeSpan deadline, TimeZoneInfo zone)
+    public static DateTimeOffset Deadline(DateOnly runDate, TimeSpan runAt, TimeSpan deadline, TimeZoneInfo zone)
     {
-        var runDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(runInstant, zone).DateTime);
         return Instant(deadline > runAt ? runDate : runDate.AddDays(1), deadline, zone);
     }
 
