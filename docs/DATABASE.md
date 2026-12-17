@@ -113,6 +113,18 @@ committing each batch's rows, and only then writes the group ids in one transact
 embedding call fails, the run fails without changing any `dedup_group_id`; the batches committed
 before the failure are kept, so the next run embeds only the rest.
 
+Ingestion may change an offer while a run is embedding (for example a second worker or a manual
+ingestion run saving a new payload). So the write transaction reads the offers again, and if any
+representative has no current embedding at that moment (its text changed since the first read,
+or it is new), the run writes no group ids in that attempt and retries from a fresh read: it
+embeds what is not current and plans again, up to `DeduplicationJob.MaxSnapshotAttempts` (3)
+attempts in all, the first included. This keeps a changed offer from silently dropping out of
+pass 2 and splitting a group that a fresh vector would still link. When the attempts run out, the
+run fails with no `dedup_group_id` changed and keeps the embedding batches already committed; the
+next run picks the work up. A change saved after the write transaction's read is handled by the
+next run. The run's cost and embedded-offer count cover every attempt; the other counts come from
+the attempt that wrote.
+
 Each run links every two offers that share either key or are similar; linked offers form one
 group (exact keys link however old the earlier offer is). Groups follow the current keys: they merge when a new offer bridges
 them and split when a re-extraction (which resets `dedup_group_id` to null) removes the only
@@ -328,7 +340,10 @@ Pass passwords through `PGPASSWORD` or a `~/.pgpass` file, never on the command 
 ## One dump for every rollback
 
 Every deliberate rollback below starts from a database at the latest migration
-(`AddDigestFeedback`). Take and verify the dump (steps 1–3 above) **once, before dropping any
+(`AddDigestFeedback`), with one exception: the standalone path of "Reverting
+`AddOfferExtractions`", for a database whose newest migration is `AddOfferExtractions`. That path
+has its own four-table dump (`jobradar-before-revert-extractions.dump`) and never uses or writes
+the one below. For every other rollback, take and verify the dump (steps 1–3 above) **once, before dropping any
 table**, so it holds `digest_feedback`, `digests`, `digest_items`, `offer_scores`,
 `offer_embeddings` and `offer_extractions`, and the positions of `digests_id_seq` and
 `digest_items_id_seq`. Take it even when the digest tables (or
@@ -646,8 +661,9 @@ whose count matches step 3 of "Reverting all offer migrations" is verified even 
    `AddDigests` and `AddOfferScores`; step 2 has done that already, so both forms do the same
    thing.
 
-If you are also reverting `AddOfferExtractions`, stop here and continue with its section: it
-finishes with the reapply and restore. Otherwise:
+If you are also reverting `AddOfferExtractions`, stop here and continue with its section at step 3
+of its combined path, with the same verified dump: do not run its schema check, do not restart the
+preflight and never enter its standalone path. It finishes with the reapply and restore. Otherwise:
 
 4. **Reapply and restore**, with every writer still stopped, from **the same dump**:
 
@@ -715,6 +731,33 @@ retried. A re-extraction replaces the offer's fields and salary ranges in place 
 restore that succeeded and whose count matches step 3 of "Reverting all offer migrations" is
 verified even when that count is 0 (the table was empty in the dump): it meets the restart
 requirements of step 5 like any other.
+
+### Which path: check the schema first
+
+**If you got here from step 3 of "Reverting `AddOfferEmbeddings`"** (a combined rollback already
+in progress: its prerequisite reverts have run and `AddOfferEmbeddings` is reverted), do not run
+this check and do not restart the preflight: continue at step 3 of the combined path below, with
+the original verified `jobradar-before-revert.dump`.
+
+Otherwise, before anything else, read the newest applied migration:
+
+```bash
+psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
+  "SELECT \"MigrationId\" FROM \"__EFMigrationsHistory\" ORDER BY \"MigrationId\" DESC LIMIT 1;"
+```
+
+Then follow **exactly one** of the two paths:
+
+- it ends in `_AddDigestFeedback` (the latest schema): the **combined path** below;
+- it ends in `_AddOfferExtractions`, and no rollback is in progress: the **standalone path**
+  ("Standalone path: from the `AddOfferExtractions` schema" below).
+
+Anything else: stop. **Never start the standalone path once a combined rollback has begun**,
+that is once any migration newer than `AddOfferExtractions` was reverted in this rollback: the
+database then only looks like the `AddOfferExtractions` schema, and the tables already dropped
+can be brought back only from the combined path's dump. Finish the combined path instead.
+
+### Combined path: from the latest schema
 
 1. **Stop every writer and take the one dump.** Stop the worker and the API (every instance) and
    take and verify the dump at the latest schema (steps 1–3 of "Reverting all offer migrations"),
@@ -800,3 +843,92 @@ requirements of step 5 like any other.
    reloading: keep both stopped, find the cause of the mismatch and check again, without running
    that restore a second time. Do not reload `raw_offers`,
    `offers` or `offer_salary_ranges`: they kept their rows.
+
+### Standalone path: from the `AddOfferExtractions` schema
+
+Only for a database whose newest applied migration is `AddOfferExtractions` (the check above),
+with no other rollback in progress. At this schema the database has four offer tables,
+`raw_offers`, `offers`, `offer_salary_ranges` and `offer_extractions`, and no digest tables or
+digest sequences, so the nine-table preflight of "Reverting all offer migrations" does not work
+here (its queries name tables that do not exist yet). This path has its own four-table dump and
+checks. It writes its dump to its own file, `jobradar-before-revert-extractions.dump`, and
+**never writes to `$HOME/jobradar-backups/jobradar-before-revert.dump`**, which belongs to
+combined rollbacks.
+
+The EF commands in this path need a startup project that references
+`Microsoft.EntityFrameworkCore.Design`, which none of the repository's projects does. Make a
+throwaway one **outside the checkout** (for example `$HOME/jobradar-ef`), once:
+
+```bash
+dotnet new console --output "$HOME/jobradar-ef" --name JobRadarEf
+dotnet add "$HOME/jobradar-ef" reference "$PWD/src/JobRadar.Core/JobRadar.Core.csproj"   # run from the checkout root
+dotnet add "$HOME/jobradar-ef" package Microsoft.EntityFrameworkCore.Design --version 10.0.*
+dotnet tool install --global dotnet-ef --version 10.0.*   # if `dotnet ef` is not installed yet
+```
+
+Pass the target database explicitly with `--connection` on every EF command (the repository's
+design-time factory has no credentials and never connects on its own).
+
+1. **Stop every writer.** Stop the worker and the API (every instance). Confirm none are running
+   (`docker compose ps` shows them stopped, and
+   `SELECT pid, usename, application_name, client_addr FROM pg_stat_activity WHERE datname = 'jobradar';`
+   shows no app connections apart from your own session).
+2. **Take the standalone dump** into the private backup directory `$HOME/jobradar-backups`,
+   outside the repository checkout (as in step 2 of "Reverting all offer migrations"):
+   ```bash
+   install -d -m 700 "$HOME/jobradar-backups"
+   (umask 077 && pg_dump --format=custom --no-owner --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" --file="$HOME/jobradar-backups/jobradar-before-revert-extractions.dump")
+   ```
+3. **Prove the dump restores** into a scratch database, and compare the four counts with the
+   source:
+   ```bash
+   createdb --host=127.0.0.1 --username=jobradar jobradar_restore_check_extractions
+   pg_restore --no-owner --exit-on-error --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar_restore_check_extractions" "$HOME/jobradar-backups/jobradar-before-revert-extractions.dump"
+   for db in jobradar jobradar_restore_check_extractions; do
+     psql "postgresql://jobradar@127.0.0.1:5432/$db" --tuples-only --command \
+       "SELECT '$db', (SELECT count(*) FROM raw_offers), (SELECT count(*) FROM offers), (SELECT count(*) FROM offer_salary_ranges), (SELECT count(*) FROM offer_extractions);"
+   done
+   ```
+   The four counts must be equal for both databases. **If any count differs, stop: do not
+   revert.** Write the four counts down: step 6 checks against them. Drop the scratch database
+   afterwards (`dropdb --host=127.0.0.1 --username=jobradar jobradar_restore_check_extractions`).
+4. **Only then revert `AddOfferExtractions`**, with every writer still stopped:
+
+   ```bash
+   dotnet ef database update InitialOfferStorage --project src/JobRadar.Core --startup-project "$HOME/jobradar-ef" --connection "$ConnectionStrings__JobRadar"
+   ```
+
+   or the same in plain SQL (step 3 of the combined path):
+
+   ```sql
+   BEGIN;
+   DROP TABLE offer_extractions;
+   DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOfferExtractions';
+   COMMIT;
+   ```
+5. **Reapply only `AddOfferExtractions`**, with every writer still stopped. Do **not** use the
+   worker's `migrate` command here: it applies every pending migration, up to the latest schema,
+   not just this one.
+
+   ```bash
+   dotnet ef database update AddOfferExtractions --project src/JobRadar.Core --startup-project "$HOME/jobradar-ef" --connection "$ConnectionStrings__JobRadar"
+   psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
+     "SELECT \"MigrationId\" FROM \"__EFMigrationsHistory\" ORDER BY \"MigrationId\" DESC LIMIT 1;"
+   ```
+
+   The newest migration must end in `_AddOfferExtractions` again.
+6. **Restore only `offer_extractions`** from the standalone dump (its foreign key's target,
+   `raw_offers`, still holds every row; it has no identity sequence), then check all four counts:
+
+   ```bash
+   pg_restore --data-only --single-transaction --exit-on-error --table=offer_extractions \
+     --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" "$HOME/jobradar-backups/jobradar-before-revert-extractions.dump"
+   psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
+     "SELECT (SELECT count(*) FROM raw_offers), (SELECT count(*) FROM offers), (SELECT count(*) FROM offer_salary_ranges), (SELECT count(*) FROM offer_extractions);"
+   ```
+
+   The `offer_extractions` count must equal the one from step 3, and the other three must be
+   unchanged from step 3. Do not reload `raw_offers`, `offers` or `offer_salary_ranges`: they
+   kept their rows.
+7. **Keep every writer stopped until all four counts pass.** Only then start the worker and the
+   API again. Delete the standalone dump once the rollback is finished and verified.
