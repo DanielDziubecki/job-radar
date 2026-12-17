@@ -1,0 +1,17 @@
+# Only the sources the Dockerfiles copy reach the build; never local secrets or build output.
+**/bin/
+**/obj/
+.git/
+.github/
+.vs/
+.idea/
+TestResults/
+e2e/
+tests/
+docs/
+private/
+profile.md
+.env
+.env.*
+*.Local.json
+secrets.json
