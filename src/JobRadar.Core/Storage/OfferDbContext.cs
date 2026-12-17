@@ -3,7 +3,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace JobRadar.Core.Storage;
 
-/// <summary>The offer tables: raw_offers, offers, offer_salary_ranges, offer_extractions, offer_embeddings and offer_scores.</summary>
+/// <summary>
+/// The offer tables (raw_offers, offers, offer_salary_ranges, offer_extractions, offer_embeddings and offer_scores)
+/// and the digest tables (digests and digest_items).
+/// </summary>
 public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : DbContext(options)
 {
     /// <summary>Raw offers as fetched.</summary>
@@ -23,6 +26,12 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
 
     /// <summary>The ranking outcome per offer and profile version.</summary>
     public DbSet<OfferScore> OfferScores => Set<OfferScore>();
+
+    /// <summary>The composed digests.</summary>
+    public DbSet<Digest> Digests => Set<Digest>();
+
+    /// <summary>The offers each digest listed.</summary>
+    public DbSet<DigestItem> DigestItems => Set<DigestItem>();
 
     /// <inheritdoc />
     public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
@@ -122,6 +131,24 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             score.Property(s => s.CostUsd).HasColumnType("numeric");
             score.Property(s => s.ScoredAt).HasColumnType("timestamp with time zone");
             score.HasOne<Offer>().WithMany().HasForeignKey(s => s.OfferId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<Digest>(digest =>
+        {
+            digest.ToTable("digests");
+            digest.HasKey(d => d.Id);
+            digest.Property(d => d.ComposedAt).HasColumnType("timestamp with time zone");
+            digest.Property(d => d.ProfileVersion).HasMaxLength(64).IsFixedLength();
+            digest.HasMany(d => d.Items).WithOne().HasForeignKey(i => i.DigestId).OnDelete(DeleteBehavior.Cascade);
+            digest.Navigation(d => d.Items).UsePropertyAccessMode(PropertyAccessMode.Property);
+        });
+
+        modelBuilder.Entity<DigestItem>(item =>
+        {
+            item.ToTable("digest_items");
+            item.HasKey(i => i.Id);
+            item.HasOne<Offer>().WithMany().HasForeignKey(i => i.OfferId).OnDelete(DeleteBehavior.Restrict);
+            item.HasIndex(i => new { i.DigestId, i.Position }).IsUnique();
         });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())

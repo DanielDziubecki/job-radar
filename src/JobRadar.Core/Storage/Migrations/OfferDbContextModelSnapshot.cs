@@ -22,6 +22,70 @@ namespace JobRadar.Core.Storage.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("JobRadar.Core.Storage.Digest", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTimeOffset>("ComposedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("composed_at");
+
+                    b.Property<int>("OfferCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("offer_count");
+
+                    b.Property<string>("ProfileVersion")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .HasColumnName("profile_version")
+                        .IsFixedLength();
+
+                    b.HasKey("Id");
+
+                    b.ToTable("digests", (string)null);
+                });
+
+            modelBuilder.Entity("JobRadar.Core.Storage.DigestItem", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<long>("DigestId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("digest_id");
+
+                    b.Property<long>("OfferId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("offer_id");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("integer")
+                        .HasColumnName("position");
+
+                    b.Property<int>("Score")
+                        .HasColumnType("integer")
+                        .HasColumnName("score");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OfferId");
+
+                    b.HasIndex("DigestId", "Position")
+                        .IsUnique();
+
+                    b.ToTable("digest_items", (string)null);
+                });
+
             modelBuilder.Entity("JobRadar.Core.Storage.Offer", b =>
                 {
                     b.Property<long>("Id")
@@ -324,6 +388,21 @@ namespace JobRadar.Core.Storage.Migrations
                     b.ToTable("offer_salary_ranges", (string)null);
                 });
 
+            modelBuilder.Entity("JobRadar.Core.Storage.DigestItem", b =>
+                {
+                    b.HasOne("JobRadar.Core.Storage.Digest", null)
+                        .WithMany("Items")
+                        .HasForeignKey("DigestId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("JobRadar.Core.Storage.Offer", null)
+                        .WithMany()
+                        .HasForeignKey("OfferId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("JobRadar.Core.Storage.Offer", b =>
                 {
                     b.HasOne("JobRadar.Core.Storage.RawOffer", null)
@@ -367,6 +446,11 @@ namespace JobRadar.Core.Storage.Migrations
                         .HasForeignKey("OfferId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("JobRadar.Core.Storage.Digest", b =>
+                {
+                    b.Navigation("Items");
                 });
 
             modelBuilder.Entity("JobRadar.Core.Storage.Offer", b =>
