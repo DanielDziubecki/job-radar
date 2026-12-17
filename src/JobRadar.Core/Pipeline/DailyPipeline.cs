@@ -63,7 +63,9 @@ public sealed record PipelineStageOutcome(PipelineStage Stage, PipelineStageStat
 /// <summary>
 /// The outcome of one run: every stage (in order), the run's total cost (extraction + deduplication + ranking), the
 /// composed digest's id and the delivered path when it got that far, whether it was delivered, and whether it was
-/// delivered by the deadline (false when it was not delivered).
+/// delivered by the deadline (false when it was not delivered). When a cost-bearing stage threw before reporting its
+/// cost, <see cref="TotalCostUsd"/> is only the subtotal of the stages that reported one and
+/// <see cref="CostComplete"/> is false.
 /// </summary>
 public sealed record PipelineRunSummary(
     IReadOnlyList<PipelineStageOutcome> Stages,
@@ -74,6 +76,12 @@ public sealed record PipelineRunSummary(
     bool OnTime,
     DateTimeOffset Deadline)
 {
+    /// <summary>
+    /// False when a cost-bearing stage (extraction, deduplication or ranking) threw before reporting its cost, so it
+    /// may have spent money <see cref="TotalCostUsd"/> does not include.
+    /// </summary>
+    public bool CostComplete { get; init; } = true;
+
     /// <summary>The outcome of <paramref name="stage"/>.</summary>
     public PipelineStageOutcome this[PipelineStage stage] => Stages.Single(s => s.Stage == stage);
 }
@@ -82,8 +90,9 @@ public sealed record PipelineRunSummary(
 /// Runs the stages inside one <c>pipeline.run</c> span, each in a child span <c>pipeline.&lt;stage&gt;</c> tagged with
 /// <see cref="StageTag"/>, <see cref="CostTag"/> (0 for stages that call no model) and, when it failed, its error
 /// type. A stage fails when its job throws; ingestion also fails when any source failed. A failed stage is logged
-/// at Error and the later stages do not run, so nothing is delivered. After delivery the run compares the deadline
-/// with the clock and logs whether it finished on time. Logs and spans carry stage names, counts, costs, ids and
+/// at Error and the later stages do not run, so nothing is delivered. The clock is read as soon as the sender
+/// returns, and that instant is compared with the deadline, so logging and span export after delivery never make a
+/// run late. A cost-bearing stage that throws leaves the run's cost marked incomplete. Logs and spans carry stage names, counts, costs, ids and
 /// exception types, never offer or profile text.
 /// </summary>
 public sealed partial class DailyPipeline(
@@ -108,6 +117,12 @@ public sealed partial class DailyPipeline(
     /// <summary>The span tag on <c>pipeline.run</c> saying whether the digest was delivered by the deadline.</summary>
     public const string OnTimeTag = "jobradar.pipeline.on_time";
 
+    /// <summary>
+    /// The span tag on <c>pipeline.run</c> saying whether its cost is complete: false when a cost-bearing stage threw
+    /// before reporting its cost, so the run's cost is only the subtotal of the stages that reported one.
+    /// </summary>
+    public const string CostCompleteTag = "jobradar.pipeline.cost_complete";
+
     /// <summary>The span tag holding a failed stage's error type.</summary>
     public const string ErrorTypeTag = "error.type";
 
@@ -128,6 +143,7 @@ public sealed partial class DailyPipeline(
         long? digestId = null;
         string? path = null;
         ComposedDigest? digest = null;
+        DateTimeOffset? deliveredAt = null;
 
         var ok = await StageAsync(PipelineStage.Ingestion, outcomes, async () =>
         {
@@ -144,25 +160,26 @@ public sealed partial class DailyPipeline(
             }
 
             return StageResult.Ok(0m);
-        }).ConfigureAwait(false)
+        }, cancellationToken).ConfigureAwait(false)
             && await StageAsync(PipelineStage.Extraction, outcomes, async () =>
-                StageResult.Ok((await extraction.RunAsync(cancellationToken).ConfigureAwait(false)).TotalCostUsd)).ConfigureAwait(false)
+                StageResult.Ok((await extraction.RunAsync(cancellationToken).ConfigureAwait(false)).TotalCostUsd), cancellationToken).ConfigureAwait(false)
             && await StageAsync(PipelineStage.Deduplication, outcomes, async () =>
-                StageResult.Ok((await deduplication.RunAsync(cancellationToken).ConfigureAwait(false)).TotalCostUsd)).ConfigureAwait(false)
+                StageResult.Ok((await deduplication.RunAsync(cancellationToken).ConfigureAwait(false)).TotalCostUsd), cancellationToken).ConfigureAwait(false)
             && await StageAsync(PipelineStage.Ranking, outcomes, async () =>
-                StageResult.Ok((await ranking.RunAsync(cancellationToken).ConfigureAwait(false)).TotalCostUsd)).ConfigureAwait(false)
+                StageResult.Ok((await ranking.RunAsync(cancellationToken).ConfigureAwait(false)).TotalCostUsd), cancellationToken).ConfigureAwait(false)
             && await StageAsync(PipelineStage.Digest, outcomes, async () =>
             {
                 digest = await composer.ComposeAsync(cancellationToken).ConfigureAwait(false);
                 digestId = digest.DigestId;
                 return StageResult.Ok(0m);
-            }).ConfigureAwait(false)
+            }, cancellationToken).ConfigureAwait(false)
             && await StageAsync(PipelineStage.Delivery, outcomes, async () =>
             {
                 var composed = digest ?? throw new InvalidOperationException("No digest was composed.");
                 try
                 {
                     path = await sender.SendAsync(composed, cancellationToken).ConfigureAwait(false);
+                    deliveredAt = timeProvider.GetUtcNow();
                 }
                 catch (Exception exception) when (!IsCallerCancellation(exception, cancellationToken))
                 {
@@ -172,21 +189,21 @@ public sealed partial class DailyPipeline(
                 }
 
                 return StageResult.Ok(0m);
-            }).ConfigureAwait(false);
+            }, cancellationToken).ConfigureAwait(false);
 
         foreach (var stage in Enum.GetValues<PipelineStage>().Skip(outcomes.Count))
         {
             outcomes.Add(new PipelineStageOutcome(stage, PipelineStageStatus.NotRun, TimeSpan.Zero, 0m, null));
         }
 
-        var total = outcomes
-            .Where(o => o.Stage is PipelineStage.Extraction or PipelineStage.Deduplication or PipelineStage.Ranking)
-            .Sum(o => o.CostUsd);
+        var total = outcomes.Where(o => IsCostBearing(o.Stage)).Sum(o => o.CostUsd);
+        var costComplete = !outcomes.Any(o => o.Status == PipelineStageStatus.Failed && IsCostBearing(o.Stage));
         run?.SetTag(CostTag, (double)total);
+        run?.SetTag(CostCompleteTag, costComplete);
         var onTime = false;
         if (ok)
         {
-            var finishedAt = timeProvider.GetUtcNow();
+            var finishedAt = deliveredAt ?? timeProvider.GetUtcNow();
             onTime = finishedAt <= deadline;
             if (onTime)
             {
@@ -201,15 +218,19 @@ public sealed partial class DailyPipeline(
         {
             var failed = outcomes.First(o => o.Status == PipelineStageStatus.Failed);
             run?.SetStatus(ActivityStatusCode.Error, StageName(failed.Stage));
-            LogNotDelivered(logger, StageName(failed.Stage), failed.ErrorType ?? string.Empty, total);
+            LogNotDelivered(logger, StageName(failed.Stage), failed.ErrorType ?? string.Empty, total, costComplete);
         }
 
         run?.SetTag(OnTimeTag, onTime);
-        return new PipelineRunSummary(outcomes, total, digestId, path, ok, onTime, deadline);
+        return new PipelineRunSummary(outcomes, total, digestId, path, ok, onTime, deadline) { CostComplete = costComplete };
     }
 
     /// <summary>Runs one stage in its span, records its outcome and returns whether it succeeded.</summary>
-    private async Task<bool> StageAsync(PipelineStage stage, List<PipelineStageOutcome> outcomes, Func<Task<StageResult>> body)
+    private async Task<bool> StageAsync(
+        PipelineStage stage,
+        List<PipelineStageOutcome> outcomes,
+        Func<Task<StageResult>> body,
+        CancellationToken cancellationToken)
     {
         var name = StageName(stage);
         using var span = JobRadarActivitySources.ActivitySource.StartActivity(SpanName(stage));
@@ -220,8 +241,10 @@ public sealed partial class DailyPipeline(
         {
             result = await body().ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException || !IsCancellationOf(exception))
+        catch (Exception exception) when (!IsCallerCancellation(exception, cancellationToken))
         {
+            // A stage cancelled by a token of its own (a timeout) is a failed stage; only the caller's cancellation
+            // propagates.
             result = StageResult.Fail(exception.GetType().Name);
             LogStageFailed(logger, name, result.ErrorType ?? string.Empty);
         }
@@ -241,8 +264,8 @@ public sealed partial class DailyPipeline(
         return true;
     }
 
-    private static bool IsCancellationOf(Exception exception) =>
-        exception is OperationCanceledException { CancellationToken.IsCancellationRequested: true };
+    private static bool IsCostBearing(PipelineStage stage) =>
+        stage is PipelineStage.Extraction or PipelineStage.Deduplication or PipelineStage.Ranking;
 
     private static bool IsCallerCancellation(Exception exception, CancellationToken cancellationToken) =>
         exception is OperationCanceledException && cancellationToken.IsCancellationRequested;
@@ -266,8 +289,8 @@ public sealed partial class DailyPipeline(
     [LoggerMessage(Level = LogLevel.Error, Message = "Digest {DigestId} was recorded but not delivered: delivery failed ({ExceptionType}) {Setting}")]
     private static partial void LogDeliveryFailed(ILogger logger, long digestId, string exceptionType, string setting);
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "Pipeline run did not deliver a digest: stage {Stage} failed ({ErrorType}); total cost {TotalCostUsd} USD")]
-    private static partial void LogNotDelivered(ILogger logger, string stage, string errorType, decimal totalCostUsd);
+    [LoggerMessage(Level = LogLevel.Error, Message = "Pipeline run did not deliver a digest: stage {Stage} failed ({ErrorType}); total cost {TotalCostUsd} USD (cost complete: {CostComplete})")]
+    private static partial void LogNotDelivered(ILogger logger, string stage, string errorType, decimal totalCostUsd, bool costComplete);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline run delivered digest {DigestId} on time (deadline {Deadline}); total cost {TotalCostUsd} USD")]
     private static partial void LogOnTime(ILogger logger, long digestId, DateTimeOffset deadline, decimal totalCostUsd);

@@ -90,9 +90,13 @@ startup and a missed or overrunning run is not caught up.
 | `Pipeline:RunAt` | local time of day (`hh:mm:ss`) | `06:00:00` | From `00:00:00` to below `24:00:00`. A time skipped by a clock change runs at the change; a repeated one runs once, at its first occurrence. |
 | `Pipeline:Deadline` | local time of day (`hh:mm:ss`) | `07:00:00` | Same range. On the run's local date when later than `RunAt`, otherwise on the next one. The run logs whether it delivered on time. |
 | `Pipeline:TimeZone` | IANA time zone id | `Europe/Warsaw` | Must be known to the system (tzdata). |
-| `Digest:Delivery:Directory` | path | blank | Where the file sink writes `digest-<id>.html`. Blank passes startup; the delivery stage then fails naming it. |
+| `Digest:Delivery:Directory` | path | blank | Where the file sink writes `digest-<id>.html`, owner-only (`0600` on Unix). Blank passes startup; the delivery stage then fails naming it. The directory must be private to the worker's user and not writable by untrusted users: the digest holds the ranking and signed feedback links. |
 
 Invalid `Pipeline` settings stop the worker at startup with an `OptionsValidationException` naming the setting.
 Each run is one `pipeline.run` span with a child span per stage (`pipeline.<stage>`), each tagged
 `jobradar.pipeline.stage` and `jobradar.pipeline.cost_usd` (0 for stages that call no model); `pipeline.run` carries
-the total cost (extraction + deduplication + ranking) and `jobradar.pipeline.on_time`.
+the total cost (extraction + deduplication + ranking), `jobradar.pipeline.cost_complete` and
+`jobradar.pipeline.on_time`. When a cost-bearing stage throws before reporting its cost (for example a second
+embedding batch failing after a paid first one), the total is only the subtotal of the stages that reported one, and
+`cost_complete` is false in the span, the run summary and the not-delivered log. On time means the sender returned by
+the deadline; logging and export after delivery don't count.
