@@ -8,7 +8,8 @@ namespace JobRadar.Api.Tests.Storage;
 
 public sealed class MigrationReversibilityTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
-    private static readonly string[] LatestTables = ["digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
+    private static readonly string[] LatestTables = ["digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
+    private static readonly string[] DigestTables = ["digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
     private static readonly string[] ScoreTables = ["offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
     private static readonly string[] EmbeddingTables = ["offer_embeddings", "offer_extractions", "offer_salary_ranges", "offers", "raw_offers"];
     private static readonly string[] ExtractionTables = ["offer_extractions", "offer_salary_ranges", "offers", "raw_offers"];
@@ -29,6 +30,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             Assert.Equal(0, await context.OfferScores.CountAsync());
             Assert.Equal(0, await context.Digests.CountAsync());
             Assert.Equal(0, await context.DigestItems.CountAsync());
+            Assert.Equal(0, await context.DigestFeedback.CountAsync());
 
             await context.GetService<IMigrator>().MigrateAsync(Migration.InitialDatabase);
         }
@@ -47,7 +49,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         Assert.Equal(LatestTables, await OfferTablesPresentAsync(connectionString));
         await using (var context = PostgresContainerFixture.NewContext(connectionString))
         {
-            Assert.Equal(5, (await context.Database.GetAppliedMigrationsAsync()).Count());
+            Assert.Equal(6, (await context.Database.GetAppliedMigrationsAsync()).Count());
         }
     }
 
@@ -197,8 +199,14 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
     [Trait("Category", "Integration")]
     public async Task RevertingAddDigestsDropsOnlyTheDigestTablesAndReapplyingRecreatesThemEmpty()
     {
-        var connectionString = await postgres.CreateMigratedDatabaseAsync();
-        Assert.Equal(LatestTables, await OfferTablesPresentAsync(connectionString));
+        // Scoped to its own target schema: the database is at AddDigests, not at the latest migration.
+        var connectionString = await postgres.CreateEmptyDatabaseAsync();
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await context.GetService<IMigrator>().MigrateAsync("AddDigests");
+        }
+
+        Assert.Equal(DigestTables, await OfferTablesPresentAsync(connectionString));
         await SeedAllFourTablesAsync(connectionString);
         await SeedEmbeddingAsync(connectionString);
         await SeedScoreAsync(connectionString, 'c');
@@ -217,10 +225,10 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
 
         await using (var context = PostgresContainerFixture.NewContext(connectionString))
         {
-            await context.Database.MigrateAsync();
+            await context.GetService<IMigrator>().MigrateAsync("AddDigests");
         }
 
-        Assert.Equal(LatestTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(DigestTables, await OfferTablesPresentAsync(connectionString));
         Assert.Equal(before, await SixTableRowsAsync(connectionString));
         Assert.Equal((0L, 0L), (await CountAsync(connectionString, "digests"), await CountAsync(connectionString, "digest_items")));
         Assert.Equal(5, await HistoryCountAsync(connectionString));
@@ -267,6 +275,140 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         await ExecuteAsync(connectionString, "DELETE FROM digests WHERE id = 1;");
 
         Assert.Equal(0L, await CountAsync(connectionString, "digest_items"));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddDigestFeedbackDropsOnlyTheFeedbackAndReapplyingRecreatesItEmpty()
+    {
+        var connectionString = await postgres.CreateEmptyDatabaseAsync();
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await context.GetService<IMigrator>().MigrateAsync("AddDigests");
+        }
+
+        Assert.Equal(DigestTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(5, await HistoryCountAsync(connectionString));
+        await SeedAllFourTablesAsync(connectionString);
+        await SeedEmbeddingAsync(connectionString);
+        await SeedScoreAsync(connectionString, 'c');
+        await SeedDigestAsync(connectionString, digestId: 1, position: 1);
+        var before = await EightTableRowsAsync(connectionString);
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await context.GetService<IMigrator>().MigrateAsync("AddDigestFeedback");
+        }
+
+        Assert.Equal(LatestTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(6, await HistoryCountAsync(connectionString));
+        await SeedFeedbackAsync(connectionString, digestItemId: 1, vote: "Up");
+        Assert.Equal(["1 Up"], await FeedbackRowsAsync(connectionString));
+        Assert.Equal(before, await EightTableRowsAsync(connectionString));
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await context.GetService<IMigrator>().MigrateAsync("AddDigests");
+        }
+
+        Assert.Equal(DigestTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(before, await EightTableRowsAsync(connectionString));
+        Assert.Equal(5, await HistoryCountAsync(connectionString));
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await context.GetService<IMigrator>().MigrateAsync("AddDigestFeedback");
+        }
+
+        Assert.Equal(LatestTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(before, await EightTableRowsAsync(connectionString));
+        Assert.Empty(await FeedbackRowsAsync(connectionString));
+        Assert.Equal(6, await HistoryCountAsync(connectionString));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task DeletingADigestDeletesItsItemsFeedback()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        await SeedAllFourTablesAsync(connectionString);
+        await SeedDigestAsync(connectionString, digestId: 1, position: 1);
+        await SeedFeedbackAsync(connectionString, digestItemId: 1, vote: "Down");
+
+        await ExecuteAsync(connectionString, "DELETE FROM digests WHERE id = 1;");
+
+        Assert.Empty(await FeedbackRowsAsync(connectionString));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ASecondFeedbackRowForTheSameDigestItemIsRejected()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        await SeedAllFourTablesAsync(connectionString);
+        await SeedDigestAsync(connectionString, digestId: 1, position: 1);
+        await SeedFeedbackAsync(connectionString, digestItemId: 1, vote: "Up");
+
+        var duplicate = await Assert.ThrowsAsync<PostgresException>(() => SeedFeedbackAsync(connectionString, digestItemId: 1, vote: "Down"));
+
+        Assert.Equal(PostgresErrorCodes.UniqueViolation, duplicate.SqlState);
+        Assert.Equal(["1 Up"], await FeedbackRowsAsync(connectionString));
+    }
+
+    private static async Task SeedFeedbackAsync(string connectionString, long digestItemId, string vote)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "INSERT INTO digest_feedback (digest_item_id, vote, recorded_at) VALUES (@item, @vote, now());",
+            connection);
+        command.Parameters.AddWithValue("item", digestItemId);
+        command.Parameters.AddWithValue("vote", vote);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task<List<string>> FeedbackRowsAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT digest_item_id || ' ' || vote FROM digest_feedback ORDER BY digest_item_id", connection);
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            rows.Add(reader.GetString(0));
+        }
+
+        return rows;
+    }
+
+    /// <summary>Every column of every row of the eight tables AddDigestFeedback must keep, the digest tables included.</summary>
+    private static async Task<List<string>> EightTableRowsAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT 'raw ' || to_jsonb(r)::text FROM raw_offers r
+            UNION ALL SELECT 'offer ' || to_jsonb(o)::text FROM offers o
+            UNION ALL SELECT 'range ' || to_jsonb(s)::text FROM offer_salary_ranges s
+            UNION ALL SELECT 'extraction ' || to_jsonb(e)::text FROM offer_extractions e
+            UNION ALL SELECT 'embedding ' || to_jsonb(m)::text FROM offer_embeddings m
+            UNION ALL SELECT 'score ' || to_jsonb(c)::text FROM offer_scores c
+            UNION ALL SELECT 'digest ' || to_jsonb(d)::text FROM digests d
+            UNION ALL SELECT 'item ' || to_jsonb(i)::text FROM digest_items i
+            ORDER BY 1
+            """,
+            connection);
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            rows.Add(reader.GetString(0));
+        }
+
+        Assert.Equal(8, rows.Count);
+        return rows;
     }
 
     private static async Task SeedDigestAsync(string connectionString, long digestId, int position)

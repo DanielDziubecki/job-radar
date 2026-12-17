@@ -60,11 +60,11 @@ public sealed class MigratePostgresFixture : IAsyncLifetime
 [Collection(ConsoleCaptureGroup.Name)]
 public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClassFixture<MigratePostgresFixture>
 {
-    private static readonly string[] AppTables = ["digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
+    private static readonly string[] AppTables = ["digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task MigrateOnAnEmptyDatabaseExitsZeroAndCreatesTheEightTablesWithFiveHistoryEntries()
+    public async Task MigrateOnAnEmptyDatabaseExitsZeroAndCreatesTheNineTablesWithSixHistoryEntries()
     {
         var connectionString = await postgres.CreateEmptyDatabaseAsync();
 
@@ -72,7 +72,7 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
 
         Assert.Equal(0, run.ExitCode);
         Assert.Equal(AppTables, await AppTablesAsync(connectionString));
-        Assert.Equal(5, (await HistoryAsync(connectionString)).Count);
+        Assert.Equal(6, (await HistoryAsync(connectionString)).Count);
     }
 
     [Fact]
@@ -89,8 +89,9 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
         Assert.Equal(0, run.ExitCode);
         Assert.Equal(before, await SchemaSnapshotAsync(connectionString));
         Assert.NotEmpty(before);
-        Assert.Equal(5, historyBefore.Count);
+        Assert.Equal(6, historyBefore.Count);
         Assert.Contains(before, line => line.StartsWith("column digest_items.", StringComparison.Ordinal));
+        Assert.Contains(before, line => line.StartsWith("column digest_feedback.", StringComparison.Ordinal));
         Assert.Equal(historyBefore, await HistoryRowsAsync(connectionString));
     }
 
@@ -175,7 +176,7 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
 
     private static Task<List<string>> AppTablesAsync(string connectionString) => QueryStringsAsync(
         connectionString,
-        connection => new NpgsqlCommand("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('raw_offers', 'offers', 'offer_salary_ranges', 'offer_extractions', 'offer_embeddings', 'offer_scores', 'digests', 'digest_items') ORDER BY table_name", connection));
+        connection => new NpgsqlCommand("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('raw_offers', 'offers', 'offer_salary_ranges', 'offer_extractions', 'offer_embeddings', 'offer_scores', 'digests', 'digest_items', 'digest_feedback') ORDER BY table_name", connection));
 
     private static async Task<List<string>> HistoryAsync(string connectionString)
     {
