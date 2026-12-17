@@ -25,6 +25,10 @@ jobs:
           global-json-file: global.json
       - name: Restore (locked), format, build (warnings as errors), test, audit
         run: make check
+      - name: The Railway images build (src/JobRadar.Api/Dockerfile, src/JobRadar.Worker/Dockerfile)
+        run: |
+          docker build -q -f src/JobRadar.Api/Dockerfile -t job-radar-api:ci .
+          docker build -q -f src/JobRadar.Worker/Dockerfile -t job-radar-worker:ci .
       - name: Upload test reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
