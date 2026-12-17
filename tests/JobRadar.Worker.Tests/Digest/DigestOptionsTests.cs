@@ -104,6 +104,18 @@ public sealed class DigestOptionsTests
     }
 
     [Fact]
+    public void AddJobRadarDigestRegistersTheComposerAndAddJobRadarDigestFeedbackDoesNot()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(ValidSettings()).Build();
+        var worker = new ServiceCollection().AddJobRadarDigest(configuration);
+        var api = new ServiceCollection().AddJobRadarDigestFeedback(configuration);
+
+        Assert.Contains(worker, d => d.ServiceType == typeof(IDigestComposer) && d.ImplementationType == typeof(DigestComposer));
+        Assert.DoesNotContain(api, d => d.ServiceType == typeof(IDigestComposer));
+        Assert.Contains(api, d => d.ServiceType == typeof(IDigestFeedbackRecorder));
+    }
+
+    [Fact]
     public void NoHostedServiceRunsTheDigestComposer()
     {
         using var host = BuildHost(ShippedDigestSettings());
