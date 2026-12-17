@@ -8,7 +8,8 @@ namespace JobRadar.Api.Tests.Storage;
 
 public sealed class MigrationReversibilityTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
-    private static readonly string[] OfferTables = ["offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
+    private static readonly string[] LatestTables = ["digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
+    private static readonly string[] ScoreTables = ["offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
     private static readonly string[] EmbeddingTables = ["offer_embeddings", "offer_extractions", "offer_salary_ranges", "offers", "raw_offers"];
     private static readonly string[] ExtractionTables = ["offer_extractions", "offer_salary_ranges", "offers", "raw_offers"];
     private static readonly string[] InitialTables = ["offer_salary_ranges", "offers", "raw_offers"];
@@ -26,6 +27,8 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             Assert.Equal(0, await context.OfferExtractions.CountAsync());
             Assert.Equal(0, await context.OfferEmbeddings.CountAsync());
             Assert.Equal(0, await context.OfferScores.CountAsync());
+            Assert.Equal(0, await context.Digests.CountAsync());
+            Assert.Equal(0, await context.DigestItems.CountAsync());
 
             await context.GetService<IMigrator>().MigrateAsync(Migration.InitialDatabase);
         }
@@ -41,10 +44,10 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             await context.Database.MigrateAsync();
         }
 
-        Assert.Equal(OfferTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(LatestTables, await OfferTablesPresentAsync(connectionString));
         await using (var context = PostgresContainerFixture.NewContext(connectionString))
         {
-            Assert.Equal(4, (await context.Database.GetAppliedMigrationsAsync()).Count());
+            Assert.Equal(5, (await context.Database.GetAppliedMigrationsAsync()).Count());
         }
     }
 
@@ -127,7 +130,13 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
     [Trait("Category", "Integration")]
     public async Task AddOfferScoresKeysScoresPerOfferAndProfileVersionAndCascadesOfferDeletes()
     {
-        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        // Scoped to its own target schema: the database is at AddOfferScores, not at the latest migration.
+        var connectionString = await postgres.CreateEmptyDatabaseAsync();
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await context.GetService<IMigrator>().MigrateAsync("AddOfferScores");
+        }
+
         await SeedAllFourTablesAsync(connectionString);
         await SeedEmbeddingAsync(connectionString);
         await SeedScoreAsync(connectionString, 'c');
@@ -161,7 +170,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             await context.GetService<IMigrator>().MigrateAsync("AddOfferScores");
         }
 
-        Assert.Equal(OfferTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(ScoreTables, await OfferTablesPresentAsync(connectionString));
         await SeedScoreAsync(connectionString, 'c');
         Assert.Equal(1, await ScoreCountAsync(connectionString));
 
@@ -175,16 +184,168 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
 
         await using (var context = PostgresContainerFixture.NewContext(connectionString))
         {
+            await context.GetService<IMigrator>().MigrateAsync("AddOfferScores");
+        }
+
+        Assert.Equal(ScoreTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(before, await FiveTableRowsAsync(connectionString));
+        Assert.Equal(0, await ScoreCountAsync(connectionString));
+        Assert.Equal(4, await HistoryCountAsync(connectionString));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddDigestsDropsOnlyTheDigestTablesAndReapplyingRecreatesThemEmpty()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        Assert.Equal(LatestTables, await OfferTablesPresentAsync(connectionString));
+        await SeedAllFourTablesAsync(connectionString);
+        await SeedEmbeddingAsync(connectionString);
+        await SeedScoreAsync(connectionString, 'c');
+        await SeedDigestAsync(connectionString, digestId: 1, position: 1);
+        Assert.Equal((1L, 1L), (await CountAsync(connectionString, "digests"), await CountAsync(connectionString, "digest_items")));
+        var before = await SixTableRowsAsync(connectionString);
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await context.GetService<IMigrator>().MigrateAsync("AddOfferScores");
+        }
+
+        Assert.Equal(ScoreTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(before, await SixTableRowsAsync(connectionString));
+        Assert.Equal(4, await HistoryCountAsync(connectionString));
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
             await context.Database.MigrateAsync();
         }
 
-        Assert.Equal(OfferTables, await OfferTablesPresentAsync(connectionString));
-        Assert.Equal(before, await FiveTableRowsAsync(connectionString));
-        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        Assert.Equal(LatestTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(before, await SixTableRowsAsync(connectionString));
+        Assert.Equal((0L, 0L), (await CountAsync(connectionString, "digests"), await CountAsync(connectionString, "digest_items")));
+        Assert.Equal(5, await HistoryCountAsync(connectionString));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnOfferListedInADigestCannotBeDeleted()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        await SeedAllFourTablesAsync(connectionString);
+        await SeedDigestAsync(connectionString, digestId: 1, position: 1);
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() => DeleteOfferAsync(connectionString));
+
+        Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, error.SqlState);
+        Assert.Equal(1L, await CountAsync(connectionString, "offers"));
+        Assert.Equal(1L, await CountAsync(connectionString, "digest_items"));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TwoItemsAtTheSamePositionOfOneDigestAreRejected()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        await SeedAllFourTablesAsync(connectionString);
+        await SeedDigestAsync(connectionString, digestId: 1, position: 1);
+
+        var duplicate = await Assert.ThrowsAsync<PostgresException>(() => SeedDigestItemAsync(connectionString, digestId: 1, position: 1));
+
+        Assert.Equal(PostgresErrorCodes.UniqueViolation, duplicate.SqlState);
+        await SeedDigestItemAsync(connectionString, digestId: 1, position: 2);
+        Assert.Equal(2L, await CountAsync(connectionString, "digest_items"));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task DeletingADigestDeletesItsItems()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        await SeedAllFourTablesAsync(connectionString);
+        await SeedDigestAsync(connectionString, digestId: 1, position: 1);
+
+        await ExecuteAsync(connectionString, "DELETE FROM digests WHERE id = 1;");
+
+        Assert.Equal(0L, await CountAsync(connectionString, "digest_items"));
+    }
+
+    private static async Task SeedDigestAsync(string connectionString, long digestId, int position)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "INSERT INTO digests (id, composed_at, profile_version, offer_count) VALUES (@id, now(), repeat('c', 64), 1);",
+            connection);
+        command.Parameters.AddWithValue("id", digestId);
+        await command.ExecuteNonQueryAsync();
+        await SeedDigestItemAsync(connectionString, digestId, position);
+    }
+
+    private static async Task SeedDigestItemAsync(string connectionString, long digestId, int position)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "INSERT INTO digest_items (digest_id, offer_id, position, score) VALUES (@digest, 1, @position, 70);",
+            connection);
+        command.Parameters.AddWithValue("digest", digestId);
+        command.Parameters.AddWithValue("position", position);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task ExecuteAsync(string connectionString, string sql)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var batch = new NpgsqlBatch(connection) { BatchCommands = { new NpgsqlBatchCommand(sql) } };
+        await batch.ExecuteNonQueryAsync();
+    }
+
+    private static async Task<long> CountAsync(string connectionString, string table)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = table switch
         {
-            Assert.Equal(0, await context.OfferScores.CountAsync());
-            Assert.Equal(4, (await context.Database.GetAppliedMigrationsAsync()).Count());
+            "offers" => new NpgsqlCommand("SELECT count(*) FROM offers", connection),
+            "digests" => new NpgsqlCommand("SELECT count(*) FROM digests", connection),
+            "digest_items" => new NpgsqlCommand("SELECT count(*) FROM digest_items", connection),
+            _ => throw new ArgumentOutOfRangeException(nameof(table)),
+        };
+        return Convert.ToInt64(await command.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static async Task<int> HistoryCountAsync(string connectionString)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        return (await context.Database.GetAppliedMigrationsAsync()).Count();
+    }
+
+    /// <summary>Every column of every row of the six tables AddDigests must keep, offer_scores included.</summary>
+    private static async Task<List<string>> SixTableRowsAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT 'raw ' || to_jsonb(r)::text FROM raw_offers r
+            UNION ALL SELECT 'offer ' || to_jsonb(o)::text FROM offers o
+            UNION ALL SELECT 'range ' || to_jsonb(s)::text FROM offer_salary_ranges s
+            UNION ALL SELECT 'extraction ' || to_jsonb(e)::text FROM offer_extractions e
+            UNION ALL SELECT 'embedding ' || to_jsonb(m)::text FROM offer_embeddings m
+            UNION ALL SELECT 'score ' || to_jsonb(c)::text FROM offer_scores c
+            ORDER BY 1
+            """,
+            connection);
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            rows.Add(reader.GetString(0));
         }
+
+        Assert.Equal(6, rows.Count);
+        return rows;
     }
 
     private static async Task SeedScoreAsync(string connectionString, char profileVersionDigit)
@@ -327,7 +488,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         await using var command = new NpgsqlCommand(
             "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name = ANY(@names) ORDER BY table_name",
             connection);
-        command.Parameters.AddWithValue("names", OfferTables);
+        command.Parameters.AddWithValue("names", LatestTables);
         var names = new List<string>();
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
