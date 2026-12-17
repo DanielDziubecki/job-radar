@@ -92,7 +92,8 @@ period, passes. The floor applies to ranges of every contract type.
 | `Profile:Path` (env `Profile__Path`) | Environment | Result |
 | --- | --- | --- |
 | fully qualified path (`/srv/profile.md`, `C:\profile\profile.md`) | any | used as is |
-| any other path (relative, or on Windows drive- or root-relative such as `C:profile.md`) | any | resolved against the content root, never the working directory |
+| any other path (relative, or on Windows drive-relative on the content root's drive such as `C:profile.md`) | any | resolved against the content root, never the working directory |
+| on Windows, drive-relative on another drive (`Q:profile.md`), root-relative (`\profile.md`, `/profile.md`), or a same-drive prefix followed by another drive (`C:Q:profile.md`) | any | fails as `file could not be read`, reported (message and `profile.path`) exactly as configured; no file is read |
 | blank | Development | `<content root>/private/profile.md`; if that file is missing, **not configured** |
 | blank | anything else | **not configured** |
 
@@ -116,6 +117,7 @@ can't. `ProfileLoadException` names `Profile:Path`, the resolved path and a fixe
 | --- | --- |
 | The file does not exist | `file not found` |
 | The path can't be read (for example, it is a directory) | `file could not be read` |
+| The file is larger than 256 KiB (`ProfileFile.MaxBytes`, 262144 bytes counting any BOM; a file of exactly that size loads) | `file could not be read` |
 | The file breaks the format | `file is malformed`, with the section label (or `unknown section heading`), the 1-based line number when exactly one line is at fault, and a fixed reason |
 
 The message never quotes the file. The `profile.load` span ends with status Error.
