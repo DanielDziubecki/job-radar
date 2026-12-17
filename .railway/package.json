@@ -1,0 +1,10 @@
+{
+  "name": "job-radar-railway",
+  "private": true,
+  "description": "Railway infrastructure as code for job-radar: .railway/railway.ts, read by `railway config plan|apply`.",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "railway": "3.25.0"
+  }
+}
