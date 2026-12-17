@@ -112,15 +112,7 @@ internal static class DailySchedule
         var local = date.ToDateTime(TimeOnly.FromTimeSpan(time), DateTimeKind.Unspecified);
         if (zone.IsInvalidTime(local))
         {
-            // Find where the skipped local times start; the change happens there at the offset in force before it.
-            var gapStart = local;
-            while (zone.IsInvalidTime(gapStart.AddMinutes(-1)))
-            {
-                gapStart = gapStart.AddMinutes(-1);
-            }
-
-            var offsetBefore = zone.GetUtcOffset(gapStart.AddMinutes(-1));
-            return new DateTimeOffset(gapStart, offsetBefore).ToUniversalTime();
+            return ClockChangeBefore(local, zone);
         }
 
         if (zone.IsAmbiguousTime(local))
@@ -130,5 +122,41 @@ internal static class DailySchedule
         }
 
         return new DateTimeOffset(local, zone.GetUtcOffset(local)).ToUniversalTime();
+    }
+
+    /// <summary>
+    /// The exact instant of the clock change that skipped <paramref name="invalidLocal"/>: the first instant whose
+    /// offset differs from the one in force before the gap, whatever the seconds of the skipped time.
+    /// </summary>
+    private static DateTimeOffset ClockChangeBefore(DateTime invalidLocal, TimeZoneInfo zone)
+    {
+        // A valid local time before the gap gives the offset in force before the change.
+        var before = invalidLocal;
+        do
+        {
+            before = before.AddMinutes(-1);
+        }
+        while (zone.IsInvalidTime(before));
+
+        var offsetBefore = zone.GetUtcOffset(before);
+
+        // In UTC, the change lies after `before` (old offset) and at or before the skipped time read at the old
+        // offset (already past the change). Bisect down to the tick.
+        var low = new DateTimeOffset(before, offsetBefore).UtcTicks;
+        var high = new DateTimeOffset(invalidLocal, offsetBefore).UtcTicks;
+        while (high - low > 1)
+        {
+            var middle = low + ((high - low) / 2);
+            if (zone.GetUtcOffset(new DateTime(middle, DateTimeKind.Utc)) == offsetBefore)
+            {
+                low = middle;
+            }
+            else
+            {
+                high = middle;
+            }
+        }
+
+        return new DateTimeOffset(high, TimeSpan.Zero);
     }
 }
