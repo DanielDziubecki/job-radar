@@ -34,20 +34,28 @@ public sealed class DigestFeedbackRecorder(OfferDbContext context, TimeProvider 
     public async Task<DigestFeedbackResult> RecordAsync(DigestLinkClaims claims, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(claims);
-        var title = await (
-            from item in context.DigestItems
-            join offer in context.Offers on item.OfferId equals offer.Id
-            where item.Id == claims.DigestItemId
-            select offer.Title)
-            .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
-        if (title is null)
+        var now = timeProvider.GetUtcNow().ToUniversalTime();
+        var recordedAt = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
+        var vote = claims.Vote.ToString();
+
+        // The item row stays key-share locked from the lookup through the upsert, so a digest deleted meanwhile
+        // either waits for the vote or, deleted first, makes the lookup find nothing: never a foreign-key failure.
+        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var titles = await context.Database.SqlQuery<string>(
+            $"""
+            SELECT offers.title AS "Value"
+              FROM digest_items
+              JOIN offers ON offers.id = digest_items.offer_id
+             WHERE digest_items.id = {claims.DigestItemId}
+               FOR KEY SHARE OF digest_items
+            """)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        if (titles.Count == 0)
         {
             return new DigestFeedbackResult(DigestFeedbackOutcome.UnknownItem, null);
         }
 
-        var now = timeProvider.GetUtcNow().ToUniversalTime();
-        var recordedAt = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
-        var vote = claims.Vote.ToString();
+        var title = titles[0];
         await context.Database.ExecuteSqlAsync(
             $"""
             INSERT INTO digest_feedback (digest_item_id, vote, recorded_at)
@@ -57,6 +65,7 @@ public sealed class DigestFeedbackRecorder(OfferDbContext context, TimeProvider 
                 WHERE digest_feedback.vote IS DISTINCT FROM EXCLUDED.vote
             """,
             cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new DigestFeedbackResult(DigestFeedbackOutcome.Recorded, title);
     }
 }

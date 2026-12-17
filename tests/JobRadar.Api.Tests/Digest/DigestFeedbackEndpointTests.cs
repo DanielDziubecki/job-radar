@@ -19,6 +19,7 @@ namespace JobRadar.Api.Tests.Digest;
 public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
     private const string HostileTitle = "Dev <Ops> & \"AI\"";
+    private const string HostingDiagnostics = "Microsoft.AspNetCore.Hosting.Diagnostics";
 
     // Synthetic signing material, built at run time from parts; never a real one.
     private static readonly string Signer = string.Concat(Enumerable.Repeat("synthetic-feedback-signing-", 2)) + Guid.NewGuid().ToString("N");
@@ -205,6 +206,36 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
         Assert.Empty(await FeedbackRowsAsync(db));
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AVoteForAnItemWhoseDigestIsDeletedWhileTheVoteIsRecordedGets404AndStoresNothing()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var item = await SeedItemAsync(db, HostileTitle);
+        await using var factory = CreateFactory(db, new SettableTime(T1));
+        using var client = factory.CreateClient();
+        await using var deleter = new NpgsqlConnection(db);
+        await deleter.OpenAsync();
+        await using var deletion = await deleter.BeginTransactionAsync();
+        await using (var delete = new NpgsqlCommand(
+            "DELETE FROM digests WHERE id = (SELECT digest_id FROM digest_items WHERE id = @item)", deleter, deletion))
+        {
+            delete.Parameters.AddWithValue("item", item);
+            Assert.Equal(1, await delete.ExecuteNonQueryAsync());
+        }
+
+        // The vote arrives while the deletion is in flight, and waits on the deleted item's row lock.
+        var vote = client.GetAsync(FeedbackUri(DigestLinkToken.Create(Signer, item, DigestVote.Up)));
+        await WaitUntilAnotherSessionWaitsOnALockAsync(db, vote);
+        await deletion.CommitAsync();
+        using var response = await vote;
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.StartsWith("text/html", response.Content.Headers.ContentType?.ToString(), StringComparison.Ordinal);
+        Assert.Empty(await FeedbackRowsAsync(db));
+    }
+
     // ---- AC6: the API needs no profile; a blank key gives 503, a short key stops startup -------------------
 
     [Fact]
@@ -223,6 +254,21 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
         Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
         Assert.StartsWith("text/html", response.Content.Headers.ContentType?.ToString(), StringComparison.Ordinal);
         Assert.Empty(await FeedbackRowsAsync(db));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithABlankSigningKeyAndNoDatabaseConfiguredFeedbackStillAnswers503WithAnHtmlPage()
+    {
+        await using var factory = CreateFactory(string.Empty, new SettableTime(T1), signer: string.Empty);
+        using var client = factory.CreateClient();
+
+        using var response = await client.GetAsync(FeedbackUri(DigestLinkToken.Create(Signer, 1, DigestVote.Up)));
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal("text/html; charset=utf-8", response.Content.Headers.ContentType?.ToString());
+        Assert.Contains("Feedback is not available", body, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -250,7 +296,8 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
         var item = await SeedItemAsync(db, HostileTitle, id: 987_654_321 + Random.Shared.Next(1000));
         var logs = new CollectingLoggerProvider();
         var spans = new InMemorySpans();
-        await using var factory = CreateFactory(db, new SettableTime(T1), logs: logs, spans: spans);
+        // Provider-specific Trace rules win over provider-agnostic filters; the request URL must stay out anyway.
+        await using var factory = CreateFactory(db, new SettableTime(T1), logs: logs, spans: spans, providerTrace: true);
         using var client = factory.CreateClient();
         var valid = DigestLinkToken.Create(Signer, item, DigestVote.Up);
         var tampered = Tamper(DigestLinkToken.Create(Signer, item, DigestVote.Down), item, "flipped") ?? string.Empty;
@@ -321,18 +368,36 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
         TimeProvider time,
         string? signer = null,
         CollectingLoggerProvider? logs = null,
-        InMemorySpans? spans = null) =>
+        InMemorySpans? spans = null,
+        bool providerTrace = false) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Development");
             builder.UseSetting("ConnectionStrings:JobRadar", connectionString);
-            builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(
-                new Dictionary<string, string?>
+            var settings = new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:JobRadar"] = connectionString,
+                ["Digest:LinkSigningKey"] = signer ?? Signer,
+                ["Digest:FeedbackBaseUrl"] = string.Empty,
+            };
+            if (providerTrace)
+            {
+                var provider = typeof(CollectingLoggerProvider).FullName;
+                settings[$"Logging:{provider}:LogLevel:Default"] = "Trace";
+                settings[$"Logging:{provider}:LogLevel:{HostingDiagnostics}"] = "Trace";
+                settings[$"Logging:LogLevel:{HostingDiagnostics}"] = "Trace";
+            }
+
+            builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings)));
+            builder.ConfigureLogging(logging =>
+            {
+                logging.AddProvider(logs ?? new CollectingLoggerProvider()).SetMinimumLevel(LogLevel.Trace);
+                if (providerTrace)
                 {
-                    ["Digest:LinkSigningKey"] = signer ?? Signer,
-                    ["Digest:FeedbackBaseUrl"] = string.Empty,
-                })));
-            builder.ConfigureLogging(logging => logging.AddProvider(logs ?? new CollectingLoggerProvider()).SetMinimumLevel(LogLevel.Trace));
+                    logging.AddFilter<CollectingLoggerProvider>(HostingDiagnostics, LogLevel.Trace);
+                    logging.AddFilter<CollectingLoggerProvider>(null, LogLevel.Trace);
+                }
+            });
             builder.ConfigureTestServices(services =>
             {
                 services.AddSingleton(time);
@@ -364,6 +429,25 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
         command.Parameters.AddWithValue("title", title);
         command.Parameters.Add(new NpgsqlParameter("id", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = id is { } value ? value : DBNull.Value });
         return Convert.ToInt64(await command.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
+    }
+
+    private static async Task WaitUntilAnotherSessionWaitsOnALockAsync(string connectionString, Task request)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (DateTime.UtcNow < deadline && !request.IsCompleted)
+        {
+            await using var command = new NpgsqlCommand(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                connection);
+            if (Convert.ToInt64(await command.ExecuteScalarAsync(), CultureInfo.InvariantCulture) > 0)
+            {
+                return;
+            }
+
+            await Task.Delay(20);
+        }
     }
 
     private static async Task<List<string>> FeedbackRowsAsync(string connectionString)
