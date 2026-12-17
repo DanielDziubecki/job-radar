@@ -552,6 +552,171 @@ public sealed class SimilarityDeduplicationTests(PostgresContainerFixture postgr
         Assert.NotEqual(groups[first], groups[second]);
     }
 
+    // ---- #39: a representative re-saved during the run is re-read and re-embedded before groups are written ----
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ARepresentativeReSavedDuringTheRunIsEmbeddedAgainFromItsNewTextAndKeepsItsSimilarityGroup()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var xOld = Marker();
+        var yMark = Marker();
+        var xNew = Marker();
+        var zMark = Marker();
+        var x = await AddOfferAsync(db, "board-a", "https://board-a.test/offers/x", "Acme", "Backend Developer", ["Warszawa"], Day0, ContentPayload(xOld));
+        var y = await AddOfferAsync(db, "board-b", "https://board-b.test/offers/y", "Acme Corp", "Backend Engineer", ["Warsaw"], Day0.AddDays(1), ContentPayload(yMark));
+        await using (var first = BuildServices(db, new ScriptedEmbeddingGenerator().On(xOld, 1f, 0f).On(yMark, 1f, 0f)))
+        {
+            await first.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
+        }
+
+        var pairGroup = (await GroupsAsync(db))[x];
+        Assert.NotNull(pairGroup);
+        Assert.Equal(pairGroup, (await GroupsAsync(db))[y]);
+        var hashBefore = (await EmbeddingRowsAsync(db))[x].TextHash;
+        var z = await AddOfferAsync(db, "board-c", "https://board-c.test/offers/z", "Globex", "Tester", ["Gdańsk"], Day0, ContentPayload(zMark));
+        var generator = new ScriptedEmbeddingGenerator().On(xNew, 0.95f, MathF.Sqrt(1 - (0.95f * 0.95f))).On(zMark, 0f, 0f, 1f);
+        generator.BeforeCall(1, _ => ResaveContentAsync(db, x, ContentPayload(xNew), Day0));
+        await using var services = BuildServices(db, generator);
+
+        await services.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
+
+        var groups = await GroupsAsync(db);
+        Assert.Equal(pairGroup, groups[x]);
+        Assert.Equal(pairGroup, groups[y]);
+        Assert.NotNull(groups[z]);
+        Assert.NotEqual(pairGroup, groups[z]);
+        var expectedXText = $"Title: Backend Developer\nCompany: Acme\nSkills: \nDescription: Made-up offer for tests {xNew}.";
+        Assert.Equal(2, generator.Calls.Count);
+        var zCall = Assert.Single(generator.Calls[0].Inputs);
+        Assert.Contains(zMark, zCall, StringComparison.Ordinal);
+        Assert.Equal(expectedXText, Assert.Single(generator.Calls[1].Inputs));
+        Assert.Single(generator.InputsFor(xNew));
+        var rows = await EmbeddingRowsAsync(db);
+        Assert.Equal(ModelA, rows[x].Model);
+        Assert.NotEqual(hashBefore, rows[x].TextHash);
+        Assert.Equal(Hash(expectedXText), rows[x].TextHash);
+        Assert.Contains(z, rows.Keys);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ARepresentativeReSavedDuringTheRunWithAFreshVectorBelowTheThresholdIsSplitByThatVector()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var xOld = Marker();
+        var yMark = Marker();
+        var xNew = Marker();
+        var zMark = Marker();
+        var x = await AddOfferAsync(db, "board-a", "https://board-a.test/offers/x", "Acme", "Backend Developer", ["Warszawa"], Day0, ContentPayload(xOld));
+        var y = await AddOfferAsync(db, "board-b", "https://board-b.test/offers/y", "Acme Corp", "Backend Engineer", ["Warsaw"], Day0.AddDays(1), ContentPayload(yMark));
+        await using (var first = BuildServices(db, new ScriptedEmbeddingGenerator().On(xOld, 1f, 0f).On(yMark, 1f, 0f)))
+        {
+            await first.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
+        }
+
+        var pairGroup = (await GroupsAsync(db))[x];
+        Assert.Equal(pairGroup, (await GroupsAsync(db))[y]);
+        var hashBefore = (await EmbeddingRowsAsync(db))[x].TextHash;
+        await AddOfferAsync(db, "board-c", "https://board-c.test/offers/z", "Globex", "Tester", ["Gdańsk"], Day0, ContentPayload(zMark));
+        var generator = new ScriptedEmbeddingGenerator().On(xNew, 0f, 1f).On(zMark, 0f, 0f, 1f);
+        generator.BeforeCall(1, _ => ResaveContentAsync(db, x, ContentPayload(xNew), Day0));
+        await using var services = BuildServices(db, generator);
+
+        var summary = await services.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
+
+        var groups = await GroupsAsync(db);
+        Assert.NotEqual(groups[x], groups[y]);
+        Assert.Equal(1, summary.GroupsSplit);
+        var expectedXText = $"Title: Backend Developer\nCompany: Acme\nSkills: \nDescription: Made-up offer for tests {xNew}.";
+        Assert.Equal(expectedXText, Assert.Single(generator.InputsFor(xNew)));
+        var row = (await EmbeddingRowsAsync(db))[x];
+        Assert.Equal([0f, 1f], row.Vector);
+        Assert.NotEqual(hashBefore, row.TextHash);
+        Assert.Equal(Hash(expectedXText), row.TextHash);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ARepresentativeStaleAtEveryAttemptMakesTheRunThrowAfterTheLastAttemptWithNoGroupIdChangedAndKeepsCommittedEmbeddings()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var rMark = Marker();
+        var yMark = Marker();
+        var zMark = Marker();
+        var r = await AddOfferAsync(db, "board-a", "https://board-a.test/offers/r", "Acme", "Backend Developer", ["Warszawa"], Day0, ContentPayload(rMark));
+        await AddOfferAsync(db, "board-b", "https://board-b.test/offers/y", "Acme Corp", "Backend Engineer", ["Warsaw"], Day0, ContentPayload(yMark));
+        await using (var first = BuildServices(db, new ScriptedEmbeddingGenerator().On(rMark, 1f, 0f).On(yMark, 1f, 0f)))
+        {
+            await first.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
+        }
+
+        var z = await AddOfferAsync(db, "board-c", "https://board-c.test/offers/z", "Globex", "Tester", ["Gdańsk"], Day0, ContentPayload(zMark));
+        var before = await GroupsAsync(db);
+        Assert.Null(before[z]);
+        Assert.DoesNotContain(z, await EmbeddedOfferIdsAsync(db));
+        var resaved = new List<string>();
+        var generator = new ScriptedEmbeddingGenerator();
+        generator.BeforeEveryCall(_ =>
+        {
+            var fresh = Marker();
+            resaved.Add(fresh);
+            return ResaveContentAsync(db, r, ContentPayload(fresh), Day0);
+        });
+        await using var services = BuildServices(db, generator);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => services.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None));
+
+        Assert.Equal(3, DeduplicationJob.MaxSnapshotAttempts);
+        Assert.Equal(3, generator.Calls.Count);
+        Assert.Equal(before, await GroupsAsync(db));
+        Assert.Contains(z, await EmbeddedOfferIdsAsync(db));
+        Assert.All(resaved.Append(rMark).Append(yMark).Append(zMark), m => Assert.DoesNotContain(m, error.Message, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ARunThatRetriedOnceReportsTheCostAndEmbeddedCountOfBothAttempts()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var xOld = Marker();
+        var yMark = Marker();
+        var xNew = Marker();
+        var zMark = Marker();
+        var x = await AddOfferAsync(db, "board-a", "https://board-a.test/offers/x", "Acme", "Backend Developer", ["Warszawa"], Day0, ContentPayload(xOld));
+        await AddOfferAsync(db, "board-b", "https://board-b.test/offers/y", "Acme Corp", "Backend Engineer", ["Warsaw"], Day0.AddDays(1), ContentPayload(yMark));
+        await using (var first = BuildServices(db, new ScriptedEmbeddingGenerator().On(xOld, 1f, 0f).On(yMark, 1f, 0f)))
+        {
+            await first.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
+        }
+
+        await AddOfferAsync(db, "board-c", "https://board-c.test/offers/z", "Globex", "Tester", ["Gdańsk"], Day0, ContentPayload(zMark));
+        var generator = new ScriptedEmbeddingGenerator().On(xNew, 1f, 0f).On(zMark, 0f, 0f, 1f).WithCostPerCall(0.0025);
+        generator.BeforeCall(1, _ => ResaveContentAsync(db, x, ContentPayload(xNew), Day0));
+        var logs = new CollectingLoggerProvider();
+        var spans = new InMemorySpans();
+        await using var services = BuildServices(db, generator, logs: logs, spans: spans);
+        _ = services.GetRequiredService<TracerProvider>();
+
+        // Tracer providers listen process-wide, so this run's span is told apart by a sampled test-root trace.
+        ActivityTraceId traceId;
+        DeduplicationRunSummary summary;
+        using (var root = new Activity("test-root") { ActivityTraceFlags = ActivityTraceFlags.Recorded }.Start())
+        {
+            traceId = root.TraceId;
+            summary = await services.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
+        }
+
+        await spans.WaitForAsync(s => s.Activity.OperationName == DeduplicationJob.SpanName && s.Activity.TraceId == traceId);
+
+        Assert.Equal(2, generator.Calls.Count);
+        Assert.Equal(0.005m, summary.TotalCostUsd);
+        var span = Assert.Single(spans.Spans, s => s.Activity.OperationName == DeduplicationJob.SpanName && s.Activity.TraceId == traceId);
+        Assert.Equal("2", span.Tag("jobradar.deduplication.offers_embedded"));
+        var info = Assert.Single(logs.Entries, e => e.Level == LogLevel.Information && e.Category == typeof(DeduplicationJob).FullName);
+        Assert.Equal(2, info.State.Single(p => p.Key == "OffersEmbedded").Value);
+    }
+
     // ---- helpers ----------------------------------------------------------------------------------------
 
     private sealed record SeededRaw(long Id, string ExternalId, string Marker, string Url);
@@ -618,6 +783,28 @@ public sealed class SimilarityDeduplicationTests(PostgresContainerFixture postgr
         context.Offers.Add(offer);
         await context.SaveChangesAsync();
         return offer.Id;
+    }
+
+    /// <summary>A JSON payload whose <c>content</c> (the embedded description) carries <paramref name="marker"/>.</summary>
+    private static string ContentPayload(string marker) =>
+        new JsonObject { ["content"] = $"Made-up offer for tests {marker}." }.ToJsonString();
+
+    /// <summary>
+    /// Re-saves the raw offer behind <paramref name="offerId"/> through <see cref="RawOfferStore.SaveAsync"/> (same
+    /// source and external id) with a new payload and fetch time, as ingestion does when an offer's content changes.
+    /// </summary>
+    private static async Task ResaveContentAsync(string connectionString, long offerId, string payload, DateTimeOffset fetchedAt)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        var existing = await (
+                from o in context.Offers.AsNoTracking()
+                join r in context.RawOffers.AsNoTracking() on o.RawOfferId equals r.Id
+                where o.Id == offerId
+                select new { r.Id, r.Source, r.ExternalId })
+            .SingleAsync();
+        var raw = new RawOffer(existing.Source, existing.ExternalId, fetchedAt, payload, Hash(payload));
+        Assert.Equal(RawOfferSaveResult.Updated, await new RawOfferStore(context).SaveAsync(raw, CancellationToken.None));
+        Assert.Equal(existing.Id, raw.Id);
     }
 
     /// <summary>Saves a fixture-shaped raw offer whose <c>rev</c> field carries a unique marker; <c>content</c> is fixed per external id.</summary>
