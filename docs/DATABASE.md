@@ -86,10 +86,14 @@ two passes. Pass 1 links offers by exact keys, computed in memory and never stor
 
 - the normalized URL (scheme and host lowercased, http = https, no `www.`, default port,
   fragment, `utm_*` parameters or trailing `/`; an IPv6 host keeps its brackets and user info
-  such as `tenant-a@` is kept, so different user info never matches);
+  such as `tenant-a@` is kept, so different user info never matches). Each `utm_*` parameter is
+  removed with one `&` separator; every other query segment, empty ones and their separators
+  included, is kept in order, so `?a=1&&b=2` and `?a=1&b=2` stay apart, and a query left empty
+  gets no `?`;
 - a SHA-256 over the normalized company, title and set of locations (Unicode full case folding
   from a pinned `CaseFolding.txt` table, so `Σ`/`ς`/`σ`, `ß`/`ss` and `ﬃ`/`ffi` match, without
-  diacritics, whitespace collapsed). An offer without a company has no such key.
+  diacritics, stripped per Unicode code point so supplementary-plane marks go too, whitespace
+  collapsed). The table's header records its source, how to regenerate it and the Unicode licence. An offer without a company has no such key.
 
 Pass 2 links by embedding similarity. Each pass-1 component is embedded once, through its
 representative (its lowest `offers.id`), from a canonical text: the title, company, required
