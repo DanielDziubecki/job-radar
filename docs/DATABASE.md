@@ -62,13 +62,16 @@ worker must run with the **same** `Digest:LinkSigningKey`. The API needs no prof
 
 - A valid token stores its vote as the item's one rating (`200`, a short HTML page naming the vote
   and the offer's title). A later different vote replaces it and its `recorded_at`; the same vote
-  again changes nothing. One upsert statement does this, so concurrent clicks never fail.
+  again changes nothing. One upsert statement does this, so concurrent clicks never fail; the item
+  row stays locked until it commits, so a digest deleted meanwhile gives `404`, not an error.
 - A missing, malformed or tampered token gets `400`; a validly signed token for a `digest_items`
   id that has no row gets `404`; a blank `Digest:LinkSigningKey` in the API gets `503`. None of
   them stores anything, and no page echoes the token. A non-blank key shorter than 32 bytes stops
   the API at startup.
 - The token is a capability and the vote personal data: the API never logs the token, the key or
-  an item id with its vote. The request URL is kept out of the hosting logs, and spans keep
+  an item id with its vote. The request URL is kept out of the hosting logs: the API's logger
+  factory caps `Microsoft.AspNetCore.Hosting.Diagnostics` at warnings, so no logging setting
+  (not even a provider-specific one) brings it back. Spans keep
   ASP.NET Core's default `url.query` redaction.
 
 The API is the only writer of `digest_feedback`: every rollback below counts it as a writer that
@@ -232,7 +235,8 @@ This dump is "the one dump" that every rollback below uses ("One dump for every 
 To restore the offers, digests and ratings into the target database after a full revert (for
 example once the fixed migration is applied again), with writers still stopped. A dump taken at
 the `AddDigestFeedback` schema is restored with all nine tables, `offer_extractions`,
-`offer_embeddings`, `offer_scores`, `digests`, `digest_items` and `digest_feedback` included:
+`offer_embeddings`, `offer_scores`, `digests`, `digest_items` and `digest_feedback` included
+(`digest_feedback` in a second, separate step after its parent tables are verified):
 without the first three every raw offer would be extracted again, every representative offer
 embedded again, and every passing offer scored again, at LLM cost, on the next runs; without the
 digest tables every offer already sent would count as never shown and could appear in a digest
@@ -242,10 +246,11 @@ again; without `digest_feedback` every 👍/👎 rating would be lost.
 # Recreate the schema at the migration the dump was taken from
 ConnectionStrings__JobRadar='…' dotnet run --project src/JobRadar.Worker -- migrate
 
-# Load only the data, into the existing tables, in one transaction
+# Load only the data of the eight parent tables, into the existing tables, in one transaction
+# (digest_feedback is not in this load: it is restored separately, after these are verified)
 pg_restore --data-only --single-transaction --disable-triggers --exit-on-error \
   --table=raw_offers --table=offers --table=offer_salary_ranges --table=offer_extractions --table=offer_embeddings --table=offer_scores \
-  --table=digests --table=digest_items --table=digest_feedback --table=digests_id_seq --table=digest_items_id_seq \
+  --table=digests --table=digest_items --table=digests_id_seq --table=digest_items_id_seq \
   --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
 
 # Move the identity sequences past the restored ids (the digest ones never below their dumped position)
@@ -272,13 +277,13 @@ sequence: their keys are the raw offer's id, the offer's id, the offer's id with
 version, and the digest item's id.
 
 `--disable-triggers` needs a superuser; it switches the foreign keys off during the load, so the
-order in which the tables load does not matter here. Then compare the row counts of all nine
-tables (`raw_offers`, `offers`, `offer_salary_ranges`, `offer_extractions`, `offer_embeddings`,
-`offer_scores`, `digests`, `digest_items` and `digest_feedback`) with the counts from step 3:
+order in which these eight tables load does not matter here. Then compare the row counts of the
+eight tables (`raw_offers`, `offers`, `offer_salary_ranges`, `offer_extractions`, `offer_embeddings`,
+`offer_scores`, `digests` and `digest_items`) with the counts from step 3:
 
 ```bash
 psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
-  "SELECT (SELECT count(*) FROM raw_offers), (SELECT count(*) FROM offers), (SELECT count(*) FROM offer_salary_ranges), (SELECT count(*) FROM offer_extractions), (SELECT count(*) FROM offer_embeddings), (SELECT count(*) FROM offer_scores), (SELECT count(*) FROM digests), (SELECT count(*) FROM digest_items), (SELECT count(*) FROM digest_feedback);"
+  "SELECT (SELECT count(*) FROM raw_offers), (SELECT count(*) FROM offers), (SELECT count(*) FROM offer_salary_ranges), (SELECT count(*) FROM offer_extractions), (SELECT count(*) FROM offer_embeddings), (SELECT count(*) FROM offer_scores), (SELECT count(*) FROM digests), (SELECT count(*) FROM digest_items);"
 ```
 
 Then check the digest sequences, as in step 3 of "Restoring `digests` and `digest_items`" below:
@@ -286,7 +291,9 @@ each `last_value` must be greater than the value in the dump's `setval` line whe
 `true`, and at least that value when it ends in `false`. This holds when both digest tables were
 empty in the dump: their sequences are restored all the same.
 
-Start the worker and the API again only when the counts match and both sequences pass.
+Only when the eight counts match and both sequences pass, restore `digest_feedback` from the same
+dump with its foreign key checked ("Restoring `digest_feedback`" below), and compare its count
+with the one from step 3. Start the worker and the API again only when that count matches too.
 
 This full data-only restore is only for a database whose nine tables are all empty after a full
 revert. After a deliberate rollback of one migration (the sections below), the tables that kept
