@@ -223,6 +223,12 @@ internal sealed class OpenRouterEmbeddingGenerator(OpenRouterConnection connecti
             using var inner = client.GetEmbeddingClient(model).AsIEmbeddingGenerator();
             var embeddings = await inner.GenerateAsync(values, sent, cancellationToken).ConfigureAwait(false);
             OpenRouterConnection.RecordUsage(activity, call);
+            if (call.Cost is { } cost)
+            {
+                embeddings.AdditionalProperties ??= [];
+                embeddings.AdditionalProperties[LlmUsage.CostKey] = cost;
+            }
+
             return embeddings;
         }
         catch (Exception exception) when (!OpenRouterConnection.CanceledByCaller(exception, cancellationToken))

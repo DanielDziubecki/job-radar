@@ -32,9 +32,14 @@ public interface IDeduplicationJob
 /// The outcome of one run. <see cref="OffersAssigned"/> counts offers whose group id changed (from null too);
 /// <see cref="GroupsCreated"/> counts fresh group ids; <see cref="GroupsMerged"/> counts ids held at the start
 /// that no offer holds after the run; <see cref="GroupsSplit"/> counts ids whose holders at the start now span
-/// more than one group.
+/// more than one group. <see cref="TotalCostUsd"/> sums the cost every embedding call of the run reported
+/// (<see cref="LlmUsage.CostKey"/>); calls without one add nothing.
 /// </summary>
-public sealed record DeduplicationRunSummary(int OffersAssigned, int GroupsCreated, int GroupsMerged, int GroupsSplit);
+public sealed record DeduplicationRunSummary(int OffersAssigned, int GroupsCreated, int GroupsMerged, int GroupsSplit)
+{
+    /// <summary>The summed reported embedding cost of the run, in USD; 0 when nothing was embedded or reported.</summary>
+    public decimal TotalCostUsd { get; init; }
+}
 
 /// <summary>
 /// Pass 1 links two offers when they share the normalized URL or the company/title/locations key
@@ -73,7 +78,7 @@ public sealed partial class DeduplicationJob(
         var similarity = options.Value.Similarity;
         var model = llmOptions.EmbeddingModel;
         DeduplicationRunSummary summary;
-        int embedded;
+        Embedded embedded;
         var scope = scopes.CreateAsyncScope();
         await using (scope.ConfigureAwait(false))
         {
@@ -103,7 +108,7 @@ public sealed partial class DeduplicationJob(
                 }
 
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-                summary = plan.Summary;
+                summary = plan.Summary with { TotalCostUsd = embedded.CostUsd };
             }
         }
 
@@ -111,8 +116,8 @@ public sealed partial class DeduplicationJob(
         activity?.SetTag("jobradar.deduplication.groups_created", summary.GroupsCreated);
         activity?.SetTag("jobradar.deduplication.groups_merged", summary.GroupsMerged);
         activity?.SetTag("jobradar.deduplication.groups_split", summary.GroupsSplit);
-        activity?.SetTag("jobradar.deduplication.offers_embedded", embedded);
-        LogRunSummary(logger, summary.OffersAssigned, summary.GroupsCreated, summary.GroupsMerged, summary.GroupsSplit, embedded);
+        activity?.SetTag("jobradar.deduplication.offers_embedded", embedded.Count);
+        LogRunSummary(logger, summary.OffersAssigned, summary.GroupsCreated, summary.GroupsMerged, summary.GroupsSplit, embedded.Count, summary.TotalCostUsd);
         return summary;
     }
 
@@ -203,12 +208,12 @@ public sealed partial class DeduplicationJob(
         return new Snapshot(offers, stored);
     }
 
-    /// <summary>Embeds <paramref name="due"/> (ascending id) in batches; returns how many offers were embedded.</summary>
-    private async Task<int> EmbedAsync(OfferDbContext context, List<OfferRow> due, string? model, CancellationToken cancellationToken)
+    /// <summary>Embeds <paramref name="due"/> (ascending id) in batches; returns how many offers were embedded and the reported cost.</summary>
+    private async Task<Embedded> EmbedAsync(OfferDbContext context, List<OfferRow> due, string? model, CancellationToken cancellationToken)
     {
         if (due.Count == 0)
         {
-            return 0;
+            return new Embedded(0, 0m);
         }
 
         if (model is null)
@@ -217,6 +222,7 @@ public sealed partial class DeduplicationJob(
         }
 
         var embedded = 0;
+        var cost = 0m;
         foreach (var batch in due.Chunk(EmbeddingBatchSize))
         {
             // Offer text is public board data, so the call does not carry the profile-data (ZDR) marker.
@@ -225,6 +231,8 @@ public sealed partial class DeduplicationJob(
             {
                 throw new InvalidOperationException($"The embedding generator returned {vectors.Count} vectors for {batch.Length} inputs.");
             }
+
+            cost += ReportedCost(vectors);
 
             var ids = batch.Select(o => o.Id).ToList();
             var existing = await context.OfferEmbeddings.Where(e => ids.Contains(e.OfferId))
@@ -248,7 +256,23 @@ public sealed partial class DeduplicationJob(
             embedded += batch.Length;
         }
 
-        return embedded;
+        return new Embedded(embedded, cost);
+    }
+
+    /// <summary>The cost an embedding call reported under <see cref="LlmUsage.CostKey"/>, or 0 when it reported none.</summary>
+    private static decimal ReportedCost(GeneratedEmbeddings<Embedding<float>> result)
+    {
+        if (result.AdditionalProperties is null || !result.AdditionalProperties.TryGetValue(LlmUsage.CostKey, out var value))
+        {
+            return 0m;
+        }
+
+        return value switch
+        {
+            double d when double.IsFinite(d) && Math.Abs(d) < 1e15 => (decimal)d,
+            decimal m => m,
+            _ => 0m,
+        };
     }
 
     /// <summary>The index of each pass-1 component's representative (its lowest offer id), in ascending order.</summary>
@@ -452,10 +476,12 @@ public sealed partial class DeduplicationJob(
 
     private sealed record Snapshot(List<OfferRow> Offers, Dictionary<long, StoredEmbedding> Embeddings);
 
+    private sealed record Embedded(int Count, decimal CostUsd);
+
     private sealed record RunPlan(Dictionary<Guid, List<long>> Writes, DeduplicationRunSummary Summary);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Deduplication run: {OffersAssigned} offers assigned, {GroupsCreated} groups created, {GroupsMerged} merged, {GroupsSplit} split, {OffersEmbedded} offers embedded")]
-    private static partial void LogRunSummary(ILogger logger, int offersAssigned, int groupsCreated, int groupsMerged, int groupsSplit, int offersEmbedded);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Deduplication run: {OffersAssigned} offers assigned, {GroupsCreated} groups created, {GroupsMerged} merged, {GroupsSplit} split, {OffersEmbedded} offers embedded; total cost {TotalCostUsd} USD")]
+    private static partial void LogRunSummary(ILogger logger, int offersAssigned, int groupsCreated, int groupsMerged, int groupsSplit, int offersEmbedded, decimal totalCostUsd);
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex Whitespace();
