@@ -5,7 +5,7 @@ namespace JobRadar.Core.Storage;
 
 /// <summary>
 /// The offer tables (raw_offers, offers, offer_salary_ranges, offer_extractions, offer_embeddings and offer_scores)
-/// and the digest tables (digests and digest_items).
+/// and the digest tables (digests, digest_items and digest_feedback).
 /// </summary>
 public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : DbContext(options)
 {
@@ -32,6 +32,9 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
 
     /// <summary>The offers each digest listed.</summary>
     public DbSet<DigestItem> DigestItems => Set<DigestItem>();
+
+    /// <summary>The 👍/👎 rating per digest item.</summary>
+    public DbSet<DigestFeedback> DigestFeedback => Set<DigestFeedback>();
 
     /// <inheritdoc />
     public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
@@ -149,6 +152,16 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             item.HasKey(i => i.Id);
             item.HasOne<Offer>().WithMany().HasForeignKey(i => i.OfferId).OnDelete(DeleteBehavior.Restrict);
             item.HasIndex(i => new { i.DigestId, i.Position }).IsUnique();
+        });
+
+        modelBuilder.Entity<DigestFeedback>(feedback =>
+        {
+            feedback.ToTable("digest_feedback");
+            feedback.HasKey(f => f.DigestItemId);
+            feedback.Property(f => f.DigestItemId).ValueGeneratedNever();
+            feedback.Property(f => f.Vote).HasConversion<string>().HasMaxLength(4);
+            feedback.Property(f => f.RecordedAt).HasColumnType("timestamp with time zone");
+            feedback.HasOne<DigestItem>().WithOne().HasForeignKey<DigestFeedback>(f => f.DigestItemId).OnDelete(DeleteBehavior.Cascade);
         });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())

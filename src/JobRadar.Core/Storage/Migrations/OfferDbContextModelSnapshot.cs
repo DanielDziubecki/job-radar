@@ -51,6 +51,27 @@ namespace JobRadar.Core.Storage.Migrations
                     b.ToTable("digests", (string)null);
                 });
 
+            modelBuilder.Entity("JobRadar.Core.Storage.DigestFeedback", b =>
+                {
+                    b.Property<long>("DigestItemId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("digest_item_id");
+
+                    b.Property<DateTimeOffset>("RecordedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("recorded_at");
+
+                    b.Property<string>("Vote")
+                        .IsRequired()
+                        .HasMaxLength(4)
+                        .HasColumnType("character varying(4)")
+                        .HasColumnName("vote");
+
+                    b.HasKey("DigestItemId");
+
+                    b.ToTable("digest_feedback", (string)null);
+                });
+
             modelBuilder.Entity("JobRadar.Core.Storage.DigestItem", b =>
                 {
                     b.Property<long>("Id")
@@ -386,6 +407,15 @@ namespace JobRadar.Core.Storage.Migrations
                         .IsUnique();
 
                     b.ToTable("offer_salary_ranges", (string)null);
+                });
+
+            modelBuilder.Entity("JobRadar.Core.Storage.DigestFeedback", b =>
+                {
+                    b.HasOne("JobRadar.Core.Storage.DigestItem", null)
+                        .WithOne()
+                        .HasForeignKey("JobRadar.Core.Storage.DigestFeedback", "DigestItemId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("JobRadar.Core.Storage.DigestItem", b =>
