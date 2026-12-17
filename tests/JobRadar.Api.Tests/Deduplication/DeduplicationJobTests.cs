@@ -454,6 +454,12 @@ public sealed class DeduplicationJobTests(PostgresContainerFixture postgres) : I
         // P loses its URL link to Q but keeps its company/title/locations link to R.
         var updatedP = await ReingestAsync(db, p, $"https://example.test/offers/{p.ExternalId}/v2");
         await ExtractAsync(db, (updatedP, "Acme", "Developer", ["Warszawa"]));
+        var offerIds = await OfferIdsByRawAsync(db);
+        Assert.True(offerIds[p.Id] < offerIds[q.Id] && offerIds[q.Id] < offerIds[r.Id]);
+        var reset = await GroupsByRawAsync(db);
+        Assert.NotNull(g);
+        Assert.Null(reset[p.Id]);
+        Assert.All(new[] { q, r }, s => Assert.Equal(g, reset[s.Id]));
 
         var summary = await job.RunAsync(CancellationToken.None);
 
@@ -463,6 +469,58 @@ public sealed class DeduplicationJobTests(PostgresContainerFixture postgres) : I
         Assert.NotEqual(g, after[p.Id]);
         Assert.Equal(after[p.Id], after[r.Id]);
         Assert.Equal(new DeduplicationRunSummary(2, 1, 0, 1), summary);
+        var canonical = await CanonicalOffersAsync(db);
+        Assert.Equal(offerIds[q.Id], canonical[g.Value]);
+
+        var thirdSummary = await job.RunAsync(CancellationToken.None);
+
+        Assert.Equal(after, await GroupsByRawAsync(db));
+        Assert.Equal(new DeduplicationRunSummary(0, 0, 0, 0), thirdSummary);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WhenTheReExtractedBridgeStaysWithTheLowestRemainingHolderThatSideKeepsTheId()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var p = await SeedRawAsync(db, "p");
+        var r = await SeedRawAsync(db, "r");
+        var q = await SeedRawAsync(db, "q", p.Url);
+        await ExtractAsync(
+            db,
+            (p, "Acme", "Developer", ["Warszawa"]),
+            (r, "Acme", "Developer", ["Warszawa"]),
+            (q, "Globex", "Tester", ["Gdańsk"]));
+        await using var services = BuildServices(db);
+        var job = services.GetRequiredService<IDeduplicationJob>();
+        await job.RunAsync(CancellationToken.None);
+        var g = (await GroupsByRawAsync(db))[p.Id];
+
+        // P loses its URL link to Q but keeps its company/title/locations link to R.
+        var updatedP = await ReingestAsync(db, p, $"https://example.test/offers/{p.ExternalId}/v2");
+        await ExtractAsync(db, (updatedP, "Acme", "Developer", ["Warszawa"]));
+        var offerIds = await OfferIdsByRawAsync(db);
+        Assert.True(offerIds[p.Id] < offerIds[r.Id] && offerIds[r.Id] < offerIds[q.Id]);
+        var reset = await GroupsByRawAsync(db);
+        Assert.NotNull(g);
+        Assert.Null(reset[p.Id]);
+        Assert.All(new[] { q, r }, s => Assert.Equal(g, reset[s.Id]));
+
+        var summary = await job.RunAsync(CancellationToken.None);
+
+        var after = await GroupsByRawAsync(db);
+        Assert.Equal(g, after[p.Id]);
+        Assert.Equal(g, after[r.Id]);
+        Assert.NotNull(after[q.Id]);
+        Assert.NotEqual(g, after[q.Id]);
+        var canonical = await CanonicalOffersAsync(db);
+        Assert.Equal(offerIds[p.Id], canonical[g.Value]);
+        Assert.Equal(new DeduplicationRunSummary(2, 1, 0, 1), summary);
+
+        var thirdSummary = await job.RunAsync(CancellationToken.None);
+
+        Assert.Equal(after, await GroupsByRawAsync(db));
+        Assert.Equal(new DeduplicationRunSummary(0, 0, 0, 0), thirdSummary);
     }
 
     // ---- AC13: summary, log and span without offer text --------------------------------------------------
