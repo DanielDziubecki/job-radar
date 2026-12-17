@@ -72,6 +72,30 @@ public sealed class PipelineHostTests
     }
 
     [Fact]
+    public void TheJobRadarHostedServicesAreExactlyHeartbeatPipelineSchedulerAndTheThreeStartupLoggersAndLoaders()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2027, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        using var host = BuildHost(time, new RecordingPipeline(time), ShippedSettings());
+
+        var owned = host.Services.GetServices<IHostedService>()
+            .Select(s => s.GetType())
+            .Where(t => t.Assembly.GetName().Name?.StartsWith("JobRadar.", StringComparison.Ordinal) == true)
+            .Select(t => t.FullName)
+            .Order(StringComparer.Ordinal)
+            .ToList();
+
+        Assert.Equal(
+            [
+                "JobRadar.Core.Llm.LlmServiceCollectionExtensions+LlmStatusLogger",
+                "JobRadar.Core.Profile.ProfileServiceCollectionExtensions+ProfileLoader",
+                "JobRadar.Core.Telemetry.TelemetryServiceCollectionExtensions+TelemetryStatusLogger",
+                "JobRadar.Worker.HeartbeatService",
+                "JobRadar.Worker.Pipeline.PipelineHostedService",
+            ],
+            owned);
+    }
+
+    [Fact]
     public async Task ALeftoverIngestionIntervalSettingIsIgnoredAndTheHostStarts()
     {
         var time = new FakeTimeProvider(new DateTimeOffset(2027, 6, 1, 12, 0, 0, TimeSpan.Zero));
