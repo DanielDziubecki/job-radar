@@ -5,7 +5,7 @@ using Microsoft.Extensions.Options;
 
 namespace JobRadar.Core.Digest;
 
-/// <summary>Registers the digest options (validated on start), the digest composer and the feedback recorder.</summary>
+/// <summary>Registers the digest options (validated on start), the digest composer, the file digest sender and the feedback recorder.</summary>
 public static class DigestServiceCollectionExtensions
 {
     /// <summary>
@@ -26,13 +26,17 @@ public static class DigestServiceCollectionExtensions
     /// <summary>
     /// Adds the digest options and <see cref="IDigestComposer"/>. The composer needs the
     /// <see cref="Storage.OfferDbContext"/> and the profile (<see cref="Profile.IProfileProvider"/> and
-    /// <see cref="Profile.ProfileFile"/>), registered by the database and profile registrations. Nothing
-    /// schedules it here.
+    /// <see cref="Profile.ProfileFile"/>), registered by the database and profile registrations. Also binds
+    /// <see cref="DigestDeliveryOptions"/> from <c>Digest:Delivery</c> and adds <see cref="FileDigestSender"/> as the
+    /// <see cref="IDigestSender"/>. The daily pipeline runs both; nothing here schedules them.
     /// </summary>
     public static IServiceCollection AddJobRadarDigest(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddJobRadarDigestOptions(configuration);
         services.TryAddSingleton<IDigestComposer, DigestComposer>();
+        services.AddOptions<DigestDeliveryOptions>()
+            .Bind(configuration.GetSection(DigestDeliveryOptions.SectionName));
+        services.TryAddSingleton<IDigestSender, FileDigestSender>();
         return services;
     }
 

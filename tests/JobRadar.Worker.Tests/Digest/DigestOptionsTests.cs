@@ -5,10 +5,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using JobRadar.Worker.Pipeline;
 
 namespace JobRadar.Worker.Tests.Digest;
 
-/// <summary>The Digest settings in the worker host: validated on start, blank by default; the composer is registered, not scheduled.</summary>
+/// <summary>The Digest settings in the worker host: validated on start, blank by default; the composer and sender are registered and run only by the pipeline.</summary>
 [Collection(HostTestsGroup.Name)]
 public sealed class DigestOptionsTests
 {
@@ -116,14 +117,14 @@ public sealed class DigestOptionsTests
     }
 
     [Fact]
-    public void NoHostedServiceRunsTheDigestComposer()
+    public void TheDigestComposerAndFileSenderAreRegisteredAndNoHostedServiceOtherThanThePipelineSchedulerRunsThem()
     {
         using var host = BuildHost(ShippedDigestSettings());
 
-        var hosted = host.Services.GetServices<IHostedService>().Select(s => s.GetType().FullName ?? string.Empty).ToList();
-
-        Assert.NotEmpty(hosted);
-        Assert.DoesNotContain(hosted, name => name.Contains("Digest", StringComparison.OrdinalIgnoreCase));
+        Assert.IsType<FileDigestSender>(host.Services.GetRequiredService<IDigestSender>());
+        var hosted = host.Services.GetServices<IHostedService>().Select(s => s.GetType()).ToList();
+        Assert.Contains(typeof(PipelineHostedService), hosted);
+        Assert.DoesNotContain(hosted, type => type.FullName?.Contains("Digest", StringComparison.OrdinalIgnoreCase) == true);
     }
 
     /// <summary>Valid synthetic Digest settings, with one value replaced.</summary>

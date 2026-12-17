@@ -11,18 +11,6 @@ public sealed class IngestionOptions
     /// <summary>The identifiable user agent every source uses; required.</summary>
     public string? UserAgent { get; set; }
 
-    /// <summary>The shortest supported <see cref="Interval"/> (the worker's timer resolution).</summary>
-    public static readonly TimeSpan MinInterval = TimeSpan.FromMilliseconds(1);
-
-    /// <summary>The longest supported <see cref="Interval"/> (the worker's timer limit, about 49.7 days).</summary>
-    public static readonly TimeSpan MaxInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
-
-    /// <summary>
-    /// Time between ingestion runs of the worker, from <see cref="MinInterval"/> to <see cref="MaxInterval"/>.
-    /// Defaults to 24 hours.
-    /// </summary>
-    public TimeSpan Interval { get; set; } = TimeSpan.FromHours(24);
-
     /// <summary>The longest source name the raw offer store accepts (<c>raw_offers.source</c>).</summary>
     public const int MaxSourceNameLength = 100;
 
@@ -62,11 +50,6 @@ public sealed class IngestionOptionsValidator(IEnumerable<IOfferSourceFactory> f
         if (string.IsNullOrWhiteSpace(options.UserAgent))
         {
             failures.Add($"{section}:{nameof(IngestionOptions.UserAgent)} must be set to a non-empty user agent.");
-        }
-
-        if (options.Interval < IngestionOptions.MinInterval || options.Interval > IngestionOptions.MaxInterval)
-        {
-            failures.Add($"{section}:{nameof(IngestionOptions.Interval)} must be a time span from {IngestionOptions.MinInterval} to {IngestionOptions.MaxInterval}.");
         }
 
         foreach (var (sourceName, source) in options.Sources)
