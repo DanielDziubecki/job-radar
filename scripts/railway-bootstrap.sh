@@ -60,7 +60,8 @@ for env in production staging; do
   say "environment $env"
   if ! railway environment list --json | grep -q "\"$env\""; then
     [[ "$env" == staging ]] || die "no production environment in $project"
-    railway environment new staging --duplicate production
+    # piped: with a terminal on stdout the CLI opens a wizard for per-service overrides; staging needs none
+    railway environment new staging --duplicate production --json | cat >/dev/null
   fi
 
   say "$env: plan, then apply (.railway/railway.ts)"
