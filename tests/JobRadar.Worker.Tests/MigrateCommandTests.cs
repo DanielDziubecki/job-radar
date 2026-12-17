@@ -60,19 +60,19 @@ public sealed class MigratePostgresFixture : IAsyncLifetime
 [Collection(ConsoleCaptureGroup.Name)]
 public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClassFixture<MigratePostgresFixture>
 {
-    private static readonly string[] OfferTables = ["offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
+    private static readonly string[] AppTables = ["digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task MigrateOnAnEmptyDatabaseExitsZeroAndCreatesTheSixOfferTablesWithFourHistoryEntries()
+    public async Task MigrateOnAnEmptyDatabaseExitsZeroAndCreatesTheEightTablesWithFiveHistoryEntries()
     {
         var connectionString = await postgres.CreateEmptyDatabaseAsync();
 
         var run = await RunMigrateAsync(connectionString);
 
         Assert.Equal(0, run.ExitCode);
-        Assert.Equal(OfferTables, await OfferTablesAsync(connectionString));
-        Assert.Equal(4, (await HistoryAsync(connectionString)).Count);
+        Assert.Equal(AppTables, await AppTablesAsync(connectionString));
+        Assert.Equal(5, (await HistoryAsync(connectionString)).Count);
     }
 
     [Fact]
@@ -89,7 +89,8 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
         Assert.Equal(0, run.ExitCode);
         Assert.Equal(before, await SchemaSnapshotAsync(connectionString));
         Assert.NotEmpty(before);
-        Assert.Equal(4, historyBefore.Count);
+        Assert.Equal(5, historyBefore.Count);
+        Assert.Contains(before, line => line.StartsWith("column digest_items.", StringComparison.Ordinal));
         Assert.Equal(historyBefore, await HistoryRowsAsync(connectionString));
     }
 
@@ -131,7 +132,7 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
 
         Assert.NotEqual(0, run.ExitCode);
         Assert.Contains(run.Logs, e => e.Level == LogLevel.Error);
-        Assert.Empty(await OfferTablesAsync(adminConnectionString));
+        Assert.Empty(await AppTablesAsync(adminConnectionString));
         Assert.Empty(await HistoryAsync(adminConnectionString));
         AssertNoPassword(run, password);
     }
@@ -172,9 +173,9 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
         Assert.All(run.Logs, e => Assert.All(e.AllText(), text => Assert.DoesNotContain(password, text, StringComparison.Ordinal)));
     }
 
-    private static Task<List<string>> OfferTablesAsync(string connectionString) => QueryStringsAsync(
+    private static Task<List<string>> AppTablesAsync(string connectionString) => QueryStringsAsync(
         connectionString,
-        connection => new NpgsqlCommand("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('raw_offers', 'offers', 'offer_salary_ranges', 'offer_extractions', 'offer_embeddings', 'offer_scores') ORDER BY table_name", connection));
+        connection => new NpgsqlCommand("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('raw_offers', 'offers', 'offer_salary_ranges', 'offer_extractions', 'offer_embeddings', 'offer_scores', 'digests', 'digest_items') ORDER BY table_name", connection));
 
     private static async Task<List<string>> HistoryAsync(string connectionString)
     {
