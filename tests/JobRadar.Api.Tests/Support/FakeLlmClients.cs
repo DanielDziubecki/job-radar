@@ -243,8 +243,9 @@ public sealed class ScriptedChatClient : IChatClient
 /// A scripted <see cref="IEmbeddingGenerator{TInput, TEmbedding}"/> for deduplication tests: an input that
 /// contains a scripted marker gets that marker's vector; any other input gets a one-hot vector of its own (the
 /// same input always the same one), so unscripted inputs are mutually orthogonal. Can throw on its Nth call
-/// (counted from 1) and report a cost per call through <see cref="LlmUsage.CostKey"/>, like the OpenRouter
-/// generator. Records every call's inputs; never touches the network.
+/// (counted from 1), run test code before a call (<see cref="BeforeCall"/>, <see cref="BeforeEveryCall"/>) and
+/// report a cost per call through <see cref="LlmUsage.CostKey"/>, like the OpenRouter generator. Records every
+/// call's inputs; never touches the network.
 /// </summary>
 public sealed class ScriptedEmbeddingGenerator : IEmbeddingGenerator<string, Embedding<float>>
 {
@@ -258,6 +259,8 @@ public sealed class ScriptedEmbeddingGenerator : IEmbeddingGenerator<string, Emb
     private int _throwOnCall;
     private Exception? _exception;
     private double? _costPerCall;
+    private readonly Dictionary<int, Func<int, Task>> _beforeCall = [];
+    private Func<int, Task>? _beforeEveryCall;
 
     public IReadOnlyList<FakeLlmCall> Calls => _calls.ToArray();
 
@@ -298,21 +301,58 @@ public sealed class ScriptedEmbeddingGenerator : IEmbeddingGenerator<string, Emb
         return this;
     }
 
+    /// <summary>
+    /// Runs <paramref name="hook"/> (given the call number) once, inside the <paramref name="callNumber"/>th call
+    /// (from 1), after the call is recorded and before its vectors are produced.
+    /// </summary>
+    public ScriptedEmbeddingGenerator BeforeCall(int callNumber, Func<int, Task> hook)
+    {
+        lock (_gate)
+        {
+            _beforeCall[callNumber] = hook;
+        }
+
+        return this;
+    }
+
+    /// <summary>Runs <paramref name="hook"/> (given the call number) inside every call, before its vectors are produced.</summary>
+    public ScriptedEmbeddingGenerator BeforeEveryCall(Func<int, Task> hook)
+    {
+        lock (_gate)
+        {
+            _beforeEveryCall = hook;
+        }
+
+        return this;
+    }
+
     /// <summary>The inputs that contain <paramref name="marker"/>.</summary>
     public IReadOnlyList<string> InputsFor(string marker) =>
         Inputs.Where(i => i.Contains(marker, StringComparison.Ordinal)).ToList();
 
-    public Task<GeneratedEmbeddings<Embedding<float>>> GenerateAsync(IEnumerable<string> values, EmbeddingGenerationOptions? options = null, CancellationToken cancellationToken = default)
+    public async Task<GeneratedEmbeddings<Embedding<float>>> GenerateAsync(IEnumerable<string> values, EmbeddingGenerationOptions? options = null, CancellationToken cancellationToken = default)
     {
         var inputs = values.ToList();
         _calls.Enqueue(new FakeLlmCall(inputs, options, options.CarriesProfileData()));
+        int callNumber;
+        Func<int, Task>? hook;
+        lock (_gate)
+        {
+            callNumber = ++_callCount;
+            hook = _beforeCall.Remove(callNumber, out var once) ? once : _beforeEveryCall;
+        }
+
+        if (hook is not null)
+        {
+            await hook(callNumber);
+        }
+
         var vectors = new List<Embedding<float>>(inputs.Count);
         double? cost;
         lock (_gate)
         {
             cost = _costPerCall;
-            _callCount++;
-            if (_callCount == _throwOnCall && _exception is { } exception)
+            if (callNumber == _throwOnCall && _exception is { } exception)
             {
                 throw exception;
             }
@@ -329,7 +369,7 @@ public sealed class ScriptedEmbeddingGenerator : IEmbeddingGenerator<string, Emb
             result.AdditionalProperties = new AdditionalPropertiesDictionary { [LlmUsage.CostKey] = reported };
         }
 
-        return Task.FromResult(result);
+        return result;
     }
 
     public object? GetService(Type serviceType, object? serviceKey = null) => null;

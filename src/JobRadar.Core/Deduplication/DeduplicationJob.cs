@@ -23,7 +23,11 @@ public interface IDeduplicationJob
     /// <summary>
     /// Assigns a <see cref="Offer.DedupGroupId"/> to every offer from its current keys and embeddings; returns the
     /// run's counts. Throws <see cref="LlmNotConfiguredException"/> when an offer needs embedding and the embedding
-    /// model is blank, and rethrows a failed embedding call; in both cases no group id changes.
+    /// model is blank, and rethrows a failed embedding call; in both cases no group id changes. When a representative
+    /// has no current embedding at write time (its offer changed during the run), the attempt writes nothing and the
+    /// run retries from a fresh read, up to <see cref="DeduplicationJob.MaxSnapshotAttempts"/> attempts in all; after
+    /// the last one it throws <see cref="InvalidOperationException"/> with no group id changed. Embedding batches
+    /// already committed are kept in every failure case.
     /// </summary>
     Task<DeduplicationRunSummary> RunAsync(CancellationToken cancellationToken);
 }
@@ -52,7 +56,11 @@ public sealed record DeduplicationRunSummary(int OffersAssigned, int GroupsCreat
 /// the start is kept by the component that holds its anchor, the lowest offer id carrying it at the start; a
 /// component holding several anchors keeps the id with the lowest anchor (a merge), and a component holding none
 /// gets a fresh id. Embeddings are committed per batch; the group ids are written in one transaction after all
-/// embedding calls succeeded, and only changed rows are updated. Logs and spans carry counts only, never offer text.
+/// embedding calls succeeded, and only changed rows are updated. If that write transaction's read finds a
+/// representative without a current embedding (an offer changed or arrived while the run was embedding), the attempt
+/// writes nothing and the run reads, embeds and plans again, up to <see cref="MaxSnapshotAttempts"/> attempts; the
+/// reported cost and embedded count cover every attempt, the other counts the attempt that wrote. Logs and spans
+/// carry counts only, never offer text.
 /// </summary>
 public sealed partial class DeduplicationJob(
     IServiceScopeFactory scopes,
@@ -68,6 +76,12 @@ public sealed partial class DeduplicationJob(
     /// <summary>The most inputs sent in one embedding call; each batch's rows are committed on their own.</summary>
     public const int EmbeddingBatchSize = 16;
 
+    /// <summary>
+    /// How many times one run reads, embeds and plans (the first attempt included) before it gives up because a
+    /// representative has no current embedding at write time.
+    /// </summary>
+    public const int MaxSnapshotAttempts = 3;
+
     /// <summary>The longest description part of the canonical text, in characters.</summary>
     public const int MaxDescriptionLength = 1000;
 
@@ -77,47 +91,70 @@ public sealed partial class DeduplicationJob(
         using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
         var similarity = options.Value.Similarity;
         var model = llmOptions.EmbeddingModel;
-        DeduplicationRunSummary summary;
-        Embedded embedded;
+        DeduplicationRunSummary? summary = null;
+        var embeddedCount = 0;
+        var costUsd = 0m;
+        var stale = 0;
         var scope = scopes.CreateAsyncScope();
         await using (scope.ConfigureAwait(false))
         {
             var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
-
-            // Phase 1: read, and find the representatives without a current embedding.
-            var snapshot = await LoadAsync(context, cancellationToken).ConfigureAwait(false);
-            var due = Representatives(snapshot.Offers)
-                .Select(i => snapshot.Offers[i])
-                .Where(o => !IsCurrent(snapshot.Embeddings, o, model))
-                .ToList();
-
-            // Phase 2: embed them in batches, committing each batch's rows on its own.
-            embedded = await EmbedAsync(context, due, model, cancellationToken).ConfigureAwait(false);
-
-            // Phase 3: plan exact and similarity links and write the group ids in one transaction.
-            var transaction = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
-            await using (transaction.ConfigureAwait(false))
+            for (var attempt = 1; attempt <= MaxSnapshotAttempts && summary is null; attempt++)
             {
-                var current = await LoadAsync(context, cancellationToken).ConfigureAwait(false);
-                var plan = Plan(current, model, similarity, cancellationToken);
-                foreach (var (groupId, ids) in plan.Writes)
-                {
-                    await context.Offers.Where(o => ids.Contains(o.Id))
-                        .ExecuteUpdateAsync(set => set.SetProperty(o => o.DedupGroupId, groupId), cancellationToken)
-                        .ConfigureAwait(false);
-                }
+                // Phase 1: read, and find the representatives without a current embedding.
+                var snapshot = await LoadAsync(context, cancellationToken).ConfigureAwait(false);
+                var due = Representatives(snapshot.Offers)
+                    .Select(i => snapshot.Offers[i])
+                    .Where(o => !IsCurrent(snapshot.Embeddings, o, model))
+                    .ToList();
 
-                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-                summary = plan.Summary with { TotalCostUsd = embedded.CostUsd };
+                // Phase 2: embed them in batches, committing each batch's rows on its own.
+                var embedded = await EmbedAsync(context, due, model, cancellationToken).ConfigureAwait(false);
+                embeddedCount += embedded.Count;
+                costUsd += embedded.CostUsd;
+
+                // Phase 3: plan exact and similarity links and write the group ids in one transaction. A representative
+                // without a current embedding in this snapshot (its text changed, or it is new, since phase 1) would
+                // be left out of pass 2 and could split a similarity group, so the attempt writes nothing and retries.
+                var transaction = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
+                await using (transaction.ConfigureAwait(false))
+                {
+                    var current = await LoadAsync(context, cancellationToken).ConfigureAwait(false);
+                    stale = Representatives(current.Offers).Count(i => !IsCurrent(current.Embeddings, current.Offers[i], model));
+                    if (stale > 0)
+                    {
+                        await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    var plan = Plan(current, model, similarity, cancellationToken);
+                    foreach (var (groupId, ids) in plan.Writes)
+                    {
+                        await context.Offers.Where(o => ids.Contains(o.Id))
+                            .ExecuteUpdateAsync(set => set.SetProperty(o => o.DedupGroupId, groupId), cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+
+                    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                    summary = plan.Summary;
+                }
             }
         }
 
+        activity?.SetTag("jobradar.deduplication.offers_embedded", embeddedCount);
+        if (summary is null)
+        {
+            throw new InvalidOperationException(
+                $"Deduplication wrote no group ids: {stale} representatives still had no current embedding after {MaxSnapshotAttempts} attempts "
+                + $"({embeddedCount} offers embedded); offers changed while the run was embedding.");
+        }
+
+        summary = summary with { TotalCostUsd = costUsd };
         activity?.SetTag("jobradar.deduplication.offers_assigned", summary.OffersAssigned);
         activity?.SetTag("jobradar.deduplication.groups_created", summary.GroupsCreated);
         activity?.SetTag("jobradar.deduplication.groups_merged", summary.GroupsMerged);
         activity?.SetTag("jobradar.deduplication.groups_split", summary.GroupsSplit);
-        activity?.SetTag("jobradar.deduplication.offers_embedded", embedded.Count);
-        LogRunSummary(logger, summary.OffersAssigned, summary.GroupsCreated, summary.GroupsMerged, summary.GroupsSplit, embedded.Count, summary.TotalCostUsd);
+        LogRunSummary(logger, summary.OffersAssigned, summary.GroupsCreated, summary.GroupsMerged, summary.GroupsSplit, embeddedCount, summary.TotalCostUsd);
         return summary;
     }
 
