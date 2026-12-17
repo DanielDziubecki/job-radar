@@ -239,6 +239,39 @@ public sealed class ProfileLoadingHostTests : IDisposable
     }
 
     [Fact]
+    public async Task ASameDrivePrefixFollowedByAnotherDriveNeverResolvesOffTheContentRoot()
+    {
+        // On Windows "C:D:x\profile.md" starts on the content root's drive, but what follows ("D:x\profile.md") is
+        // itself drive-relative on another drive: it must stop startup as unreadable, reported as configured.
+        // Elsewhere the same setting is an ordinary relative file name under the content root.
+        var otherDrive = char.ToUpperInvariant(_root[0]) == 'Q' ? "R" : "Q";
+        var configured = OperatingSystem.IsWindows()
+            ? _root[..2] + otherDrive + @":x\profile.md"
+            : "C:" + otherDrive + @":x\profile.md";
+        var spans = new InMemorySpans();
+        using var host = BuildHost(configured, new CollectingLoggerProvider(), spans);
+
+        var error = await Assert.ThrowsAsync<ProfileLoadException>(() => host.StartAsync());
+
+        var span = Assert.Single(spans.Spans, IsProfileLoad);
+        Assert.Equal(ActivityStatusCode.Error, span.Activity.Status);
+        Assert.Equal("False", span.Tag("profile.present"));
+        Assert.Null(span.Tag("profile.sha256"));
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Contains(configured, error.Message, StringComparison.Ordinal);
+            Assert.Contains("file could not be read", error.Message, StringComparison.Ordinal);
+            Assert.Equal(configured, span.Tag("profile.path"));
+        }
+        else
+        {
+            var expected = Path.Combine(_root, configured);
+            Assert.Contains("file not found", error.Message, StringComparison.Ordinal);
+            Assert.Equal(expected, span.Tag("profile.path"));
+        }
+    }
+
+    [Fact]
     public async Task ARelativePathResolvesAgainstTheContentRoot()
     {
         Directory.CreateDirectory(Path.Combine(_root, "x"));
