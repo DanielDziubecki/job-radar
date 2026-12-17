@@ -14,8 +14,9 @@ public static partial class ExactDedupKeys
 {
     /// <summary>
     /// Normalizes an offer URL: trims it, lowercases the scheme and host, treats http and https as equal, drops a
-    /// leading <c>www.</c>, the default port, the fragment and <c>utm_*</c> query parameters (keeping the others in
-    /// their order), and one trailing <c>/</c> of the path. User info is kept as written. A value that is not an absolute http(s) URL is only trimmed.
+    /// leading <c>www.</c>, the default port, the fragment and <c>utm_*</c> query parameters, and one trailing <c>/</c> of
+    /// the path. Each <c>utm_*</c> parameter goes with one separator; every other query segment, empty ones included,
+    /// is kept in its order, and a query left empty gets no <c>?</c>. User info is kept as written. A value that is not an absolute http(s) URL is only trimmed.
     /// </summary>
     public static string NormalizeUrl(string url)
     {
@@ -60,13 +61,13 @@ public static partial class ExactDedupKeys
         builder.Append(path);
         // Uri.Query starts with the single '?' delimiter; a further '?' belongs to the first parameter.
         var query = uri.Query.StartsWith('?') ? uri.Query[1..] : uri.Query;
-        var parameters = query
-            .Split('&', StringSplitOptions.RemoveEmptyEntries)
-            .Where(p => !p.StartsWith("utm_", StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        if (parameters.Count > 0)
+        // Empty segments are kept: a board can tell ?a=1&&b=2 from ?a=1&b=2, so the keys must too.
+        var kept = string.Join('&', query
+            .Split('&')
+            .Where(p => !p.StartsWith("utm_", StringComparison.OrdinalIgnoreCase)));
+        if (kept.Length > 0)
         {
-            builder.Append('?').AppendJoin('&', parameters);
+            builder.Append('?').Append(kept);
         }
 
         return builder.ToString();
@@ -107,26 +108,29 @@ public static partial class ExactDedupKeys
         return Convert.ToHexStringLower(SHA256.HashData(buffer.ToArray()));
     }
 
-    /// <summary>Trims, case-folds (culture-independent), removes diacritics (Kraków = Krakow, Łódź = Lodz) and collapses whitespace.</summary>
+    /// <summary>
+    /// Trims, case-folds (culture-independent), removes diacritics (Kraków = Krakow, Łódź = Lodz) and collapses
+    /// whitespace. Diacritics are classified per Unicode code point, so a supplementary-plane mark is stripped too.
+    /// </summary>
     public static string NormalizeText(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
         var decomposed = CaseFold(value).Normalize(NormalizationForm.FormD);
         var builder = new StringBuilder(decomposed.Length);
-        foreach (var c in decomposed)
+        foreach (var rune in decomposed.EnumerateRunes())
         {
-            if (CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark)
+            if (Rune.GetUnicodeCategory(rune) == UnicodeCategory.NonSpacingMark)
             {
                 continue;
             }
 
             // Letters with a stroke have no decomposition, so they are mapped by hand.
-            builder.Append(c switch
+            builder.Append(rune.Value switch
             {
-                'ł' => 'l',
-                'đ' => 'd',
-                'ø' => 'o',
-                _ => c,
+                'ł' => "l",
+                'đ' => "d",
+                'ø' => "o",
+                _ => rune.ToString(),
             });
         }
 
