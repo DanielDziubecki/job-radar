@@ -1,0 +1,134 @@
+using JobRadar.Core.Pipeline;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace JobRadar.Worker.Pipeline;
+
+/// <summary>
+/// The worker's only job scheduler: runs <see cref="IDailyPipeline"/> once a day at <see cref="PipelineOptions.RunAt"/>
+/// in <see cref="PipelineOptions.TimeZone"/>, never at startup, one run at a time. Each run gets the deadline instant
+/// (<see cref="PipelineOptions.Deadline"/> on the run's local date, or the next one when it is not later than RunAt).
+/// A run that throws is logged at Error and the schedule goes on; a run that overruns the next RunAt is not caught up.
+/// </summary>
+public sealed partial class PipelineHostedService(
+    IDailyPipeline pipeline,
+    IOptions<PipelineOptions> options,
+    TimeProvider timeProvider,
+    ILogger<PipelineHostedService> logger) : BackgroundService
+{
+    private DateTimeOffset _next;
+    private TimeZoneInfo? _zone;
+
+    /// <inheritdoc />
+    public override Task StartAsync(CancellationToken cancellationToken)
+    {
+        // Computed before the host reports started, so the first run is the first RunAt after startup.
+        _zone = options.Value.ResolveTimeZone();
+        _next = DailySchedule.NextRun(timeProvider.GetUtcNow(), options.Value.RunAt, _zone);
+        return base.StartAsync(cancellationToken);
+    }
+
+    /// <inheritdoc />
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var zone = _zone ?? throw new InvalidOperationException("The pipeline schedule was not started.");
+        var settings = options.Value;
+        try
+        {
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                var runAt = _next;
+                // Waits again if the timer fired early, so a run never starts before its RunAt.
+                for (var wait = runAt - timeProvider.GetUtcNow(); wait > TimeSpan.Zero; wait = runAt - timeProvider.GetUtcNow())
+                {
+                    await Task.Delay(wait, timeProvider, stoppingToken).ConfigureAwait(false);
+                }
+
+                var deadline = DailySchedule.Deadline(runAt, settings.RunAt, settings.Deadline, zone);
+                await RunOnceAsync(deadline, stoppingToken).ConfigureAwait(false);
+
+                // The next RunAt strictly after this one and after now: an overrun is not caught up.
+                var after = timeProvider.GetUtcNow() > runAt ? timeProvider.GetUtcNow() : runAt;
+                _next = DailySchedule.NextRun(after, settings.RunAt, zone);
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Shutdown requested: leave quietly.
+        }
+    }
+
+    private async Task RunOnceAsync(DateTimeOffset deadline, CancellationToken stoppingToken)
+    {
+        try
+        {
+            await pipeline.RunAsync(deadline, stoppingToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+        {
+            // One failed run must not stop the schedule or the worker.
+            LogRunFailed(logger, exception.GetType().Name);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Daily pipeline run failed ({ExceptionType})")]
+    private static partial void LogRunFailed(ILogger logger, string exceptionType);
+}
+
+/// <summary>Turns a local time of day in a time zone into instants, across clock changes.</summary>
+internal static class DailySchedule
+{
+    /// <summary>The first instant strictly after <paramref name="after"/> at which the local time is <paramref name="runAt"/>.</summary>
+    public static DateTimeOffset NextRun(DateTimeOffset after, TimeSpan runAt, TimeZoneInfo zone)
+    {
+        var localDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(after, zone).DateTime);
+        for (var day = localDate.AddDays(-1); ; day = day.AddDays(1))
+        {
+            var candidate = Instant(day, runAt, zone);
+            if (candidate > after)
+            {
+                return candidate;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The deadline of the run that started at <paramref name="runInstant"/>: <paramref name="deadline"/> on the run's
+    /// local date when it is later than <paramref name="runAt"/>, otherwise on the next local date.
+    /// </summary>
+    public static DateTimeOffset Deadline(DateTimeOffset runInstant, TimeSpan runAt, TimeSpan deadline, TimeZoneInfo zone)
+    {
+        var runDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(runInstant, zone).DateTime);
+        return Instant(deadline > runAt ? runDate : runDate.AddDays(1), deadline, zone);
+    }
+
+    /// <summary>
+    /// The instant of <paramref name="time"/> on local <paramref name="date"/>: a skipped local time moves to the
+    /// first valid instant after the gap (the clock change itself), and a repeated one takes its first occurrence.
+    /// </summary>
+    public static DateTimeOffset Instant(DateOnly date, TimeSpan time, TimeZoneInfo zone)
+    {
+        var local = date.ToDateTime(TimeOnly.FromTimeSpan(time), DateTimeKind.Unspecified);
+        if (zone.IsInvalidTime(local))
+        {
+            // Find where the skipped local times start; the change happens there at the offset in force before it.
+            var gapStart = local;
+            while (zone.IsInvalidTime(gapStart.AddMinutes(-1)))
+            {
+                gapStart = gapStart.AddMinutes(-1);
+            }
+
+            var offsetBefore = zone.GetUtcOffset(gapStart.AddMinutes(-1));
+            return new DateTimeOffset(gapStart, offsetBefore).ToUniversalTime();
+        }
+
+        if (zone.IsAmbiguousTime(local))
+        {
+            // The first occurrence has the larger offset (the one in force before the clocks go back).
+            return new DateTimeOffset(local, zone.GetAmbiguousTimeOffsets(local).Max()).ToUniversalTime();
+        }
+
+        return new DateTimeOffset(local, zone.GetUtcOffset(local)).ToUniversalTime();
+    }
+}

@@ -3,10 +3,12 @@ using JobRadar.Core.Deduplication;
 using JobRadar.Core.Digest;
 using JobRadar.Core.Extraction;
 using JobRadar.Core.Llm;
+using JobRadar.Core.Pipeline;
 using JobRadar.Core.Profile;
 using JobRadar.Core.Ranking;
 using JobRadar.Core.Telemetry;
 using JobRadar.Worker.Ingestion;
+using JobRadar.Worker.Pipeline;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -17,7 +19,10 @@ namespace JobRadar.Worker;
 /// <summary>Builds and runs the worker host, shared by <c>Program</c> and the tests.</summary>
 public static class WorkerHost
 {
-    /// <summary>Creates a host builder with the worker's options and hosted services registered.</summary>
+    /// <summary>
+    /// Creates a host builder with the worker's options and hosted services registered. The daily pipeline scheduler
+    /// (<see cref="PipelineHostedService"/>) is the only job scheduler.
+    /// </summary>
     public static HostApplicationBuilder CreateBuilder(string[] args)
     {
         var builder = Host.CreateApplicationBuilder(args);
@@ -36,6 +41,8 @@ public static class WorkerHost
         builder.Services.AddJobRadarDeduplication(builder.Configuration);
         builder.Services.AddJobRadarRanking(builder.Configuration);
         builder.Services.AddJobRadarDigest(builder.Configuration);
+        builder.Services.AddJobRadarPipeline(builder.Configuration);
+        builder.Services.AddHostedService<PipelineHostedService>();
         return builder;
     }
 
