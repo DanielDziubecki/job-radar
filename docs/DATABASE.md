@@ -220,18 +220,27 @@ ConnectionStrings__JobRadar='…' dotnet run --project src/JobRadar.Worker -- mi
 # Load only the data, into the existing tables, in one transaction
 pg_restore --data-only --single-transaction --disable-triggers --exit-on-error \
   --table=raw_offers --table=offers --table=offer_salary_ranges --table=offer_extractions --table=offer_embeddings --table=offer_scores \
-  --table=digests --table=digest_items \
+  --table=digests --table=digest_items --table=digests_id_seq --table=digest_items_id_seq \
   --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
 
-# Move the identity sequences past the restored ids
+# Move the identity sequences past the restored ids (the digest ones never below their dumped position)
 psql "postgresql://jobradar@127.0.0.1:5432/jobradar" <<'SQL'
 SELECT setval(pg_get_serial_sequence('raw_offers', 'id'), coalesce(max(id), 0) + 1, false) FROM raw_offers;
 SELECT setval(pg_get_serial_sequence('offers', 'id'), coalesce(max(id), 0) + 1, false) FROM offers;
 SELECT setval(pg_get_serial_sequence('offer_salary_ranges', 'id'), coalesce(max(id), 0) + 1, false) FROM offer_salary_ranges;
-SELECT setval(pg_get_serial_sequence('digests', 'id'), coalesce(max(id), 0) + 1, false) FROM digests;
-SELECT setval(pg_get_serial_sequence('digest_items', 'id'), coalesce(max(id), 0) + 1, false) FROM digest_items;
+SELECT setval('digests_id_seq', greatest(coalesce((SELECT max(id) FROM digests), 0) + 1,
+  (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM digests_id_seq)), false);
+SELECT setval('digest_items_id_seq', greatest(coalesce((SELECT max(id) FROM digest_items), 0) + 1,
+  (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM digest_items_id_seq)), false);
 SQL
 ```
+
+The `digests_id_seq` and `digest_items_id_seq` entries load each sequence's position from the dump.
+That position, not `max(id)`, is the lower bound: when the newest digest was deleted before the
+dump, `max(id)` is below ids already used, and a 👍/👎 link sent for such an id stays valid
+(tokens are signed, not stored). Resetting to `max(id) + 1` would hand that id to a new item, and
+the old link would then vote on a different offer. See "Restoring `digests` and `digest_items`"
+below for the check.
 
 `offer_extractions`, `offer_embeddings` and `offer_scores` have no identity sequence: their keys
 are the raw offer's id, the offer's id, and the offer's id with the profile version.
@@ -274,8 +283,9 @@ only from the one taken before its table was dropped. Keep the dump until every 
 restored and verified.
 
 Every rollback of an older migration reverts `AddDigests` first (the next section), with this
-same dump, and after `migrate` has applied `AddDigests` again it restores `digests` and then
-`digest_items` from this same dump, as the next section says, before any writer restarts. Tables
+same dump, and after `migrate` has applied `AddDigests` again it **always** restores `digests` and
+then `digest_items` from this same dump ("Restoring `digests` and `digest_items`" below), before
+any writer restarts. Tables
 whose rows survived a revert are never reloaded.
 
 ## Reverting `AddDigests` (deliberate rollback)
@@ -285,9 +295,11 @@ Its `Down` **drops `digest_items` and then `digests`, and with them the record o
 of which offers it listed**. `raw_offers`, `offers`, `offer_salary_ranges`, `offer_extractions`,
 `offer_embeddings` and `offer_scores` and their rows are kept.
 
-Know the cost before you do it: once `AddDigests` is applied again, both tables are empty, so
-**every qualifying offer counts as never shown and can appear in a digest again**, and the 👍/👎
-links already sent point at `digest_items` ids that no longer exist.
+The digest history is never given up: after `migrate` applies `AddDigests` again, both tables
+**must** be restored from the dump (below) before any writer restarts. Left empty, every
+qualifying offer would count as never shown and could appear in a digest again, and new
+`digest_items` would reuse the ids that 👍/👎 links already sent carry, so an old link would vote
+on a different offer.
 
 Stop the worker and the API first (every instance), so no digest is composed and no feedback is
 handled while you revert. Take and verify the dump (steps 1–3 above), then, with the EF Core tools:
@@ -306,38 +318,69 @@ DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddDigests';
 COMMIT;
 ```
 
-To keep the digests, after `migrate` has applied `AddDigests` again, restore **only** `digests`
-and then `digest_items` from the dump, with every writer still stopped. They are two separate
-`pg_restore` runs, `digests` first: the foreign keys stay on, and `digest_items` references
-`digests` (the order of `--table` options in one run does not set the load order). Do not use the
-full data-only restore above: the other six tables still hold their rows.
+Then apply the migration again and restore the digest tables, as the next section says. This
+is not optional.
 
 ```bash
 ConnectionStrings__JobRadar='…' dotnet run --project src/JobRadar.Worker -- migrate
-
-pg_restore --data-only --single-transaction --exit-on-error \
-  --table=digests \
-  --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
-
-pg_restore --data-only --single-transaction --exit-on-error \
-  --table=digest_items \
-  --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
-
-# Move both identity sequences past the restored ids
-psql "postgresql://jobradar@127.0.0.1:5432/jobradar" <<'SQL'
-SELECT setval(pg_get_serial_sequence('digests', 'id'), coalesce(max(id), 0) + 1, false) FROM digests;
-SELECT setval(pg_get_serial_sequence('digest_items', 'id'), coalesce(max(id), 0) + 1, false) FROM digest_items;
-SQL
 ```
 
-`--disable-triggers` is not needed: `digests` is loaded before `digest_items`, and the other
-target, `offers`, still holds every row. Then check that the counts of `digests` and
-`digest_items` equal the ones from step 3, before any writer restarts:
+### Restoring `digests` and `digest_items`
 
-```bash
-psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
-  "SELECT (SELECT count(*) FROM digests), (SELECT count(*) FROM digest_items);"
-```
+Every rollback that reverts `AddDigests` (this one and every older one below) ends with these
+steps, after `migrate` has applied `AddDigests` again and with every writer still stopped. Use
+**the one dump** taken and verified before any table was dropped. Do not use the full data-only
+restore above: the other tables still hold their rows, and reloading them fails on duplicate keys.
+
+1. **Restore `digests`, then `digest_items`**, each with its identity sequence. They are two
+   separate `pg_restore` runs, `digests` first: the foreign keys stay on, and `digest_items`
+   references `digests` (the order of `--table` options in one run does not set the load order).
+   `--disable-triggers` is not needed: `digests` is loaded first, and the other target, `offers`,
+   still holds every row.
+
+   ```bash
+   pg_restore --data-only --single-transaction --exit-on-error \
+     --table=digests --table=digests_id_seq \
+     --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
+
+   pg_restore --data-only --single-transaction --exit-on-error \
+     --table=digest_items --table=digest_items_id_seq \
+     --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" jobradar-before-revert.dump
+   ```
+
+   The `*_id_seq` entries set each identity sequence to its position in the dump, which can be
+   ahead of `max(id)` when the newest digest was deleted before the dump.
+
+2. **Move both identity sequences past the restored ids, never below the dumped position.** The
+   lower bound is the larger of `max(id) + 1` and the sequence's next value as restored:
+
+   ```bash
+   psql "postgresql://jobradar@127.0.0.1:5432/jobradar" <<'SQL'
+   SELECT setval('digests_id_seq', greatest(coalesce((SELECT max(id) FROM digests), 0) + 1,
+     (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM digests_id_seq)), false);
+   SELECT setval('digest_items_id_seq', greatest(coalesce((SELECT max(id) FROM digest_items), 0) + 1,
+     (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM digest_items_id_seq)), false);
+   SQL
+   ```
+
+   Never reset them to `max(id) + 1` alone: a 👍/👎 link sent for an id above the remaining rows
+   stays valid (tokens are signed, not stored), and a new item with that id would make it vote on
+   a different offer.
+
+3. **Check before any writer restarts.** The counts of `digests` and `digest_items` must equal the
+   ones from step 3, and each sequence's next value must be at least the one in the dump:
+
+   ```bash
+   psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
+     "SELECT (SELECT count(*) FROM digests), (SELECT count(*) FROM digest_items);"
+   psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
+     "SELECT last_value, is_called FROM digests_id_seq UNION ALL SELECT last_value, is_called FROM digest_items_id_seq;"
+   pg_restore --data-only --table=digests_id_seq --table=digest_items_id_seq --file=- jobradar-before-revert.dump | grep setval
+   ```
+
+   `is_called` is `f` after step 2, so `last_value` is the next id; it must be greater than the
+   value in the dump's `setval(…, <value>, true)` line. If a count or a sequence does not match,
+   do not start the worker or the API.
 
 ## Reverting `AddOfferScores` (deliberate rollback)
 
@@ -388,10 +431,11 @@ pg_restore --data-only --single-transaction --exit-on-error \
 Then check that the count of `offer_scores` equals the one from step 3 and that the other five
 offer table counts are unchanged.
 
-The same `migrate` run applies `AddDigests` again as well. Restore `digests` and then
-`digest_items` from **the same dump**, set both identity sequences and check both counts against
-step 3, exactly as in "Reverting `AddDigests`" above, before the worker and the API restart. Do
-not reload any other table: they kept their rows.
+Whether or not you restore `offer_scores`, run `migrate` again: it applies `AddDigests` again as
+well. Then follow "Restoring `digests` and `digest_items`" above with **the same dump** (both
+tables, both sequences from the dump as a lower bound, both counts checked against step 3)
+before the worker and the API restart. This is required. Do not reload any other table: they kept
+their rows.
 
 ## Reverting `AddOfferEmbeddings` (deliberate rollback)
 
@@ -442,10 +486,11 @@ pg_restore --data-only --single-transaction --exit-on-error \
 ```
 
 Then check that the count of `offer_embeddings` equals the one from step 3 and that the other
-four counts are unchanged. The same `migrate` run applies `AddOfferScores` and `AddDigests` again
-as well: restore `offer_scores` from the same dump as in the section above, then `digests` and
-then `digest_items`, with both identity sequences set and both counts checked against step 3, as
-in "Reverting `AddDigests`", before the worker and the API restart. Do not reload any other table.
+four counts are unchanged. Whether or not you restore `offer_embeddings`, run `migrate` again: it
+applies `AddOfferScores` and `AddDigests` again as well. Restore `offer_scores` from the same dump
+as in the section above, then follow "Restoring `digests` and `digest_items`" above (both tables,
+both sequences from the dump as a lower bound, both counts checked against step 3) before the
+worker and the API restart. The digest restore is required. Do not reload any other table.
 
 ## Reverting `AddOfferExtractions` (deliberate rollback)
 
@@ -511,6 +556,7 @@ psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
 The same `migrate` run applies `AddOfferEmbeddings`, `AddOfferScores` and `AddDigests` again as
 well. Restore `offer_embeddings`, then `offer_scores`, then `digests` and then `digest_items` as in
 the sections above **from the same dump** (`jobradar-before-revert.dump`, taken before any table
-was dropped), set the `digests` and `digest_items` identity sequences, and check that all four
-counts equal the ones from step 3 before the worker and the API restart. Do not reload
+was dropped). The digest tables follow "Restoring `digests` and `digest_items`" above, with both
+sequences from the dump as a lower bound; this is required. Check that all four counts equal the
+ones from step 3 before the worker and the API restart. Do not reload
 `raw_offers`, `offers` or `offer_salary_ranges`: they kept their rows.
