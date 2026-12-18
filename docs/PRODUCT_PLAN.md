@@ -1,7 +1,7 @@
 # Product plan: Job Radar
 
-> The factory planner turns this file into milestones and tickets. Changes to this file
-> re-open planning. Decisions marked OPEN must be escalated, not guessed.
+> This file is the source the factory plans milestones and tickets from; a change to it re-opens
+> planning. Items marked OPEN are decisions Daniel has not made yet.
 >
 > The repository is **public** (factory ADR-014). Nothing private goes into it: no CV, profile,
 > notes, ratings, eval sets or keys. See "Where private things live".
