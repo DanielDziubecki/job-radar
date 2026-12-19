@@ -89,8 +89,11 @@ environment and stops there if any is missing (step 6):
    one for `production`, typed into the ai-factory's `scripts/setup-railway.sh` on the VPS (ai-factory
    `docs/SETUP.md`, "Railway").
 
-The worker's profile (`Profile__Path`, [PROFILE.md](PROFILE.md)) is a file outside this repository;
-until it is set in Railway, the worker runs without one, as it does outside Development.
+The owner's profile is the `owner_profile` row, edited on the api's `/profile` page while the private-data guard is
+open ([PROFILE.md](PROFILE.md)). The legacy file (`Profile__Path`) is only the fallback when there is no row; with
+neither, each run skips ranking, digest and delivery ("no profile") and still succeeds. The worker's pre-deploy
+`migrate` adds the table (`AddOwnerProfile`); back up `owner_profile` before any rollback past it
+([DATABASE.md](DATABASE.md), "The owner's profile").
 
 ## Private data
 

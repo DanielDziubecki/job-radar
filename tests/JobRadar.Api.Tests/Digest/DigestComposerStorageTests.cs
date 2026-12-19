@@ -51,7 +51,7 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
 
         await using var services = BuildServices(db, profile, maxOffers: 5);
 
-        var digest = await services.GetRequiredService<IDigestComposer>().ComposeAsync(CancellationToken.None);
+        var digest = await services.GetRequiredService<IDigestComposer>().ComposeAsync(profile.Snapshot, CancellationToken.None);
 
         long[] expected = [offers[2].OfferId, offers[7].OfferId, offers[4].OfferId, offers[9].OfferId, offers[1].OfferId];
         Assert.True(offers[1].OfferId < offers[5].OfferId);
@@ -88,7 +88,7 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         await ScoreAsync(db, otherVersion, new string('b', 64), 99);
         await using var services = BuildServices(db, profile);
 
-        var digest = await services.GetRequiredService<IDigestComposer>().ComposeAsync(CancellationToken.None);
+        var digest = await services.GetRequiredService<IDigestComposer>().ComposeAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.True(canonical.OfferId < duplicate.OfferId);
         Assert.Equal([canonical.OfferId], digest.Items.Select(i => i.OfferId));
@@ -111,12 +111,12 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         await ScoreAsync(db, shown, profile.Version, 90);
         await using var services = BuildServices(db, profile);
         var composer = services.GetRequiredService<IDigestComposer>();
-        var first = await composer.ComposeAsync(CancellationToken.None);
+        var first = await composer.ComposeAsync(profile.Snapshot, CancellationToken.None);
         Assert.Equal([shown.OfferId], first.Items.Select(i => i.OfferId));
         var unrelated = await SeedAsync(db, "u");
         await ScoreAsync(db, unrelated, profile.Version, 40);
 
-        var second = await composer.ComposeAsync(CancellationToken.None);
+        var second = await composer.ComposeAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.Equal([unrelated.OfferId], second.Items.Select(i => i.OfferId));
     }
@@ -134,13 +134,13 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         await ScoreAsync(db, x, profile.Version, 80);
         await using var services = BuildServices(db, profile);
         var composer = services.GetRequiredService<IDigestComposer>();
-        var first = await composer.ComposeAsync(CancellationToken.None);
+        var first = await composer.ComposeAsync(profile.Snapshot, CancellationToken.None);
         Assert.Equal([x.OfferId], first.Items.Select(i => i.OfferId));
         await SetGroupAsync(db, y, group);
         var unrelated = await SeedAsync(db, "u");
         await ScoreAsync(db, unrelated, profile.Version, 40);
 
-        var second = await composer.ComposeAsync(CancellationToken.None);
+        var second = await composer.ComposeAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.True(y.OfferId < x.OfferId);
         Assert.Equal([unrelated.OfferId], second.Items.Select(i => i.OfferId));
@@ -166,7 +166,7 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         await ScoreAsync(db, bare, profile.Version, 60, "Partial fit.", []);
         await using var services = BuildServices(db, profile);
 
-        var digest = await services.GetRequiredService<IDigestComposer>().ComposeAsync(CancellationToken.None);
+        var digest = await services.GetRequiredService<IDigestComposer>().ComposeAsync(profile.Snapshot, CancellationToken.None);
 
         var html = HtmlOffers(digest.HtmlBody);
         var text = TextOffers(digest.TextBody);
@@ -200,13 +200,13 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         await ScoreAsync(db, b, profile.Version, 70);
         await using var services = BuildServices(db, profile);
         var composer = services.GetRequiredService<IDigestComposer>();
-        var first = await composer.ComposeAsync(CancellationToken.None);
+        var first = await composer.ComposeAsync(profile.Snapshot, CancellationToken.None);
         var c = await SeedAsync(db, "c");
         var d = await SeedAsync(db, "d");
         await ScoreAsync(db, c, profile.Version, 90);
         await ScoreAsync(db, d, profile.Version, 50);
 
-        var second = await composer.ComposeAsync(CancellationToken.None);
+        var second = await composer.ComposeAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.Equal([a.OfferId, b.OfferId], first.Items.Select(i => i.OfferId));
         Assert.Equal([c.OfferId, d.OfferId], second.Items.Select(i => i.OfferId));
@@ -241,7 +241,7 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         var profile = WriteProfile();
         await using var services = BuildServices(db, profile);
 
-        var digest = await services.GetRequiredService<IDigestComposer>().ComposeAsync(CancellationToken.None);
+        var digest = await services.GetRequiredService<IDigestComposer>().ComposeAsync(profile.Snapshot, CancellationToken.None);
 
         AssertEmptyDigest(digest);
         Assert.Equal([$"{digest.DigestId} 0 {profile.Version}"], await DigestRowsAsync(db));
@@ -258,9 +258,9 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         await ScoreAsync(db, shown, profile.Version, 80);
         await using var services = BuildServices(db, profile);
         var composer = services.GetRequiredService<IDigestComposer>();
-        var first = await composer.ComposeAsync(CancellationToken.None);
+        var first = await composer.ComposeAsync(profile.Snapshot, CancellationToken.None);
 
-        var second = await composer.ComposeAsync(CancellationToken.None);
+        var second = await composer.ComposeAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.Single(first.Items);
         AssertEmptyDigest(second);
@@ -287,7 +287,7 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         await using var services = BuildServices(db, profile);
         var before = DateTimeOffset.UtcNow;
 
-        var digest = await services.GetRequiredService<IDigestComposer>().ComposeAsync(CancellationToken.None);
+        var digest = await services.GetRequiredService<IDigestComposer>().ComposeAsync(profile.Snapshot, CancellationToken.None);
 
         var after = DateTimeOffset.UtcNow;
         Assert.Equal([$"{digest.DigestId} 3 {profile.Version}"], await DigestRowsAsync(db));
@@ -327,7 +327,7 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         await ScoreAsync(db, scripted, profile.Version, 80);
         await using var services = BuildServices(db, profile);
 
-        var digest = await services.GetRequiredService<IDigestComposer>().ComposeAsync(CancellationToken.None);
+        var digest = await services.GetRequiredService<IDigestComposer>().ComposeAsync(profile.Snapshot, CancellationToken.None);
 
         var html = digest.HtmlBody;
         Assert.DoesNotContain("<script", html, StringComparison.OrdinalIgnoreCase);
@@ -362,7 +362,7 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         Assert.Equal(scriptUrl, text[1].Url);
     }
 
-    // ---- AC10: not configured or no profile: throws and writes nothing ------------------------------------
+    // ---- AC10: not configured: throws and writes nothing ------------------------------------
 
     [Theory]
     [Trait("Category", "Integration")]
@@ -378,27 +378,9 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
             db, profile, signer: setting == "Digest:LinkSigningKey" ? "" : Signer, baseUrl: setting == "Digest:FeedbackBaseUrl" ? " " : BaseUrl);
 
         var error = await Assert.ThrowsAsync<DigestNotConfiguredException>(
-            () => services.GetRequiredService<IDigestComposer>().ComposeAsync(CancellationToken.None));
+            () => services.GetRequiredService<IDigestComposer>().ComposeAsync(profile.Snapshot, CancellationToken.None));
 
         Assert.Contains(setting, error.Message, StringComparison.Ordinal);
-        Assert.Empty(await DigestRowsAsync(db));
-        Assert.Empty(await DigestItemRowsAsync(db));
-    }
-
-    [Fact]
-    [Trait("Category", "Integration")]
-    public async Task AnUnreadableProfileThrowsAProfileLoadExceptionAndWritesNothing()
-    {
-        var db = await postgres.CreateMigratedDatabaseAsync();
-        var profile = WriteProfile();
-        var offer = await SeedAsync(db, "ready");
-        await ScoreAsync(db, offer, profile.Version, 80);
-        var missing = profile with { Path = Path.Combine(_directory, $"missing-{Guid.NewGuid():N}.md") };
-        await using var services = BuildServices(db, missing);
-
-        await Assert.ThrowsAsync<ProfileLoadException>(
-            () => services.GetRequiredService<IDigestComposer>().ComposeAsync(CancellationToken.None));
-
         Assert.Empty(await DigestRowsAsync(db));
         Assert.Empty(await DigestItemRowsAsync(db));
     }
@@ -414,16 +396,13 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         var offer = await SeedAsync(db, "ready");
         await ScoreAsync(db, offer, profile.Version, 80);
         var commands = new CountingCommandInterceptor();
-        CountingProfileProvider? counting = null;
-        await using var services = BuildServices(db, profile, open: false, interceptor: commands, wrapProvider: inner => counting = new CountingProfileProvider(inner));
+        await using var services = BuildServices(db, profile, open: false, interceptor: commands);
 
         var error = await Assert.ThrowsAsync<PrivateDataLockedException>(
-            () => services.GetRequiredService<IDigestComposer>().ComposeAsync(CancellationToken.None));
+            () => services.GetRequiredService<IDigestComposer>().ComposeAsync(profile.Snapshot, CancellationToken.None));
 
         Assert.Equal(PrivateDataLockReason.Production, error.Reason);
         Assert.Equal(0, commands.Count);
-        Assert.NotNull(counting);
-        Assert.Equal(0, counting.Calls);
         Assert.Empty(await DigestRowsAsync(db));
         Assert.Empty(await DigestItemRowsAsync(db));
     }
@@ -455,14 +434,12 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         services.AddSingleton<IConfiguration>(configuration);
         services.AddSingleton<IHostEnvironment>(new NamedHostEnvironment(Environments.Development));
         services.AddSingleton<IEnvironmentVariableReader>(new FixedEnvironmentVariables());
-        services.AddSingleton(provider => new ProfileFile(new ProfileOptions(profile.Path, IsExplicit: true), provider.GetRequiredService<PrivateDataGuard>()));
-        services.AddSingleton<IProfileProvider>(provider => new FileProfileProvider(provider.GetRequiredService<ProfileFile>()));
         services.AddJobRadarDigest(configuration);
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         Assert.Equal(PrivateDataMode.LocalDevelopment, provider.GetRequiredService<PrivateDataGuard>().Evaluate().Mode);
 
         var error = await Assert.ThrowsAsync<PrivateDataLockedException>(
-            () => provider.GetRequiredService<IDigestComposer>().ComposeAsync(CancellationToken.None));
+            () => provider.GetRequiredService<IDigestComposer>().ComposeAsync(profile.Snapshot, CancellationToken.None));
 
         Assert.Equal(PrivateDataLockReason.ConflictingSignals, error.Reason);
         Assert.Equal(0, opened.OpeningsTo("192.0.2.10"));
@@ -486,7 +463,7 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         var logs = new CollectingLoggerProvider();
         await using var services = BuildServices(db, profile, logs: logs);
 
-        var digest = await services.GetRequiredService<IDigestComposer>().ComposeAsync(CancellationToken.None);
+        var digest = await services.GetRequiredService<IDigestComposer>().ComposeAsync(profile.Snapshot, CancellationToken.None);
 
         var entries = logs.Entries.Where(e => e.Category.StartsWith("JobRadar", StringComparison.Ordinal)).ToList();
         var entry = Assert.Single(entries);
@@ -513,7 +490,7 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
 
     // ---- helpers ----------------------------------------------------------------------------------------
 
-    private sealed record TestProfile(string Path, string Version, string Sentinel, IReadOnlyList<string> NonBlankLines);
+    private sealed record TestProfile(string Path, string Version, string Sentinel, IReadOnlyList<string> NonBlankLines, ProfileSnapshot Snapshot);
 
     private sealed record Seeded(long OfferId, long RawOfferId, string Title, string Url, string ContentHash);
 
@@ -633,7 +610,7 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         File.WriteAllBytes(path, bytes);
         var version = Convert.ToHexStringLower(SHA256.HashData(bytes));
         var lines = text.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
-        return new TestProfile(path, version, sentinel, lines);
+        return new TestProfile(path, version, sentinel, lines, ProfileSnapshot.FromFile(ProfileParser.Parse(text), version));
     }
 
     private static ServiceProvider BuildServices(
@@ -644,8 +621,7 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         string? baseUrl = null,
         CollectingLoggerProvider? logs = null,
         bool open = true,
-        CountingCommandInterceptor? interceptor = null,
-        Func<IProfileProvider, IProfileProvider>? wrapProvider = null)
+        CountingCommandInterceptor? interceptor = null)
     {
         var settings = PrivateDataTestSettings.Open();
         settings["Digest:LinkSigningKey"] = signer ?? Signer;
@@ -671,12 +647,6 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         services.AddSingleton<IConfiguration>(configuration);
         services.AddSingleton<IHostEnvironment>(new NamedHostEnvironment(Environments.Production));
         services.AddSingleton<IEnvironmentVariableReader>(open ? FixedEnvironmentVariables.Staging() : FixedEnvironmentVariables.Production());
-        services.AddSingleton(provider => new ProfileFile(new ProfileOptions(profile.Path, IsExplicit: true), provider.GetRequiredService<PrivateDataGuard>()));
-        services.AddSingleton<IProfileProvider>(provider =>
-        {
-            IProfileProvider inner = new FileProfileProvider(provider.GetRequiredService<ProfileFile>());
-            return wrapProvider is null ? inner : wrapProvider(inner);
-        });
         services.AddJobRadarDigest(configuration);
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
     }

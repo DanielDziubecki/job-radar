@@ -7,6 +7,9 @@ using JobRadar.Core.Digest;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Pipeline;
 using JobRadar.Core.PrivateData;
+using JobRadar.Core.Profile;
+using JobRadar.Core.Ranking;
+using JobRadar.Core.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
@@ -15,6 +18,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Npgsql;
+using OpenTelemetry.Logs;
 using OpenTelemetry.Trace;
 
 namespace JobRadar.Worker.Tests.Pipeline;
@@ -287,20 +291,12 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
 
     // ---- AC3, AC11: a failing ranking stage stops the run before the digest -----------------------------------
 
-    public static TheoryData<string, string> RankingFailures => new()
-    {
-        { "ranking client throws", nameof(InvalidOperationException) },
-        { "profile missing", "ProfileLoadException" },
-    };
-
-    [Theory]
+    [Fact]
     [Trait("Category", "Integration")]
-    [MemberData(nameof(RankingFailures))]
-    public async Task AFailedRankingStageIsLoggedAndMarkedOnItsSpanAndNothingIsComposedOrDelivered(string failure, string exceptionType)
+    public async Task AFailedRankingStageIsLoggedAndMarkedOnItsSpanAndNothingIsComposedOrDelivered()
     {
-        var run = await ArrangeAsync(
-            throwFromRanking: failure == "ranking client throws",
-            withProfile: failure != "profile missing");
+        const string exceptionType = nameof(InvalidOperationException);
+        var run = await ArrangeAsync(throwFromRanking: true);
 
         var summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
 
@@ -559,6 +555,209 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             runs.Select(a => a.GetTagItem(DailyPipeline.PrivateDataTag) as string));
     }
 
+    // ---- M1-T5 AC7: a DB-only run ranks with the saved preferences, one version throughout ----------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithASavedProfileAndNoProfileFileEveryRankingRequestCarriesTheSavedTextAndScoresAndDigestShareItsVersion()
+    {
+        var saved = $"Fictional preferences: small product teams, remote. {_profileSentinel}\r\nSecond line about retrieval work.";
+        var run = await ArrangeAsync(profileFile: ProfileFileKind.None, savedPreferences: saved);
+        var version = await SavedVersionAsync(run.Database);
+
+        var summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.All(summary.Stages, s => Assert.Equal(PipelineStageStatus.Succeeded, s.Status));
+        Assert.Equal(3, run.Ranking.Calls.Count);
+        Assert.All(run.Ranking.Calls, call =>
+        {
+            Assert.Equal(saved.Replace("\r\n", "\n", StringComparison.Ordinal) + "\n", PreferencesSent(call));
+            Assert.True(call.ProfileData);
+        });
+        var (scores, digests) = await VersionsAsync(run.Database);
+        Assert.Equal(3, scores.Count);
+        Assert.All(scores, v => Assert.Equal(version, v));
+        Assert.Equal([version], digests);
+        var rankingSpans = run.Spans.Spans.Where(s => s.Activity.DisplayName == RankingJob.SpanName).ToList();
+        Assert.Equal(3, rankingSpans.Count);
+        Assert.All(rankingSpans, s => Assert.Equal(version, s.Activity.GetTagItem(RankingJob.ProfileVersionTag)));
+        Assert.Equal(0, run.FileReads.Reads);
+    }
+
+    // ---- M1-T5 AC8: a save between runs gives a new version; the old rows stay ---------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task SavingDifferentPreferencesBetweenRunsGivesANewVersionThatTheNextRunsScoresAndDigestCarry()
+    {
+        var run = await ArrangeAsync(profileFile: ProfileFileKind.None, savedPreferences: "Fictional first preferences: backend teams.");
+        var v1 = await SavedVersionAsync(run.Database);
+        await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        var (firstScores, _) = await VersionsAsync(run.Database);
+
+        var v2 = await SavePreferencesAsync(run.Database, "Fictional second preferences: retrieval teams.");
+        var second = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.NotEqual(v1, v2);
+        Assert.All(second.Stages, s => Assert.Equal(PipelineStageStatus.Succeeded, s.Status));
+        var (scores, digests) = await VersionsAsync(run.Database);
+        Assert.Equal(3, firstScores.Count);
+        Assert.Equal(3, scores.Count(v => v == v1));
+        Assert.Equal(3, scores.Count(v => v == v2));
+        Assert.Equal([v1, v2], digests);
+    }
+
+    // ---- M1-T5 AC9: a save during a run doesn't split the run's versions ----------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ASaveCommittedWhileTheFirstRankingCallIsAnsweredLeavesTheWholeRunOnItsStartingVersion()
+    {
+        string? v2 = null;
+        var run = await ArrangeAsync(
+            profileFile: ProfileFileKind.None,
+            savedPreferences: "Fictional preferences before the edit.",
+            wrapRanking: (database, inner) => new FirstCallHookChatClient(inner, async () =>
+                v2 = await SavePreferencesAsync(database, "Fictional preferences saved during the run.")));
+        var v1 = await SavedVersionAsync(run.Database);
+
+        var first = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        var (firstScores, firstDigests) = await VersionsAsync(run.Database);
+        var second = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.NotNull(v2);
+        Assert.NotEqual(v1, v2);
+        Assert.Equal(v2, await SavedVersionAsync(run.Database));
+        Assert.All(first.Stages, s => Assert.Equal(PipelineStageStatus.Succeeded, s.Status));
+        Assert.Equal(3, firstScores.Count);
+        Assert.All(firstScores, v => Assert.Equal(v1, v));
+        Assert.Equal([v1], firstDigests);
+        Assert.All(second.Stages, s => Assert.Equal(PipelineStageStatus.Succeeded, s.Status));
+        var (scores, digests) = await VersionsAsync(run.Database);
+        Assert.Equal(3, scores.Count(v => v == v2));
+        Assert.Equal([v1, v2], digests);
+    }
+
+    // ---- M1-T5 AC10: with a saved row, profile.md is never opened ------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithASavedProfileAMalformedProfileFileIsOpenedZeroTimesAcrossHostBuildTelemetryAndTheRun()
+    {
+        await using var otlp = new OtlpTestReceiver();
+        var run = await ArrangeAsync(profileFile: ProfileFileKind.Malformed, savedPreferences: "Fictional preferences: data platform teams.", otlp: otlp);
+        Assert.Equal(0, run.FileReads.Reads);
+
+        await run.Host.StartAsync();
+        PipelineRunSummary summary;
+        try
+        {
+            summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        }
+        finally
+        {
+            await run.Host.StopAsync();
+        }
+
+        Assert.Equal(0, run.FileReads.Reads);
+        Assert.All(summary.Stages, s => Assert.Equal(PipelineStageStatus.Succeeded, s.Status));
+        Assert.True(summary.Delivered);
+        var version = await SavedVersionAsync(run.Database);
+        Assert.Equal([version], (await VersionsAsync(run.Database)).Digests);
+        Assert.True(await otlp.WaitUntilAsync(r => Otlp.Spans(r.Where(x => x.Path == "/v1/traces")).Any(span => span.Name == RankingJob.SpanName)), "no ranking span was exported");
+        Assert.True(
+            await otlp.WaitUntilAsync(r => Otlp.DetailedLogs(r.Where(x => x.Path == "/v1/logs")).Any(l => l.ScopeName == typeof(RankingJob).FullName && l.Body.StartsWith("Ranking run:", StringComparison.Ordinal))),
+            "the run's ranking log was not exported");
+        Assert.Equal(0, run.FileReads.Reads);
+    }
+
+    // ---- M1-T5 AC11: no row: the profile.md fallback, versioned by the file's SHA-256 -----------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithNoSavedProfileAValidProfileFileIsTheFallbackAndScoresAndDigestShareItsSha256()
+    {
+        var run = await ArrangeAsync(profileFile: ProfileFileKind.Valid);
+        var path = Assert.IsType<string>(run.Host.Services.GetRequiredService<IConfiguration>()[TelemetryTestSettings.ProfilePath]);
+        var sha256 = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(path)));
+
+        var summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.All(summary.Stages, s => Assert.Equal(PipelineStageStatus.Succeeded, s.Status));
+        Assert.Equal(1, run.FileReads.Reads);
+        Assert.All(run.Ranking.Calls, call => Assert.Equal("- Small teams\n", PreferencesSent(call)));
+        Assert.All(run.Ranking.Calls, call => Assert.Contains(_profileSentinel, call.Messages[1].Text, StringComparison.Ordinal));
+        var (scores, digests) = await VersionsAsync(run.Database);
+        Assert.Equal(3, scores.Count);
+        Assert.All(scores, v => Assert.Equal(sha256, v));
+        Assert.Equal([sha256], digests);
+    }
+
+    // ---- M1-T5 AC12: neither a row nor a file: the private stages are skipped, the run succeeds ------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithNoSavedProfileAndNoProfileFileRankingDigestAndDeliveryAreSkippedForNoProfileAndNothingIsWritten()
+    {
+        var run = await ArrangeAsync(profileFile: ProfileFileKind.None);
+
+        var summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.Equal(
+            [PipelineStageStatus.Succeeded, PipelineStageStatus.Succeeded, PipelineStageStatus.Succeeded,
+             PipelineStageStatus.Skipped, PipelineStageStatus.Skipped, PipelineStageStatus.Skipped],
+            summary.Stages.Select(s => s.Status));
+        Assert.All(summary.Stages.Skip(3), s => Assert.Equal(DailyPipeline.NoProfileReason, s.SkipReason));
+        Assert.DoesNotContain(summary.Stages, s => s.Status == PipelineStageStatus.Failed);
+        Assert.Equal((0L, 0), ((await CountsAsync(run.Database)).Scores, await DigestRowsAsync(run.Database)));
+        Assert.False(summary.Delivered);
+        Assert.Null(summary.DigestId);
+        Assert.Empty(run.Ranking.Calls);
+        Assert.Empty(Directory.GetFiles(run.DeliveryDirectory, "*", SearchOption.AllDirectories));
+        Assert.DoesNotContain(run.Logs.Entries, e => e.Level >= LogLevel.Error);
+        Assert.Contains(run.Logs.Entries, e => e.Level == LogLevel.Information
+            && e.Category == typeof(DailyPipeline).FullName
+            && e.State.Any(p => p.Key == "SkipReason" && Equals(p.Value, DailyPipeline.NoProfileReason)));
+        var root = SingleSpan(run, DailyPipeline.RunSpanName);
+        Assert.NotEqual(ActivityStatusCode.Error, root.Status);
+        Assert.Equal(DailyPipeline.NoProfileReason, root.GetTagItem(DailyPipeline.SkipReasonTag));
+        Assert.Equal(0, run.FileReads.Reads);
+    }
+
+    // ---- M1-T5 AC13: a malformed file fails only that run; a saved row then recovers -----------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AMalformedProfileFileFailsOnlyThatRunsRankingAndTheNextRunSucceedsOnceAProfileIsSaved()
+    {
+        var run = await ArrangeAsync(profileFile: ProfileFileKind.Malformed);
+        await run.Host.StartAsync();
+        try
+        {
+            var first = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+            Assert.Equal(PipelineStageStatus.Failed, first[PipelineStage.Ranking].Status);
+            Assert.Equal(nameof(ProfileLoadException), first[PipelineStage.Ranking].ErrorType);
+            Assert.Equal(PipelineStageStatus.NotRun, first[PipelineStage.Digest].Status);
+            Assert.Equal(PipelineStageStatus.NotRun, first[PipelineStage.Delivery].Status);
+            Assert.False(run.Host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.IsCancellationRequested);
+
+            var version = await SavePreferencesAsync(run.Database, "Fictional preferences saved after the failure.");
+            var second = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+            Assert.All(second.Stages, s => Assert.Equal(PipelineStageStatus.Succeeded, s.Status));
+            Assert.True(second.Delivered);
+            var (scores, digests) = await VersionsAsync(run.Database);
+            Assert.All(scores, v => Assert.Equal(version, v));
+            Assert.Equal([version], digests);
+            Assert.Equal(1, run.FileReads.Reads);
+        }
+        finally
+        {
+            await run.Host.StopAsync();
+        }
+    }
+
     // ---- Arrangement ------------------------------------------------------------------------------------------------
 
     private sealed record ArrangedRun(
@@ -569,7 +768,16 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         ScriptedEmbeddingGenerator Embeddings,
         InMemorySpans Spans,
         CollectingLoggerProvider Logs,
-        ScriptedChatClient Ranking);
+        ScriptedChatClient Ranking,
+        CountingProfileFileReader FileReads);
+
+    /// <summary>What <c>Profile:Path</c> points at: nothing (blank), a valid fictional profile or a malformed one.</summary>
+    private enum ProfileFileKind
+    {
+        None,
+        Valid,
+        Malformed,
+    }
 
     private static string Title(string fixture) => $"Synthetic Engineer {fixture}";
 
@@ -582,7 +790,10 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
     /// </summary>
     private async Task<ArrangedRun> ArrangeAsync(
         bool throwFromRanking = false,
-        bool withProfile = true,
+        ProfileFileKind profileFile = ProfileFileKind.Valid,
+        string? savedPreferences = null,
+        Func<string, IChatClient, IChatClient>? wrapRanking = null,
+        OtlpTestReceiver? otlp = null,
         bool sourceEnabled = true,
         string? sourceDirectory = null,
         string? deliveryDirectory = null,
@@ -597,6 +808,11 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         string? privateDataEnabled = "true")
     {
         var database = await postgres.CreateMigratedDatabaseAsync();
+        if (savedPreferences is not null)
+        {
+            await SavePreferencesAsync(database, savedPreferences);
+        }
+
         var fixtures = Directory.CreateDirectory(Path.Combine(_root, "fixtures")).FullName;
         if (offerCount == 0)
         {
@@ -646,16 +862,24 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             ["ConnectionStrings:JobRadar"] = database,
             ["Ingestion:Sources:fixture:Enabled"] = sourceEnabled ? "true" : "false",
             ["Ingestion:Sources:fixture:Directory"] = sourceDirectory ?? fixtures,
-            [TelemetryTestSettings.ProfilePath] = withProfile ? WriteProfile() : string.Empty,
+            [TelemetryTestSettings.ProfilePath] = profileFile switch
+            {
+                ProfileFileKind.Valid => WriteProfile(),
+                ProfileFileKind.Malformed => WriteMalformedProfile(),
+                _ => string.Empty,
+            },
+            [TelemetryTestSettings.OtlpEndpoint] = otlp?.BaseUrl ?? string.Empty,
             [TelemetryTestSettings.LlmEmbeddingModel] = EmbeddingModel,
             ["Digest:LinkSigningKey"] = _signer,
             ["Digest:FeedbackBaseUrl"] = FeedbackUrl,
             ["Digest:Delivery:Directory"] = delivery,
             [PrivateDataGuard.EnabledSetting] = privateDataEnabled,
         };
-        var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory, "--environment", environment]);
+        var builder = WorkerHost.CreateBuilder(["--contentRoot", IsolatedContentRoot(), "--environment", environment]);
         builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings));
         builder.Services.AddSingleton<IEnvironmentVariableReader>(railway ?? FixedEnvironmentVariables.Staging());
+        var fileReads = new CountingProfileFileReader();
+        builder.Services.AddSingleton<IProfileFileReader>(fileReads);
         if (time is not null)
         {
             builder.Services.AddSingleton(time);
@@ -664,7 +888,7 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         if (openRouter is null)
         {
             builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Extraction, extraction);
-            builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Ranking, ranking);
+            builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Ranking, wrapRanking is null ? ranking : wrapRanking(database, ranking));
             builder.Services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(embeddings);
         }
         else
@@ -681,7 +905,13 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         var spans = new InMemorySpans();
         spans.AttachTo(builder.Services);
         var logs = new CollectingLoggerProvider();
-        builder.Logging.ClearProviders().AddProvider(logs).SetMinimumLevel(LogLevel.Trace);
+        if (otlp is null)
+        {
+            builder.Logging.ClearProviders();
+        }
+
+        // With a receiver the worker's own providers stay, so its OTLP log exporter is the one the run uses.
+        builder.Logging.AddProvider(logs).SetMinimumLevel(LogLevel.Trace);
         if (slowLogger is not null)
         {
             builder.Logging.AddProvider(slowLogger);
@@ -691,7 +921,70 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
 
         // The tracer provider listens only once it is resolved; the tests that don't start the host resolve it here.
         _ = host.Services.GetRequiredService<TracerProvider>();
-        return new ArrangedRun(host, host.Services.GetRequiredService<IDailyPipeline>(), database, delivery, embeddings, spans, logs, ranking);
+        return new ArrangedRun(host, host.Services.GetRequiredService<IDailyPipeline>(), database, delivery, embeddings, spans, logs, ranking, fileReads);
+    }
+
+    /// <summary>A temp content root with only the shipped appsettings.json: no private/profile.md, nothing from the build output.</summary>
+    private string IsolatedContentRoot()
+    {
+        var contentRoot = Directory.CreateDirectory(Path.Combine(_root, $"content-{Guid.NewGuid():N}")).FullName;
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "appsettings.json"), Path.Combine(contentRoot, "appsettings.json"));
+        return contentRoot;
+    }
+
+    /// <summary>Saves the owner's preferences as /profile does, and returns the row's version.</summary>
+    private static async Task<string> SavePreferencesAsync(string database, string preferences)
+    {
+        await using var context = PostgresContainerFixture.NewContext(database);
+        var row = await OwnerProfileStore.SaveAsync(context, preferences, DateTimeOffset.UtcNow, CancellationToken.None);
+        return row.Version;
+    }
+
+    private static async Task<string> SavedVersionAsync(string database)
+    {
+        await using var context = PostgresContainerFixture.NewContext(database);
+        return Assert.IsType<OwnerProfile>(await OwnerProfileStore.FindAsync(context, CancellationToken.None)).Version;
+    }
+
+    /// <summary>A fictional profile.md that breaks the format: a must-have line that is not a bullet.</summary>
+    private string WriteMalformedProfile()
+    {
+        var path = Path.Combine(_root, $"malformed-{Guid.NewGuid():N}.md");
+        File.WriteAllText(path, $"## CV summary\nTamsin Corbel (fictional) maps imaginary rivers. {_profileSentinel}\n## Must-haves\nnot a bullet\n");
+        return path;
+    }
+
+    /// <summary>The text of a ranking request between the preferences delimiters.</summary>
+    private static string PreferencesSent(FakeChatCall call)
+    {
+        var user = Assert.Single(call.Messages, m => m.Role == ChatRole.User).Text;
+        var start = user.IndexOf(RankingJob.PreferencesStart + "\n", StringComparison.Ordinal);
+        var end = user.IndexOf(RankingJob.PreferencesEnd, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start, "the ranking request has no preferences section");
+        return user[(start + RankingJob.PreferencesStart.Length + 1)..end];
+    }
+
+    /// <summary>The profile_version of every offer_scores row and every digests row.</summary>
+    private static async Task<(List<string> Scores, List<string> Digests)> VersionsAsync(string database)
+    {
+        await using var context = PostgresContainerFixture.NewContext(database);
+        return (
+            await context.OfferScores.AsNoTracking().OrderBy(s => s.OfferId).Select(s => s.ProfileVersion).ToListAsync(),
+            await context.Digests.AsNoTracking().OrderBy(d => d.Id).Select(d => d.ProfileVersion).ToListAsync());
+    }
+
+    /// <summary>The file-opening seam of <see cref="ProfileFile"/>: counts every physical read of profile.md.</summary>
+    private sealed class CountingProfileFileReader : IProfileFileReader
+    {
+        private int _reads;
+
+        public int Reads => Volatile.Read(ref _reads);
+
+        public byte[] ReadBounded(string path)
+        {
+            Interlocked.Increment(ref _reads);
+            return new ProfileFileReader().ReadBounded(path);
+        }
     }
 
     private string WriteProfile()

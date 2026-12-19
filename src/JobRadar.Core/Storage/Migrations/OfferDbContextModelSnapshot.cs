@@ -362,6 +362,44 @@ namespace JobRadar.Core.Storage.Migrations
                     b.ToTable("offer_scores", (string)null);
                 });
 
+            modelBuilder.Entity("JobRadar.Core.Storage.OwnerProfile", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<string>("HardFilters")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("hard_filters")
+                        .HasDefaultValueSql("'[]'::jsonb");
+
+                    b.Property<string>("Preferences")
+                        .IsRequired()
+                        .HasMaxLength(8000)
+                        .HasColumnType("character varying(8000)")
+                        .HasColumnName("preferences");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("Version")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .HasColumnName("version")
+                        .IsFixedLength();
+
+                    b.HasKey("Id");
+
+                    b.ToTable("owner_profile", (string)null, t =>
+                        {
+                            t.HasCheckConstraint("CK_owner_profile_single_row", "id = 1");
+                        });
+                });
+
             modelBuilder.Entity("JobRadar.Core.Storage.RawOffer", b =>
                 {
                     b.Property<long>("Id")

@@ -26,8 +26,8 @@ public static class DigestServiceCollectionExtensions
 
     /// <summary>
     /// Adds the digest options and <see cref="IDigestComposer"/>. The composer needs the
-    /// <see cref="Storage.OfferDbContext"/> and the profile (<see cref="Profile.IProfileProvider"/> and
-    /// <see cref="Profile.ProfileFile"/>), registered by the database and profile registrations. Also binds
+    /// <see cref="Storage.OfferDbContext"/>, registered by the database registration (the profile comes with each run, as
+    /// a <see cref="Profile.ProfileSnapshot"/>). Also binds
     /// <see cref="DigestDeliveryOptions"/> from <c>Digest:Delivery</c> and adds <see cref="FileDigestSender"/> as the
     /// <see cref="IDigestSender"/>, and the <see cref="PrivateDataGuard"/> both check (unless registered). The daily
     /// pipeline runs both; nothing here schedules them.
