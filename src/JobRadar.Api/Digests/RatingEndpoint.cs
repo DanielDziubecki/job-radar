@@ -30,7 +30,6 @@ internal static partial class RatingEndpoint
         long id,
         HttpContext context,
         IAntiforgery antiforgery,
-        IDigestFeedbackRecorder recorder,
         ILoggerFactory loggers)
     {
         var logger = loggers.CreateLogger(typeof(RatingEndpoint).FullName!);
@@ -51,6 +50,8 @@ internal static partial class RatingEndpoint
             return Results.BadRequest();
         }
 
+        // Resolved only now, so a refused request never builds the database context.
+        var recorder = context.RequestServices.GetRequiredService<IDigestFeedbackRecorder>();
         var result = await recorder.RateAsync(id, vote.Value, context.RequestAborted);
         if (result.Outcome != DigestRatingOutcome.Rated)
         {
