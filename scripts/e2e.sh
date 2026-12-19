@@ -9,6 +9,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
+source scripts/compose-target.sh
 
 run_suite() {
   (cd e2e && npm ci --no-audit --no-fund --loglevel=error && npx --no-install playwright test)
@@ -34,6 +35,7 @@ trap cleanup EXIT
 
 docker compose up -d --wait
 connection_string=$(grep '^ConnectionStrings__JobRadar=' .env | cut -d= -f2-)
+require_compose_target "$connection_string" e2e || exit 1
 ConnectionStrings__JobRadar="$connection_string" dotnet "$worker_dll" migrate \
   || { echo "e2e: the worker's migrate failed" >&2; exit 1; }
 ConnectionStrings__JobRadar="$connection_string" ASPNETCORE_URLS="http://127.0.0.1:5080" dotnet "$api_dll" &
