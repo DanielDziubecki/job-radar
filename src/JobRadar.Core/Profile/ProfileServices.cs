@@ -17,8 +17,8 @@ public interface IProfileProvider
 }
 
 /// <summary>
-/// The <see cref="IProfileProvider"/> over <see cref="ProfileFile"/>. Every call checks the private-data guard first,
-/// even once the result is cached. The first call through an open guard reads the file and parses it inside a
+/// The <see cref="IProfileProvider"/> over <see cref="ProfileFile"/>. Every call checks the private-data guard before it
+/// returns, even once the result is cached or was loaded by another caller while this one waited. The first call through an open guard reads the file and parses it inside a
 /// <c>profile.load</c> span and logs the outcome; the parsed profile (or the load
 /// failure) is cached for the process. A lock denial is never cached: once the guard reopens, the next call loads.
 /// </summary>
@@ -60,12 +60,10 @@ public sealed partial class FileProfileProvider : IProfileProvider
                 result = _result ??= Load(_file, _logger);
             }
         }
-        else
-        {
-            // Cached, and still never returned through a closed guard.
-            _file.EnsureAllowed();
-        }
 
+        // Checked again for every caller once it holds a result: one found cached, one that another caller loaded while
+        // this one waited on the gate, and one this caller loaded while the guard closed. None passes a closed guard.
+        _file.EnsureAllowed();
         return result.Profile ?? throw result.Error ?? new ProfileLoadException(null, NotConfiguredReason);
     }
 

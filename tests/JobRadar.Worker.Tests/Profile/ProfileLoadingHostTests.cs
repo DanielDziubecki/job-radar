@@ -287,17 +287,48 @@ public sealed class ProfileLoadingHostTests : IDisposable
         await host.StartAsync();
         var provider = host.Services.GetRequiredService<IProfileProvider>();
 
-        // The call that passed the open guard finishes with the one snapshot it read, while the guard closes under it.
-        Exception? first = Record.Exception(() => provider.GetProfile());
+        // The call that passed the open guard reads one snapshot while the guard closes under it, and gets the lock.
+        var first = Assert.Throws<PrivateDataLockedException>(() => provider.GetProfile());
         var whileClosed = Assert.Throws<PrivateDataLockedException>(() => provider.GetProfile());
         railway.Set(PrivateDataGuard.EnvironmentNameVariable, "staging");
         var reopened = provider.GetProfile();
         await host.StopAsync();
 
-        Assert.Null(first);
+        Assert.Equal(PrivateDataLockReason.Production, first.Reason);
         Assert.Equal(PrivateDataLockReason.Production, whileClosed.Reason);
         Assert.NotNull(reopened);
         Assert.Equal(1, reader.Reads);
+    }
+
+    /// <summary>
+    /// #63 review: a caller that found no cached profile and waits for another caller's first load must not receive
+    /// that load's result once the guard has closed meanwhile.
+    /// </summary>
+    [Fact]
+    public async Task ACallerWaitingOnAFirstLoadGetsTheLockNotTheProfileWhenTheGuardClosesWhileItWaits()
+    {
+        var path = CopyExample();
+        var railway = FixedEnvironmentVariables.Staging();
+        using var reader = new PausingFileReader();
+        using var host = BuildHost(path, new CollectingLoggerProvider(), new InMemorySpans(), railway: railway, reader: reader);
+        await host.StartAsync();
+        var provider = host.Services.GetRequiredService<IProfileProvider>();
+
+        var first = Task.Run(provider.GetProfile);
+        Assert.True(reader.Entered.Wait(TimeSpan.FromSeconds(10)), "the first load never reached the file read");
+        railway.Set(PrivateDataGuard.EnvironmentNameVariable, "production");
+        var waiting = Task.Run(provider.GetProfile);
+        // Give the second caller time to block on the first load before that load finishes.
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+        reader.Release.Set();
+        var firstError = await Record.ExceptionAsync(() => first);
+        var waitingError = await Record.ExceptionAsync(() => waiting);
+        await host.StopAsync();
+
+        Assert.Equal(PrivateDataLockReason.Production, Assert.IsType<PrivateDataLockedException>(waitingError).Reason);
+        Assert.Equal(PrivateDataLockReason.Production, Assert.IsType<PrivateDataLockedException>(firstError).Reason);
+        Assert.Equal(1, reader.Reads);
+        Assert.True(Redaction(host).Matcher.IsActive);
     }
 
     [Fact]
@@ -909,6 +940,32 @@ public sealed class ProfileLoadingHostTests : IDisposable
             var bytes = new ProfileFileReader().ReadBounded(path);
             railway.Set(PrivateDataGuard.EnvironmentNameVariable, "production");
             return bytes;
+        }
+    }
+
+    /// <summary>A file read that signals when it starts and then waits until the test releases it.</summary>
+    private sealed class PausingFileReader : IProfileFileReader, IDisposable
+    {
+        private int _reads;
+
+        public ManualResetEventSlim Entered { get; } = new();
+
+        public ManualResetEventSlim Release { get; } = new();
+
+        public int Reads => Volatile.Read(ref _reads);
+
+        public byte[] ReadBounded(string path)
+        {
+            Interlocked.Increment(ref _reads);
+            Entered.Set();
+            Release.Wait(TimeSpan.FromSeconds(10));
+            return new ProfileFileReader().ReadBounded(path);
+        }
+
+        public void Dispose()
+        {
+            Entered.Dispose();
+            Release.Dispose();
         }
     }
 
