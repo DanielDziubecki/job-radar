@@ -69,7 +69,7 @@ else
     <h1>Tell the radar <em>what you're after.</em></h1>
     <p class="lead">Write it the way you'd brief a friend who reads job boards for you. The next run ranks every new offer against it.</p>
 
-    @if (Model.JustSaved)
+    @if (Model.State == ProfilePageState.Saved)
     {
       <div class="notice" role="status">
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>

@@ -28,6 +28,7 @@ public sealed partial class ProfilePageTests(PostgresContainerFixture postgres) 
 {
     private const string Label = ">What I'm looking for</label>";
     private const string Note = "This text goes to the ranking model, which weighs every offer against it. It filters out no offer";
+    private const string SavedNotice = "<div class=\"notice\" role=\"status\">";
     private const string LockedHeadline = "Your profile is locked in this environment.";
 
     // ---- AC2: before AddOwnerProfile is applied, /profile and /health answer 503 and never query owner_profile ----
@@ -78,12 +79,14 @@ public sealed partial class ProfilePageTests(PostgresContainerFixture postgres) 
         Assert.Contains(Label, firstPage, StringComparison.Ordinal);
         Assert.Contains(Note, firstPage, StringComparison.Ordinal);
         Assert.Equal(string.Empty, TextareaContent(firstPage));
+        Assert.DoesNotContain(SavedNotice, firstPage, StringComparison.Ordinal);
         Assert.Equal(HttpStatusCode.OK, save.StatusCode);
         var row = Assert.Single(await RowsAsync(db));
         Assert.Equal(stored, row.Preferences);
         Assert.Equal("[]", row.HardFilters);
         Assert.Equal(CanonicalVersion(stored), row.Version);
         Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+        Assert.Contains(SavedNotice, secondPage, StringComparison.Ordinal);
         Assert.Equal(stored, WebUtility.HtmlDecode(TextareaContent(secondPage)).Replace("\r\n", "\n", StringComparison.Ordinal));
     }
 
@@ -204,18 +207,23 @@ public sealed partial class ProfilePageTests(PostgresContainerFixture postgres) 
         var anonymous = new TestBrowser(CreateClient(factory));
         var stranger = new TestBrowser(CreateClient(factory));
         var run = await GoogleSignIn.RunAsync(stranger, google, "stranger@example.test");
-        run.Callback.Dispose();
+        using var callback = run.Callback;
 
         using var anonymousGet = await anonymous.GetAsync("/profile");
         using var anonymousPost = await anonymous.PostFormAsync("/profile", [new("Preferences", "Fictional replacement.")]);
         using var strangerGet = await stranger.GetAsync("/profile");
         using var strangerPost = await stranger.PostFormAsync("/profile", [new("Preferences", "Fictional replacement.")]);
 
-        Assert.Equal(HttpStatusCode.Redirect, anonymousGet.StatusCode);
-        Assert.Equal("/signin?ReturnUrl=%2Fprofile", anonymousGet.Headers.Location?.OriginalString);
-        Assert.NotEqual(HttpStatusCode.OK, anonymousPost.StatusCode);
-        Assert.NotEqual(HttpStatusCode.OK, strangerGet.StatusCode);
-        Assert.NotEqual(HttpStatusCode.OK, strangerPost.StatusCode);
+        Assert.Equal(HttpStatusCode.Redirect, callback.StatusCode);
+        Assert.Equal("/denied", callback.Headers.Location?.OriginalString);
+        Assert.False(stranger.Cookies.ContainsKey("JobRadar.Auth"), "the non-owner's sign-in issued the auth cookie");
+        Assert.DoesNotContain(stranger.SetCookieHeaders, h => h.StartsWith("JobRadar.Auth=", StringComparison.Ordinal) && !h.StartsWith("JobRadar.Auth=;", StringComparison.Ordinal));
+        foreach (var response in new[] { anonymousGet, anonymousPost, strangerGet, strangerPost })
+        {
+            Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+            Assert.Equal("/signin?ReturnUrl=%2Fprofile", response.Headers.Location?.OriginalString);
+        }
+
         foreach (var response in new[] { anonymousGet, anonymousPost, strangerGet, strangerPost })
         {
             Assert.DoesNotContain(canary.Value, await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
