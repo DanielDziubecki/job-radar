@@ -12,6 +12,15 @@ internal sealed class LlmCallContext(string model, bool profileData, bool includ
 
     public string Model { get; } = model;
 
+    /// <summary>The chat step whose limits apply, or null for an embedding call (checked per input by the generator).</summary>
+    public string? Step { get; init; }
+
+    /// <summary>The largest complete body, in UTF-8 bytes, when <see cref="Step"/> is set.</summary>
+    public int MaxInputBytes { get; init; }
+
+    /// <summary>The <c>max_tokens</c> to send (the step's cap, or a lower one from the caller), when <see cref="Step"/> is set.</summary>
+    public int MaxOutputTokens { get; init; }
+
     public bool ProfileData { get; } = profileData;
 
     public bool IncludeUsage { get; } = includeUsage;
@@ -43,7 +52,9 @@ internal sealed class LlmCallContext(string model, bool profileData, bool includ
 /// <summary>
 /// The last say on every OpenRouter request body and the first look at every response. It pins the JSON
 /// <c>model</c> to the configured one, sets or removes the <c>provider</c> privacy policy, asks for usage on
-/// chat calls, reads usage and cost from a successful response, and turns any non-2xx answer (including a
+/// chat calls, sets a chat call's <c>max_tokens</c> to its effective output cap and refuses (with
+/// <see cref="LlmInputTooLargeException"/>, before sending) a chat body larger in UTF-8 bytes than the step's
+/// input limit, reads usage and cost from a successful response, and turns any non-2xx answer (including a
 /// redirect, which is never followed) into an <see cref="LlmRequestFailedException"/> that names the status
 /// and never the body. A request outside a JobRadar call is refused.
 /// </summary>
@@ -100,7 +111,19 @@ internal sealed class OpenRouterRequestPolicy : PipelinePolicy
             body["usage"] = new JsonObject { ["include"] = true };
         }
 
-        request.Content = BinaryContent.Create(BinaryData.FromString(body.ToJsonString()));
+        if (call.Step is not null)
+        {
+            body.Remove("max_completion_tokens");
+            body["max_tokens"] = call.MaxOutputTokens;
+        }
+
+        var bytes = BinaryData.FromString(body.ToJsonString());
+        if (call.Step is { } limited && bytes.ToMemory().Length > call.MaxInputBytes)
+        {
+            throw new LlmInputTooLargeException(limited, LlmLimits.MaxInputTokensSetting(limited));
+        }
+
+        request.Content = BinaryContent.Create(bytes);
     }
 
     private static void ReadUsage(PipelineResponse response, LlmCallContext call)
