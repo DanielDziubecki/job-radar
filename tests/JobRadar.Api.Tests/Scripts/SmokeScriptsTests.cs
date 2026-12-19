@@ -121,6 +121,67 @@ public sealed class SmokeScriptsTests
             Assert.DoesNotContain(text, run.StandardError, StringComparison.Ordinal));
     }
 
+    [BashTheory]
+    [InlineData("compose-smoke.sh", "Host=localhost;Port=5432;Username=jobradar;Password=jobradar-local;Database=jobradar")]
+    [InlineData("compose-smoke.sh", "Host=127.0.0.1;Port=5432;Username=jobradar;Password=\"x;Host=db.example.invalid\";Database=jobradar")]
+    [InlineData("compose-smoke.sh", "Host=127.0.0.1;Port=5432;Username=jobradar;Password=jobradar-local;Database=jobradar;Host=db.example.invalid")]
+    [InlineData("e2e.sh", "Host=127.0.0.1;Port=5432;Username=jobradar;Password='x;Database=production';Database=jobradar")]
+    [InlineData("e2e.sh", " Host = 127.0.0.1;Port=5432;Username=jobradar;Password=jobradar-local;Database=jobradar")]
+    [InlineData("e2e.sh", "Host=127.0.0.1;Port=5432;Username=jobradar;Password=jobradar-local;Database=jobradar;Server=db.example.invalid")]
+    public void LocalSmokeNeverMigratesWithAConnectionStringThatIsNotTheExactComposeTarget(string script, string target)
+    {
+        using var layout = new ScriptLayout(connectionString: target);
+
+        var run = layout.Run(script, migrateExit: 0);
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.True(IndexOf(run.Calls, "migrate") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "JobRadar.Api.dll") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "npx ") < 0, Describe(run));
+        Assert.Contains("does not point at the Compose Postgres", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain("db.example.invalid", run.StandardError, StringComparison.Ordinal);
+    }
+
+    [BashTheory]
+    [InlineData("compose-smoke.sh", "10.20.30.40:5432")]
+    [InlineData("compose-smoke.sh", "0.0.0.0:5432")]
+    [InlineData("e2e.sh", "10.20.30.40:5432")]
+    [InlineData("e2e.sh", "[::1]:5432")]
+    public void LocalSmokeNeverMigratesWhenComposePublishesPostgresAnywhereButLoopback(string script, string published)
+    {
+        using var layout = new ScriptLayout();
+
+        var run = layout.Run(script, migrateExit: 0, publishedPostgres: published);
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.True(IndexOf(run.Calls, "migrate") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "JobRadar.Api.dll") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "npx ") < 0, Describe(run));
+        Assert.Contains("does not point at the Compose Postgres", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain("10.20.30.40", run.StandardError, StringComparison.Ordinal);
+    }
+
+    [BashTheory]
+    [InlineData("compose-smoke.sh", "tcp://10.20.30.40:2375", null)]
+    [InlineData("compose-smoke.sh", null, "ssh://deploy@10.20.30.40")]
+    [InlineData("e2e.sh", "ssh://deploy@10.20.30.40", null)]
+    [InlineData("e2e.sh", null, "tcp://10.20.30.40:2376")]
+    public void LocalSmokeNeverStartsOrTearsDownComposeOnARemoteDockerEngine(
+        string script, string? dockerHost, string? contextEndpoint)
+    {
+        using var layout = new ScriptLayout();
+
+        var run = layout.Run(script, migrateExit: 0, dockerHost: dockerHost, dockerContextEndpoint: contextEndpoint);
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.True(IndexOf(run.Calls, "docker compose") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "migrate") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "JobRadar.Api.dll") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "npx ") < 0, Describe(run));
+        Assert.Contains("is not local", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain("10.20.30.40", run.StandardError, StringComparison.Ordinal);
+    }
+
     private static int IndexOf(IReadOnlyList<string> calls, string fragment)
     {
         for (var i = 0; i < calls.Count; i++)
@@ -178,9 +239,12 @@ public sealed class SmokeScriptsTests
             _log = Path.Combine(Root, ".stub-calls.log");
             Directory.CreateDirectory(_bin);
             File.WriteAllText(_log, string.Empty);
-            // `docker compose port postgres 5432` answers with the port .env.example publishes, like Compose would.
+            // `docker compose port postgres 5432` answers with the binding docker-compose.yml publishes for
+            // .env.example (127.0.0.1:5432) unless a test sets another; `docker context inspect` answers with a local
+            // socket unless a test sets a remote endpoint.
             Stub("docker", Record + """
-                if [[ "$*" == "compose port postgres 5432" ]]; then echo "127.0.0.1:5432"; fi
+                if [[ "$*" == "compose port postgres 5432" ]]; then echo "${STUB_PUBLISHED:-127.0.0.1:5432}"; fi
+                if [[ "$1 $2" == "context inspect" ]]; then echo "${STUB_CONTEXT_ENDPOINT:-unix:///var/run/docker.sock}"; fi
                 """);
             Stub("npm", Record);
             Stub("npx", Record);
@@ -204,7 +268,13 @@ public sealed class SmokeScriptsTests
 
         public string Root { get; }
 
-        public ScriptRun Run(string script, int migrateExit, string? baseUrl = null)
+        public ScriptRun Run(
+            string script,
+            int migrateExit,
+            string? baseUrl = null,
+            string? publishedPostgres = null,
+            string? dockerHost = null,
+            string? dockerContextEndpoint = null)
         {
             var start = new ProcessStartInfo("bash", [Path.Combine("scripts", script)])
             {
@@ -216,6 +286,11 @@ public sealed class SmokeScriptsTests
             start.Environment["STUB_LOG"] = _log;
             start.Environment["STUB_MIGRATE_EXIT"] = migrateExit.ToString(System.Globalization.CultureInfo.InvariantCulture);
             start.Environment.Remove("E2E_BASE_URL");
+            start.Environment.Remove("DOCKER_HOST");
+            start.Environment.Remove("DOCKER_CONTEXT");
+            SetIfGiven(start, "DOCKER_HOST", dockerHost);
+            SetIfGiven(start, "STUB_PUBLISHED", publishedPostgres);
+            SetIfGiven(start, "STUB_CONTEXT_ENDPOINT", dockerContextEndpoint);
             if (baseUrl is not null)
             {
                 start.Environment["E2E_BASE_URL"] = baseUrl;
@@ -232,6 +307,14 @@ public sealed class SmokeScriptsTests
 
             process.WaitForExit();
             return new ScriptRun(process.ExitCode, File.ReadAllLines(_log), stderr.Result + stdout.Result);
+        }
+
+        private static void SetIfGiven(ProcessStartInfo start, string name, string? value)
+        {
+            if (value is not null)
+            {
+                start.Environment[name] = value;
+            }
         }
 
         public void Dispose()
