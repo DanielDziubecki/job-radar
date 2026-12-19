@@ -25,6 +25,8 @@
     <Compile Include="../JobRadar.Api.Tests/Support/TelemetryTestSettings.cs" Link="Support/TelemetryTestSettings.cs" />
     <Compile Include="../JobRadar.Api.Tests/Support/AmbientTelemetryEnvironment.cs" Link="Support/AmbientTelemetryEnvironment.cs" />
     <Compile Include="../JobRadar.Api.Tests/Support/HostTestsGroup.cs" Link="Support/HostTestsGroup.cs" />
+    <!-- The telemetry canary and console capture, shared with the API's content-free telemetry tests. -->
+    <Compile Include="../JobRadar.Api.Tests/Support/TelemetryCanary.cs" Link="Support/TelemetryCanary.cs" />
     <!-- The fake LLM clients, recording OpenRouter handler and ambient LLM key helper. -->
     <Compile Include="../JobRadar.Api.Tests/Support/FakeLlmClients.cs" Link="Support/FakeLlmClients.cs" />
     <Compile Include="../JobRadar.Api.Tests/Support/AmbientLlmEnvironment.cs" Link="Support/AmbientLlmEnvironment.cs" />

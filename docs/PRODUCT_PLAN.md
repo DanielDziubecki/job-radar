@@ -23,12 +23,13 @@ what I have seen, and has no archive of offers to answer market questions from.
 ## Users
 | User | Goal | Frequency |
 | --- | --- | --- |
-| Me (primary, only user until M4) | See the 3–10 best new offers each morning with reasons; understand the market | daily |
+| Me (primary; the single owner account, signed in with Google) | See the 3–10 best new offers each morning with reasons; understand the market | daily |
 | Other developers (later, if it works for me) | Same, with their own profile | daily |
 
 ## Outcomes (what "done" looks like)
-1. Every morning by 07:00 I receive a digest of new offers ranked by fit, each with a
-   one-paragraph reason and the gaps ("missing: LangGraph, Python").
+1. Every morning by 07:00 the digest is available in the app (in each environment where
+   publication is enabled): new offers ranked by fit, each with a one-paragraph reason and the
+   gaps ("missing: LangGraph, Python").
 2. Reading the digest takes under 5 minutes and I rarely need to open the boards myself.
 3. I can rate each offer 👍/👎 in one tap; ratings improve ranking and form the eval set.
 4. I can ask market questions ("which companies hire .NET + AI on B2B above 200 PLN/h in
@@ -52,22 +53,26 @@ what I have seen, and has no archive of offers to answer market questions from.
   fixtures or eval sets? A source that allows reading but not storing can't back M3.
 - Estimate Langfuse units per month (traces + observations + scores) at the expected daily
   volume; the free Hobby plan allows 50k (D7). Propose sampling if the estimate is above 40k.
-- Name the e-mail delivery option for D1 (SMTP relay or API) and what it costs (OPEN 3).
 
-### M1 — Walking skeleton + daily digest
+### M1 — Personal web app: walking skeleton, in-app digest, profile and CV
 - .NET 10 solution: worker service (scheduled ingestion), API, Postgres.
+- Frontend: server-rendered Razor Pages inside `JobRadar.Api`; no separate frontend app.
+- A single owner signs in with Google; that one account is the only one allowed in.
 - Ingest new offers once a day from the approved source(s); store raw + normalized.
 - Structured extraction with an LLM into a typed record: title, company, seniority,
   contract types, salary ranges per contract (amount, currency, period), work mode,
   locations, required skills, nice-to-have skills, posted date, URL.
 - Deduplicate (same offer on several boards or reposted): exact keys first, then
   embedding similarity.
-- My profile as a file (`profile.md`: CV summary, must-haves, deal-breakers, preferences),
-  read from the private folder (see "Where private things live"); the repo has only
-  `profile.example.md` with made-up content.
+- My profile (free-text preferences and structured hard filters) and my CV (uploaded as PDF or
+  DOCX) live in Postgres, edited in the app; the repo has only `profile.example.md` with made-up
+  content. Private data is read and written only in local Development or in opted-in staging;
+  in production it stays locked until the encryption idea ships (see "Follow-up ideas").
 - Ranking v1: hard filters (deal-breakers) → LLM scoring with reason and gaps.
-- Daily digest delivered by e-mail (D1), with 👍/👎 links per offer.
-- OpenTelemetry everywhere; LLM spans exported to Langfuse.
+- Daily digest published in the app, with 👍/👎 rating per offer.
+- OpenTelemetry everywhere; LLM spans exported to Langfuse. Telemetry carries no content: spans,
+  exported logs and stdout record exception types only, never messages, stack traces, query
+  parameters or request and response bodies.
 
 ### M2 — Retrieval-based ranking, feedback and evals
 - Embeddings for offers and profile in pgvector; vector prefilter picks the top N
@@ -95,7 +100,8 @@ what I have seen, and has no archive of offers to answer market questions from.
 - Eval set of 30 market questions with expected sources/answers.
 
 ### M4 — Grounded application helper
-- RAG over my own material: CV, project descriptions, notes, read from the private folder.
+- RAG over my own material: the CV (stored in Postgres since M1), project descriptions and
+  notes. Where project descriptions and notes are stored is decided when M4 is planned.
 - For a chosen offer: fit summary, talking points, optional cover letter.
 - Every claim cites a source chunk from my material; ungrounded claims are removed.
 - Eval: share of claims traceable to sources (target 100%), LLM-judge for relevance.
@@ -103,24 +109,29 @@ what I have seen, and has no archive of offers to answer market questions from.
 ## Not doing
 - No auto-applying or contacting recruiters on my behalf.
 - No LinkedIn or any source that requires login or forbids automated access.
-- No multi-user SaaS, accounts or billing before M4 is proven for me.
-- No mobile app; the digest arrives where I already read messages.
+- No multi-user SaaS or billing before M4 is proven for me; the only account is the single
+  owner, who signs in with Google.
+- No mobile app; the digest is read in the web app.
 - No model training or fine-tuning.
 - No storing personal data about recruiters beyond what is in the public offer.
 
 ## Constraints
 - Stack: .NET 10, ASP.NET Core, worker service, Microsoft Agent Framework (workflows),
   Postgres + pgvector, OpenTelemetry → Grafana and Langfuse. Built by the software factory.
-- Hosting: the existing VPS (Docker Compose). Langfuse hosting: see open question 1.
+- Hosting: Railway (see `docs/RAILWAY.md`): Postgres, the worker and the API, each in a
+  `staging` and a `production` environment. Langfuse hosting: see open question 1.
 - Ingestion cadence: at most a few times a day per source, polite rate limits, identifiable
   user agent; follow each source's terms as decided in M0.
 - Privacy: my CV and profile never leave my infrastructure except in LLM calls; no CV data
-  in logs or traces (redact in spans). Redaction code is a brake: tests prove a span built
-  from my profile contains none of its text.
+  in logs or traces. Telemetry is content-free (exception types only, no framework values,
+  parameters or bodies), and the `profile.md` redaction stays as a brake: tests prove a span
+  built from my profile contains none of its text. Production private data (profile, CV,
+  ratings) stays locked until the encryption idea ships; until then it is read and written only
+  in local Development or in opted-in staging.
 - Budget: LLM cost ≤ 30 USD/month for my single-user usage. Cost per 1,000 offers
   processed is tracked and reported.
 - Model access (D6): all runtime LLM and embedding calls go through **OpenRouter**, one
-  API key stored as a secret on the VPS, never a personal chat/coding-tool login.
+  API key stored as a Railway variable (secret), never a personal chat/coding-tool login.
   - OpenAI-compatible endpoint `https://openrouter.ai/api/v1`, used from .NET through
     `Microsoft.Extensions.AI` / the OpenAI client with a custom endpoint, so Agent
     Framework works unchanged and the provider can be swapped by configuration.
@@ -139,16 +150,18 @@ This repository is public. Nothing personal is committed to it, not even as an e
 
 | What | Where | Never in |
 | --- | --- | --- |
-| `profile.md` (CV summary, must-haves, deal-breakers, preferences) | On the VPS, outside the repo, mounted read-only into the app; locally in `private/` (git-ignored) | the public repo, logs, traces, issues, PRs |
-| CV, project descriptions, notes (M4 material) | Same as `profile.md` | the public repo, logs, traces, issues, PRs |
+| Profile (free-text preferences, hard filters) and CV | Postgres on Railway (staging only while production private data stays locked until the encryption idea ships); locally the Development database | the public repo, logs, traces, issues, PRs |
+| `profile.md` (legacy file profile, until the DB profile replaces it) | A file outside the repo (`Profile__Path`, see `docs/PROFILE.md`); locally in `private/` (git-ignored) | the public repo, logs, traces, issues, PRs |
+| Project descriptions, notes (M4 material) | Not decided yet; decided when M4 is planned | the public repo, logs, traces, issues, PRs |
 | Eval answer keys and my labelled offers (👍/👎 ranking set, hand-checked extraction set, market-question answers) | Private repo `job-radar-evals`, no agent access | the public repo, agent sandboxes |
-| Secrets (OpenRouter key, Langfuse keys, SMTP credentials, database password) | Secrets on the VPS only | the repo, logs, agent-visible files, agent sandboxes |
+| Secrets (OpenRouter key, Langfuse keys, Google sign-in credentials, link-signing key, database password) | Railway variables only | the repo, logs, agent-visible files, agent sandboxes |
 | The OpenRouter key the eval workflow uses | a GitHub Environment limited to `main` | the repo, PR workflows, agent sandboxes |
-| Offer archive, feedback, embeddings | Postgres on the VPS | the repo (tests use synthetic or public sample offers) |
+| Offer archive, feedback, embeddings | Postgres on Railway | the repo (tests use synthetic or public sample offers) |
 
-- The code reads private material through configuration (a path or a secret), never from a
-  path inside the repo. Tests and examples use a fictional profile.
-- Spans and logs redact CV and profile content (see Constraints → Privacy).
+- The profile and CV are read from Postgres. Only the legacy `profile.md` is read from a file,
+  through a configured path (`Profile__Path`), never from a path inside the repo. Secrets come
+  from configuration. Tests and examples use a fictional profile.
+- Telemetry is content-free, and spans and logs redact `profile.md` content (see Constraints → Privacy).
 ## How the factory builds it
 - Agents work in the `job-radar` Incus sandbox (factory ADR-011). They never hold the app's
   OpenRouter key or any production secret (factory ADR-005); their own model access is the
@@ -169,7 +182,7 @@ This repository is public. Nothing personal is committed to it, not even as an e
 | Ranking: precision of top 5 (my 👍 rate) | ≥ 60% after M2, tracked weekly |
 | Market answers: every factual claim cites an offer or an SQL result | 100% |
 | Application helper: claims traceable to my material | 100% |
-| Digest delivered by 07:00 | ≥ 95% of days |
+| Digest available in the app by 07:00 (where publication is enabled) | ≥ 95% of days |
 | LLM cost | within budget, alert at 80% |
 
 Every bug fix starts with a failing test; every prompt change runs the eval sets in CI.
@@ -177,7 +190,6 @@ Every bug fix starts with a failing test; every prompt change runs the eval sets
 ## Product decisions (2026-12-02)
 | # | Decision |
 | --- | --- |
-| D1 | Digest channel: **e-mail**. |
 | D2 | Data sources are decided by the M0 research, done in a separate session; results go to `docs/DATA_SOURCES.md`. |
 | D3 | Observability and evals: **Langfuse** (traces, scores, datasets, experiments). |
 | D4 | Prompt versions: **Langfuse prompt management**. The app caches prompts and falls back to a repo copy if Langfuse is unreachable; CI evals pin a prompt version. |
@@ -191,11 +203,17 @@ Every bug fix starts with a failing test; every prompt change runs the eval sets
 1. ~~Langfuse hosting~~: decided, D7.
 2. After M4: keep it personal, or open it to other developers? Decide after using it for
    a month.
-3. E-mail delivery for the digest (D1): which provider (SMTP relay or API), at what cost?
-   M0 proposes; escalate before M1 sends any mail.
-4. Hosting the app with Docker Compose on the same VPS as the agent sandboxes: the factory
-   (ADR-011) planned to switch off Docker on the VPS itself, and its deploy target (O-7) is
-   decided in factory Phase 4. Escalate before the first deploy; until then the app runs
-   only in tests.
-5. The exact location of `profile.md` and the M4 material on the VPS, and how they are backed
-   up. Escalate before M1 reads the profile.
+4. ~~Hosting the app~~: decided, Railway (`docs/RAILWAY.md`): the factory deploys staging
+   then production there.
+5. ~~Location and backup of `profile.md` and the M4 material~~: superseded; the profile and CV
+   live in Postgres (M1), so they share the database's location and backups. Storage of the
+   other M4 material is decided when M4 is planned.
+
+## Follow-up ideas (not in M1)
+- CV tailoring: a tailored CV for an offer I rate 👍, with grounding, gap questions, confirmed
+  facts and PDF download.
+- Encryption of private data at rest; production private data stays locked until it ships.
+
+## Blocked
+- Source settings (which job boards to read, in the app): blocked pending M0, until a source is
+  cleared.

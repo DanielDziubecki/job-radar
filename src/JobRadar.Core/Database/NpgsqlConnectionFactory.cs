@@ -1,5 +1,6 @@
 using System.Data.Common;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 
 namespace JobRadar.Core.Database;
@@ -7,7 +8,9 @@ namespace JobRadar.Core.Database;
 /// <summary>
 /// Opens Npgsql connections using <c>ConnectionStrings:JobRadar</c>. The data source is built on
 /// first use, so a missing or invalid connection string fails the caller (e.g. the health check),
-/// not the host's startup.
+/// not the host's startup. The driver logs through the host's logger factory (so its command and connection logs
+/// reach the same content-free sinks as everything else), and parameter logging is explicitly off: a bound value
+/// can be profile or CV text, and must never reach any log provider.
 /// </summary>
 public sealed class NpgsqlConnectionFactory : IDbConnectionFactory, IAsyncDisposable
 {
@@ -16,7 +19,7 @@ public sealed class NpgsqlConnectionFactory : IDbConnectionFactory, IAsyncDispos
 
     private readonly Lazy<NpgsqlDataSource> _dataSource;
 
-    public NpgsqlConnectionFactory(IConfiguration configuration)
+    public NpgsqlConnectionFactory(IConfiguration configuration, ILoggerFactory? loggerFactory = null)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         _dataSource = new Lazy<NpgsqlDataSource>(() =>
@@ -27,7 +30,13 @@ public sealed class NpgsqlConnectionFactory : IDbConnectionFactory, IAsyncDispos
                 throw new InvalidOperationException($"ConnectionStrings:{ConnectionStringName} is not configured.");
             }
 
-            return NpgsqlDataSource.Create(connectionString);
+            var builder = new NpgsqlDataSourceBuilder(connectionString);
+            if (loggerFactory is not null)
+            {
+                builder.UseLoggerFactory(loggerFactory);
+            }
+
+            return builder.EnableParameterLogging(false).Build();
         });
     }
 
