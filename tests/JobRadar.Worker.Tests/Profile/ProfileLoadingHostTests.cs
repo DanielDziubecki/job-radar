@@ -712,6 +712,9 @@ public sealed class ProfileLoadingHostTests : IDisposable
 
         IsolateIngestion(builder.Services);
         SucceedBeforeRanking(builder.Services);
+
+        // No database here: no owner_profile row, so every open run falls back to the profile file.
+        builder.Services.AddSingleton<IOwnerProfileReader>(new NoOwnerProfile());
         return builder.Build();
     }
 
@@ -893,6 +896,13 @@ public sealed class ProfileLoadingHostTests : IDisposable
     {
         services.AddSingleton<IExtractionJob>(new SucceedingExtractionJob());
         services.AddSingleton<IDeduplicationJob>(new SucceedingDeduplicationJob());
+    }
+
+    /// <summary>The database seam with no saved owner_profile row.</summary>
+    private sealed class NoOwnerProfile : IOwnerProfileReader
+    {
+        public Task<JobRadar.Core.Storage.OwnerProfile?> FindAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<JobRadar.Core.Storage.OwnerProfile?>(null);
     }
 
     private sealed class SucceedingExtractionJob : IExtractionJob

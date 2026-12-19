@@ -48,7 +48,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
             .On(c.Marker, ScriptedAnswer.Reply(Answer(0, "No fit."), 0.001));
         await using var services = BuildServices(db, profile, fake);
 
-        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None);
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.Equal((3, 3, 0, 0), (summary.Processed, summary.Scored, summary.Failed, summary.Skipped));
         await using var context = PostgresContainerFixture.NewContext(db);
@@ -75,7 +75,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
             .On(passing.Marker, ScriptedAnswer.Reply(Answer(60, "Fits.")));
         await using var services = BuildServices(db, profile, fake);
 
-        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None);
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
 
         var call = Assert.Single(fake.Calls);
         Assert.Contains(passing.Marker, call.Messages[1].Text, StringComparison.Ordinal);
@@ -98,7 +98,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
             .On(paid.Marker, ScriptedAnswer.Reply(Answer(60, "Fits.")));
         await using var services = BuildServices(db, profile, fake);
 
-        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None);
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.Empty(fake.CallsFor(underpaid.Marker));
         Assert.Single(fake.CallsFor(paid.Marker));
@@ -125,7 +125,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
             .On(ungrouped.Marker, ScriptedAnswer.Reply(Answer(70, "Fits.")));
         await using var services = BuildServices(db, profile, fake);
 
-        await services.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None);
+        await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.True(canonical.OfferId < duplicate.OfferId);
         var call = Assert.Single(fake.Calls);
@@ -147,7 +147,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         var fake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(55, "Fits.")));
         await using var services = BuildServices(db, profile, fake);
 
-        await services.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None);
+        await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
 
         var call = Assert.Single(fake.Calls);
         Assert.True(call.ProfileData);
@@ -185,7 +185,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         };
         await using var services = BuildServicesWithRealClient(db, profile, handler, rankingModel: "fake/ranking-model");
 
-        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None);
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
 
         var request = Assert.Single(handler.Requests);
         var body = JsonDocument.Parse(request.Body).RootElement;
@@ -226,7 +226,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         ActivitySource.AddActivityListener(listener);
         await using var services = BuildServices(db, profile, fake, logs: logs);
 
-        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None);
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.Equal((1, 1), (summary.Scored, summary.Failed));
         string[] allowlist =
@@ -284,12 +284,12 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
             .On(bad.Marker, ScriptedAnswer.Reply("not json", 0.001));
         await using var services = BuildServices(db, profile, fake);
         var job = services.GetRequiredService<IRankingJob>();
-        await job.RunAsync(CancellationToken.None);
+        await job.RunAsync(profile.Snapshot, CancellationToken.None);
         var callsAfterFirst = fake.Calls.Count;
         var before = await ScoreRowsAsync(db);
         Assert.Equal(2, before.Count);
 
-        var summary = await job.RunAsync(CancellationToken.None);
+        var summary = await job.RunAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.Equal(callsAfterFirst, fake.Calls.Count);
         Assert.Equal(before, await ScoreRowsAsync(db));
@@ -312,7 +312,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
             .On(other.Marker, ScriptedAnswer.Reply(Answer(60, "Other.")));
         await using (var first = BuildServices(db, profile, firstFake))
         {
-            await first.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None);
+            await first.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
         }
 
         var updated = await ReExtractAsync(db, changed, succeeded: true, regroup: true);
@@ -321,7 +321,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
             .On(other.Marker, ScriptedAnswer.Reply(Answer(60, "Other.")));
         await using var services = BuildServices(db, profile, fake);
 
-        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None);
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
 
         var call = Assert.Single(fake.Calls);
         Assert.Contains(updated.Marker, call.Messages[1].Text, StringComparison.Ordinal);
@@ -344,7 +344,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
             .On(b.Marker, ScriptedAnswer.Reply(Answer(20, "Old B.")));
         await using (var first = BuildServices(db, oldProfile, firstFake))
         {
-            await first.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None);
+            await first.GetRequiredService<IRankingJob>().RunAsync(oldProfile.Snapshot, CancellationToken.None);
         }
 
         var oldRows = await ScoreRowsAsync(db);
@@ -355,7 +355,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
             .On(b.Marker, ScriptedAnswer.Reply(Answer(40, "New B.")));
         await using var services = BuildServices(db, newProfile, fake);
 
-        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None);
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(newProfile.Snapshot, CancellationToken.None);
 
         Assert.Equal(2, fake.Calls.Count);
         Assert.Equal((2, 0), (summary.Scored, summary.Skipped));
@@ -380,7 +380,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         var firstFake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(50, "Before.")));
         await using (var first = BuildServices(db, profile, firstFake))
         {
-            await first.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None);
+            await first.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
         }
 
         var before = await ScoreRowsAsync(db);
@@ -388,7 +388,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         var fake = new ScriptedChatClient().On(updated.Marker, ScriptedAnswer.Reply(Answer(90, "Never.")));
         await using var services = BuildServices(db, profile, fake);
 
-        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None);
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.Empty(fake.Calls);
         Assert.Equal(before, await ScoreRowsAsync(db));
@@ -405,7 +405,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         var firstFake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(50, "Before.")));
         await using (var first = BuildServices(db, profile, firstFake))
         {
-            await first.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None);
+            await first.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
         }
 
         var before = await ScoreRowsAsync(db);
@@ -415,7 +415,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
             .On(offer.Marker, ScriptedAnswer.Reply(Answer(90, "Never.")));
         await using var services = BuildServices(db, profile, fake);
 
-        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None);
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.Empty(fake.Calls);
         Assert.Equal(before, await ScoreRowsAsync(db));
@@ -438,7 +438,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         await using var services = BuildServices(db, profile, fake, maxAttempts: 2);
         var job = services.GetRequiredService<IRankingJob>();
 
-        var summary = await job.RunAsync(CancellationToken.None);
+        var summary = await job.RunAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.Equal(2, fake.CallsFor(bad.Marker).Count);
         Assert.Equal((2, 1, 1), (summary.Processed, summary.Scored, summary.Failed));
@@ -455,7 +455,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         }
 
         var calls = fake.Calls.Count;
-        var second = await job.RunAsync(CancellationToken.None);
+        var second = await job.RunAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.Equal(calls, fake.Calls.Count);
         Assert.Equal((0, 2), (second.Processed, second.Skipped));
@@ -477,7 +477,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         await using var services = BuildServices(db, profile, fake, maxAttempts: 3);
         var job = services.GetRequiredService<IRankingJob>();
 
-        var summary = await job.RunAsync(CancellationToken.None);
+        var summary = await job.RunAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.Single(fake.CallsFor(big.Marker));
         Assert.Equal((2, 1, 1, 0), (summary.Processed, summary.Scored, summary.Failed, summary.Deferred));
@@ -491,7 +491,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         }
 
         var calls = fake.Calls.Count;
-        var second = await job.RunAsync(CancellationToken.None);
+        var second = await job.RunAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.Equal(calls, fake.Calls.Count);
         Assert.Equal((0, 2), (second.Processed, second.Skipped));
@@ -517,7 +517,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         var logs = new CollectingLoggerProvider();
         await using var services = BuildServices(db, profile, fake, maxAttempts: 2, logs: logs);
 
-        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None);
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.Equal((3, 3, 0, 1, 0), (summary.Processed, summary.Scored, summary.Failed, summary.Deferred, summary.CallsWithoutReportedCost));
         // retried 0.001 + 0.001, a 0.001, b 0.001, and the deferred offer's costed invalid answer 0.001.
@@ -540,7 +540,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
 
         var nextFake = new ScriptedChatClient().On(deferred.Marker, ScriptedAnswer.Reply(Answer(45, "Later.")));
         await using var next = BuildServices(db, profile, nextFake);
-        var nextSummary = await next.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None);
+        var nextSummary = await next.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.Single(nextFake.Calls);
         Assert.Equal((1, 3), (nextSummary.Scored, nextSummary.Skipped));
@@ -548,24 +548,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         Assert.Equal(45, (await reloaded.OfferScores.AsNoTracking().SingleAsync(s => s.OfferId == deferred.OfferId)).Score);
     }
 
-    // ---- AC12: the run stops on a missing profile or model --------------------------------------------
-
-    [Fact]
-    [Trait("Category", "Integration")]
-    public async Task ARunWhoseProfileCannotBeLoadedThrowsCallsNoModelAndWritesNothing()
-    {
-        var db = await postgres.CreateMigratedDatabaseAsync();
-        var profile = WriteProfile();
-        var offer = await SeedReadyAsync(db, "noprofile");
-        var fake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(50, "Never.")));
-        await using var services = BuildServices(db, profile, fake, profileProvider: new ThrowingProfileProvider());
-
-        await Assert.ThrowsAsync<ProfileLoadException>(() => services.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None));
-
-        Assert.Empty(fake.Calls);
-        await using var context = PostgresContainerFixture.NewContext(db);
-        Assert.Equal(0, await context.OfferScores.CountAsync());
-    }
+    // ---- AC12: the run stops on a missing model --------------------------------------------
 
     [Fact]
     [Trait("Category", "Integration")]
@@ -578,7 +561,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         var handler = new RecordingHttpHandler();
         await using var services = BuildServicesWithRealClient(db, profile, handler, rankingModel: " ");
 
-        var error = await Assert.ThrowsAsync<LlmNotConfiguredException>(() => services.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None));
+        var error = await Assert.ThrowsAsync<LlmNotConfiguredException>(() => services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None));
 
         Assert.Contains("Llm:Steps:Ranking:Model", error.Message, StringComparison.Ordinal);
         Assert.Empty(handler.Requests);
@@ -598,16 +581,13 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         var before = await ScoreRowsAsync(db);
         var fake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(50, "Never.")));
         var commands = new CountingCommandInterceptor();
-        var file = new ProfileFile(new ProfileOptions(profile.Path, IsExplicit: true), OpenGuard());
-        var counting = new CountingProfileProvider(new FileProfileProvider(file));
-        await using var services = BuildServices(db, profile, fake, profileProvider: counting, open: false, interceptor: commands);
+        await using var services = BuildServices(db, profile, fake, open: false, interceptor: commands);
 
-        var error = await Assert.ThrowsAsync<PrivateDataLockedException>(() => services.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None));
+        var error = await Assert.ThrowsAsync<PrivateDataLockedException>(() => services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None));
 
         Assert.Equal(PrivateDataLockReason.Production, error.Reason);
         Assert.Equal("Private data is locked (Production).", error.Message);
         Assert.Equal(0, commands.Count);
-        Assert.Equal(0, counting.Calls);
         Assert.Empty(fake.Calls);
         Assert.Equal(before, await ScoreRowsAsync(db));
     }
@@ -641,14 +621,12 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         services.AddSingleton<IConfiguration>(configuration);
         services.AddSingleton<IHostEnvironment>(new NamedHostEnvironment(Environments.Development));
         services.AddSingleton<IEnvironmentVariableReader>(new FixedEnvironmentVariables());
-        services.AddSingleton(provider => new ProfileFile(new ProfileOptions(profile.Path, IsExplicit: true), provider.GetRequiredService<PrivateDataGuard>()));
-        services.AddSingleton<IProfileProvider>(provider => new FileProfileProvider(provider.GetRequiredService<ProfileFile>()));
         services.AddJobRadarRanking(configuration);
         services.AddKeyedSingleton<IChatClient>(LlmSteps.Ranking, fake);
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         Assert.Equal(PrivateDataMode.LocalDevelopment, provider.GetRequiredService<PrivateDataGuard>().Evaluate().Mode);
 
-        var error = await Assert.ThrowsAsync<PrivateDataLockedException>(() => provider.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None));
+        var error = await Assert.ThrowsAsync<PrivateDataLockedException>(() => provider.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None));
 
         Assert.Equal(PrivateDataLockReason.ConflictingSignals, error.Reason);
         Assert.Equal(1, fake.Calls);
@@ -676,7 +654,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
             () => railway.Set(PrivateDataGuard.EnvironmentNameVariable, "production"));
         await using var services = BuildServices(db, profile, fake, maxAttempts: 3, railway: railway);
 
-        var error = await Assert.ThrowsAsync<PrivateDataLockedException>(() => services.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None));
+        var error = await Assert.ThrowsAsync<PrivateDataLockedException>(() => services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None));
 
         Assert.Equal(PrivateDataLockReason.Production, error.Reason);
         Assert.Equal(1, fake.Calls);
@@ -708,20 +686,9 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         public void Dispose() => inner.Dispose();
     }
 
-    /// <summary>A guard opened by substituted staging markers and the flag, for profile files built outside a container.</summary>
-    private static PrivateDataGuard OpenGuard() => new(
-        FixedEnvironmentVariables.Staging(),
-        new ConfigurationBuilder().AddInMemoryCollection(PrivateDataTestSettings.Open()).Build(),
-        new NamedHostEnvironment(Environments.Production));
-
-    private sealed record TestProfile(string Path, string Version, string CvSummary, string MustHave, string Preference, string CvSentinel, string MustSentinel, string PrefSentinel, IReadOnlyList<string> NonBlankLines);
+    private sealed record TestProfile(string Path, string Version, string CvSummary, string MustHave, string Preference, string CvSentinel, string MustSentinel, string PrefSentinel, IReadOnlyList<string> NonBlankLines, ProfileSnapshot Snapshot);
 
     private sealed record Seeded(long OfferId, long RawOfferId, string ExternalId, string Marker, string Title, string Payload, string ContentHash);
-
-    private sealed class ThrowingProfileProvider : IProfileProvider
-    {
-        public Core.Profile.Profile GetProfile() => throw new ProfileLoadException(null, FileProfileProvider.NotConfiguredReason);
-    }
 
     /// <summary>Writes a fictional profile with unique sentinels to a new temp file; the version is the SHA-256 of its bytes.</summary>
     private TestProfile WriteProfile()
@@ -752,7 +719,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         File.WriteAllBytes(path, bytes);
         var version = Convert.ToHexStringLower(SHA256.HashData(bytes));
         var lines = text.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
-        return new TestProfile(path, version, cvSummary, mustHave, preference, cvSentinel, mustSentinel, prefSentinel, lines);
+        return new TestProfile(path, version, cvSummary, mustHave, preference, cvSentinel, mustSentinel, prefSentinel, lines, ProfileSnapshot.FromFile(ProfileParser.Parse(text), version));
     }
 
     private static ServiceProvider BuildServices(
@@ -761,19 +728,18 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         IChatClient ranking,
         int? maxAttempts = null,
         CollectingLoggerProvider? logs = null,
-        IProfileProvider? profileProvider = null,
         bool open = true,
         CountingCommandInterceptor? interceptor = null,
         FixedEnvironmentVariables? railway = null)
     {
-        var services = BaseServices(connectionString, profile, maxAttempts, logs, profileProvider, out _, open, interceptor, railway);
+        var services = BaseServices(connectionString, maxAttempts, logs, out _, open, interceptor, railway);
         services.AddKeyedSingleton(LlmSteps.Ranking, ranking);
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
     }
 
     private static ServiceProvider BuildServicesWithRealClient(string connectionString, TestProfile profile, RecordingHttpHandler handler, string rankingModel)
     {
-        var services = BaseServices(connectionString, profile, null, null, null, out var settings);
+        var services = BaseServices(connectionString, null, null, out var settings);
         settings["Llm:BaseUrl"] = "https://llm.example.test/v1";
         settings["Llm:Steps:Ranking:Model"] = rankingModel;
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
@@ -785,10 +751,8 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
 
     private static ServiceCollection BaseServices(
         string connectionString,
-        TestProfile profile,
         int? maxAttempts,
         CollectingLoggerProvider? logs,
-        IProfileProvider? profileProvider,
         out Dictionary<string, string?> settings,
         bool open = true,
         CountingCommandInterceptor? interceptor = null,
@@ -816,8 +780,6 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         services.AddSingleton<IConfiguration>(configuration);
         services.AddSingleton<IHostEnvironment>(new NamedHostEnvironment(Environments.Production));
         services.AddSingleton<IEnvironmentVariableReader>(railway ?? (open ? FixedEnvironmentVariables.Staging() : FixedEnvironmentVariables.Production()));
-        services.AddSingleton(provider => new ProfileFile(new ProfileOptions(profile.Path, IsExplicit: true), provider.GetRequiredService<PrivateDataGuard>()));
-        services.AddSingleton(provider => profileProvider ?? new FileProfileProvider(provider.GetRequiredService<ProfileFile>()));
         services.AddJobRadarRanking(configuration);
         return services;
     }

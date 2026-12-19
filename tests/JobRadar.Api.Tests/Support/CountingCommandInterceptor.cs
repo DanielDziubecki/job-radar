@@ -1,5 +1,4 @@
 using System.Data.Common;
-using JobRadar.Core.Profile;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace JobRadar.Api.Tests.Support;
@@ -45,20 +44,6 @@ public sealed class CountingCommandInterceptor : DbCommandInterceptor
     {
         Interlocked.Increment(ref _count);
         return ValueTask.FromResult(result);
-    }
-}
-
-/// <summary>An <see cref="IProfileProvider"/> that counts its calls and passes them to <paramref name="inner"/>.</summary>
-public sealed class CountingProfileProvider(IProfileProvider inner) : IProfileProvider
-{
-    private int _calls;
-
-    public int Calls => Volatile.Read(ref _calls);
-
-    public Profile GetProfile()
-    {
-        Interlocked.Increment(ref _calls);
-        return inner.GetProfile();
     }
 }
 

@@ -1,7 +1,8 @@
-/* Design tokens for #62, written by the factory from the design (ADR-063). Use these; don't add raw values. */
+/* Design tokens for #64, written by the factory from the design (ADR-063). Use these; don't add raw values. */
 :root {
   --color-paper: #0e1013;
   --color-surface: #16191e;
+  --color-field: #0b0d10;
   --color-ink: #ecebe6;
   --color-ink-soft: #c4c6c9;
   --color-muted: #959aa3;
