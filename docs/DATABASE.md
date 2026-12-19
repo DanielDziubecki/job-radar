@@ -64,7 +64,15 @@ cost of the deployed settings is at most $30. `CostApprovals.FindValidAsync` ret
 environment whose `assumptions_hash` equals the hash of the current settings and whose `expires_at` is still in the
 future; changing a model, a limit, a retry count, a price declaration, a volume or `Llm:BaseUrl` makes it invalid.
 Rows are never updated or deleted by the app. They hold no personal data and can always be recreated by running
-`cost-project` again, so no rollback restores them.
+`cost-project` again.
+
+Whether a rollback brings rows back depends on the restore path. A whole-database `pg_restore` of a dump taken at the
+latest schema ("To restore the whole database instead" in "Restoring the data") brings back `cost_approvals` with its
+rows. The data-only load in "Restoring the data" and the revert of `AddCostApprovals` leave the table empty: run
+`cost-project` again in each environment that needs an approval. A restored row is not trusted as it is:
+`FindValidAsync` runs the projection again first, so the row counts only while the current settings still pass
+validation, the environment and `assumptions_hash` match, and `expires_at` is still in the future. If `cost-project`
+rejects the current settings, correct them and run `cost-project` again.
 
 ## Ratings: `digest_feedback`
 
@@ -234,8 +242,10 @@ operator step with the EF Core tools, for example:
 dotnet ef database update 0 --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
 ```
 
-or the same in plain SQL, which is what the seven migrations' `Down` do. `cost_approvals` references nothing and is not
-dumped or restored (run `cost-project` again afterwards). `digest_feedback` references
+or the same in plain SQL, which is what the seven migrations' `Down` do. `cost_approvals` references nothing. The dump
+below, taken at the latest schema, holds its rows, but the data-only load in "Restoring the data" leaves it out, so
+after that load the table is empty: run `cost-project` again in each environment that needs an approval. Only the
+whole-database restore at the end of that section brings its rows back. `digest_feedback` references
 `digest_items`, `digest_items` references `digests` and `offers`, `offer_scores` and
 `offer_embeddings` reference `offers` and `offer_extractions` references `raw_offers`, so they are
 dropped first, and all seven history entries go in the same transaction:
@@ -384,18 +394,26 @@ createdb --host=127.0.0.1 --username=jobradar jobradar
 pg_restore --no-owner --exit-on-error --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" "$HOME/jobradar-backups/jobradar-before-revert.dump"
 ```
 
+This whole-database restore of a dump taken at the latest schema brings back `cost_approvals` with its rows too. A
+restored approval counts only while the current settings still pass validation, the environment and hash match, and
+`expires_at` is in the future ("Cost approvals: `cost_approvals`" above); if `cost-project` rejects the current
+settings, correct them and run `cost-project` again. The data-only load above restores no approvals: `cost_approvals`
+stays empty, so run `cost-project` again in each environment that needs one.
+
 Pass passwords through `PGPASSWORD` or a `~/.pgpass` file, never on the command line.
 
 ## One dump for every rollback
 
-Every deliberate rollback below starts from a database at the `AddDigestFeedback` schema, that is
-the latest migration with `AddCostApprovals` reverted first ("Reverting `AddCostApprovals`" below), with one exception: the standalone path of "Reverting
-`AddOfferExtractions`", for a database whose newest migration is `AddOfferExtractions`. That path
-has its own four-table dump (`jobradar-before-revert-extractions.dump`) and never uses or writes
-the one below. For every other rollback, take and verify the dump (steps 1–3 above) **once, before dropping any
-table**, so it holds `digest_feedback`, `digests`, `digest_items`, `offer_scores`,
-`offer_embeddings` and `offer_extractions`, and the positions of `digests_id_seq` and
-`digest_items_id_seq`. Take it even when the digest tables (or
+Every deliberate rollback below starts from the latest schema (`AddCostApprovals` applied), with one exception: the
+standalone path of "Reverting `AddOfferExtractions`", for a database whose newest migration is `AddOfferExtractions`.
+That path has its own four-table dump (`jobradar-before-revert-extractions.dump`) and never uses or writes the one
+below. For every other rollback, take and verify the dump (steps 1–3 above) **once, before the first revert, that is
+before `AddCostApprovals` is reverted**, so it holds `cost_approvals`, `digest_feedback`, `digests`, `digest_items`,
+`offer_scores`, `offer_embeddings` and `offer_extractions`, and the positions of `digests_id_seq` and
+`digest_items_id_seq`. Every later step of the rollback reuses that same file: whenever a section below says to take
+and verify the dump and this rollback has already done so, skip that step and go on with the verified file. The
+selective restores below never load `cost_approvals`; only a whole-database restore of this dump brings its rows back
+("Cost approvals: `cost_approvals`" above). Take it even when the digest tables (or
 all tables) are empty: the sequence positions still have to be restored. **Never take a second
 dump during a rollback**, at any intermediate schema: a dump taken after the digest tables were
 dropped holds neither their rows nor their sequence positions, and writing it to
@@ -422,8 +440,16 @@ Tables whose rows survived a revert are never reloaded.
 
 This is the latest migration, and the first prerequisite revert of every older rollback below. Its `Down` **drops
 `cost_approvals` and every recorded approval**; the nine other tables and their rows are kept. Approvals are not
-restored: once the migration is applied again, run `cost-project` again in each environment that needs one. No writer
-has to stop for this revert: only `cost-project` writes the table. With the EF Core tools:
+restored: once the migration is applied again the table is empty, so run `cost-project` again in each environment that
+needs one (and if it rejects the current settings, correct them and run it again). No writer has to stop for this
+revert: only `cost-project` writes the table.
+
+When it is the first prerequisite revert of an older rollback (the sections below), that rollback has already stopped
+every writer and taken and verified the one dump at this, the latest, schema (steps 1–3 of "Reverting all offer
+migrations"): run only the command below and go back to that section. Do not take the dump again, here or later in
+the rollback: a dump taken after this revert holds no `cost_approvals`, and written to
+`$HOME/jobradar-backups/jobradar-before-revert.dump` it would overwrite the only copy that has its rows. With the EF
+Core tools:
 
 ```bash
 dotnet ef database update AddDigestFeedback --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
@@ -442,10 +468,8 @@ COMMIT;
 
 ## Reverting `AddDigestFeedback` (deliberate rollback)
 
-Reverting only this migration is a separate, deliberate rollback, not part of a restore. **Prerequisite revert:
-`AddCostApprovals`** (above).
-Its `Down` **drops `digest_feedback` and with it every stored 👍/👎 rating**. The eight older
-tables and their rows are kept.
+Reverting only this migration is a separate, deliberate rollback, not part of a restore. Its `Down` **drops
+`digest_feedback` and with it every stored 👍/👎 rating**. The eight older tables and their rows are kept.
 
 The ratings are never given up: after `migrate` applies `AddDigestFeedback` again, the table
 **must** be restored from the dump (below) before any writer restarts. Left empty, every rating
@@ -453,7 +477,9 @@ The ratings are never given up: after `migrate` applies `AddDigestFeedback` agai
 
 Stop the worker and the API first (every instance): an API deployed before #62 writes
 `digest_feedback`, and a click handled during the revert would be lost. Take and verify the dump
-(steps 1–3 of "Reverting all offer migrations"), then, with the EF Core tools:
+(steps 1–3 of "Reverting all offer migrations") at the latest schema, before any revert. **Prerequisite revert:
+`AddCostApprovals`**: only then run its revert command ("Reverting `AddCostApprovals`" above), and take no second
+dump. Then, with the EF Core tools:
 
 ```bash
 dotnet ef database update AddDigests --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
@@ -509,8 +535,9 @@ on a different offer.
 
 Stop the worker and the API first (every instance), so no digest is composed and no feedback is
 handled while you revert. Take and verify the dump (steps 1–3 of "Reverting all offer
-migrations"), even when both digest tables are empty. **Prerequisite revert: `AddDigestFeedback`.**
-Run only its revert command (EF or SQL, "Reverting `AddDigestFeedback`" above); do not run
+migrations") at the latest schema, before any revert, even when both digest tables are empty. **Prerequisite
+reverts: `AddCostApprovals`, then `AddDigestFeedback`.** Run only their revert commands (EF or SQL, from their
+sections above), in that order, and take no second dump; do not run
 `migrate` or restore anything yet. Then, with the EF Core tools:
 
 ```bash
@@ -621,8 +648,9 @@ any other.
    take and verify the dump at the latest schema (steps 1–3 of "Reverting all offer migrations"),
    before any table is dropped ("One dump for every rollback"). Take no other dump in this
    rollback.
-2. **Prerequisite reverts: `AddDigestFeedback`, then `AddDigests`.** Run only their revert
-   commands (EF or SQL, from their sections above), in that order. Do not run `migrate` or
+2. **Prerequisite reverts: `AddCostApprovals`, then `AddDigestFeedback`, then `AddDigests`.** Run only their
+   revert commands (EF or SQL, from their sections above), in that order, with the dump of step 1.
+   Take no dump in between. Do not run `migrate` or
    restore anything yet.
 3. **Revert `AddOfferScores`**, with the EF Core tools:
 
@@ -712,8 +740,8 @@ whose count matches step 3 of "Reverting all offer migrations" is verified even 
    rollback, not even when the database reaches the `AddOfferEmbeddings` schema: by then the
    digest tables and `offer_scores` are gone, and a dump written over
    `$HOME/jobradar-backups/jobradar-before-revert.dump` would destroy the only copy of them.
-2. **Prerequisite reverts: `AddDigestFeedback`, then `AddDigests`, then `AddOfferScores`.** Run
-   only their revert commands
+2. **Prerequisite reverts: `AddCostApprovals`, then `AddDigestFeedback`, then `AddDigests`, then
+   `AddOfferScores`.** Run only their revert commands
    (EF or SQL, from their sections above), in that order. Do not run `migrate` or restore anything
    in between.
 3. **Revert `AddOfferEmbeddings`**, with the EF Core tools:
@@ -822,9 +850,11 @@ psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
 
 Then follow **exactly one** of the two paths:
 
-- it ends in `_AddCostApprovals` (the latest schema): revert `AddCostApprovals` first (its section above),
-  then the **combined path** below;
-- it ends in `_AddDigestFeedback`: the **combined path** below;
+- it ends in `_AddCostApprovals` (the latest schema): the **combined path** below. Do not revert
+  `AddCostApprovals` yet: its step 1 takes the one dump first, while `cost_approvals` still holds its rows, and its
+  step 2 reverts `AddCostApprovals` after that, with no second dump;
+- it ends in `_AddDigestFeedback` (`AddCostApprovals` was never applied): the **combined path** below, whose step 2
+  then starts at `AddDigestFeedback`;
 - it ends in `_AddOfferExtractions`, and no rollback is in progress: the **standalone path**
   ("Standalone path: from the `AddOfferExtractions` schema" below).
 
@@ -841,8 +871,8 @@ can be brought back only from the combined path's dump. Finish the combined path
    rollback, not even when the database reaches the `AddOfferExtractions` schema: by then the
    digest tables, `offer_scores` and `offer_embeddings` are gone, and a dump written over
    `$HOME/jobradar-backups/jobradar-before-revert.dump` would destroy the only copy of them.
-2. **Prerequisite reverts: `AddDigestFeedback`, then `AddDigests`, then `AddOfferScores`, then
-   `AddOfferEmbeddings`.** Run
+2. **Prerequisite reverts: `AddCostApprovals` (when it is applied), then `AddDigestFeedback`, then
+   `AddDigests`, then `AddOfferScores`, then `AddOfferEmbeddings`.** Run
    only their revert commands (EF or SQL, from their sections above), in that order. Do not run
    `migrate` or restore anything in between.
 3. **Revert `AddOfferExtractions`**, with the EF Core tools:

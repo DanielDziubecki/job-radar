@@ -324,6 +324,101 @@ public sealed class CostProjectionTests
         Assert.True(withoutOutput.Approved, withoutOutput.Reason);
     }
 
+    /// <summary>The baseline plus a fourth, higher-priced entry (900/900) whose Model is <paramref name="model"/>.</summary>
+    private static Dictionary<string, string?> WithHigherPricedEntry(string model) => With(
+        ("CostProjection:Prices:3:Model", model),
+        ("CostProjection:Prices:3:InputUsdPerMillionTokens", "900"),
+        ("CostProjection:Prices:3:OutputUsdPerMillionTokens", "900"),
+        ("CostProjection:Prices:3:RequestOverheadTokens", "200"),
+        ("CostProjection:Prices:3:RequestUsd", "0.5"),
+        ("CostProjection:Prices:3:TokenBound", "utf8-bytes"),
+        ("CostProjection:Prices:3:Coverage", "all-charges"));
+
+    public static TheoryData<string, bool> MalformedPriceModels()
+    {
+        var data = new TheoryData<string, bool>();
+        foreach (var model in new[] { "Vendor-B/Rank-2", "vendor-b/rank-2:online", "@preset/ranking", "openrouter/auto", "vendor-b" })
+        {
+            data.Add(model, true);
+            data.Add(model, false);
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(MalformedPriceModels))]
+    public void APriceEntryWithAMalformedModelIsAnInvalidPriceNamingOnlyTheSetting(string model, bool higherPriced)
+    {
+        var settings = higherPriced ? WithHigherPricedEntry(model) : WithUnusedModelEntry("Model", model);
+
+        var result = Evaluate(settings);
+
+        Assert.Equal(CostRejection.InvalidPrice, result.Reason);
+        Assert.Equal("CostProjection:Prices:3:Model", result.Setting);
+        Assert.False(result.Approved);
+        Assert.Null(result.AssumptionsHash);
+    }
+
+    [Fact]
+    public void APaddedWellFormedPriceModelIsAcceptedAndPricesItsModel()
+    {
+        var result = Evaluate(With(
+            ("CostProjection:Prices:3:Model", " vendor-b/rank-2 "),
+            ("CostProjection:Prices:3:InputUsdPerMillionTokens", "0.5"),
+            ("CostProjection:Prices:3:OutputUsdPerMillionTokens", "2"),
+            ("CostProjection:Prices:3:RequestOverheadTokens", "50"),
+            ("CostProjection:Prices:3:RequestUsd", "0"),
+            ("CostProjection:Prices:3:TokenBound", "utf8-bytes"),
+            ("CostProjection:Prices:3:Coverage", "all-charges")));
+
+        Assert.True(result.Approved, result.Reason);
+        Assert.Equal(23.78973m, result.MonthlyUsd);
+    }
+
+    [Fact]
+    public void AnExactlyRepresentableRateWithTwentyNineSignificantDigitsIsAcceptedUnrounded()
+    {
+        var result = Evaluate(With(("CostProjection:Prices:1:InputUsdPerMillionTokens", "1.0000000000000000000000000001")));
+
+        Assert.True(result.Approved, result.Reason);
+        Assert.True(result.MonthlyUsd > 23.78973m);
+        Assert.True(Step(result, "ranking").Usd > 20.739m);
+        Assert.NotEqual(Evaluate(Baseline()).AssumptionsHash, result.AssumptionsHash);
+    }
+
+    [Theory]
+    [InlineData("79228162514264337593543950335")]
+    [InlineData("7.9228162514264337593543950335e28")]
+    [InlineData("+7.9228162514264337593543950335E+28")]
+    [InlineData("79228162514264337593543950335.000")]
+    [InlineData("1.00000000000000000000000000000000")]
+    public void AValueADecimalHoldsExactlyIsAcceptedHoweverItIsWritten(string value)
+    {
+        var result = Evaluate(WithUnusedModelEntry("InputUsdPerMillionTokens", value));
+
+        Assert.True(result.Approved, result.Reason);
+        Assert.Equal(23.78973m, result.MonthlyUsd);
+    }
+
+    [Theory]
+    [InlineData("79228162514264337593543950336")]
+    [InlineData("8.0000000000000000000000000001")]
+    [InlineData("1.00000000000000000000000000001")]
+    [InlineData("0.12345678901234567890123456789012")]
+    [InlineData("1e-29")]
+    [InlineData("8e28")]
+    [InlineData("-1")]
+    public void AValueADecimalWouldRoundOrOverflowIsAnInvalidPrice(string value)
+    {
+        var result = Evaluate(WithUnusedModelEntry("InputUsdPerMillionTokens", value));
+
+        Assert.Equal(CostRejection.InvalidPrice, result.Reason);
+        Assert.Equal("CostProjection:Prices:3:InputUsdPerMillionTokens", result.Setting);
+        Assert.False(result.Approved);
+        Assert.Null(result.AssumptionsHash);
+    }
+
     public static TheoryData<string, string?, string> UnusedModelRejections() => new()
     {
         { "InputUsdPerMillionTokens", "-1", CostRejection.InvalidPrice },
@@ -597,6 +692,18 @@ public sealed class CostProjectionTests
         Assert.Equal(first.MonthlyUsd, second.MonthlyUsd);
         Assert.NotEqual(first.AssumptionsHash, second.AssumptionsHash);
         Assert.NotEqual(Evaluate(Baseline()).AssumptionsHash, first.AssumptionsHash);
+    }
+
+    [Fact]
+    public void TheBaselineHashIsTheOneMainGaveBeforeTheDecimalBoundsChanged()
+    {
+        // Captured by running the code on main before the price Model check and the decimal-bound change (#88).
+        const string BaselineHashOnMain = "5f4ba194380abd04f8445c9828cf1d451191236fc8f14142b8aca71b6b509c57";
+
+        var result = Evaluate(Baseline());
+
+        Assert.Equal(BaselineHashOnMain, result.AssumptionsHash);
+        Assert.Equal(23.78973m, result.MonthlyUsd);
     }
 
     [Fact]
