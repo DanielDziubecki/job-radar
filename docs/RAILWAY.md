@@ -61,10 +61,22 @@ On a machine with the Railway CLI 5.42.1+ (`npm i -g @railway/cli`), Node 22+, g
    one for `production`, typed into the ai-factory's `scripts/setup-railway.sh` on the VPS (ai-factory
    `docs/SETUP.md`, "Railway").
 
-The bootstrap does not set the api's Google sign-in settings. On a fresh project its first api deploy
-therefore never passes `/health` (the api refuses to start without them; there is no earlier
-deployment to keep serving). Set them as in "Google sign-in" below, in both environments, then run
-`railway redeploy --service api --environment <env> --commit <sha> --yes` for each.
+The bootstrap does not set the api's Google sign-in settings, and the api refuses to start without
+them. On a fresh project, set them **before** the bootstrap's first api deploy:
+
+1. Create the Google OAuth client first ("Google sign-in" below). The callback URIs only need the
+   domain names the bootstrap will give the api, `job-radar.up.railway.app` and
+   `job-radar-staging.up.railway.app`; nothing has to be deployed for that.
+2. Create the services without deploying: `railway init --name job-radar`, then
+   `railway config apply --environment production`,
+   `railway environment new staging --duplicate production --json | cat`, and
+   `railway config apply --environment staging` (the bootstrap's first steps).
+3. Set `Auth__OwnerEmail`, `Auth__Google__ClientId`, `Auth__Google__ClientSecret` and
+   `ForwardedHeaders__KnownNetworks` on `api` in both environments, each with `--skip-deploys`.
+4. Run `bash scripts/railway-bootstrap.sh` (step 3 above). It finds the project and environments
+   already there, sets the remaining secrets, names the domains and deploys with every api setting
+   in place. If it could not name a domain as planned, add the domain it printed to the Google
+   client's redirect URIs before signing in.
 
 The worker's profile (`Profile__Path`, [PROFILE.md](PROFILE.md)) is a file outside this repository;
 until it is set in Railway, the worker runs without one, as it does outside Development.

@@ -40,22 +40,27 @@ internal static class OwnerAuthentication
     /// <summary>The auth cookie's name.</summary>
     public const string CookieName = "JobRadar.Auth";
 
-    /// <summary>Routes answered with 401 instead of a redirect to sign-in.</summary>
-    private static readonly PathString[] NoRedirectPaths = [new("/digest/feedback")];
-
     /// <summary>True when <paramref name="principal"/> carries a verified email equal to <paramref name="ownerEmail"/>.</summary>
-    public static bool IsOwner(ClaimsPrincipal? principal, string? ownerEmail)
+    public static bool IsOwner(ClaimsPrincipal? principal, string? ownerEmail) => OwnerEmailOf(principal, ownerEmail) is not null;
+
+    /// <summary>
+    /// The trimmed verified email of <paramref name="principal"/> when it equals <paramref name="ownerEmail"/>
+    /// (trimmed, ordinal ignore-case); null for anyone else, an unverified email or a blank owner.
+    /// </summary>
+    public static string? OwnerEmailOf(ClaimsPrincipal? principal, string? ownerEmail)
     {
         if (principal is null || string.IsNullOrWhiteSpace(ownerEmail))
         {
-            return false;
+            return null;
         }
 
-        var email = principal.FindFirst(EmailClaim)?.Value;
+        var email = principal.FindFirst(EmailClaim)?.Value?.Trim();
         var verified = principal.FindFirst(EmailVerifiedClaim)?.Value;
-        return !string.IsNullOrWhiteSpace(email)
+        return !string.IsNullOrEmpty(email)
             && string.Equals(verified, "true", StringComparison.OrdinalIgnoreCase)
-            && string.Equals(email.Trim(), ownerEmail.Trim(), StringComparison.OrdinalIgnoreCase);
+            && string.Equals(email, ownerEmail.Trim(), StringComparison.OrdinalIgnoreCase)
+            ? email
+            : null;
     }
 
     /// <summary>True for a local, same-origin path such as <c>/</c> or <c>/digest</c>; false for anything that can leave the site.</summary>
@@ -78,10 +83,17 @@ internal static class OwnerAuthentication
         {
             options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
             options.ForwardLimit = 1;
-            // The defaults (loopback) stay; the configured proxy networks are added. An invalid list fails validation.
-            foreach (var network in ForwardedHeadersSettings.Parse(settings.Value.KnownNetworks) ?? [])
+            // An empty list keeps the framework's loopback defaults; an explicit list replaces them, so only the
+            // configured proxy networks are trusted. An invalid list fails validation.
+            var networks = ForwardedHeadersSettings.Parse(settings.Value.KnownNetworks) ?? [];
+            if (networks.Count > 0)
             {
-                options.KnownIPNetworks.Add(network);
+                options.KnownIPNetworks.Clear();
+                options.KnownProxies.Clear();
+                foreach (var network in networks)
+                {
+                    options.KnownIPNetworks.Add(network);
+                }
             }
         });
 
@@ -150,7 +162,7 @@ internal static class OwnerAuthentication
             },
             OnRedirectToLogin = static context =>
             {
-                if (NoRedirectPaths.Any(path => context.Request.Path.StartsWithSegments(path)))
+                if (context.HttpContext.GetEndpoint()?.Metadata.GetMetadata<UnauthorizedWithoutRedirectAttribute>() is not null)
                 {
                     context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                     return Task.CompletedTask;
@@ -192,14 +204,14 @@ internal static class OwnerAuthentication
             OnTokenValidated = static context =>
             {
                 var owner = context.HttpContext.RequestServices.GetRequiredService<IOptionsMonitor<AuthOptions>>().CurrentValue.OwnerEmail;
-                if (!IsOwner(context.Principal, owner))
+                var email = OwnerEmailOf(context.Principal, owner);
+                if (email is null)
                 {
                     context.Fail("The account is not the owner.");
                     return Task.CompletedTask;
                 }
 
                 // The session carries only the verified email: no token, no subject, nothing else from Google.
-                var email = context.Principal!.FindFirst(EmailClaim)!.Value.Trim();
                 context.Principal = new ClaimsPrincipal(new ClaimsIdentity(
                     [new Claim(EmailClaim, email), new Claim(EmailVerifiedClaim, "true")],
                     authenticationType: "Google",
