@@ -9,17 +9,50 @@ run uses only when there is no row. The real file is private and never enters th
 ## The profile in the app: `/profile`
 
 `/profile` (owner only, M1-T3's sign-in) has one box, **What I'm looking for**, with a note that its text goes to the
-ranking model and filters out no offer. Hard filters and the CV come in later steps.
+ranking model and filters out no offer, and below it a separate **Hard filters** section (next part). The CV comes in a
+later step.
 
 - Every GET and POST checks, in order: sign-in, the private-data guard, schema readiness, and only then the database.
-  A closed guard shows the locked page with no stored text (GET 200, POST 403) and never queries `owner_profile`; a
-  schema without `AddOwnerProfile` answers 503, like `/health`.
+  A closed guard shows the locked page with no stored text or filter (GET 503, preferences POST 403, hard-filters POST
+  503) and never queries `owner_profile`; a schema without `AddOwnerProfile` answers 503, like `/health`.
 - A save needs the page's antiforgery token. The text is stored with CRLF→LF and must be 1–8,000 characters
   (.NET string length after that) and not blank or whitespace only. A rejected save re-renders the form with 200 and
   its message, changes nothing, and logs one Information event `profile save rejected: {Reason}, length {Length}`
   (`too_long` or `blank`, never the text).
-- The version is the lowercase SHA-256 hex of the UTF-8 canonical JSON `{"preferences":…,"hardFilters":[]}`.
-  Saving the same text keeps it; any change gives a new version, and the next run scores every passing offer again.
+- The version is the lowercase SHA-256 hex of the UTF-8 canonical JSON `{"preferences":…,"hardFilters":…}` (the
+  stored hard filters, `[]` when none). Saving the same text keeps it; any change gives a new version, and the next run
+  scores every passing offer again.
+
+### Hard filters
+
+The section says **"Matching offers are dropped before ranking."**: a matching offer is never sent to the ranking
+model and never reaches the digest. Free-text preferences never drop an offer. The form posts to
+`/profile?handler=HardFilters` (antiforgery on) and has nine inputs:
+
+| Input | Rule (`src/JobRadar.Core/Profile/HardFilters.cs`, with `ProfileParser`'s deal-breaker rules) |
+| --- | --- |
+| Company, Seniority, Contract type, Location, Skill | Values separated by commas, each trimmed, order kept; free text. Blank: no rule. An empty value between commas is refused. |
+| Work mode | The same list syntax; each value is `remote`, `hybrid`, `office`, `on-site` or `onsite` (any case). |
+| Salary floor: Amount, Currency, Per | All three blank: no floor. Partly filled is refused. Otherwise the amount is an invariant decimal ≥ 0 (`180.50`, not `1,5`), the currency 3 ASCII letters (stored upper case) and the period `hour`, `day`, `month` or `year`. |
+
+- A refused save answers 422, changes nothing (filters and version stay), shows a fixed message next to each failing
+  field and re-renders that field empty: the submitted value is never shown again. It logs one Information event
+  `hard filters save rejected: fields {Fields}` with field names only.
+- A valid save stores the filters in `owner_profile.hard_filters` (no migration: the column is M1-T5's) through
+  `OwnerProfileStore.SaveHardFiltersAsync`, which checks the guard against the database it uses before any SQL. A
+  change gives a new profile version; the event `hard filters saved: {RuleCount} rules, version {ProfileVersion}`
+  carries no value. Save the preferences first: without a row the save answers 409.
+- Stored JSON: one object per non-empty kind, in the order company, seniority, contract-type, work-mode, location,
+  skill, salary-below — `{"kind":"work-mode","values":["on-site"]}`, `{"kind":"salary-below","amount":180.50,"period":"hour","currency":"PLN"}`.
+- The snapshot maps them to `DealBreaker`s in that same order (one per non-empty kind), so `HardFilter` (below)
+  applies them unchanged.
+
+### The run report: hard-filter rejections
+
+`PipelineRunSummary.HardFilterRejections` (count and offer ids, ascending) lists the canonical offers `HardFilter`
+rejected in a run's **completed** Ranking stage (`RankingRunSummary.RejectedOfferIds`). Skipped (already scored) and
+ineligible offers are not listed. It is empty when Ranking was skipped (closed guard, no profile), did not run, or
+failed, even if it had filtered offers before failing. It is content-free: ids only, never offer or filter text.
 
 ## The run's profile snapshot
 
@@ -29,7 +62,8 @@ digest of a run carry one profile version, even when the owner saves during the 
 
 1. **The `owner_profile` row**, when there is one: version `owner_profile.version`; the ranking request carries the
    saved text between `PreferencesStart` and `PreferencesEnd`, the CV-summary and must-have sections are empty, and
-   there are no deal-breakers. `profile.md` is never opened.
+   the deal-breakers are the stored hard filters (legacy `profile.md` deal-breakers are not merged in).
+   `profile.md` is never opened.
 2. **Else `profile.md`** (the lazy fallback below): version the SHA-256 of the file's bytes.
 3. **Else no profile**: ranking, digest and delivery are `Skipped` with the reason `no profile`, logged at Information;
    the run succeeds and writes no score or digest (docs/INGESTION.md).
@@ -50,7 +84,8 @@ text is exported only as a `[REDACTED profile ...]` marker. The matching rules a
 | `src/JobRadar.Core/PrivateData/PrivateDataGuard.cs` | The fail-closed private-data guard every private read and write checks |
 | `src/JobRadar.Core/Profile/ProfileFile.cs` | Reads the file lazily, at most once per process, through an open guard (text and SHA-256), and fills the redaction; every open goes through `IProfileFileReader` |
 | `src/JobRadar.Core/Profile/ProfileSnapshot.cs` | The per-run snapshot and its source: the `owner_profile` row, then the file, then "no profile" |
-| `src/JobRadar.Core/Profile/OwnerProfileStore.cs` | Reads and saves the `owner_profile` row |
+| `src/JobRadar.Core/Profile/OwnerProfileStore.cs` | Reads and saves the `owner_profile` row, and its hard filters through the guard |
+| `src/JobRadar.Core/Profile/HardFilters.cs` | The hard filters: per-field validation, stored JSON and the mapping to `DealBreaker`s |
 | `src/JobRadar.Core/Storage/OwnerProfile.cs` | The row: validation (8,000 characters, not blank) and the canonical version |
 | `src/JobRadar.Api/Pages/Profile.cshtml(.cs)` | The `/profile` page |
 | `src/JobRadar.Core/Profile/ProfileServices.cs` | `IProfileProvider`: the first load (`profile.load` span and log) |
