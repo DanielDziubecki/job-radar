@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using JobRadar.Core.Deduplication;
 using JobRadar.Core.Llm;
+using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
 using JobRadar.Core.Storage;
 using JobRadar.Core.Telemetry;
@@ -56,10 +57,12 @@ public sealed record RankingRunSummary(
 /// the profile version (the SHA-256 of the profile file); an answer that stays invalid after
 /// <see cref="RankingOptions.MaxAttempts"/> calls is stored as Failed. An <see cref="LlmRequestFailedException"/>
 /// writes nothing, so the next run tries again; <see cref="LlmNotConfiguredException"/> and
-/// <see cref="ProfileLoadException"/> stop the run. Logs and spans carry ids, counts and reason codes, never
+/// <see cref="ProfileLoadException"/> stop the run. While the private-data guard is closed the run throws
+/// <see cref="PrivateDataLockedException"/> before any profile or database access. Logs and spans carry ids, counts and reason codes, never
 /// profile, offer or answer text.
 /// </summary>
 public sealed partial class RankingJob(
+    PrivateDataGuard guard,
     IServiceScopeFactory scopes,
     IProfileProvider profileProvider,
     ProfileFile profileFile,
@@ -126,6 +129,7 @@ public sealed partial class RankingJob(
     /// <inheritdoc />
     public async Task<RankingRunSummary> RunAsync(CancellationToken cancellationToken)
     {
+        guard.EnsureOpen();
         var profile = profileProvider.GetProfile();
         var profileVersion = profileFile.Sha256
             ?? throw new ProfileLoadException(profileFile.Options.Path, FileProfileProvider.NotConfiguredReason);
@@ -136,6 +140,7 @@ public sealed partial class RankingJob(
         await using (scope.ConfigureAwait(false))
         {
             var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
+            guard.EnsureOpenFor(context);
 
             // Both queries read one snapshot; it ends before any model call.
             var snapshot = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
@@ -228,6 +233,8 @@ public sealed partial class RankingJob(
             ChatResponse response;
             try
             {
+                // Every request carries the profile: none is sent, not even a retry, once the guard has closed.
+                guard.EnsureOpen();
                 response = await client.GetResponseAsync(messages, chatOptions, cancellationToken).ConfigureAwait(false);
             }
             catch (LlmRequestFailedException exception)
@@ -242,6 +249,11 @@ public sealed partial class RankingJob(
             catch (LlmNotConfiguredException)
             {
                 activity?.SetStatus(ActivityStatusCode.Error, nameof(LlmNotConfiguredException));
+                throw;
+            }
+            catch (PrivateDataLockedException)
+            {
+                activity?.SetStatus(ActivityStatusCode.Error, nameof(PrivateDataLockedException));
                 throw;
             }
 
@@ -304,6 +316,9 @@ public sealed partial class RankingJob(
         await using (scope.ConfigureAwait(false))
         {
             var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
+
+            // The context reads the connection string again; the guard checks the target this write actually uses.
+            guard.EnsureOpenFor(context);
             var row = await context.OfferScores
                 .SingleOrDefaultAsync(s => s.OfferId == offerId && s.ProfileVersion == profileVersion, cancellationToken).ConfigureAwait(false);
             if (row is null)

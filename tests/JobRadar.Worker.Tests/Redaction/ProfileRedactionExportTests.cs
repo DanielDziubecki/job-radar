@@ -1,24 +1,36 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Deduplication;
+using JobRadar.Core.Extraction;
+using JobRadar.Core.Llm;
+using JobRadar.Core.Pipeline;
+using JobRadar.Core.PrivateData;
+using JobRadar.Core.Profile;
+using JobRadar.Core.Ranking;
 using JobRadar.Core.Redaction;
 using JobRadar.Core.Telemetry;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
+using OpenTelemetry;
+using OpenTelemetry.Trace;
 
 namespace JobRadar.Worker.Tests.Redaction;
 
 /// <summary>
 /// Profile text in spans and logs never reaches Langfuse (receiver A) or the OTLP collector (receiver B):
 /// the worker host's export pipeline replaces it with a length+hash marker, or withholds the span when the
-/// text sits in an event or link attribute. Input is the fictional profile in Redaction/Fixtures.
+/// text sits in an event or link attribute. Input is the fictional profile in Redaction/Fixtures, or the root
+/// profile.example.md read lazily by an open pipeline run (#63).
 /// </summary>
 [Collection(HostTestsGroup.Name)]
-public sealed class ProfileRedactionExportTests
+public sealed class ProfileRedactionExportTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
     private const string TestCaseTag = "test.case";
     private const string TestCaseProperty = "TestCase";
@@ -398,38 +410,54 @@ public sealed class ProfileRedactionExportTests
         Assert.Equal("Clean entry for {TestCase}", Assert.Single(LogsAt(otlp, "ac10")).Body);
     }
 
+    // ---- #63 AC8: an open run reads profile.md once and redacts before any profile-bearing export -------------
+
     [Fact]
-    public async Task TheConfiguredProfileFileIsWhatTheWorkerRedactsInSpansAndLogs()
+    [Trait("Category", "Integration")]
+    public async Task AnOpenRunReadsTheConfiguredProfileOnceAndActivatesRedactionBeforeRankingSoEveryExportShowsOnlyMarkers()
     {
         var directory = Directory.CreateTempSubdirectory("job-radar-redaction-profile-").FullName;
         try
         {
             var path = Path.Combine(directory, "profile.md");
             File.Copy(Path.Combine(AppContext.BaseDirectory, "Profile", "profile.example.md"), path);
-            var line = Assert.Single(ReadNonBlankLines(File.ReadAllText(path)), l => l.StartsWith("- Retrieval and ranking", StringComparison.Ordinal));
+            var text = File.ReadAllText(path);
+            var line = Assert.Single(ReadNonBlankLines(text), l => l.StartsWith("- Retrieval and ranking", StringComparison.Ordinal));
             await using var langfuse = new OtlpTestReceiver();
             await using var otlp = new OtlpTestReceiver();
-            await RunHostAsync(langfuse, otlp, source: null, (_, logger) =>
+            var reader = new CountingFileReader();
+            var starts = new RankingStartProbe();
+            var echo = new ProfileEchoingRankingClient(line, Answer(80, "Fits."));
+            int? readsAfterStart = null;
+            bool? activeAfterStart = null;
+
+            var summary = await RunOpenPipelineAsync(langfuse, otlp, path, reader, starts, echo, afterStart: host =>
             {
-                using (var span = JobRadarActivitySources.ActivitySource.StartActivity("example line"))
-                {
-                    Assert.NotNull(span);
-                    span.SetTag(TestCaseTag, "example");
-                    span.SetTag("example.line", line);
-                }
+                readsAfterStart = reader.Reads;
+                activeAfterStart = host.Services.GetRequiredService<ProfileRedactionState>().Matcher.IsActive;
+            });
 
-                Log(logger, "Profile line {Line} for {TestCase}", ("Line", line), (TestCaseProperty, "example"));
-            }, profilePath: path);
+            // The open host read nothing at startup: the run's first use is the one read.
+            Assert.Equal(0, readsAfterStart);
+            Assert.False(activeAfterStart);
+            Assert.All(summary.Stages, s => Assert.Equal(PipelineStageStatus.Succeeded, s.Status));
+            Assert.Equal(1, reader.Reads);
+            Assert.NotEmpty(starts.MatcherActiveAtStart);
+            Assert.All(starts.MatcherActiveAtStart, Assert.True);
+            Assert.NotEmpty(echo.MatcherActiveAtCall);
+            Assert.All(echo.MatcherActiveAtCall, Assert.True);
+            var arrived = await BothHaveSpans(langfuse, otlp, "echo")
+                && await otlp.WaitUntilAsync(_ => LogsAt(otlp, "echo").Any())
+                && await langfuse.WaitUntilAsync(r => Otlp.Spans(r).Any(span => span.Name == RankingJob.SpanName));
 
-            var arrived = await BothHaveSpans(langfuse, otlp, "example") && await otlp.WaitUntilAsync(_ => LogsAt(otlp, "example").Any());
-
-            Assert.True(arrived, "the example span and log did not arrive");
+            Assert.True(arrived, "the ranking spans and the echo log did not arrive");
             foreach (var receiver in new[] { langfuse, otlp })
             {
-                Assert.Equal(Marker(line), Assert.Single(SpansAt(receiver, "example")).Attributes["example.line"].Text);
+                Assert.Equal(Marker(line), Assert.Single(SpansAt(receiver, "echo")).Attributes["echo.line"].Text);
             }
 
-            Assert.Equal(Marker(line), Assert.Single(LogsAt(otlp, "example")).Attributes["Line"]);
+            Assert.Equal(Marker(line), Assert.Single(LogsAt(otlp, "echo")).Attributes["Line"]);
+            AssertNoProfileTextExported(text, langfuse, otlp);
         }
         finally
         {
@@ -437,8 +465,11 @@ public sealed class ProfileRedactionExportTests
         }
     }
 
+    // ---- #63 AC9: a malformed profile fails the open run's Ranking and is still redacted ----------------------
+
     [Fact]
-    public async Task AMalformedProfileThatStopsStartupIsStillRedactedFromTelemetryEmittedThroughTheHost()
+    [Trait("Category", "Integration")]
+    public async Task AMalformedProfileFailsTheOpenRunsRankingQuotesNothingAndIsStillRedactedFromExportedSpans()
     {
         const string Malformed =
             "## CV summary\nRestores Ombrecliff semaphore towers for the Pellingham coast guild.\n" +
@@ -451,7 +482,9 @@ public sealed class ProfileRedactionExportTests
             File.WriteAllText(path, Malformed);
             await using var langfuse = new OtlpTestReceiver();
             await using var otlp = new OtlpTestReceiver();
-            await RunFailingHostAsync(langfuse, otlp, path, () =>
+            var reader = new CountingFileReader();
+
+            var summary = await RunOpenPipelineAsync(langfuse, otlp, path, reader, new RankingStartProbe(), echo: null, afterRun: () =>
             {
                 using var span = JobRadarActivitySources.ActivitySource.StartActivity("malformed line");
                 Assert.NotNull(span);
@@ -459,13 +492,24 @@ public sealed class ProfileRedactionExportTests
                 span.SetTag("malformed.line", Line);
             });
 
-            var arrived = await BothHaveSpans(langfuse, otlp, "malformed");
+            Assert.Equal(PipelineStageStatus.Failed, summary[PipelineStage.Ranking].Status);
+            Assert.Equal(nameof(ProfileLoadException), summary[PipelineStage.Ranking].ErrorType);
+            Assert.Equal(PipelineStageStatus.NotRun, summary[PipelineStage.Digest].Status);
+            Assert.Equal(PipelineStageStatus.NotRun, summary[PipelineStage.Delivery].Status);
+            Assert.Equal(1, reader.Reads);
+            var arrived = await BothHaveSpans(langfuse, otlp, "malformed")
+                && await otlp.WaitUntilAsync(r => Otlp.Spans(r.Where(x => x.Path == "/v1/traces")).Any(span => span.Name == ProfileServiceCollectionExtensions.LoadSpanName));
 
-            Assert.True(arrived, "the malformed-profile span did not reach both receivers");
+            Assert.True(arrived, "the malformed-profile and profile.load spans did not reach the receivers");
             foreach (var receiver in new[] { langfuse, otlp })
             {
                 Assert.Equal(Marker(Line), Assert.Single(SpansAt(receiver, "malformed")).Attributes["malformed.line"].Text);
             }
+
+            var load = Assert.Single(Otlp.DetailedSpans(otlp.On("/v1/traces")), span => span.Name == ProfileServiceCollectionExtensions.LoadSpanName);
+            Assert.Equal(2UL, load.StatusCode); // STATUS_CODE_ERROR
+            Assert.Equal(FileProfileProvider.MalformedReason, load.StatusMessage);
+            AssertNoProfileTextExported(Malformed, langfuse, otlp);
         }
         finally
         {
@@ -676,26 +720,232 @@ public sealed class ProfileRedactionExportTests
     }
 
     /// <summary>
-    /// Builds a worker host whose Profile:Path points to a malformed file, expects StartAsync to fail with
-    /// <see cref="JobRadar.Core.Profile.ProfileLoadException"/>, runs <paramref name="emit"/> through the built
-    /// host's pipeline, then disposes the host, which flushes the exporters.
+    /// Runs the daily pipeline once in a worker host exporting to Langfuse (A) and OTLP (B), over a migrated database
+    /// with one fixture offer that passes the example profile's hard filter, scripted extraction and embeddings, and
+    /// <paramref name="echo"/> (or a plain scripted client) for ranking. The guard is open: substituted staging markers,
+    /// the flag, a Production host. Stops and disposes the host, which flushes the exporters.
     /// </summary>
-    private static async Task RunFailingHostAsync(OtlpTestReceiver langfuse, OtlpTestReceiver otlp, string profilePath, Action emit)
+    private async Task<PipelineRunSummary> RunOpenPipelineAsync(
+        OtlpTestReceiver langfuse,
+        OtlpTestReceiver otlp,
+        string profilePath,
+        CountingFileReader reader,
+        RankingStartProbe starts,
+        ProfileEchoingRankingClient? echo,
+        Action? afterRun = null,
+        Action<IHost>? afterStart = null)
     {
-        var keys = SyntheticLangfuseKeys.Create("redaction-malformed");
-        var builder = WorkerHost.CreateBuilder(["--environment", "Production"]);
-        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(new Dictionary<string, string?>
+        var database = await postgres.CreateMigratedDatabaseAsync();
+        var root = Directory.CreateTempSubdirectory("job-radar-redaction-run-").FullName;
+        try
         {
-            [TelemetryTestSettings.LangfusePublicKey] = keys.PublicValue,
-            [TelemetryTestSettings.LangfuseSecretKey] = keys.SecretValue,
-            [TelemetryTestSettings.LangfuseEndpoint] = langfuse.BaseUrl,
-            [TelemetryTestSettings.OtlpEndpoint] = otlp.BaseUrl,
-            [TelemetryTestSettings.ProfilePath] = profilePath,
-        }));
-        builder.Services.AddSingleton<TimeProvider>(new FakeTimeProvider());
-        using var host = builder.Build();
-        await Assert.ThrowsAsync<JobRadar.Core.Profile.ProfileLoadException>(() => host.StartAsync());
-        emit();
+            var fixtures = Directory.CreateDirectory(Path.Combine(root, "fixtures")).FullName;
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Ingestion", "Fixtures", "offer-001.json"), Path.Combine(fixtures, "offer-001.json"));
+            var delivery = Directory.CreateDirectory(Path.Combine(root, "delivery")).FullName;
+            var keys = SyntheticLangfuseKeys.Create("redaction-run");
+            var settings = PrivateDataTestSettings.Open();
+            settings[TelemetryTestSettings.LangfusePublicKey] = keys.PublicValue;
+            settings[TelemetryTestSettings.LangfuseSecretKey] = keys.SecretValue;
+            settings[TelemetryTestSettings.LangfuseEndpoint] = langfuse.BaseUrl;
+            settings[TelemetryTestSettings.OtlpEndpoint] = otlp.BaseUrl;
+            settings[TelemetryTestSettings.ProfilePath] = profilePath;
+            settings[TelemetryTestSettings.LlmEmbeddingModel] = "synthetic/embed-pinned";
+            settings["ConnectionStrings:JobRadar"] = database;
+            settings["Ingestion:Sources:fixture:Enabled"] = "true";
+            settings["Ingestion:Sources:fixture:Directory"] = fixtures;
+            settings["Digest:LinkSigningKey"] = string.Concat(Enumerable.Repeat("synthetic-redaction-signing-", 2)) + Guid.NewGuid().ToString("N");
+            settings["Digest:FeedbackBaseUrl"] = "https://feedback.example.test/digest/feedback";
+            settings["Digest:Delivery:Directory"] = delivery;
+            var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory, "--environment", "Production"]);
+            builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings));
+            builder.Services.AddSingleton<IEnvironmentVariableReader>(FixedEnvironmentVariables.Staging());
+            builder.Services.AddSingleton<IProfileFileReader>(reader);
+            builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Extraction, new ScriptedChatClient().On("synthetic-001", ScriptedAnswer.Reply(ExtractionAnswer())));
+            builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Ranking, (provider, _) =>
+            {
+                if (echo is null)
+                {
+                    return new ScriptedChatClient().On("synthetic-001", ScriptedAnswer.Reply(Answer(80, "Fits.")));
+                }
+
+                echo.Attach(provider.GetRequiredService<ProfileRedactionState>(), provider.GetRequiredService<ILoggerFactory>().CreateLogger(LogCategory));
+                return echo;
+            });
+            builder.Services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(new ScriptedEmbeddingGenerator());
+            builder.Services.ConfigureOpenTelemetryTracerProvider((provider, tracing) =>
+                tracing.AddProcessor(starts.Attach(provider.GetRequiredService<ProfileRedactionState>())));
+            builder.Logging.SetMinimumLevel(LogLevel.Trace);
+
+            PipelineRunSummary summary;
+            using (var host = builder.Build())
+            {
+                await host.StartAsync();
+                afterStart?.Invoke(host);
+                summary = await host.Services.GetRequiredService<IDailyPipeline>().RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+                afterRun?.Invoke();
+                await host.StopAsync();
+            }
+
+            return summary;
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>No exported span or log at either receiver holds a line or a 20-char window of <paramref name="profile"/>.</summary>
+    private static void AssertNoProfileTextExported(string profile, OtlpTestReceiver langfuse, OtlpTestReceiver otlp)
+    {
+        var decoded = new List<string>();
+        foreach (var receiver in new[] { langfuse, otlp })
+        {
+            decoded.AddRange(Otlp.DetailedSpans(receiver.On("/v1/traces")).SelectMany(span => span.AllValues));
+        }
+
+        decoded.AddRange(Otlp.DetailedLogs(otlp.On("/v1/logs")).SelectMany(log => log.AllValues));
+        Assert.NotEmpty(decoded);
+        var normalizedWindows = Windows(ProfileMatcher.Normalize(profile));
+        var rawWindows = Windows(profile);
+        var normalizedLines = ReadNonBlankLines(profile).Select(ProfileMatcher.Normalize).ToHashSet(StringComparer.Ordinal);
+        foreach (var value in decoded)
+        {
+            var normalized = ProfileMatcher.Normalize(value);
+            Assert.DoesNotContain(normalizedWindows, window => normalized.Contains(window, StringComparison.Ordinal));
+            Assert.DoesNotContain(rawWindows, window => value.Contains(window, StringComparison.Ordinal));
+            Assert.DoesNotContain(normalized, normalizedLines);
+        }
+    }
+
+    private static string ExtractionAnswer() => new JsonObject
+    {
+        ["title"] = "Synthetic Engineer 001",
+        ["company"] = "Fictional Company 001",
+        ["seniority"] = "senior",
+        ["contractTypes"] = new JsonArray("B2B"),
+        ["salaryRanges"] = new JsonArray(),
+        ["workMode"] = "remote",
+        ["locations"] = new JsonArray("Invented City 001"),
+        ["requiredSkills"] = new JsonArray("C#"),
+        ["niceToHaveSkills"] = new JsonArray(),
+        ["postedDate"] = null,
+        ["url"] = "https://example.test/offers/synthetic-001",
+    }.ToJsonString();
+
+    private static string Answer(int score, string reason) => new JsonObject
+    {
+        ["score"] = score,
+        ["reason"] = reason,
+        ["gaps"] = new JsonArray(),
+    }.ToJsonString();
+
+    /// <summary>The file-read seam of <see cref="ProfileFile"/>: counts every read of the profile file.</summary>
+    private sealed class CountingFileReader : IProfileFileReader
+    {
+        private int _reads;
+
+        public int Reads => Volatile.Read(ref _reads);
+
+        public byte[] ReadBounded(string path)
+        {
+            Interlocked.Increment(ref _reads);
+            return new ProfileFileReader().ReadBounded(path);
+        }
+    }
+
+    /// <summary>A span processor that records, as each <c>ranking.offer</c> span starts, whether redaction was active.</summary>
+    private sealed class RankingStartProbe : BaseProcessor<Activity>
+    {
+        private readonly List<bool> _active = [];
+        private readonly Lock _gate = new();
+        private ProfileRedactionState? _state;
+
+        public IReadOnlyList<bool> MatcherActiveAtStart
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return [.. _active];
+                }
+            }
+        }
+
+        public RankingStartProbe Attach(ProfileRedactionState state)
+        {
+            _state = state;
+            return this;
+        }
+
+        public override void OnStart(Activity data)
+        {
+            if (data.OperationName == RankingJob.SpanName && _state is { } state)
+            {
+                lock (_gate)
+                {
+                    _active.Add(state.Matcher.IsActive);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// The ranking model stand-in: answers with <paramref name="answer"/>, and on each call emits a span and a log
+    /// carrying <paramref name="line"/> from the profile, recording whether redaction was already active.
+    /// </summary>
+    private sealed class ProfileEchoingRankingClient(string line, string answer) : IChatClient
+    {
+        private readonly List<bool> _active = [];
+        private readonly Lock _gate = new();
+        private ProfileRedactionState? _state;
+        private ILogger? _logger;
+
+        public IReadOnlyList<bool> MatcherActiveAtCall
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return [.. _active];
+                }
+            }
+        }
+
+        public void Attach(ProfileRedactionState state, ILogger logger)
+        {
+            _state = state;
+            _logger = logger;
+        }
+
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            lock (_gate)
+            {
+                _active.Add(_state?.Matcher.IsActive == true);
+            }
+
+            using (var span = JobRadarActivitySources.ActivitySource.StartActivity("ranking fake echo"))
+            {
+                span?.SetTag(TestCaseTag, "echo");
+                span?.SetTag("echo.line", line);
+            }
+
+            if (_logger is { } logger)
+            {
+                Log(logger, "Profile line {Line} for {TestCase}", ("Line", line), (TestCaseProperty, "echo"));
+            }
+
+            return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, answer)));
+        }
+
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException("The echoing ranking client does not stream.");
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+        public void Dispose()
+        {
+        }
     }
 
     private static async Task<bool> BothHaveSpans(OtlpTestReceiver langfuse, OtlpTestReceiver otlp, string testCase) =>

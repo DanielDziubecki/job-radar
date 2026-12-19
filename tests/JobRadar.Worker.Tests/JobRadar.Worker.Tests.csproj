@@ -33,6 +33,8 @@
     <Compile Include="../JobRadar.Api.Tests/Support/AmbientLlmEnvironment.cs" Link="Support/AmbientLlmEnvironment.cs" />
     <!-- The extraction rule cases (AC4), shared with the extraction storage tests. -->
     <Compile Include="../JobRadar.Api.Tests/Support/ExtractionRuleCases.cs" Link="Support/ExtractionRuleCases.cs" />
+    <!-- The substituted process environment and host environment for the private-data guard. -->
+    <Compile Include="../JobRadar.Api.Tests/Support/PrivateDataTestSupport.cs" Link="Support/PrivateDataTestSupport.cs" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Ingestion/Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />

@@ -1,5 +1,6 @@
 using System.Data;
 using JobRadar.Core.Deduplication;
+using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
 using JobRadar.Core.Storage;
 using Microsoft.EntityFrameworkCore;
@@ -36,9 +37,11 @@ public sealed record ComposedDigest(
 /// <c>offer_scores</c> row for the current profile version whose content hash equals the raw offer's current one,
 /// and whose dedup group has no member in an earlier digest. Takes the top <see cref="DigestOptions.MaxOffers"/>
 /// by score (ties: lowest <c>offers.id</c>), records the digest and its items in one transaction, and renders both
-/// bodies with signed 👍/👎 links (<see cref="DigestLinkToken"/>). Logs carry only the digest id and counts.
+/// bodies with signed 👍/👎 links (<see cref="DigestLinkToken"/>). Logs carry only the digest id and counts. While the
+/// private-data guard is closed it throws <see cref="PrivateDataLockedException"/> before any profile or database access.
 /// </summary>
 public sealed partial class DigestComposer(
+    PrivateDataGuard guard,
     IServiceScopeFactory scopes,
     IProfileProvider profileProvider,
     ProfileFile profileFile,
@@ -49,6 +52,7 @@ public sealed partial class DigestComposer(
     /// <inheritdoc />
     public async Task<ComposedDigest> ComposeAsync(CancellationToken cancellationToken)
     {
+        guard.EnsureOpen();
         var settings = options.Value;
         if (string.IsNullOrWhiteSpace(settings.LinkSigningKey))
         {
@@ -68,6 +72,7 @@ public sealed partial class DigestComposer(
         await using (scope.ConfigureAwait(false))
         {
             var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
+            guard.EnsureOpenFor(context);
             var transaction = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
             await using (transaction.ConfigureAwait(false))
             {

@@ -72,7 +72,7 @@ public sealed class PipelineHostTests
     }
 
     [Fact]
-    public void TheJobRadarHostedServicesAreExactlyHeartbeatPipelineSchedulerAndTheThreeStartupLoggersAndLoaders()
+    public void TheJobRadarHostedServicesAreExactlyHeartbeatPipelineSchedulerAndTheTwoStartupLoggers()
     {
         var time = new FakeTimeProvider(new DateTimeOffset(2027, 6, 1, 12, 0, 0, TimeSpan.Zero));
         using var host = BuildHost(time, new RecordingPipeline(time), ShippedSettings());
@@ -87,7 +87,6 @@ public sealed class PipelineHostTests
         Assert.Equal(
             [
                 "JobRadar.Core.Llm.LlmServiceCollectionExtensions+LlmStatusLogger",
-                "JobRadar.Core.Profile.ProfileServiceCollectionExtensions+ProfileLoader",
                 "JobRadar.Core.Telemetry.TelemetryServiceCollectionExtensions+TelemetryStatusLogger",
                 "JobRadar.Worker.HeartbeatService",
                 "JobRadar.Worker.Pipeline.PipelineHostedService",
