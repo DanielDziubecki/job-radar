@@ -52,7 +52,7 @@ public sealed class PipelineHostTests
     // ---- AC8: shipped defaults ------------------------------------------------------------------------------
 
     [Fact]
-    public async Task TheShippedSettingsRunAtSixWithADeadlineOfSevenInWarsawWithABlankDeliveryDirectoryAndOnlyThePipelineScheduler()
+    public async Task TheShippedSettingsRunAtSixWithADeadlineOfSevenInWarsawWithFileDeliveryOffAndOnlyThePipelineScheduler()
     {
         var time = new FakeTimeProvider(new DateTimeOffset(2027, 6, 1, 12, 0, 0, TimeSpan.Zero));
         var pipeline = new RecordingPipeline(time);
@@ -64,7 +64,9 @@ public sealed class PipelineHostTests
 
         var options = host.Services.GetRequiredService<IOptions<PipelineOptions>>().Value;
         Assert.Equal((TimeSpan.FromHours(6), TimeSpan.FromHours(7), "Europe/Warsaw"), (options.RunAt, options.Deadline, options.TimeZone));
-        Assert.True(string.IsNullOrEmpty(host.Services.GetRequiredService<IOptions<Core.Digest.DigestDeliveryOptions>>().Value.Directory));
+        var delivery = host.Services.GetRequiredService<IOptions<Core.Digest.DigestDeliveryOptions>>().Value;
+        Assert.True(string.IsNullOrEmpty(delivery.Directory));
+        Assert.False(delivery.Enabled);
         var hosted = host.Services.GetServices<IHostedService>().Select(s => s.GetType().Name).ToList();
         Assert.Contains(nameof(PipelineHostedService), hosted);
         Assert.DoesNotContain("IngestionHostedService", hosted);
