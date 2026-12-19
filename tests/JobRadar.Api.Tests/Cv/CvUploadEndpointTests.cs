@@ -362,7 +362,7 @@ public sealed partial class CvUploadEndpointTests(PostgresContainerFixture postg
         await SeedThroughSqlAsync(db, $"{canary}.pdf");
 
         var before = await RowJsonAsync(db);
-        var token = await host.TokenAsync("/");
+        var token = await host.TokenAsync("/digests/latest");
 
         var upload = await host.UploadAsync("new.pdf", CvFixtures.Pdf("Fictional text."), token: token);
         using var page = await host.Owner.GetAsync("/cv");
