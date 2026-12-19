@@ -36,6 +36,7 @@ public static class DatabaseServiceCollectionExtensions
     /// Adds <see cref="IDbConnectionFactory"/> (Npgsql), the <c>database</c> health check,
     /// <see cref="OfferDbContext"/> and <see cref="RawOfferStore"/> (also as <see cref="IRawOfferStore"/>), all on <c>ConnectionStrings:JobRadar</c>.
     /// Nothing here applies migrations; that is the worker's explicit <c>migrate</c> command.
+    /// The connection factory is the health checks' own, with no driver logging (see <see cref="NpgsqlConnectionFactory"/>).
     /// </summary>
     public static IServiceCollection AddJobRadarDatabase(this IServiceCollection services)
     {
