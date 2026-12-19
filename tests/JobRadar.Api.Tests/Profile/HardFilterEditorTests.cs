@@ -236,6 +236,7 @@ public sealed partial class HardFilterEditorTests(PostgresContainerFixture postg
         }
 
         Assert.Equal([canary.Value], HardFilters.FromJson((await RowAsync(db)).HardFilters).Company);
+        Assert.Single(SaveLogs(otlp.Requests, "hard filters saved"));
         Assert.Equal("WorkMode", Assert.Single(SaveLogs(otlp.Requests, "hard filters save rejected")).Attributes["Fields"].Text);
         canary.AssertAbsentFrom(langfuse, otlp);
         canary.AssertAbsentFrom(output);
