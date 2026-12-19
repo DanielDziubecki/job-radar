@@ -33,8 +33,17 @@ test("GET /health is healthy, with the database check, and leaks no details", as
 test("a digest feedback link signed out is 401, never redirected and never cached", async ({ request }) => {
   const response = await request.get("/digest/feedback?token=not-a-valid-token", { maxRedirects: 0 });
 
-  // signed out, the sign-in wall answers first; signed in, a closed private-data guard (production, staging without
-  // PrivateData__Enabled) or a missing signing key answers 503
+  // signed out, the sign-in wall answers first; signed in, a tampered token answers 400, a missing signing key 503,
+  // and a valid token a confirmation page that writes nothing (the private-data guard doesn't apply to ratings)
+  expect(response.status()).toBe(401);
+  expect(response.headers()["location"]).toBeUndefined();
+  expect(response.headers()["cache-control"]).toBe("no-store");
+});
+
+test("a rating POST signed out is 401, never redirected, never cached and writes nothing", async ({ request }) => {
+  const response = await request.post("/digests/items/1/rating", { form: { vote: "up" }, maxRedirects: 0 });
+
+  // the sign-in wall answers before antiforgery or the database, so this is safe against staging
   expect(response.status()).toBe(401);
   expect(response.headers()["location"]).toBeUndefined();
   expect(response.headers()["cache-control"]).toBe("no-store");
