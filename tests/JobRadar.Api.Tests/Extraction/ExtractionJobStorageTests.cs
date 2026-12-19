@@ -359,6 +359,41 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         Assert.Equal((0, 1), (second.Processed, second.Skipped));
     }
 
+    // ---- M1-T11 AC4: an over-limit extraction request is stored as Failed/input_too_large -----------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnOfferWhoseExtractionRequestIsTooLargeIsStoredFailedAfterOneCallAndSkippedWhileUnchanged()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var big = await SeedAsync(db, "big");
+        var good = await SeedAsync(db, "good");
+        var fake = new ScriptedChatClient()
+            .On(big.Marker, ScriptedAnswer.Throw(new LlmInputTooLargeException(LlmSteps.Extraction, LlmLimits.MaxInputTokensSetting(LlmSteps.Extraction))))
+            .On(good.Marker, ScriptedAnswer.Reply(Answer(good, "Good").ToJsonString()));
+        await using var services = BuildServices(db, fake, maxAttempts: 3);
+        var job = services.GetRequiredService<IExtractionJob>();
+
+        var summary = await job.RunAsync(CancellationToken.None);
+
+        Assert.Single(fake.CallsFor(big.Marker));
+        Assert.Equal((2, 1, 1, 0), (summary.Processed, summary.Succeeded, summary.Failed, summary.Deferred));
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            Assert.False(await context.Offers.AnyAsync(o => o.RawOfferId == big.Id));
+            var outcome = await context.OfferExtractions.AsNoTracking().SingleAsync(e => e.RawOfferId == big.Id);
+            Assert.Equal((ExtractionStatus.Failed, 1, "input_too_large", big.ContentHash), (outcome.Status, outcome.Attempts, outcome.FailureReason, outcome.ContentHash));
+            Assert.Null(outcome.CostUsd);
+            Assert.True(await context.Offers.AnyAsync(o => o.RawOfferId == good.Id));
+        }
+
+        var calls = fake.Calls.Count;
+        var second = await job.RunAsync(CancellationToken.None);
+
+        Assert.Equal(calls, fake.Calls.Count);
+        Assert.Equal((0, 2), (second.Processed, second.Skipped));
+    }
+
     // ---- AC11, AC12, AC13: cost --------------------------------------------------------------------------
 
     [Fact]

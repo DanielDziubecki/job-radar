@@ -45,6 +45,8 @@ public sealed record ExtractionRunSummary(
 /// JSON-schema response format. An answer that is not valid JSON or fails validation is retried up to
 /// <see cref="ExtractionOptions.MaxAttempts"/> calls in total, then recorded as Failed. A valid answer is stored as
 /// the raw offer's <see cref="Offer"/> with its salary ranges, together with a Succeeded outcome, in one transaction.
+/// An <see cref="LlmInputTooLargeException"/> (the request is over the step's limit; nothing was sent) records the
+/// offer as Failed with reason <c>input_too_large</c> after that one call, so it is skipped until its content changes.
 /// An <see cref="LlmRequestFailedException"/> writes nothing for the offer, so the next run tries it again; an
 /// <see cref="LlmNotConfiguredException"/> stops the run. Logs and spans carry ids and reason codes, never offer text.
 /// </summary>
@@ -143,6 +145,12 @@ public sealed partial class ExtractionJob(
                 activity?.SetStatus(ActivityStatusCode.Error, nameof(LlmRequestFailedException));
                 LogDeferred(logger, offer.Id, offer.Source, offer.ExternalId, attempts, exception.Status);
                 return;
+            }
+            catch (LlmInputTooLargeException)
+            {
+                // Nothing was sent and the same content would be refused again: fail now, without retrying.
+                failureReason = LlmInputTooLargeException.ReasonCode;
+                break;
             }
             catch (LlmNotConfiguredException)
             {

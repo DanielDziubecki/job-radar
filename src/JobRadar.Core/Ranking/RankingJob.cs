@@ -54,7 +54,9 @@ public sealed record RankingRunSummary(
 /// <see cref="IChatClient"/> keyed <see cref="LlmSteps.Ranking"/> with the embedded ranking prompt, a JSON-schema
 /// response format and the profile-data marker. A valid answer is stored in <c>offer_scores</c> for the offer and
 /// the profile version (the SHA-256 of the profile file); an answer that stays invalid after
-/// <see cref="RankingOptions.MaxAttempts"/> calls is stored as Failed. An <see cref="LlmRequestFailedException"/>
+/// <see cref="RankingOptions.MaxAttempts"/> calls is stored as Failed, and so is a request over the step's limit
+/// (<see cref="LlmInputTooLargeException"/>, reason <c>input_too_large</c>) after one call, so it is skipped while
+/// its content and the profile version are unchanged. An <see cref="LlmRequestFailedException"/>
 /// writes nothing, so the next run tries again; <see cref="LlmNotConfiguredException"/> and
 /// <see cref="ProfileLoadException"/> stop the run. Logs and spans carry ids, counts and reason codes, never
 /// profile, offer or answer text.
@@ -238,6 +240,12 @@ public sealed partial class RankingJob(
                 activity?.SetStatus(ActivityStatusCode.Error, nameof(LlmRequestFailedException));
                 LogDeferred(logger, offerId, attempts, exception.Status);
                 return;
+            }
+            catch (LlmInputTooLargeException)
+            {
+                // Nothing was sent and the same content would be refused again: fail now, without retrying.
+                failureReason = LlmInputTooLargeException.ReasonCode;
+                break;
             }
             catch (LlmNotConfiguredException)
             {
