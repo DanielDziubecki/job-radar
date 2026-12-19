@@ -8,7 +8,8 @@ namespace JobRadar.Api.Tests.Storage;
 
 public sealed class MigrationReversibilityTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
-    private static readonly string[] LatestTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_profile", "raw_offers"];
+    private static readonly string[] LatestTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_profile", "raw_offers"];
+    private static readonly string[] OwnerProfileTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_profile", "raw_offers"];
     private static readonly string[] CostApprovalTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
     private static readonly string[] FeedbackTables = ["digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
     private static readonly string[] DigestTables = ["digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
@@ -55,6 +56,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         {
             Assert.Equal(CompiledMigrationCount, (await context.Database.GetAppliedMigrationsAsync()).Count());
             Assert.Equal(0, await context.OwnerProfiles.CountAsync());
+            Assert.Equal(0, await context.OwnerCvs.CountAsync());
         }
     }
 
@@ -440,7 +442,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             await context.GetService<IMigrator>().MigrateAsync("AddOwnerProfile");
         }
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(OwnerProfileTables, await AllAppTablesAsync(connectionString));
         Assert.Equal(8, await HistoryCountAsync(connectionString));
         Assert.Equal(before, await TenTableRowsAsync(connectionString));
         Assert.Equal(
@@ -466,7 +468,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             await context.GetService<IMigrator>().MigrateAsync("AddOwnerProfile");
         }
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(OwnerProfileTables, await AllAppTablesAsync(connectionString));
         Assert.Equal(8, await HistoryCountAsync(connectionString));
         Assert.Equal(before, await TenTableRowsAsync(connectionString));
         Assert.Empty(await OwnerProfileHardFiltersAsync(connectionString));
@@ -496,7 +498,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
     public async Task RevertingAddDigestItemSnapshotsDropsOnlyTheSnapshotColumnsAndReapplyingKeepsEveryRow()
     {
         var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddOwnerProfile");
-        Assert.Equal(CompiledMigrationCount - 1, await HistoryCountAsync(connectionString));
+        Assert.Equal(8, await HistoryCountAsync(connectionString));
         await SeedAllFourTablesAsync(connectionString);
         await SeedEmbeddingAsync(connectionString);
         await SeedScoreAsync(connectionString, 'c');
@@ -513,7 +515,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
 
         await MigrateToAsync(connectionString, "AddDigestItemSnapshots");
 
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(9, await HistoryCountAsync(connectionString));
         Assert.Equal(SnapshotColumns, await SnapshotColumnsAsync(connectionString));
         Assert.Equal(["null null null null null null"], await SnapshotValuesAsync(connectionString));
         Assert.Equal(itemsBefore, await OriginalDigestItemRowsAsync(connectionString));
@@ -521,7 +523,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
 
         await MigrateToAsync(connectionString, "AddOwnerProfile");
 
-        Assert.Equal(CompiledMigrationCount - 1, await HistoryCountAsync(connectionString));
+        Assert.Equal(8, await HistoryCountAsync(connectionString));
         Assert.Empty(await SnapshotColumnsAsync(connectionString));
         Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
         Assert.Equal(itemsBefore, await OriginalDigestItemRowsAsync(connectionString));
@@ -529,11 +531,100 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
 
         await MigrateToAsync(connectionString, "AddDigestItemSnapshots");
 
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(9, await HistoryCountAsync(connectionString));
         Assert.Equal(SnapshotColumns, await SnapshotColumnsAsync(connectionString));
         Assert.Equal(["null null null null null null"], await SnapshotValuesAsync(connectionString));
         Assert.Equal(itemsBefore, await OriginalDigestItemRowsAsync(connectionString));
         Assert.Equal(othersBefore, await NonItemRowsAsync(connectionString));
+    }
+
+    // ---- #69 AC12: AddOwnerCv adds and drops only owner_cv ------------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddOwnerCvDropsOnlyTheCvAndReapplyingKeepsEveryOlderTablesRows()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(10, await HistoryCountAsync(connectionString));
+        await SeedAllFourTablesAsync(connectionString);
+        await SeedEmbeddingAsync(connectionString);
+        await SeedScoreAsync(connectionString, 'c');
+        await SeedDigestAsync(connectionString, digestId: 1, position: 1);
+        await SeedFeedbackAsync(connectionString, digestItemId: 1, vote: "Up");
+        await SeedCostApprovalAsync(connectionString);
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO owner_profile (id, preferences, version, updated_at) VALUES (1, 'Small fictional teams.', repeat('e', 64), now());");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO owner_cv (id, content, file_name, extracted_text, content_type, size_bytes, sha256, uploaded_at) "
+            + "VALUES (1, '\\x255044462d', 'fictional.pdf', 'Fictional text.', 'Pdf', 5, repeat('f', 64), now());");
+        Assert.Equal(1L, await OwnerCvCountAsync(connectionString));
+        var before = await EveryTableButCvRowsAsync(connectionString);
+
+        await MigrateToAsync(connectionString, "AddDigestItemSnapshots");
+
+        Assert.Equal(OwnerProfileTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(9, await HistoryCountAsync(connectionString));
+        Assert.Equal(before, await EveryTableButCvRowsAsync(connectionString));
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await context.Database.MigrateAsync();
+        }
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(10, await HistoryCountAsync(connectionString));
+        Assert.Equal(before, await EveryTableButCvRowsAsync(connectionString));
+        Assert.Equal(0L, await OwnerCvCountAsync(connectionString));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ASecondOwnerCvRowIsRejectedByTheSingleRowCheck()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        const string Insert = "INSERT INTO owner_cv (id, content, file_name, extracted_text, content_type, size_bytes, sha256, uploaded_at) "
+            + "VALUES ({0}, '\\x255044462d', 'fictional.pdf', 'Fictional text.', 'Pdf', 5, repeat('f', 64), now());";
+        await ExecuteAsync(connectionString, string.Format(System.Globalization.CultureInfo.InvariantCulture, Insert, 1));
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() =>
+            ExecuteAsync(connectionString, string.Format(System.Globalization.CultureInfo.InvariantCulture, Insert, 2)));
+
+        Assert.Equal(PostgresErrorCodes.CheckViolation, error.SqlState);
+        Assert.Equal(1L, await OwnerCvCountAsync(connectionString));
+    }
+
+    private static async Task<long> OwnerCvCountAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT count(*) FROM owner_cv", connection);
+        return Assert.IsType<long>(await command.ExecuteScalarAsync());
+    }
+
+    /// <summary>Every column of every row of the eleven tables AddOwnerCv must keep, digest_items and owner_profile included.</summary>
+    private static async Task<List<string>> EveryTableButCvRowsAsync(string connectionString)
+    {
+        var rows = await RowsAsync(
+            connectionString,
+            """
+            SELECT 'raw ' || to_jsonb(r)::text FROM raw_offers r
+            UNION ALL SELECT 'offer ' || to_jsonb(o)::text FROM offers o
+            UNION ALL SELECT 'range ' || to_jsonb(s)::text FROM offer_salary_ranges s
+            UNION ALL SELECT 'extraction ' || to_jsonb(e)::text FROM offer_extractions e
+            UNION ALL SELECT 'embedding ' || to_jsonb(m)::text FROM offer_embeddings m
+            UNION ALL SELECT 'score ' || to_jsonb(c)::text FROM offer_scores c
+            UNION ALL SELECT 'digest ' || to_jsonb(d)::text FROM digests d
+            UNION ALL SELECT 'item ' || to_jsonb(i)::text FROM digest_items i
+            UNION ALL SELECT 'feedback ' || to_jsonb(f)::text FROM digest_feedback f
+            UNION ALL SELECT 'approval ' || to_jsonb(a)::text FROM cost_approvals a
+            UNION ALL SELECT 'profile ' || to_jsonb(p)::text FROM owner_profile p
+            ORDER BY 1
+            """);
+        Assert.Equal(11, rows.Count);
+        return rows;
     }
 
     private static readonly string[] SnapshotColumns =

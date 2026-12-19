@@ -117,6 +117,8 @@ internal static class OwnerAuthentication
 
         services.AddAntiforgery(options =>
         {
+            // The /cv page script sends its token in this header; POST /profile/cv reads no form.
+            options.HeaderName = "RequestVerificationToken";
             options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
             options.Cookie.HttpOnly = true;
             options.Cookie.SameSite = SameSiteMode.Lax;
