@@ -28,7 +28,7 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
     public async Task WithoutTelemetrySettingsTheApiStartsServesHealthAndLogsBothExportsDisabled()
     {
         var logs = new CollectingLoggerProvider();
-        await using var factory = CreateFactory(await postgres.GetConnectionStringAsync(), logs, new Dictionary<string, string?>());
+        await using var factory = CreateFactory(await postgres.CreateMigratedDatabaseAsync(), logs, new Dictionary<string, string?>());
         using var client = factory.CreateClient();
 
         using var response = await client.GetAsync(HealthUri);
@@ -44,7 +44,7 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
     public async Task InMemorySpansCaptureExactlyOneServerSpanForAHealthRequest()
     {
         var spans = new InMemorySpans();
-        await using var factory = CreateFactory(await postgres.GetConnectionStringAsync(), new CollectingLoggerProvider(), [], spans);
+        await using var factory = CreateFactory(await postgres.CreateMigratedDatabaseAsync(), new CollectingLoggerProvider(), [], spans);
         using var client = factory.CreateClient();
 
         using var response = await client.GetAsync(HealthUri);
@@ -65,7 +65,7 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
         await using var receiver = new OtlpTestReceiver();
         var logs = new CollectingLoggerProvider();
         var spans = new InMemorySpans();
-        var factory = CreateFactory(await postgres.GetConnectionStringAsync(), logs, LangfuseSettings(keys, $"{receiver.BaseUrl}/api/public/otel"), spans);
+        var factory = CreateFactory(await postgres.CreateMigratedDatabaseAsync(), logs, LangfuseSettings(keys, $"{receiver.BaseUrl}/api/public/otel"), spans);
         await using (factory)
         {
             using var client = factory.CreateClient();
@@ -97,7 +97,7 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
         var spans = new InMemorySpans();
         // Disposed after the host, so it also sees what the exporter reports during shutdown.
         using var exporterDiagnostics = new OtlpExporterDiagnostics();
-        var factory = CreateFactory(await postgres.GetConnectionStringAsync(), logs, LangfuseSettings(keys, receiver.BaseUrl), spans);
+        var factory = CreateFactory(await postgres.CreateMigratedDatabaseAsync(), logs, LangfuseSettings(keys, receiver.BaseUrl), spans);
         await using (factory)
         {
             using var client = factory.CreateClient();
@@ -130,7 +130,7 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
         var spans = new InMemorySpans();
         // Disposed after the host, so it also sees what the exporter reports during shutdown.
         using var exporterDiagnostics = new OtlpExporterDiagnostics();
-        var factory = CreateFactory(await postgres.GetConnectionStringAsync(), logs, LangfuseSettings(keys, $"http://127.0.0.1:{closedPort}"), spans);
+        var factory = CreateFactory(await postgres.CreateMigratedDatabaseAsync(), logs, LangfuseSettings(keys, $"http://127.0.0.1:{closedPort}"), spans);
         await using (factory)
         {
             using var client = factory.CreateClient();
@@ -164,7 +164,7 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
         using var exporterDiagnostics = new OtlpExporterDiagnostics();
         var resolver = new FixedHostResolver("localhost", away);
         var factory = CreateFactory(
-            await postgres.GetConnectionStringAsync(), logs, LangfuseSettings(keys, $"http://localhost:{receiver.Port}"), spans, resolver);
+            await postgres.CreateMigratedDatabaseAsync(), logs, LangfuseSettings(keys, $"http://localhost:{receiver.Port}"), spans, resolver);
         await using (factory)
         {
             using var client = factory.CreateClient();
@@ -195,7 +195,7 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
         var systemLoopback = (await Dns.GetHostAddressesAsync("localhost")).Where(IPAddress.IsLoopback);
         var resolver = new FixedHostResolver("localhost", [away, .. systemLoopback]);
         var factory = CreateFactory(
-            await postgres.GetConnectionStringAsync(), new CollectingLoggerProvider(), LangfuseSettings(keys, $"http://localhost:{receiver.Port}"), spans, resolver);
+            await postgres.CreateMigratedDatabaseAsync(), new CollectingLoggerProvider(), LangfuseSettings(keys, $"http://localhost:{receiver.Port}"), spans, resolver);
         await using (factory)
         {
             using var client = factory.CreateClient();
@@ -222,7 +222,7 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
         HttpClient.DefaultProxy = new OnlyPortProxy(proxy.Address, receiver.Port);
         try
         {
-            var factory = CreateFactory(await postgres.GetConnectionStringAsync(), new CollectingLoggerProvider(), LangfuseSettings(keys, receiver.BaseUrl), spans);
+            var factory = CreateFactory(await postgres.CreateMigratedDatabaseAsync(), new CollectingLoggerProvider(), LangfuseSettings(keys, receiver.BaseUrl), spans);
             await using (factory)
             {
                 using var client = factory.CreateClient();
@@ -248,7 +248,7 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
         await using var ambient = new OtlpTestReceiver();
         using var environment = new AmbientTelemetryEnvironment(SyntheticLangfuseKeys.Create("api-ambient"), ambient.BaseUrl);
         var logs = new CollectingLoggerProvider();
-        var factory = CreateFactory(await postgres.GetConnectionStringAsync(), logs, []);
+        var factory = CreateFactory(await postgres.CreateMigratedDatabaseAsync(), logs, []);
         await using (factory)
         {
             using var client = factory.CreateClient();
@@ -271,7 +271,7 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
         using var environment = new AmbientTelemetryEnvironment(SyntheticLangfuseKeys.Create("api-ambient"), ambient.BaseUrl);
         var logs = new CollectingLoggerProvider();
         var factory = CreateFactory(
-            await postgres.GetConnectionStringAsync(),
+            await postgres.CreateMigratedDatabaseAsync(),
             logs,
             new Dictionary<string, string?> { ["Telemetry:Otlp:Endpoint"] = receiver.BaseUrl });
         await using (factory)
@@ -317,7 +317,7 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
             ? LangfuseSettings(SyntheticLangfuseKeys.Create("api-rejected"), endpoint)
             : new Dictionary<string, string?> { [setting] = endpoint };
         var logs = new CollectingLoggerProvider();
-        var factory = CreateFactory(await postgres.GetConnectionStringAsync(), logs, settings);
+        var factory = CreateFactory(await postgres.CreateMigratedDatabaseAsync(), logs, settings);
         await using (factory)
         {
             using var client = factory.CreateClient();
@@ -339,7 +339,7 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
         var message = $"telemetry test message {Guid.NewGuid():N}";
         var spans = new InMemorySpans();
         var factory = CreateFactory(
-            await postgres.GetConnectionStringAsync(),
+            await postgres.CreateMigratedDatabaseAsync(),
             new CollectingLoggerProvider(),
             new Dictionary<string, string?> { ["Telemetry:Otlp:Endpoint"] = receiver.BaseUrl },
             spans);
@@ -377,7 +377,7 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
         var settings = LangfuseSettings(keys, langfuse.BaseUrl);
         settings["Telemetry:Otlp:Endpoint"] = generic.BaseUrl;
         var spans = new InMemorySpans();
-        var factory = CreateFactory(await postgres.GetConnectionStringAsync(), new CollectingLoggerProvider(), settings, spans);
+        var factory = CreateFactory(await postgres.CreateMigratedDatabaseAsync(), new CollectingLoggerProvider(), settings, spans);
         await using (factory)
         {
             using var client = factory.CreateClient();
