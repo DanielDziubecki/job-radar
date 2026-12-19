@@ -9,6 +9,8 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -108,6 +110,30 @@ public sealed class HealthEndpointTests(PostgresContainerFixture postgres) : ICl
         Assert.Equal(HttpStatusCode.OK, after.StatusCode);
         Assert.Equal(AllHealthy, await after.Content.ReadAsStringAsync());
         AssertNoProbeLeaks(logs, ContainerForbidden(db));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task HealthTurns200WithoutRestartOnceAddOwnerCvIsApplied()
+    {
+        var db = await postgres.CreateDatabaseMigratedToAsync("AddDigestItemSnapshots");
+        var logs = new CollectingLoggerProvider();
+        await using var factory = CreateFactory(db, logs);
+        using var client = factory.CreateClient();
+        using (var before = await client.GetAsync(HealthUri))
+        {
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, before.StatusCode);
+            Assert.Equal(SchemaPending, await before.Content.ReadAsStringAsync());
+        }
+
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            await context.GetService<IMigrator>().MigrateAsync("AddOwnerCv");
+        }
+
+        using var after = await client.GetAsync(HealthUri);
+        Assert.Equal(HttpStatusCode.OK, after.StatusCode);
+        Assert.Equal(AllHealthy, await after.Content.ReadAsStringAsync());
     }
 
     [Fact]

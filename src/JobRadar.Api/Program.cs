@@ -1,4 +1,5 @@
 using JobRadar.Api.Auth;
+using JobRadar.Api.Cv;
 using JobRadar.Api.Logging;
 using JobRadar.Core.Database;
 using JobRadar.Core.Digest;
@@ -24,6 +25,8 @@ builder.Services.AddJobRadarPipelineOptions(builder.Configuration);
 // /profile: the guard every private read and write checks, and the clock a save is stamped with.
 builder.Services.AddJobRadarPrivateDataGuard();
 builder.Services.TryAddSingleton(TimeProvider.System);
+// /cv and POST /profile/cv: the in-process text extractor and the one-upload-at-a-time gate.
+builder.Services.AddCvUpload();
 builder.Services.AddOwnerAuthentication(builder.Configuration);
 builder.Services.AddRazorPages();
 
@@ -77,6 +80,7 @@ app.MapGet(
             OwnerAuthentication.SignIn(returnUrl, selectAccount))
     .AllowAnonymous();
 app.MapPost(OwnerAuthentication.SignOutPath, OwnerAuthentication.SignOutAsync);
+app.MapCvUpload();
 app.MapRazorPages();
 
 await app.RunAsync();

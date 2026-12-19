@@ -88,8 +88,24 @@ text is exported only as a `[REDACTED profile ...]` marker. The matching rules a
 | `src/JobRadar.Core/Profile/HardFilters.cs` | The hard filters: per-field validation, stored JSON and the mapping to `DealBreaker`s |
 | `src/JobRadar.Core/Storage/OwnerProfile.cs` | The row: validation (8,000 characters, not blank) and the canonical version |
 | `src/JobRadar.Api/Pages/Profile.cshtml(.cs)` | The `/profile` page |
+| `src/JobRadar.Api/Pages/Cv.cshtml(.cs)` | The `/cv` page: the current CV's name, type, size and date (guard closed: 503, no metadata) |
+| `src/JobRadar.Api/Cv/CvUploadEndpoint.cs` | `POST /profile/cv`: the guarded CV upload (see "The CV: `/cv`" below) |
+| `src/JobRadar.Core/Cv/OwnerCvStore.cs` | Reads and replaces the `owner_cv` row, through the guard |
+| `src/JobRadar.Core/Cv/CvTextExtractor.cs` | Reads the text of a PDF or DOCX in memory |
 | `src/JobRadar.Core/Profile/ProfileServices.cs` | `IProfileProvider`: the first load (`profile.load` span and log) |
 | `src/JobRadar.Core/Profile/ProfileServiceCollectionExtensions.cs` | `AddJobRadarProfile` |
+
+## The CV: `/cv`
+
+`/cv` (owner only) shows the current CV's name, type, size and upload date, and a form whose script posts a new file
+to `POST /profile/cv` with the antiforgery token in the `RequestVerificationToken` header. Before reading any of the
+body, the endpoint answers 401 when signed out (no redirect), 503 when the private-data guard is closed, 400 without a
+valid header token (a form-field token is not accepted), 429 while another upload runs, and 413 when the declared
+length is over the limit. The file (PDF or DOCX, at most 5 MB, its bytes matching its extension) streams into memory
+with no temp file, its text is read in the API process within 10 s, and only then does it replace the `owner_cv` row.
+A refusal answers 422 with a fixed code (`unsupported_type`, `malformed`, `no_text`, `timeout`) and keeps the current
+CV. Logs and spans carry only the outcome code, the type and the size, never the file name or text. For the MVP a
+parse that runs past 10 s is not cancelled; it finishes in the background.
 
 ## Format
 
