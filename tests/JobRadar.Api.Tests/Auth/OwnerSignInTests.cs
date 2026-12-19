@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.RegularExpressions;
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Digest;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -167,7 +168,7 @@ public sealed partial class OwnerSignInTests
     // ---- AC4: the verified owner signs in through the GET callback and reaches the home page -----------------
 
     [Fact]
-    public async Task TheVerifiedOwnerInAnotherCaseSignsInWithOneCodeExchangeAndReachesTheHomePageWithASignOutForm()
+    public async Task TheVerifiedOwnerInAnotherCaseSignsInWithOneCodeExchangeAndIsSentHomeToTheLatestDigestWithASignOutForm()
     {
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(google);
@@ -176,7 +177,8 @@ public sealed partial class OwnerSignInTests
         var run = await GoogleSignIn.RunAsync(browser, google, "Owner@Example.TEST", emailVerified: true);
         using var callback = run.Callback;
         using var home = await browser.GetAsync("/");
-        var page = await home.Content.ReadAsStringAsync();
+        using var latest = await browser.GetAsync("/digests/latest");
+        var page = await latest.Content.ReadAsStringAsync();
 
         var exchange = Assert.Single(google.Requests);
         Assert.Equal("POST", exchange.Method);
@@ -192,9 +194,11 @@ public sealed partial class OwnerSignInTests
         Assert.Contains("httponly", authCookie, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("samesite=lax", authCookie, StringComparison.OrdinalIgnoreCase);
 
-        Assert.Equal(HttpStatusCode.OK, home.StatusCode);
-        Assert.StartsWith("text/html", home.Content.Headers.ContentType?.ToString(), StringComparison.Ordinal);
-        Assert.Contains("The radar is yours.", page, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.Redirect, home.StatusCode);
+        Assert.Equal("/digests/latest", home.Headers.Location?.OriginalString);
+        Assert.Equal(HttpStatusCode.OK, latest.StatusCode);
+        Assert.StartsWith("text/html", latest.Content.Headers.ContentType?.ToString(), StringComparison.Ordinal);
+        Assert.Contains("No digest has been published yet.", page, StringComparison.Ordinal);
         Assert.Contains("<form method=\"post\" action=\"/signout\">", page, StringComparison.Ordinal);
         Assert.False(string.IsNullOrEmpty(AntiforgeryToken(page)));
     }
@@ -290,7 +294,8 @@ public sealed partial class OwnerSignInTests
         Assert.Equal(HttpStatusCode.Redirect, callback.StatusCode);
         Assert.Equal("/", callback.Headers.Location?.OriginalString);
         Assert.True(browser.Cookies.ContainsKey(AuthCookie));
-        Assert.Equal(HttpStatusCode.OK, home.StatusCode);
+        Assert.Equal(HttpStatusCode.Redirect, home.StatusCode);
+        Assert.Equal("/digests/latest", home.Headers.Location?.OriginalString);
     }
 
     // ---- AC6: a reloaded OwnerEmail refuses the old cookie -----------------------------------------------
@@ -303,7 +308,7 @@ public sealed partial class OwnerSignInTests
         await using var factory = CreateFactory(google, reloadable: reloadable);
         var browser = new TestBrowser(CreateClient(factory));
         await GoogleSignIn.SignInOwnerAsync(browser, google);
-        using (var before = await browser.GetAsync("/"))
+        using (var before = await browser.GetAsync("/digests/latest"))
         {
             Assert.Equal(HttpStatusCode.OK, before.StatusCode);
         }
@@ -324,13 +329,13 @@ public sealed partial class OwnerSignInTests
     // ---- AC7: sign-out is an antiforgery POST ------------------------------------------------------------
 
     [Fact]
-    public async Task SignOutWithTheAntiforgeryTokenFromTheHomePageEndsTheSession()
+    public async Task SignOutWithTheAntiforgeryTokenFromTheLatestDigestPageEndsTheSession()
     {
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(google);
         var browser = new TestBrowser(CreateClient(factory));
         await GoogleSignIn.SignInOwnerAsync(browser, google);
-        using var home = await browser.GetAsync("/");
+        using var home = await browser.GetAsync("/digests/latest");
         var token = AntiforgeryToken(await home.Content.ReadAsStringAsync());
 
         using var signOut = await browser.PostFormAsync("/signout", [new("__RequestVerificationToken", token)]);
@@ -349,13 +354,13 @@ public sealed partial class OwnerSignInTests
         await using var factory = CreateFactory(google);
         var browser = new TestBrowser(CreateClient(factory));
         await GoogleSignIn.SignInOwnerAsync(browser, google);
-        using (var home = await browser.GetAsync("/"))
+        using (var home = await browser.GetAsync("/digests/latest"))
         {
             Assert.Equal(HttpStatusCode.OK, home.StatusCode);
         }
 
         using var signOut = await browser.PostFormAsync("/signout", []);
-        using var after = await browser.GetAsync("/");
+        using var after = await browser.GetAsync("/digests/latest");
 
         Assert.Equal(HttpStatusCode.BadRequest, signOut.StatusCode);
         Assert.Equal(HttpStatusCode.OK, after.StatusCode);
@@ -370,7 +375,7 @@ public sealed partial class OwnerSignInTests
         await GoogleSignIn.SignInOwnerAsync(browser, google);
 
         using var signOut = await browser.GetAsync("/signout");
-        using var after = await browser.GetAsync("/");
+        using var after = await browser.GetAsync("/digests/latest");
 
         Assert.Contains(signOut.StatusCode, new[] { HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed });
         Assert.Equal(HttpStatusCode.OK, after.StatusCode);
@@ -476,7 +481,7 @@ public sealed partial class OwnerSignInTests
         var owner = new TestBrowser(CreateClient(factory));
         var run = await GoogleSignIn.RunAsync(owner, google, SyntheticAuth.OwnerEmail);
         responses.Add(("callback", run.Callback));
-        foreach (var path in new[] { "/", "/no-such-route", "/denied", "/digest/feedback?token=x", "/signout" })
+        foreach (var path in new[] { "/", "/digests/latest", "/digests", "/no-such-route", "/denied", "/digest/feedback?token=x", "/signout" })
         {
             responses.Add(($"signed in {path}", await owner.GetAsync(path)));
         }
@@ -544,6 +549,8 @@ public sealed partial class OwnerSignInTests
             builder.ConfigureTestServices(services =>
             {
                 google.AttachTo(services);
+                // No database here: the digest pages read an empty archive.
+                services.AddScoped<IDigestReader, NoDigests>();
                 if (peer is not null)
                 {
                     services.AddSingleton<IStartupFilter>(new PeerAddress(peer));
@@ -568,6 +575,16 @@ public sealed partial class OwnerSignInTests
             });
             next(app);
         };
+    }
+
+    /// <summary>A digest reader with no digest published, so the pages render their empty state without a database.</summary>
+    private sealed class NoDigests : IDigestReader
+    {
+        public Task<DigestView?> LatestAsync(CancellationToken cancellationToken) => Task.FromResult<DigestView?>(null);
+
+        public Task<IReadOnlyList<DigestSummary>> ListAsync(CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<DigestSummary>>([]);
+
+        public Task<DigestView?> FindAsync(long id, CancellationToken cancellationToken) => Task.FromResult<DigestView?>(null);
     }
 
     /// <summary>A configuration layer a test changes at run time, raising a reload like a changed file would.</summary>

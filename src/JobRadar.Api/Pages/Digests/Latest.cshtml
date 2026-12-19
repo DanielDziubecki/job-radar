@@ -1,0 +1,14 @@
+@page "/digests/latest"
+@model JobRadar.Api.Pages.Digests.LatestModel
+@{
+    ViewData["Title"] = "Latest digest";
+    ViewData["Nav"] = Model.Nav;
+}
+@if (Model.Digest is { } digest)
+{
+  <partial name="Digests/_Digest" model="new JobRadar.Api.Pages.Digests.DigestPartial(Model, digest, IsLatest: true)" />
+}
+else
+{
+  <partial name="Digests/_NothingPublished" model="@("Latest digest")" />
+}

@@ -1,0 +1,164 @@
+@using JobRadar.Core.Digest
+@model JobRadar.Api.Pages.Digests.DigestPartial
+@{
+    var view = Model.Page;
+    var digest = Model.Digest;
+    var summary = digest.Digest;
+    var (weekday, dayMonth) = view.Headline(summary.ComposedAt);
+    var id = summary.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    var lockPath = "M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3";
+}
+<div>
+  @if (!Model.IsLatest)
+  {
+    <a class="back" href="/digests">← All digests</a>
+  }
+  @if (Model.IsLatest)
+  {
+    <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Latest digest · Published @view.Time(summary.ComposedAt)</p>
+  }
+  else if (digest.PrivateDataLocked)
+  {
+    <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Digest #@id · Private data locked</p>
+  }
+  else
+  {
+    <p class="eyebrow"><span class="dot@(summary.OfferCount == 0 ? "" : " dot-on")" aria-hidden="true"></span>Digest #@id · @JobRadar.Api.Pages.Digests.DigestPageModel.Offers(summary.OfferCount)</p>
+  }
+  <h1>@weekday, <em>@dayMonth</em></h1>
+  <ul class="digest-meta">
+    @if (summary.OfferCount > 0)
+    {
+      <li><strong>@summary.OfferCount</strong> @(summary.OfferCount == 1 ? "offer" : "offers"), ranked by fit</li>
+    }
+    @if (Model.IsLatest)
+    {
+      <li>Digest #@id</li>
+    }
+    else
+    {
+      <li>Published @view.Time(summary.ComposedAt)</li>
+    }
+    <li>Times in @view.TimeZoneId</li>
+  </ul>
+
+  @if (digest.PrivateDataLocked && digest.Items.Count > 0)
+  {
+    <div class="banner" role="note">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <rect x="5" y="10.5" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/>
+        <path d="@lockPath" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      </svg>
+      <p><strong>Reasons and gaps are hidden here.</strong> They come from your profile, and private data stays locked in this environment. Offers, companies and salaries are shown as published.</p>
+    </div>
+  }
+
+  @if (digest.Items.Count == 0)
+  {
+    <section class="panel" aria-labelledby="empty-title">
+      <span class="panel-label">Quiet morning</span>
+      <h2 id="empty-title">@DigestRenderer.EmptyMessage</h2>
+      <p>The run finished and checked every new offer; none passed your hard filters and ranking.</p>
+      <div class="actions">
+        <a class="btn btn-quiet" href="/digests">Earlier digests</a>
+      </div>
+    </section>
+  }
+  else
+  {
+    <ol class="offers">
+      @foreach (var item in digest.Items)
+      {
+        var anchor = "o" + item.Position.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var company = DigestRenderer.Company(item.Company);
+        var salary = DigestRenderer.Salary(item.SalaryRanges);
+        <li class="offer">
+          <article aria-labelledby="@anchor">
+            <h2 id="@anchor">@item.Title</h2>
+            <p class="offer-sub">
+              <span class="company@(company == DigestRenderer.CompanyNotGiven ? " not-given" : "")">@company</span>
+              <span class="salary@(salary == DigestRenderer.SalaryNotGiven ? " not-given" : "")">@salary</span>
+              @if (item.CurrentOfferData)
+              {
+                <span class="tag" title="This item was published before snapshots existed; it shows the offer as it is now.">current offer data</span>
+              }
+            </p>
+            @if (DigestRenderer.IsHttpUrl(item.Url))
+            {
+              <span class="offer-url"><a class="offer-link" href="@item.Url">@item.Url</a></span>
+            }
+            else
+            {
+              <span class="offer-url">@item.Url</span>
+            }
+            @if (item.CurrentOfferData)
+            {
+              <dl class="why">
+                <div class="unrecorded">
+                  <dt>Why</dt>
+                  <dd>not recorded</dd>
+                </div>
+                <div class="unrecorded">
+                  <dt>Gaps</dt>
+                  <dd>not recorded</dd>
+                </div>
+              </dl>
+            }
+            else if (digest.PrivateDataLocked)
+            {
+              <p class="locked">
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="10.5" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="@lockPath" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+                Reason and gaps hidden while private data is locked.
+              </p>
+            }
+            else
+            {
+              <dl class="why">
+                <div>
+                  <dt>Why</dt>
+                  <dd>@item.Reason</dd>
+                </div>
+                <div class="gaps">
+                  <dt>Gaps</dt>
+                  <dd>@DigestRenderer.Gaps(item.Gaps ?? [])</dd>
+                </div>
+              </dl>
+            }
+          </article>
+        </li>
+      }
+    </ol>
+  }
+</div>
+
+@if (digest.Items.Count == 0)
+{
+  <partial name="Digests/_Radar" />
+}
+else
+{
+  <aside class="rail" aria-label="About this digest">
+    <section class="panel">
+      <span class="panel-label">This digest</span>
+      <dl>
+        <div><dt>Date</dt><dd>@view.Local(summary.ComposedAt).ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture)</dd></div>
+        <div><dt>Published</dt><dd>@view.Time(summary.ComposedAt)</dd></div>
+        <div><dt>Offers</dt><dd>@summary.OfferCount</dd></div>
+        @if (digest.PrivateDataLocked)
+        {
+          <div><dt>Private data</dt><dd>locked</dd></div>
+        }
+      </dl>
+      <div class="actions">
+        @if (Model.IsLatest)
+        {
+          <a class="btn btn-quiet" href="/digests">Earlier digests</a>
+        }
+        else
+        {
+          <a class="btn btn-quiet" href="/digests/latest">Latest digest</a>
+        }
+      </div>
+    </section>
+  </aside>
+}

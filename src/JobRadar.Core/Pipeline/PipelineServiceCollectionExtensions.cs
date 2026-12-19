@@ -15,13 +15,23 @@ public static class PipelineServiceCollectionExtensions
     /// </summary>
     public static IServiceCollection AddJobRadarPipeline(this IServiceCollection services, IConfiguration configuration)
     {
-        ArgumentNullException.ThrowIfNull(configuration);
+        services.AddJobRadarPipelineOptions(configuration);
         services.TryAddSingleton(TimeProvider.System);
-        services.AddSingleton<IValidateOptions<PipelineOptions>, PipelineOptionsValidator>();
+        services.TryAddSingleton<IDailyPipeline, DailyPipeline>();
+        return services;
+    }
+
+    /// <summary>
+    /// Reads <see cref="PipelineOptions"/> from the <c>Pipeline</c> section, validated on start. The API uses it for
+    /// <see cref="PipelineOptions.TimeZone"/>, the zone the digest pages show dates in. Safe to call more than once.
+    /// </summary>
+    public static IServiceCollection AddJobRadarPipelineOptions(this IServiceCollection services, IConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<PipelineOptions>, PipelineOptionsValidator>());
         services.AddOptions<PipelineOptions>()
             .Configure(options => PipelineOptions.Read(configuration, options))
             .ValidateOnStart();
-        services.TryAddSingleton<IDailyPipeline, DailyPipeline>();
         return services;
     }
 }
