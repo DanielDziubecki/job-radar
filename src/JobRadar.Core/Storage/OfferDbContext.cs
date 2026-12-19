@@ -156,6 +156,12 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
         {
             item.ToTable("digest_items");
             item.HasKey(i => i.Id);
+            item.Property(i => i.Title).HasColumnType("text");
+            item.Property(i => i.Company).HasColumnType("text");
+            item.Property(i => i.Url).HasColumnType("text");
+            item.Property(i => i.SalaryRanges).HasColumnType("jsonb");
+            item.Property(i => i.Reason).HasColumnType("text");
+            item.PrimitiveCollection(i => i.Gaps).HasColumnType("text[]");
             item.HasOne<Offer>().WithMany().HasForeignKey(i => i.OfferId).OnDelete(DeleteBehavior.Restrict);
             item.HasIndex(i => new { i.DigestId, i.Position }).IsUnique();
         });
