@@ -29,7 +29,10 @@ public static class TelemetryServiceCollectionExtensions
     /// and outgoing HTTP instrumentation. Exporters come from <c>Telemetry</c> settings: Langfuse gets traces
     /// only (OTLP/HTTP protobuf, Basic auth), the generic OTLP endpoint gets traces, metrics and logs. Both are
     /// optional; an incomplete or invalid setting disables its exporter with a Warning at startup instead of
-    /// failing the host. Returns the builder so a host can add its own instrumentation.
+    /// failing the host. Telemetry carries no content: exported logs, span exception events and the console record
+    /// an exception's type only, and framework categories' string values are replaced (<see cref="ContentFreeLogging"/>).
+    /// Call it after the host's default logging is registered, so the console provider is wrapped.
+    /// Returns the builder so a host can add its own instrumentation.
     /// </summary>
     public static IOpenTelemetryBuilder AddJobRadarTelemetry(this IServiceCollection services, string serviceName)
     {
@@ -45,6 +48,11 @@ public static class TelemetryServiceCollectionExtensions
         services.TryAddSingleton(provider => new TelemetryRedaction(
             new ProfileMatcher(provider.GetService<ISensitiveTextSource>()?.GetSensitiveText())));
 
+        // Content-free sinks: stdout writes exception types only and no framework values; span exception events keep
+        // only their type. Other logger providers are untouched.
+        ContentFreeTelemetryRegistration.WrapConsoleLogging(services);
+        services.TryAddSingleton<ContentFreeExceptionEvents>();
+
         services.ConfigureOpenTelemetryTracerProvider((provider, tracing) =>
         {
             // First, so its OnEnd rewrites (or withholds) a span before any export processor sees it.
@@ -52,6 +60,9 @@ public static class TelemetryServiceCollectionExtensions
             {
                 tracing.AddProcessor(new ProfileRedactingActivityProcessor(matcher));
             }
+
+            // Created with the tracer provider and disposed with the container.
+            provider.GetRequiredService<ContentFreeExceptionEvents>();
 
             var resolved = provider.GetRequiredService<ResolvedTelemetry>();
             if (resolved.LangfuseTracesEndpoint is { } langfuse)
@@ -80,6 +91,9 @@ public static class TelemetryServiceCollectionExtensions
             {
                 logging.AddProcessor(new ProfileRedactingLogProcessor(matcher));
             }
+
+            // After the profile redaction, before export: exception type only, no framework values.
+            logging.AddProcessor(new ContentFreeLogProcessor());
 
             if (provider.GetRequiredService<ResolvedTelemetry>().OtlpLogsEndpoint is { } otlp)
             {
