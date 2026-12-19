@@ -20,6 +20,9 @@ public enum DigestNav
 
     /// <summary>/profile, the preferences editor.</summary>
     Profile,
+
+    /// <summary>/cv, the current CV and its upload.</summary>
+    Cv,
 }
 
 /// <summary>
