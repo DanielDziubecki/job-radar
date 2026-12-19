@@ -20,8 +20,13 @@ lockfile.
   deployment only once `/health` answers 200. `/health` stays 503 until the worker's pre-deploy
   `migrate` has applied every migration the api build contains (its `schema` check compares the
   build's migrations with `__EFMigrationsHistory`), and turns 200 without a restart once they are.
-  A delayed migration therefore delays the switch, within `healthcheckTimeout` (120 s); a failed one
-  means the new api never passes its health check, so the previous api keeps serving. This works
+  Two separate limits apply. First, `migrate` gives each SQL command Npgsql's default 30 s command
+  timeout and has no deadline for the migration as a whole: a command blocked longer than that (for
+  example waiting on a lock) fails `migrate`, so the worker's pre-deploy fails. Second, the new api
+  gets traffic only if its `/health` returns 200 within `healthcheckTimeout` (120 s). If it doesn't,
+  for example because `migrate` failed or ran too long, that api deployment fails and the previous api
+  keeps serving. Finishing the migration within 120 s is not enough on its own: each of its commands
+  must also stay within 30 s, and the new api must still reach 200 inside its own window. This works
   only because migrations stay expand-only (see `docs/DATABASE.md`), so the previous api runs on the
   newer schema; later M1 tickets rely on it.
 - The variables: `ConnectionStrings__JobRadar` (built from references to the database, so no
