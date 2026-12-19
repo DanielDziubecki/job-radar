@@ -182,15 +182,16 @@ What it needs, all as worker variables in Railway:
 - **Retries.** `Extraction__MaxAttempts` and `Ranking__MaxAttempts` (1–5, default 2 when the variable is absent; a
   blank or non-numeric value gives `invalid_retries`). Every attempt is priced in full, failed ones included.
 - **One price entry per model**, `CostProjection__Prices__<n>__…` with `<n>` = 0, 1, 2…, every field required
-  (an omitted field is never read as zero; an explicit `0` is accepted):
+  (an omitted field is never read as zero). Every entry is validated, also one for a model no step uses:
   - `Model`: the slug.
   - `InputUsdPerMillionTokens`, and for chat models `OutputUsdPerMillionTokens`: the **highest** rates of any
-    provider OpenRouter may route the slug to, as invariant decimals (`0.15`, `1.5e-1`). A minus sign (even on `-0`
+    provider OpenRouter may route the slug to, as invariant decimals (`0.15`, `1.5e-1`), each greater than zero (a
+    zero token rate gives `invalid_price`; the output rate may be left out only for an embedding model). A minus sign (even on `-0`
     or a value that would round to zero), `NaN`, infinities, a value that would be rounded (more than 28 significant
     digits, or non-zero below 1e-28) and one too large for a decimal give `invalid_price`; these rules hold for every
     numeric price field.
-  - `RequestOverheadTokens`: extra input tokens a request may count beyond its bytes (message framing).
-  - `RequestUsd`: any flat per-request charge.
+  - `RequestOverheadTokens`: extra input tokens a request may count beyond its bytes (message framing); `0` allowed.
+  - `RequestUsd`: any flat per-request charge; `0` allowed.
   - `TokenBound` = `utf8-bytes`: your statement that the model counts at most one input token per UTF-8 byte (plus
     the overhead) and at most `max_tokens` output tokens.
   - `Coverage` = `all-charges`: your statement that the rates plus `RequestUsd` cover every charge on every route,
@@ -207,7 +208,9 @@ What it needs, all as worker variables in Railway:
 How it prices a 31-day month: each extraction or ranking attempt at MaxInputTokens + RequestOverheadTokens input
 tokens, MaxOutputTokens output tokens and RequestUsd, × MaxAttempts; rescoring after CV replacements the same way, at
 the ranking model; embeddings at ceil(EmbeddedInputsPerDay / MaxBatchSize) requests per deduplication attempt, each
-input at MaxInputTokens and each request with its overhead and RequestUsd, × 3 attempts a day. Measured costs stay
+input at MaxInputTokens and each request with its overhead and RequestUsd, × 3 attempts a day. The sum is exact (no
+intermediate rounding), so any positive charge above $30.00 gives `over_budget`; a reported amount that a decimal
+can't hold exactly is rounded up, never down. Measured costs stay
 where they were (`gen_ai.usage.cost` on each span, and the run summaries).
 
 ## Changing it
