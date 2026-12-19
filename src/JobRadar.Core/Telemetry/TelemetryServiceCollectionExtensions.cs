@@ -48,10 +48,9 @@ public static class TelemetryServiceCollectionExtensions
         services.TryAddSingleton(provider => new TelemetryRedaction(
             new ProfileMatcher(provider.GetService<ISensitiveTextSource>()?.GetSensitiveText())));
 
-        // Content-free sinks: stdout writes exception types only and no framework values; span exception events keep
-        // only their type. Other logger providers are untouched.
+        // Content-free console: stdout writes exception types only, no framework values and no scopes. Other logger
+        // providers are untouched.
         ContentFreeTelemetryRegistration.WrapConsoleLogging(services);
-        services.TryAddSingleton<ContentFreeExceptionEvents>();
 
         services.ConfigureOpenTelemetryTracerProvider((provider, tracing) =>
         {
@@ -61,8 +60,8 @@ public static class TelemetryServiceCollectionExtensions
                 tracing.AddProcessor(new ProfileRedactingActivityProcessor(matcher));
             }
 
-            // Created with the tracer provider and disposed with the container.
-            provider.GetRequiredService<ContentFreeExceptionEvents>();
+            // After the profile redaction, before export: exception events keep only their type.
+            tracing.AddProcessor(new ContentFreeActivityProcessor());
 
             var resolved = provider.GetRequiredService<ResolvedTelemetry>();
             if (resolved.LangfuseTracesEndpoint is { } langfuse)

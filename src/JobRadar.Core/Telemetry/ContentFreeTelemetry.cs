@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using OpenTelemetry;
@@ -10,7 +11,8 @@ namespace JobRadar.Core.Telemetry;
 /// Runs after the profile redaction and before the log export processor. A record's exception is dropped and its
 /// type name kept as the <c>exception.type</c> attribute, so the exporter writes no <c>exception.message</c> or
 /// <c>exception.stacktrace</c>. In framework categories every structured value that can carry text is replaced by
-/// <see cref="ContentFreeLogging.Placeholder"/>, and so is the formatted message.
+/// <see cref="ContentFreeLogging.Placeholder"/>, and so is the formatted message; the body is the template, or the
+/// placeholder when the record has none.
 /// </summary>
 public sealed class ContentFreeLogProcessor : BaseProcessor<LogRecord>
 {
@@ -26,9 +28,16 @@ public sealed class ContentFreeLogProcessor : BaseProcessor<LogRecord>
             rewritten = [.. attributes.Select(a => new KeyValuePair<string, object?>(a.Key, ContentFreeLogging.Sanitize(category, a.Key, a.Value)))];
         }
 
-        if (framework && data.FormattedMessage is not null)
+        if (framework)
         {
-            data.FormattedMessage = ContentFreeLogging.Placeholder;
+            // The body is the template when there is one; without one, OpenTelemetry would use the rendered text,
+            // which can hold the values and the exception, so a fixed placeholder takes its place.
+            var template = data.Attributes?.FirstOrDefault(a => a.Key == ContentFreeLogging.OriginalFormatKey).Value as string;
+            data.Body = template ?? ContentFreeLogging.Placeholder;
+            if (data.FormattedMessage is not null)
+            {
+                data.FormattedMessage = ContentFreeLogging.Placeholder;
+            }
         }
 
         if (data.Exception is { } exception)
@@ -46,31 +55,82 @@ public sealed class ContentFreeLogProcessor : BaseProcessor<LogRecord>
 }
 
 /// <summary>
-/// Gives every exception recorded on a span (<see cref="Activity.AddException(Exception, in TagList, DateTimeOffset)"/>)
-/// only its type: the message and stack tags are set first, to the type name and <see cref="ContentFreeLogging.Placeholder"/>,
-/// so the defaults that would carry the exception's text are never added. One listener per host, removed on dispose.
+/// Runs after the profile redaction and before the trace export processors. Every exception event on a span keeps
+/// only its <c>exception.type</c>: whether it came from <see cref="Activity.AddException(Exception, in TagList, DateTimeOffset)"/>
+/// (with or without caller tags) or was built beforehand and added with <see cref="Activity.AddEvent(ActivityEvent)"/>
+/// (as OpenTelemetry's <c>RecordException</c> does). An event is an exception event when it is named <c>exception</c>
+/// or carries any <c>exception.*</c> attribute. Other events are kept as they are, in order and with their timestamps.
+/// Activity has no public way to remove an event, so the events are cleared through its private list and added back;
+/// if that list can't be reached (a runtime change), the span is withheld from export instead, as the profile
+/// redaction does, so no exception text is ever exported.
 /// </summary>
-internal sealed class ContentFreeExceptionEvents : IDisposable
+public sealed class ContentFreeActivityProcessor : BaseProcessor<Activity>
 {
-    private readonly ActivityListener _listener;
+    private const string ExceptionEventName = "exception";
+    private const string ExceptionAttributePrefix = "exception.";
 
-    public ContentFreeExceptionEvents()
+    private static readonly FieldInfo? EventsField =
+        typeof(Activity).GetField("_events", BindingFlags.Instance | BindingFlags.NonPublic);
+
+    /// <inheritdoc />
+    public override void OnEnd(Activity data)
     {
-        _listener = new ActivityListener
+        ArgumentNullException.ThrowIfNull(data);
+        var events = data.Events.ToList();
+        if (!events.Any(NeedsRewrite))
         {
-            ShouldListenTo = static _ => true,
-            ExceptionRecorder = static (Activity _, Exception exception, ref TagList tags) =>
-            {
-                var type = ContentFreeLogging.ExceptionTypeName(exception);
-                tags.Add("exception.type", type);
-                tags.Add("exception.message", type);
-                tags.Add("exception.stacktrace", ContentFreeLogging.Placeholder);
-            },
-        };
-        ActivitySource.AddActivityListener(_listener);
+            return;
+        }
+
+        if (EventsField is null)
+        {
+            data.ActivityTraceFlags &= ~ActivityTraceFlags.Recorded;
+            return;
+        }
+
+        try
+        {
+            EventsField.SetValue(data, null);
+        }
+        catch (Exception exception) when (exception is ArgumentException or FieldAccessException or TargetException)
+        {
+            data.ActivityTraceFlags &= ~ActivityTraceFlags.Recorded;
+            return;
+        }
+
+        if (data.Events.Any())
+        {
+            data.ActivityTraceFlags &= ~ActivityTraceFlags.Recorded;
+            return;
+        }
+
+        foreach (var activityEvent in events)
+        {
+            data.AddEvent(IsExceptionEvent(activityEvent) ? TypeOnly(activityEvent) : activityEvent);
+        }
     }
 
-    public void Dispose() => _listener.Dispose();
+    private static bool IsExceptionEvent(ActivityEvent activityEvent) =>
+        string.Equals(activityEvent.Name, ExceptionEventName, StringComparison.Ordinal)
+        || activityEvent.Tags.Any(tag => tag.Key.StartsWith(ExceptionAttributePrefix, StringComparison.Ordinal));
+
+    private static bool NeedsRewrite(ActivityEvent activityEvent) =>
+        IsExceptionEvent(activityEvent)
+        && activityEvent.Tags.Any(tag => !string.Equals(tag.Key, ContentFreeLogging.ExceptionTypeAttribute, StringComparison.Ordinal));
+
+    private static ActivityEvent TypeOnly(ActivityEvent activityEvent)
+    {
+        var tags = new ActivityTagsCollection();
+        foreach (var tag in activityEvent.Tags)
+        {
+            if (string.Equals(tag.Key, ContentFreeLogging.ExceptionTypeAttribute, StringComparison.Ordinal))
+            {
+                tags[tag.Key] = tag.Value;
+            }
+        }
+
+        return new ActivityEvent(activityEvent.Name, activityEvent.Timestamp, tags);
+    }
 }
 
 /// <summary>Registers the content-free sinks.</summary>
