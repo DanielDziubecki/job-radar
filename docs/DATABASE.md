@@ -181,6 +181,21 @@ every one is applied, it turns 200 without a restart and keeps that result for t
 process. On Railway this keeps a new API out of traffic until the worker's pre-deploy `migrate` has
 run (`docs/RAILWAY.md`). The check reports only status names and logs no migration, table or SQL.
 
+A slow or blocked migration during a deploy meets two separate limits:
+
+- **`migrate`'s per-command timeout.** `migrate` gives each SQL command Npgsql's default 30 s
+  command timeout and has no deadline for the migration as a whole. A command blocked longer than
+  that (for example waiting on a lock another session holds) fails `migrate`: it exits non-zero,
+  the migration's transaction rolls back, and the worker's pre-deploy fails.
+- **The API's readiness window.** On Railway a new API gets traffic only if its `/health` returns
+  200 within `healthcheckTimeout` (120 s). If it doesn't, for example because `migrate` failed or
+  ran too long, that API deployment fails and the previous API keeps serving.
+
+Finishing the migration within 120 s is not enough on its own: every command must also stay within
+30 s, and the new API must still answer 200 inside its window. While a migration is in flight,
+`/health` answers 503 within its own 10 s bound; it turns 200 without a restart once the migration
+commits.
+
 Migrations must stay **expand-only**: add tables, columns and indexes, never drop, rename or
 narrow what the running version uses. The previous API keeps serving on the newer schema until
 the new one is healthy, and after a failed deploy it stays on that schema. Later M1 tickets rely on
