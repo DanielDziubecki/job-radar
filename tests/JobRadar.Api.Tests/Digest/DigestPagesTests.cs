@@ -289,6 +289,68 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
         }
     }
 
+    // ---- #67 AC4: with the guard closed, a pre-migration item shows its rating buttons and can be rated ---------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithTheGuardClosedAPreMigrationItemShowsTheRatingButtonsAndAVoteForItIsStoredWithoutNamingReasonOrGaps()
+    {
+        var db = await postgres.CreateDatabaseMigratedToAsync("AddOwnerProfile");
+        var offer = await SeedOfferAsync(db, "legacy", company: "Legacy Company",
+            salaries: [new SalaryRange("B2B", 150m, null, "PLN", SalaryPeriod.Hour)]);
+        long digestId;
+        long itemId;
+        await using (var connection = new NpgsqlConnection(db))
+        {
+            await connection.OpenAsync();
+            await using var insert = new NpgsqlCommand(
+                "INSERT INTO digests (composed_at, profile_version, offer_count) VALUES ('2026-12-10T05:40:00Z', @version, 1) RETURNING id;",
+                connection);
+            insert.Parameters.AddWithValue("version", Version);
+            digestId = Assert.IsType<long>(await insert.ExecuteScalarAsync());
+            await using var item = new NpgsqlCommand("INSERT INTO digest_items (digest_id, offer_id, position, score) VALUES (@digest, @offer, 1, 77) RETURNING id;", connection);
+            item.Parameters.AddWithValue("digest", digestId);
+            item.Parameters.AddWithValue("offer", offer.Id);
+            itemId = Assert.IsType<long>(await item.ExecuteScalarAsync());
+        }
+
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            await context.GetService<IMigrator>().MigrateAsync();
+        }
+
+        var sql = new SqlRecorder();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, sql, railway: FixedEnvironmentVariables.Production());
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var response = await browser.GetAsync($"/digests/{digestId}");
+        var page = await response.Content.ReadAsStringAsync();
+        using var rate = await browser.PostFormAsync(
+            $"/digests/items/{itemId}/rating",
+            [new("__RequestVerificationToken", AntiforgeryToken(page)), new("vote", "down"), new("returnUrl", $"/digests/{digestId}#o1")]);
+        using var reload = await browser.GetAsync($"/digests/{digestId}");
+        var reloaded = await reload.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(
+            [new Shown(offer.Title, "Legacy Company", "B2B 150+ PLN/hour", offer.Url, offer.Url, "not recorded", "not recorded")],
+            Items(page));
+        Assert.Contains(">current offer data</span>", page, StringComparison.Ordinal);
+        Assert.Contains($"<form class=\"rate\" method=\"post\" action=\"/digests/items/{itemId}/rating\"", page, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.SeeOther, rate.StatusCode);
+        Assert.Equal($"/digests/{digestId}#o1", rate.Headers.Location?.OriginalString);
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            var stored = Assert.Single(await context.DigestFeedback.AsNoTracking().ToListAsync());
+            Assert.Equal((itemId, DigestVote.Down), (stored.DigestItemId, stored.Vote));
+        }
+
+        Assert.Matches("value=\"down\" aria-pressed=\"true\"", reloaded);
+        Assert.DoesNotContain(sql.Commands, NamesReasonOrGaps);
+    }
+
     // ---- AC13: with the guard closed the pages never select reason or gaps ------------------------------------
 
     [Fact]
@@ -415,10 +477,10 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
     [GeneratedRegex("href=\"(?<href>[^\"]*)\"")]
     private static partial Regex AllHrefs();
 
-    [GeneratedRegex("<li class=\"offer\">(?<body>.*?)</li>", RegexOptions.Singleline)]
+    [GeneratedRegex("<li class=\"offer\" id=\"o\\d+\">(?<body>.*?)</li>", RegexOptions.Singleline)]
     private static partial Regex OfferBlocks();
 
-    [GeneratedRegex("<h2 id=\"o\\d+\">(?<v>.*?)</h2>", RegexOptions.Singleline)]
+    [GeneratedRegex("<h2 id=\"t\\d+\">(?<v>.*?)</h2>", RegexOptions.Singleline)]
     private static partial Regex TitleField();
 
     [GeneratedRegex("<span class=\"company[^\"]*\">(?<v>.*?)</span>", RegexOptions.Singleline)]
