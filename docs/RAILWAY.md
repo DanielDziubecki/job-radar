@@ -185,7 +185,10 @@ What it needs, all as worker variables in Railway:
   (an omitted field is never read as zero; an explicit `0` is accepted):
   - `Model`: the slug.
   - `InputUsdPerMillionTokens`, and for chat models `OutputUsdPerMillionTokens`: the **highest** rates of any
-    provider OpenRouter may route the slug to, as invariant decimals (`0.15`).
+    provider OpenRouter may route the slug to, as invariant decimals (`0.15`, `1.5e-1`). A minus sign (even on `-0`
+    or a value that would round to zero), `NaN`, infinities, a value that would be rounded (more than 28 significant
+    digits, or non-zero below 1e-28) and one too large for a decimal give `invalid_price`; these rules hold for every
+    numeric price field.
   - `RequestOverheadTokens`: extra input tokens a request may count beyond its bytes (message framing).
   - `RequestUsd`: any flat per-request charge.
   - `TokenBound` = `utf8-bytes`: your statement that the model counts at most one input token per UTF-8 byte (plus
@@ -194,6 +197,8 @@ What it needs, all as worker variables in Railway:
     failed attempts included. Anything else gives `uncovered_charge`.
   Several entries for one model are allowed; the highest value of each field is used for the projection, and every
   entry is part of the approval's hash, so changing any of them (a lower one included) invalidates the approval.
+  The command reads each entry once and uses those same validated values for the projection and the hash, so an
+  approval always names the prices it was computed from.
   An entry with any field set but a missing or blank `Model` gives `invalid_price`: it is never silently dropped.
 - **Volumes**, upper bounds on paid work with backlog and retries included: `CostProjection__Volumes__ExtractedOffersPerDay`,
   `__RankedOffersPerDay` and `__EmbeddedInputsPerDay` (each at least 1), `__CvReplacementsPerMonth` and
