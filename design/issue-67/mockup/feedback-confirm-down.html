@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Confirm your rating · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="digest.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, home">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="12" cy="12" r="1.75" fill="currentColor"/>
+        </svg>
+        Job Radar
+      </a>
+      <div class="session">
+        <span class="who" title="Signed in as">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Sign out</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Rating link · Waiting for you</p>
+        <h1>Your <em>👎</em> is not recorded yet.</h1>
+        <p class="lead">This link came from a digest. Opening it changed nothing. Confirm below and the rating is stored, exactly as if you had tapped 👎 in the app.</p>
+
+        <div class="confirm">
+          <section class="panel" aria-labelledby="confirm-title">
+            <span class="panel-label">Rating to record</span>
+            <div class="confirm-vote">
+              <span class="confirm-glyph down" aria-hidden="true">👎</span>
+              <div>
+                <h2 id="confirm-title">Not for me</h2>
+                <span class="note">Digest item #5123 · you can change it later in the digest</span>
+              </div>
+            </div>
+            <form method="post" action="/digests/items/5123/rating">
+              <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+              <input type="hidden" name="vote" value="down">
+              <div class="actions">
+                <button class="btn btn-primary" type="submit">Record 👎 rating</button>
+                <a class="btn btn-quiet" href="/digests/latest">Not now</a>
+              </div>
+            </form>
+          </section>
+        </div>
+
+        <ol class="steps" aria-label="Why a confirmation">
+          <li>Mail scanners and link previews open links on their own, so a link alone never writes.</li>
+          <li>Your tap on the button above, signed in as the owner, is what stores the rating.</li>
+        </ol>
+      </div>
+
+      <div class="radar" aria-hidden="true">
+        <svg viewBox="0 0 400 400" focusable="false">
+          <circle class="ring-faint" cx="200" cy="200" r="196"/>
+          <circle class="ring" cx="200" cy="200" r="150"/>
+          <circle class="ring-faint" cx="200" cy="200" r="104"/>
+          <circle class="ring" cx="200" cy="200" r="58"/>
+          <line class="ring-faint" x1="4" y1="200" x2="396" y2="200"/>
+          <line class="ring-faint" x1="200" y1="4" x2="200" y2="396"/>
+          <circle class="blip-dim" cx="200" cy="200" r="4"/>
+          <circle class="blip-dim" cx="282" cy="150" r="3"/>
+          <circle class="blip-dim" cx="120" cy="262" r="3"/>
+        </svg>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · private, single owner</div>
+  </footer>
+</body>
+</html>
