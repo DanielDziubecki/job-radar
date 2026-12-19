@@ -2,8 +2,11 @@ using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Deduplication;
+using JobRadar.Core.Extraction;
 using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
+using JobRadar.Core.Ranking;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -790,6 +793,216 @@ public sealed class OpenRouterClientTests
         Assert.DoesNotContain(
             configuration.GetSection("Llm").GetChildren(),
             c => string.Equals(c.Key, "ApiKey", StringComparison.OrdinalIgnoreCase));
+    }
+
+    // ---- M1-T11 AC1: fixture-sized requests pass with no limits configured -----------------------------
+
+    [Fact]
+    public async Task WithNoLimitsConfiguredTheFixtureOffersExtractionRankingAndEmbeddingRequestsAllReachTheHandler()
+    {
+        await using var host = await LlmHost.StartAsync();
+        var fixtures = Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Ingestion", "Fixtures"), "*.json").Order().ToList();
+        var profile = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Profile", "profile.example.md"));
+        Assert.Equal(3, fixtures.Count);
+
+        foreach (var fixture in fixtures)
+        {
+            var payload = await File.ReadAllTextAsync(fixture);
+            await host.Chat(LlmSteps.Extraction).GetResponseAsync(
+                [
+                    new ChatMessage(ChatRole.System, ExtractionJob.SystemPrompt),
+                    new ChatMessage(ChatRole.User, $"{ExtractionJob.PayloadStart}\n{payload}\n{ExtractionJob.PayloadEnd}"),
+                ],
+                new ChatOptions { ResponseFormat = ExtractedOfferParser.ResponseFormat });
+            await host.Chat(LlmSteps.Ranking).GetResponseAsync(
+                [
+                    new ChatMessage(ChatRole.System, RankingJob.SystemPrompt),
+                    new ChatMessage(ChatRole.User, $"{profile}\n{RankingJob.PayloadStart}\n{payload}\n{RankingJob.PayloadEnd}"),
+                ],
+                new ChatOptions { ResponseFormat = RankingAnswerParser.ResponseFormat }.WithProfileData());
+        }
+
+        host.Handler.Respond = EmbeddingPerInput;
+        var texts = fixtures.Select(f => DeduplicationJob.CanonicalText("Synthetic Engineer", "Fictional Company", ["C#"], File.ReadAllText(f))).ToList();
+        var vectors = await host.Embeddings.GenerateAsync(texts);
+
+        Assert.Equal(3, vectors.Count);
+        Assert.Equal(7, host.Handler.Requests.Count);
+        Assert.Equal(6, host.Handler.Requests.Count(r => r.Uri!.AbsolutePath.EndsWith("/chat/completions", StringComparison.Ordinal)));
+        Assert.Single(host.Handler.Requests, r => r.Uri!.AbsolutePath.EndsWith("/embeddings", StringComparison.Ordinal));
+    }
+
+    // ---- M1-T11 AC2: the complete body is checked against the step's input limit ----------------------
+
+    [Theory]
+    [MemberData(nameof(Steps))]
+    public async Task ARequestWhoseMessageTextFitsButWhoseBodyWithTheSchemaDoesNotIsRefusedBeforeSending(string step)
+    {
+        var sentinel = Sentinel("message");
+        var text = $"offer text {sentinel}";
+        var format = step == LlmSteps.Extraction ? ExtractedOfferParser.ResponseFormat : RankingAnswerParser.ResponseFormat;
+        var section = step == LlmSteps.Extraction ? "Extraction" : "Ranking";
+        var limit = System.Text.Encoding.UTF8.GetByteCount(text) + 200;
+        await using var host = await LlmHost.StartAsync(new()
+        {
+            [$"Llm:Limits:{section}:MaxInputTokens"] = limit.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        });
+
+        var error = await Assert.ThrowsAsync<LlmInputTooLargeException>(() =>
+            host.Chat(step).GetResponseAsync([new ChatMessage(ChatRole.User, text)], new ChatOptions { ResponseFormat = format }));
+
+        Assert.Equal(step, error.Step);
+        Assert.Equal($"Llm:Limits:{section}:MaxInputTokens", error.Setting);
+        Assert.Contains(step, error.Message, StringComparison.Ordinal);
+        Assert.Contains($"Llm:Limits:{section}:MaxInputTokens", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(sentinel, error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(host.Handler.Requests);
+        host.AssertNowhere(sentinel);
+    }
+
+    [Theory]
+    [MemberData(nameof(Steps))]
+    public async Task ARequestWithoutTheSchemaUnderTheSameLimitIsSent(string step)
+    {
+        var text = "offer text";
+        var section = step == LlmSteps.Extraction ? "Extraction" : "Ranking";
+        await using var host = await LlmHost.StartAsync(new() { [$"Llm:Limits:{section}:MaxInputTokens"] = "400" });
+
+        await host.Chat(step).GetResponseAsync([new ChatMessage(ChatRole.User, text)]);
+
+        var request = Assert.Single(host.Handler.Requests);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(request.Body) <= 400);
+    }
+
+    [Theory]
+    [InlineData("Llm:Limits:Extraction:MaxInputTokens", "0")]
+    [InlineData("Llm:Limits:Extraction:MaxOutputTokens", "-1")]
+    [InlineData("Llm:Limits:Ranking:MaxInputTokens", "lots")]
+    [InlineData("Llm:Limits:Ranking:MaxOutputTokens", "0")]
+    [InlineData("Llm:Limits:Embeddings:MaxInputTokens", "0")]
+    [InlineData("Llm:Limits:Embeddings:MaxBatchSize", "0")]
+    [InlineData("Llm:Limits:Embeddings:MaxBatchSize", "99999999999")]
+    public async Task ALimitBelowOneOrMalformedThrowsNotConfiguredNamingTheSettingAndSendsNothing(string setting, string value)
+    {
+        await using var host = await LlmHost.StartAsync(new() { [setting] = value });
+
+        var error = await Assert.ThrowsAsync<LlmNotConfiguredException>(() => setting.Contains("Embeddings", StringComparison.Ordinal)
+            ? host.Embeddings.GenerateAsync(["text"])
+            : host.Chat(setting.Contains("Extraction", StringComparison.Ordinal) ? LlmSteps.Extraction : LlmSteps.Ranking).GetResponseAsync("hello"));
+
+        Assert.Equal(setting, error.Setting);
+        Assert.DoesNotContain(value, error.Message, StringComparison.Ordinal);
+        Assert.Empty(host.Handler.Requests);
+    }
+
+    // ---- M1-T11 AC3: max_tokens on every chat call ---------------------------------------------------
+
+    [Theory]
+    [InlineData("extraction", null, null, 4096)]
+    [InlineData("ranking", null, null, 2048)]
+    [InlineData("extraction", "500", null, 500)]
+    [InlineData("ranking", "300", null, 300)]
+    [InlineData("extraction", null, 100, 100)]
+    [InlineData("ranking", null, 100, 100)]
+    [InlineData("extraction", null, 100000, 4096)]
+    [InlineData("ranking", "300", 1000, 300)]
+    public async Task EveryChatBodyCarriesMaxTokensAtTheStepsCapOrALowerOneFromTheCaller(string step, string? configured, int? requested, int expected)
+    {
+        var section = step == LlmSteps.Extraction ? "Extraction" : "Ranking";
+        var overrides = new Dictionary<string, string?>();
+        if (configured is not null)
+        {
+            overrides[$"Llm:Limits:{section}:MaxOutputTokens"] = configured;
+        }
+
+        await using var host = await LlmHost.StartAsync(overrides.Count == 0 ? null : overrides);
+
+        await host.Chat(step).GetResponseAsync("hello", new ChatOptions { MaxOutputTokens = requested });
+
+        var body = Body(Assert.Single(host.Handler.Requests));
+        Assert.Equal(expected, body.GetProperty("max_tokens").GetInt32());
+        Assert.False(body.TryGetProperty("max_completion_tokens", out _));
+    }
+
+    // ---- M1-T11 AC5, AC12: embedding batches are split, in order, with summed cost --------------------
+
+    [Fact]
+    public async Task TenInputsWithBatchSizeFourAreSentAsFourFourAndTwoInOrderWithTheCostsSummed()
+    {
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:Limits:Embeddings:MaxBatchSize"] = "4" });
+        host.Handler.Respond = EmbeddingPerInput;
+        var inputs = Enumerable.Range(0, 10).Select(i => $"input-{i}").ToList();
+
+        var result = await host.Embeddings.GenerateAsync(inputs);
+
+        var requests = host.Handler.Requests;
+        Assert.Equal(3, requests.Count);
+        Assert.All(requests, r => Assert.Equal("https://openrouter.ai/api/v1/embeddings", r.Uri?.AbsoluteUri));
+        Assert.Equal([4, 4, 2], requests.Select(r => Body(r).GetProperty("input").GetArrayLength()));
+        Assert.Equal(
+            inputs,
+            requests.SelectMany(r => Body(r).GetProperty("input").EnumerateArray().Select(e => e.GetString()!)));
+        Assert.Equal(Enumerable.Range(0, 10).Select(i => (float)i), result.Select(e => e.Vector.Span[0]));
+        Assert.NotNull(result.AdditionalProperties);
+        Assert.Equal(0.004 + 0.004 + 0.002, (double)result.AdditionalProperties[LlmUsage.CostKey]!, 12);
+    }
+
+    [Fact]
+    public async Task EachSplitEmbeddingRequestHasItsOwnSpanWithItsReportedCost()
+    {
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:Limits:Embeddings:MaxBatchSize"] = "4" });
+        host.Handler.Respond = EmbeddingPerInput;
+
+        await host.Embeddings.GenerateAsync(Enumerable.Range(0, 10).Select(i => $"input-{i}"));
+
+        var spans = host.JobRadarSpans().Where(s => s.Tag("gen_ai.operation.name") == "embeddings").ToList();
+        Assert.Equal(3, spans.Count);
+        Assert.Equal([0.004, 0.004, 0.002], spans.Select(s => (double)s.Activity.GetTagItem("gen_ai.usage.cost")!).Order().Reverse());
+    }
+
+    // ---- M1-T11 AC6: an oversized embedding input is refused --------------------------------------------
+
+    [Fact]
+    public async Task AnEmbeddingInputOverTheLimitIsRefusedBeforeAnyRequestOfTheCall()
+    {
+        var sentinel = Sentinel("input");
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:Limits:Embeddings:MaxInputTokens"] = "100" });
+        var oversized = sentinel + new string('x', 101);
+
+        var error = await Assert.ThrowsAsync<LlmInputTooLargeException>(() => host.Embeddings.GenerateAsync(["small", oversized]));
+
+        Assert.Equal("embeddings", error.Step);
+        Assert.Equal("Llm:Limits:Embeddings:MaxInputTokens", error.Setting);
+        Assert.DoesNotContain(sentinel, error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(host.Handler.Requests);
+    }
+
+    [Fact]
+    public async Task AnEmbeddingInputOfExactlyTheLimitInUtf8BytesIsSent()
+    {
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:Limits:Embeddings:MaxInputTokens"] = "10" });
+
+        await host.Embeddings.GenerateAsync(["ąąąąą"]);
+
+        Assert.Single(host.Handler.Requests);
+        await Assert.ThrowsAsync<LlmInputTooLargeException>(() => host.Embeddings.GenerateAsync(["ąąąąąa"]));
+        Assert.Single(host.Handler.Requests);
+    }
+
+    /// <summary>Answers an embeddings request with one vector per input, [n] for an input ending in n, and a cost of 0.001 per input.</summary>
+    private static HttpResponseMessage EmbeddingPerInput(RecordedLlmRequest request)
+    {
+        var inputs = Body(request).GetProperty("input").EnumerateArray().Select(e => e.GetString()!).ToList();
+        var data = string.Join(',', inputs.Select((input, i) =>
+        {
+            var digits = new string(input.Reverse().TakeWhile(char.IsAsciiDigit).Reverse().ToArray());
+            var value = digits.Length == 0 ? 0 : int.Parse(digits, System.Globalization.CultureInfo.InvariantCulture);
+            return $"{{\"object\":\"embedding\",\"index\":{i},\"embedding\":[{value}]}}";
+        }));
+        var cost = (0.001 * inputs.Count).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+        return RecordingHttpHandler.Json(
+            HttpStatusCode.OK,
+            $"{{\"object\":\"list\",\"model\":\"fake/embed\",\"data\":[{data}],\"usage\":{{\"prompt_tokens\":{inputs.Count},\"total_tokens\":{inputs.Count},\"cost\":{cost}}}}}");
     }
 
     // ---- helpers ------------------------------------------------------------------------------------

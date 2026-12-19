@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Extensions.Configuration;
 
 namespace JobRadar.Core.Llm;
@@ -33,6 +34,13 @@ public sealed class LlmOptions
     /// <summary>The pinned embedding model.</summary>
     public LlmModelOptions Embeddings { get; set; } = new();
 
+    /// <summary>
+    /// The per-path request limits under <c>Llm:Limits</c>, as raw setting values. An absent value takes its code
+    /// default (<see cref="LlmLimits"/>); a malformed value or one below 1 makes the path throw
+    /// <see cref="LlmNotConfiguredException"/> naming the setting.
+    /// </summary>
+    public LlmLimitsOptions Limits { get; set; } = new();
+
     /// <summary>Binds the <c>Llm</c> section of <paramref name="configuration"/>.</summary>
     public static LlmOptions FromConfiguration(IConfiguration configuration)
     {
@@ -60,6 +68,49 @@ public sealed class LlmOptions
     /// <summary>The configured embedding model, or null when blank.</summary>
     public string? EmbeddingModel =>
         string.IsNullOrWhiteSpace(Embeddings.Model) ? null : Embeddings.Model.Trim();
+
+    /// <summary>
+    /// The effective limits of a chat <paramref name="step"/>: each configured value, or its default when absent.
+    /// Throws <see cref="LlmNotConfiguredException"/> naming the setting when a value is malformed or below 1.
+    /// </summary>
+    public LlmChatLimits ChatLimits(string step)
+    {
+        var (limits, defaults) = StepSection(step) switch
+        {
+            "Extraction" => (Limits.Extraction, LlmLimits.Extraction),
+            _ => (Limits.Ranking, LlmLimits.Ranking),
+        };
+        return new LlmChatLimits(
+            Effective(limits.MaxInputTokens, LlmLimits.MaxInputTokensSetting(step), defaults.MaxInputTokens),
+            Effective(limits.MaxOutputTokens, LlmLimits.MaxOutputTokensSetting(step), defaults.MaxOutputTokens));
+    }
+
+    /// <summary>The effective embedding limits; throws like <see cref="ChatLimits"/>.</summary>
+    public LlmEmbeddingLimits EmbeddingLimits() => new(
+        Effective(Limits.Embeddings.MaxInputTokens, LlmLimits.EmbeddingMaxInputTokensSetting, LlmLimits.Embeddings.MaxInputTokens),
+        Effective(Limits.Embeddings.MaxBatchSize, LlmLimits.EmbeddingMaxBatchSizeSetting, LlmLimits.Embeddings.MaxBatchSize));
+
+    /// <summary>
+    /// Parses a limit's raw value: an invariant whole number from 1 to <see cref="int.MaxValue"/>. Returns null when
+    /// it is absent (blank) and throws <see cref="LlmNotConfiguredException"/> naming <paramref name="setting"/> when
+    /// it is malformed or out of range; the message never holds the raw value.
+    /// </summary>
+    public static int? ParseLimit(string? raw, string setting)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        if (!int.TryParse(raw.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value) || value < 1)
+        {
+            throw new LlmNotConfiguredException(setting, "must be a whole number of at least 1");
+        }
+
+        return value;
+    }
+
+    private static int Effective(string? raw, string setting, int fallback) => ParseLimit(raw, setting) ?? fallback;
 
     /// <summary>
     /// Validates <see cref="BaseUrl"/> (blank means <see cref="DefaultBaseUrl"/>): an absolute HTTPS URL with no
@@ -122,6 +173,88 @@ public sealed class LlmOptions
     }
 }
 
+/// <summary>Raw settings under <c>Llm:Limits</c>; read through <see cref="LlmOptions.ChatLimits"/> and <see cref="LlmOptions.EmbeddingLimits"/>.</summary>
+public sealed class LlmLimitsOptions
+{
+    /// <summary>The extraction chat limits.</summary>
+    public LlmChatLimitsOptions Extraction { get; set; } = new();
+
+    /// <summary>The ranking chat limits.</summary>
+    public LlmChatLimitsOptions Ranking { get; set; } = new();
+
+    /// <summary>The embedding limits.</summary>
+    public LlmEmbeddingLimitsOptions Embeddings { get; set; } = new();
+}
+
+/// <summary>Raw limits of one chat step.</summary>
+public sealed class LlmChatLimitsOptions
+{
+    /// <summary>The largest complete request body, in UTF-8 bytes (an upper bound on input tokens).</summary>
+    public string? MaxInputTokens { get; set; }
+
+    /// <summary>The output cap sent as <c>max_tokens</c>.</summary>
+    public string? MaxOutputTokens { get; set; }
+}
+
+/// <summary>Raw embedding limits.</summary>
+public sealed class LlmEmbeddingLimitsOptions
+{
+    /// <summary>The largest single input, in UTF-8 bytes (an upper bound on its tokens).</summary>
+    public string? MaxInputTokens { get; set; }
+
+    /// <summary>The most inputs in one <c>/embeddings</c> request.</summary>
+    public string? MaxBatchSize { get; set; }
+}
+
+/// <summary>The effective limits of a chat step.</summary>
+public sealed record LlmChatLimits(int MaxInputTokens, int MaxOutputTokens);
+
+/// <summary>The effective embedding limits.</summary>
+public sealed record LlmEmbeddingLimits(int MaxInputTokens, int MaxBatchSize);
+
+/// <summary>The built-in limit defaults (code only) and the setting names.</summary>
+public static class LlmLimits
+{
+    /// <summary>The setting of the embedding input limit.</summary>
+    public const string EmbeddingMaxInputTokensSetting = "Llm:Limits:Embeddings:MaxInputTokens";
+
+    /// <summary>The setting of the embedding batch size.</summary>
+    public const string EmbeddingMaxBatchSizeSetting = "Llm:Limits:Embeddings:MaxBatchSize";
+
+    /// <summary>The extraction defaults.</summary>
+    public static LlmChatLimits Extraction { get; } = new(64000, 4096);
+
+    /// <summary>The ranking defaults.</summary>
+    public static LlmChatLimits Ranking { get; } = new(64000, 2048);
+
+    /// <summary>The embedding defaults.</summary>
+    public static LlmEmbeddingLimits Embeddings { get; } = new(8000, 16);
+
+    /// <summary>All six limit settings.</summary>
+    public static IReadOnlyList<string> AllSettings { get; } =
+    [
+        MaxInputTokensSetting(LlmSteps.Extraction),
+        MaxOutputTokensSetting(LlmSteps.Extraction),
+        MaxInputTokensSetting(LlmSteps.Ranking),
+        MaxOutputTokensSetting(LlmSteps.Ranking),
+        EmbeddingMaxInputTokensSetting,
+        EmbeddingMaxBatchSizeSetting,
+    ];
+
+    /// <summary>The setting of a chat step's input limit.</summary>
+    public static string MaxInputTokensSetting(string step) => $"Llm:Limits:{StepName(step)}:MaxInputTokens";
+
+    /// <summary>The setting of a chat step's output limit.</summary>
+    public static string MaxOutputTokensSetting(string step) => $"Llm:Limits:{StepName(step)}:MaxOutputTokens";
+
+    private static string StepName(string step) => step switch
+    {
+        LlmSteps.Extraction => "Extraction",
+        LlmSteps.Ranking => "Ranking",
+        _ => throw new ArgumentOutOfRangeException(nameof(step), step, "Unknown LLM step."),
+    };
+}
+
 /// <summary>Settings under <c>Llm:Steps</c>.</summary>
 public sealed class LlmStepsOptions
 {
@@ -160,6 +293,34 @@ public sealed class LlmNotConfiguredException : InvalidOperationException
     }
 
     /// <summary>The setting that is missing or invalid.</summary>
+    public string Setting { get; }
+}
+
+/// <summary>
+/// Thrown before anything is sent when a request is over its path's limit: a chat body larger than the step's
+/// <c>MaxInputTokens</c> in UTF-8 bytes, or an embedding input larger than <c>Llm:Limits:Embeddings:MaxInputTokens</c>.
+/// Nothing is truncated. The message names the step and the setting only, never request text.
+/// </summary>
+public sealed class LlmInputTooLargeException : Exception
+{
+    /// <summary>The failure reason code the jobs store for an offer whose request is too large.</summary>
+    public const string ReasonCode = "input_too_large";
+
+    /// <summary>The step name of embedding requests.</summary>
+    public const string EmbeddingsStep = "embeddings";
+
+    /// <summary>Creates the exception for <paramref name="step"/> and the limit <paramref name="setting"/>.</summary>
+    public LlmInputTooLargeException(string step, string setting)
+        : base($"The {step} request is larger than {setting} allows; it was not sent.")
+    {
+        Step = step;
+        Setting = setting;
+    }
+
+    /// <summary>The step: extraction, ranking or embeddings.</summary>
+    public string Step { get; }
+
+    /// <summary>The limit setting.</summary>
     public string Setting { get; }
 }
 

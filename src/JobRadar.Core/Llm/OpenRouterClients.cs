@@ -1,6 +1,7 @@
 using System.ClientModel;
 using System.ClientModel.Primitives;
 using System.Diagnostics;
+using System.Text;
 using JobRadar.Core.Telemetry;
 using Microsoft.Extensions.AI;
 using OpenAI;
@@ -121,13 +122,15 @@ internal sealed class OpenRouterConnection(LlmOptions options, ILlmApiKeyProvide
     /// Marks the span failed with only the exception type name and returns what the caller gets: every failure
     /// of the call (an HTTP error status, a transport error, a timeout, a body that can't be read or decoded)
     /// becomes an <see cref="LlmRequestFailedException"/> carrying only the status or the failure's type name,
-    /// never the original message or inner exception, which may hold remote response text.
+    /// never the original message or inner exception, which may hold remote response text. An
+    /// <see cref="LlmInputTooLargeException"/> (nothing was sent) passes through as it is.
     /// </summary>
     public static Exception Fail(Activity? activity, Exception exception)
     {
-        var outward = exception switch
+        Exception outward = exception switch
         {
             LlmRequestFailedException own => own,
+            LlmInputTooLargeException tooLarge => tooLarge,
             ClientResultException { Status: > 0 } result => new LlmRequestFailedException(result.Status, nameof(ClientResultException)),
             _ => new LlmRequestFailedException(null, exception.GetType().Name),
         };
@@ -136,7 +139,11 @@ internal sealed class OpenRouterConnection(LlmOptions options, ILlmApiKeyProvide
     }
 }
 
-/// <summary>The <see cref="IChatClient"/> of one step: the configured model, the privacy marker, usage on the span.</summary>
+/// <summary>
+/// The <see cref="IChatClient"/> of one step: the configured model, the privacy marker, usage on the span, and the
+/// step's limits (<c>Llm:Limits:{Step}</c>): <c>max_tokens</c> at most MaxOutputTokens, and a complete body over
+/// MaxInputTokens UTF-8 bytes refused before sending.
+/// </summary>
 internal sealed class OpenRouterChatClient(OpenRouterConnection connection, string step) : IChatClient
 {
     public async Task<ChatResponse> GetResponseAsync(
@@ -150,12 +157,20 @@ internal sealed class OpenRouterChatClient(OpenRouterConnection connection, stri
             throw new LlmNotConfiguredException(LlmOptions.StepModelSetting(step), "is blank");
         }
 
+        var limits = connection.Options.ChatLimits(step);
         OpenRouterConnection.RejectOverrides(model, options?.ModelId, options?.AdditionalProperties, options?.RawRepresentationFactory is not null);
         var sent = options?.Clone() ?? new ChatOptions();
         sent.ModelId = model;
         sent.AdditionalProperties = OpenRouterConnection.WithoutMarker(sent.AdditionalProperties);
+        var maxOutput = Math.Min(sent.MaxOutputTokens is > 0 and var requested ? requested : limits.MaxOutputTokens, limits.MaxOutputTokens);
+        sent.MaxOutputTokens = maxOutput;
 
-        var call = new LlmCallContext(model, options.CarriesProfileData(), includeUsage: true);
+        var call = new LlmCallContext(model, options.CarriesProfileData(), includeUsage: true)
+        {
+            Step = step,
+            MaxInputBytes = limits.MaxInputTokens,
+            MaxOutputTokens = maxOutput,
+        };
         using var activity = OpenRouterConnection.StartSpan("chat", model);
         try
         {
@@ -196,13 +211,19 @@ internal sealed class UnsupportedStream : IAsyncEnumerable<ChatResponseUpdate>
         throw new NotSupportedException("Streaming LLM responses are not supported.");
 }
 
-/// <summary>The embedding generator: the pinned model, the privacy marker, usage on the span.</summary>
+/// <summary>
+/// The embedding generator: the pinned model, the privacy marker, usage on the span. Every input must be at most
+/// <c>Llm:Limits:Embeddings:MaxInputTokens</c> UTF-8 bytes, or the call throws <see cref="LlmInputTooLargeException"/>
+/// before anything is sent; inputs are sent in requests of at most <c>Llm:Limits:Embeddings:MaxBatchSize</c>, in
+/// order, and the reported costs of those requests are summed on the result.
+/// </summary>
 internal sealed class OpenRouterEmbeddingGenerator(OpenRouterConnection connection) : IEmbeddingGenerator<string, Embedding<float>>
 {
     public async Task<GeneratedEmbeddings<Embedding<float>>> GenerateAsync(
         IEnumerable<string> values, EmbeddingGenerationOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(values);
+        var inputs = values.ToList();
         var model = connection.Options.EmbeddingModel;
         var client = connection.CreateClient();
         if (model is null)
@@ -210,31 +231,50 @@ internal sealed class OpenRouterEmbeddingGenerator(OpenRouterConnection connecti
             throw new LlmNotConfiguredException(LlmOptions.EmbeddingModelSetting, "is blank");
         }
 
+        var limits = connection.Options.EmbeddingLimits();
         OpenRouterConnection.RejectOverrides(model, options?.ModelId, options?.AdditionalProperties, options?.RawRepresentationFactory is not null);
+        if (inputs.Any(input => input is null || Encoding.UTF8.GetByteCount(input) > limits.MaxInputTokens))
+        {
+            throw new LlmInputTooLargeException(LlmInputTooLargeException.EmbeddingsStep, LlmLimits.EmbeddingMaxInputTokensSetting);
+        }
+
         var sent = options?.Clone() ?? new EmbeddingGenerationOptions();
         sent.ModelId = model;
         sent.AdditionalProperties = OpenRouterConnection.WithoutMarker(sent.AdditionalProperties);
+        var profileData = options.CarriesProfileData();
 
-        var call = new LlmCallContext(model, options.CarriesProfileData(), includeUsage: false);
-        using var activity = OpenRouterConnection.StartSpan("embeddings", model);
-        try
+        var result = new GeneratedEmbeddings<Embedding<float>>(inputs.Count);
+        double? totalCost = null;
+        using var inner = client.GetEmbeddingClient(model).AsIEmbeddingGenerator();
+        foreach (var batch in inputs.Chunk(limits.MaxBatchSize))
         {
-            using var scope = LlmCallContext.Enter(call);
-            using var inner = client.GetEmbeddingClient(model).AsIEmbeddingGenerator();
-            var embeddings = await inner.GenerateAsync(values, sent, cancellationToken).ConfigureAwait(false);
-            OpenRouterConnection.RecordUsage(activity, call);
-            if (call.Cost is { } cost)
+            var call = new LlmCallContext(model, profileData, includeUsage: false);
+            using var activity = OpenRouterConnection.StartSpan("embeddings", model);
+            try
             {
-                embeddings.AdditionalProperties ??= [];
-                embeddings.AdditionalProperties[LlmUsage.CostKey] = cost;
-            }
+                using var scope = LlmCallContext.Enter(call);
+                var embeddings = await inner.GenerateAsync(batch, sent, cancellationToken).ConfigureAwait(false);
+                OpenRouterConnection.RecordUsage(activity, call);
+                if (call.Cost is { } cost)
+                {
+                    totalCost = (totalCost ?? 0d) + cost;
+                }
 
-            return embeddings;
+                result.AddRange(embeddings);
+            }
+            catch (Exception exception) when (!OpenRouterConnection.CanceledByCaller(exception, cancellationToken))
+            {
+                throw OpenRouterConnection.Fail(activity, exception);
+            }
         }
-        catch (Exception exception) when (!OpenRouterConnection.CanceledByCaller(exception, cancellationToken))
+
+        if (totalCost is { } total)
         {
-            throw OpenRouterConnection.Fail(activity, exception);
+            result.AdditionalProperties ??= [];
+            result.AdditionalProperties[LlmUsage.CostKey] = total;
         }
+
+        return result;
     }
 
     public object? GetService(Type serviceType, object? serviceKey = null) =>
