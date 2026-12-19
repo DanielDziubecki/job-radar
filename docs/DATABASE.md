@@ -1,11 +1,12 @@
 # Database: offer storage and migrations
 
-JobRadar stores offers, digests, ratings, cost approvals and the owner's profile in Postgres in eleven tables, created by nine EF Core
+JobRadar stores offers, digests, ratings, cost approvals, the owner's profile and CV in Postgres in twelve tables, created by ten EF Core
 migrations in `src/JobRadar.Core/Storage/Migrations`: `InitialOfferStorage` creates the first three,
 `AddOfferExtractions` adds `offer_extractions`, `AddOfferEmbeddings` adds `offer_embeddings`,
 `AddOfferScores` adds `offer_scores`, `AddDigests` adds `digests` and `digest_items`,
 `AddDigestFeedback` adds `digest_feedback`, `AddCostApprovals` adds `cost_approvals`, `AddOwnerProfile` adds
-`owner_profile`, and `AddDigestItemSnapshots` (the latest) adds the publication snapshot columns to `digest_items`:
+`owner_profile`, `AddDigestItemSnapshots` adds the publication snapshot columns to `digest_items`, and `AddOwnerCv`
+(the latest) adds `owner_cv`:
 
 | Table | Holds |
 | --- | --- |
@@ -20,6 +21,7 @@ migrations in `src/JobRadar.Core/Storage/Migrations`: `InitialOfferStorage` crea
 | `digest_feedback` | The 👍/👎 rating of a digest item, one row per item (`digest_item_id` is the key; deleted with its item): `vote` (`Up` or `Down`) and `recorded_at` (UTC), when the current vote was recorded. Personal data: never logged. See "Ratings: `digest_feedback`" below. |
 | `cost_approvals` | One row per approval the worker's `cost-project` command recorded: identity `id`, `environment`, `assumptions_hash` (lowercase SHA-256 hex of every assumption), `projected_monthly_usd`, `warning` (above 80% of the $30 budget), `breakdown` (`jsonb`: per step, its requests and USD a month), `created_at` (the clock truncated to whole microseconds, the column's precision) and `expires_at` (exactly 30 days later). No foreign keys; nothing private. See "Cost approvals: `cost_approvals`" below. |
 | `owner_profile` | The owner's profile, **at most one row** (`id` = 1, enforced by the check `CK_owner_profile_single_row`): `preferences` (the "What I'm looking for" text, at most 8,000 characters, LF line endings), `hard_filters` (`jsonb`, default `[]`; nothing writes it until M1-T9), `version` (`character(64)`, see below) and `updated_at` (UTC). Personal data: never logged. See "The owner's profile: `owner_profile`" below. |
+| `owner_cv` | The owner's current CV, **at most one row** (`id` = 1, enforced by the check `CK_owner_cv_single_row`): `content` (`bytea`, the uploaded file, at most 5 MB), `file_name`, `extracted_text` (the whole text), `content_type` (`Pdf` or `Docx`), `size_bytes`, `sha256` (`character(64)`, lowercase hex of `content`) and `uploaded_at` (UTC). Private data: never logged. See "The owner's CV: `owner_cv`" below. |
 
 EF Core records applied migrations in `__EFMigrationsHistory`.
 
@@ -115,6 +117,22 @@ install -d -m 700 "$HOME/jobradar-backups"
 Once `AddOwnerProfile` is applied again, restore it with
 `pg_restore --data-only --table=owner_profile --exit-on-error --dbname=… "$HOME/jobradar-backups/owner-profile-before-revert.dump"`,
 check `SELECT count(*), version FROM owner_profile GROUP BY version;` against the source, and delete the dump.
+
+## The owner's CV: `owner_cv`
+
+`POST /profile/cv` (docs/PROFILE.md) replaces the one row, only after the new file's text was read; a refused upload
+leaves every column as it was. The row is private and is read and written only through an open private-data guard.
+Nothing else holds the file, so **back it up before reverting `AddOwnerCv`** (or be ready to upload the CV again):
+
+```bash
+install -d -m 700 "$HOME/jobradar-backups"
+(umask 077 && pg_dump --format=custom --no-owner --table=owner_cv --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" --file="$HOME/jobradar-backups/owner-cv-before-revert.dump")
+```
+
+Once `AddOwnerCv` is applied again, restore it with
+`pg_restore --data-only --table=owner_cv --exit-on-error --dbname=… "$HOME/jobradar-backups/owner-cv-before-revert.dump"`,
+check `SELECT file_name, size_bytes, sha256 FROM owner_cv;` against the source, and delete the dump; or skip the
+restore and upload the CV again on `/cv`.
 
 ## Ratings: `digest_feedback`
 
@@ -273,9 +291,9 @@ this; a contracting change needs its own plan across two deploys.
 
 ## Reverting all offer migrations
 
-Reverting to before `InitialOfferStorage` runs the `Down` of `AddDigestItemSnapshots`, then of `AddOwnerProfile`, then of `AddCostApprovals`, then of `AddDigestFeedback`, then of
+Reverting to before `InitialOfferStorage` runs the `Down` of `AddOwnerCv`, then of `AddDigestItemSnapshots`, then of `AddOwnerProfile`, then of `AddCostApprovals`, then of `AddDigestFeedback`, then of
 `AddDigests`, then of `AddOfferScores`, then of `AddOfferEmbeddings`, then of `AddOfferExtractions`
-and then of `InitialOfferStorage`, and **drops `owner_profile`, `cost_approvals`, `digest_feedback`, `digest_items`, `digests`,
+and then of `InitialOfferStorage`, and **drops `owner_cv`, `owner_profile`, `cost_approvals`, `digest_feedback`, `digest_items`, `digests`,
 `offer_scores`, `offer_embeddings`, `offer_extractions`, `raw_offers`, `offers` and
 `offer_salary_ranges` with all their data**. `migrate` cannot revert. Reverting is a manual
 operator step with the EF Core tools, for example:
@@ -284,18 +302,20 @@ operator step with the EF Core tools, for example:
 dotnet ef database update 0 --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
 ```
 
-or the same in plain SQL, which is what the nine migrations' `Down` do. Back up `owner_profile` first ("The owner's
-profile" above). `cost_approvals` references nothing. The dump
+or the same in plain SQL, which is what the ten migrations' `Down` do. Back up `owner_cv` and `owner_profile` first
+("The owner's CV" and "The owner's profile" above). `cost_approvals` references nothing. The dump
 below, taken at the latest schema, holds its rows, but the data-only load in "Restoring the data" leaves it out, so
 after that load the table is empty: run `cost-project` again in each environment that needs an approval. Only the
 whole-database restore at the end of that section brings its rows back. `digest_feedback` references
 `digest_items`, `digest_items` references `digests` and `offers`, `offer_scores` and
 `offer_embeddings` reference `offers` and `offer_extractions` references `raw_offers`, so they are
-dropped first, and all nine history entries go in the same transaction (`digest_items` is dropped whole, so the
+dropped first, and all ten history entries go in the same transaction (`digest_items` is dropped whole, so the
 snapshot columns go with it):
 
 ```sql
 BEGIN;
+DROP TABLE owner_cv;
+DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOwnerCv';
 DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddDigestItemSnapshots';
 DROP TABLE owner_profile;
 DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOwnerProfile';
@@ -451,11 +471,11 @@ Pass passwords through `PGPASSWORD` or a `~/.pgpass` file, never on the command 
 
 ## One dump for every rollback
 
-Every deliberate rollback below starts from the latest schema (`AddDigestItemSnapshots` applied), with one exception: the
+Every deliberate rollback below starts from the latest schema (`AddOwnerCv` applied), with one exception: the
 standalone path of "Reverting `AddOfferExtractions`", for a database whose newest migration is `AddOfferExtractions`.
 That path has its own four-table dump (`jobradar-before-revert-extractions.dump`) and never uses or writes the one
 below. For every other rollback, take and verify the dump (steps 1–3 above) **once, before the first revert, that is
-before any `Down` runs (before `AddDigestItemSnapshots` is reverted)**, so it holds `owner_profile`, `cost_approvals`,
+before any `Down` runs (before `AddOwnerCv` is reverted)**, so it holds `owner_cv`, `owner_profile`, `cost_approvals`,
 `digest_feedback`, `digests`, `digest_items` (with its snapshot columns), `offer_scores`, `offer_embeddings` and
 `offer_extractions`, and the positions of `digests_id_seq` and `digest_items_id_seq`. Every later step of the rollback reuses that same file: whenever a section below says to take
 and verify the dump and this rollback has already done so, skip that step and go on with the verified file. The
@@ -469,12 +489,12 @@ every dropped table is restored and verified.
 
 ### The rollback procedure
 
-Every rollback of a migration older than `AddDigestItemSnapshots` (every one except the standalone
+Every rollback of a migration older than `AddOwnerCv` (every one except the standalone
 `AddOfferExtractions` path, which runs no `migrate` and restores only `offer_extractions`) follows these steps, in this
 order. The sections below give each migration's revert command and its restore; they never replace this order. Never
 run an EF `database update <older migration>` before step 2 is done: from the latest schema it runs the `Down` of
-every newer migration, `AddDigestItemSnapshots` and `AddOwnerProfile` included, and drops the snapshots and the saved
-profile before they are saved.
+every newer migration, `AddOwnerCv`, `AddDigestItemSnapshots` and `AddOwnerProfile` included, and drops the CV, the
+snapshots and the saved profile before they are saved.
 
 0. **Read the actual latest schema** (the newest applied migration):
    ```bash
@@ -484,12 +504,14 @@ profile before they are saved.
    The prerequisite reverts of step 3 start at that migration and skip any newer one that was never applied.
 1. **Stop every writer and take the one dump**, verified, at that schema (steps 1–3 of "Reverting all offer
    migrations"), before any `Down`.
-2. **Save what the restores need, still before any `Down`**: when `AddDigestItemSnapshots` is applied, save the
+2. **Save what the restores need, still before any `Down`**: when `AddOwnerCv` is applied, back up `owner_cv` ("The
+   owner's CV: `owner_cv`" above) and write down `SELECT file_name, size_bytes, sha256 FROM owner_cv;`; when
+   `AddDigestItemSnapshots` is applied, save the
    snapshots (step 2 of "Reverting `AddDigestItemSnapshots`" below) and write their count down; when `AddOwnerProfile`
    is applied, back up `owner_profile` ("The owner's profile: `owner_profile`" above) and write down
    `SELECT count(*), version FROM owner_profile GROUP BY version;`.
 3. **Prerequisite reverts**, from the latest schema down to the migration being reverted, running only their revert
-   commands (EF or SQL): `AddDigestItemSnapshots` (step 3 of its section), then `AddOwnerProfile` (its section), then
+   commands (EF or SQL): `AddOwnerCv` (its section), then `AddDigestItemSnapshots` (step 3 of its section), then `AddOwnerProfile` (its section), then
    `AddCostApprovals`, then `AddDigestFeedback`, then `AddDigests`, then each newer migration, in the order of the
    sections below. Their restore steps wait for step 5.
 4. **Revert the migration itself.**
@@ -497,16 +519,40 @@ profile before they are saved.
    restored from this same dump, oldest migration first, then **always** `digests` and then `digest_items`
    ("Restoring `digests` and `digest_items`" below; the dump's rows carry their snapshot columns) and then
    `digest_feedback` ("Restoring `digest_feedback`" below). Then restore `owner_profile` from its backup and check its
-   count and version against step 2, and run step 4 of "Reverting `AddDigestItemSnapshots`" (it fills only snapshots
+   count and version against step 2, restore `owner_cv` from its backup and check it against step 2, and run step 4 of
+   "Reverting `AddDigestItemSnapshots`" (it fills only snapshots
    still empty) and check the snapshot count against step 2. `cost_approvals` is not restored: run `cost-project` again.
 6. **Start the writers** (the worker and the API) only when every restore of step 5 succeeded and every check passed.
-   Then delete the snapshot file and the profile backup.
+   Then delete the snapshot file, the profile backup and the CV backup.
 
 Tables whose rows survived a revert are never reloaded.
 
+## Reverting `AddOwnerCv` (deliberate rollback)
+
+This is the latest migration, and the first revert of every older rollback ("The rollback procedure" above). Its
+`Down` **drops `owner_cv` and the stored CV**; every other table and its rows are kept. Stop every writer first (the
+API writes the table), back up `owner_cv` ("The owner's CV: `owner_cv`" above), then, with the EF Core tools:
+
+```bash
+dotnet ef database update AddDigestItemSnapshots --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
+```
+
+or the same in plain SQL:
+
+```sql
+BEGIN;
+DROP TABLE owner_cv;
+DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOwnerCv';
+COMMIT;
+```
+
+When this is a prerequisite of an older rollback, run only the command above and go on with the next section.
+Otherwise, apply it again with `migrate`, restore `owner_cv` from its backup (or upload the CV again on `/cv`) and
+check it, before starting the writers.
+
 ## Reverting `AddDigestItemSnapshots` (deliberate rollback)
 
-This is the latest migration. Its `Down` drops only the six snapshot columns of `digest_items` (`title`, `company`,
+It is reverted right after `AddOwnerCv`. Its `Down` drops only the six snapshot columns of `digest_items` (`title`, `company`,
 `url`, `salary_ranges`, `reason`, `gaps`), and with them **what every digest composed since showed**; every row of
 every table, `digest_items` included, keeps its other columns. Reapplying it adds the columns back empty (NULL), so
 without a restore those items would show the offers' current data, labelled "current offer data", and "not recorded"
@@ -582,17 +628,18 @@ backup and check it, then run step 4 of "Reverting `AddDigestItemSnapshots`", be
 
 ## Reverting `AddCostApprovals` (deliberate rollback)
 
-It is a prerequisite revert of every older rollback below, after `AddDigestItemSnapshots` and `AddOwnerProfile`
-("The rollback procedure" above). Its `Down` **drops
-`cost_approvals` and every recorded approval**; the nine other tables and their rows are kept. Approvals are not
+It is a prerequisite revert of every older rollback below, after `AddOwnerCv`, `AddDigestItemSnapshots` and
+`AddOwnerProfile` ("The rollback procedure" above). Its `Down` **drops
+`cost_approvals` and every recorded approval**; the eleven other tables and their rows are kept. Approvals are not
 restored: once the migration is applied again the table is empty, so run `cost-project` again in each environment that
 needs one (and if it rejects the current settings, correct them and run it again). Reverting it alone still follows
-"The rollback procedure" above: from the latest schema, `AddDigestItemSnapshots` and `AddOwnerProfile` are reverted
-first, after their snapshots and `owner_profile` are saved, and both are restored after `migrate`.
+"The rollback procedure" above: from the latest schema, `AddOwnerCv`, `AddDigestItemSnapshots` and `AddOwnerProfile`
+are reverted first, after `owner_cv`, the snapshots and `owner_profile` are saved, and all three are restored after
+`migrate`.
 
 When it is a prerequisite revert of an older rollback (the sections below), that rollback has already stopped
-every writer, taken and verified the one dump at the latest schema, saved the snapshots and `owner_profile`, and
-reverted the two newer migrations: run only the command below and go back to that section. Do not take the dump again, here or later in
+every writer, taken and verified the one dump at the latest schema, saved `owner_cv`, the snapshots and `owner_profile`, and
+reverted the three newer migrations: run only the command below and go back to that section. Do not take the dump again, here or later in
 the rollback: a dump taken after this revert holds no `cost_approvals`, and written to
 `$HOME/jobradar-backups/jobradar-before-revert.dump` it would overwrite the only copy that has its rows. With the EF
 Core tools:
@@ -623,8 +670,8 @@ The ratings are never given up: after `migrate` applies `AddDigestFeedback` agai
 
 Stop the worker and the API first (every instance): an API deployed before #62 writes
 `digest_feedback`, and a click handled during the revert would be lost. Take and verify the dump
-(steps 1–3 of "Reverting all offer migrations") at the latest schema, before any revert, and save the snapshots and
-`owner_profile` ("The rollback procedure" above). **Prerequisite reverts: `AddDigestItemSnapshots`, then
+(steps 1–3 of "Reverting all offer migrations") at the latest schema, before any revert, and save `owner_cv`, the snapshots
+and `owner_profile` ("The rollback procedure" above). **Prerequisite reverts: `AddOwnerCv`, then `AddDigestItemSnapshots`, then
 `AddOwnerProfile`, then `AddCostApprovals`**: only then run their revert commands, and take no second dump. Then, with the EF Core tools:
 
 ```bash
@@ -682,8 +729,8 @@ on a different offer.
 
 Stop the worker and the API first (every instance), so no digest is composed and no feedback is
 handled while you revert. Take and verify the dump (steps 1–3 of "Reverting all offer
-migrations") at the latest schema, before any revert, even when both digest tables are empty, and save the snapshots
-and `owner_profile` ("The rollback procedure" above). **Prerequisite reverts: `AddDigestItemSnapshots`, then
+migrations") at the latest schema, before any revert, even when both digest tables are empty, and save `owner_cv`, the
+snapshots and `owner_profile` ("The rollback procedure" above). **Prerequisite reverts: `AddOwnerCv`, then `AddDigestItemSnapshots`, then
 `AddOwnerProfile`, then `AddCostApprovals`, then `AddDigestFeedback`.** Run only their revert commands (EF or SQL, from their
 sections above), in that order, and take no second dump; do not run
 `migrate` or restore anything yet. Then, with the EF Core tools:
@@ -795,9 +842,9 @@ any other.
 
 1. **Stop every writer and take the one dump.** Stop the worker and the API (every instance) and
    take and verify the dump at the latest schema (steps 1–3 of "Reverting all offer migrations"),
-   before any table is dropped ("One dump for every rollback"), and save the snapshots and `owner_profile` ("The
+   before any table is dropped ("One dump for every rollback"), and save `owner_cv`, the snapshots and `owner_profile` ("The
    rollback procedure", step 2). Take no other dump in this rollback.
-2. **Prerequisite reverts: `AddDigestItemSnapshots`, then `AddOwnerProfile`, then `AddCostApprovals`, then
+2. **Prerequisite reverts: `AddOwnerCv`, then `AddDigestItemSnapshots`, then `AddOwnerProfile`, then `AddCostApprovals`, then
    `AddDigestFeedback`, then `AddDigests`.** Run only their
    revert commands (EF or SQL, from their sections above), in that order, with the dump of step 1.
    Take no dump in between. Do not run `migrate` or
@@ -887,12 +934,12 @@ whose count matches step 3 of "Reverting all offer migrations" is verified even 
 
 1. **Stop every writer and take the one dump.** Stop the worker and the API (every instance) and
    take and verify the dump at the latest schema (steps 1–3 of "Reverting all offer migrations"),
-   before any table is dropped ("One dump for every rollback"), and save the snapshots and `owner_profile` ("The
+   before any table is dropped ("One dump for every rollback"), and save `owner_cv`, the snapshots and `owner_profile` ("The
    rollback procedure", step 2). Take no other dump in this
    rollback, not even when the database reaches the `AddOfferEmbeddings` schema: by then the
    digest tables and `offer_scores` are gone, and a dump written over
    `$HOME/jobradar-backups/jobradar-before-revert.dump` would destroy the only copy of them.
-2. **Prerequisite reverts: `AddDigestItemSnapshots`, then `AddOwnerProfile`, then `AddCostApprovals`, then
+2. **Prerequisite reverts: `AddOwnerCv`, then `AddDigestItemSnapshots`, then `AddOwnerProfile`, then `AddCostApprovals`, then
    `AddDigestFeedback`, then `AddDigests`, then `AddOfferScores`.** Run only their revert commands
    (EF or SQL, from their sections above), in that order. Do not run `migrate` or restore anything
    in between.
@@ -1003,9 +1050,9 @@ psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
 
 Then follow **exactly one** of the two paths:
 
-- it ends in `_AddDigestItemSnapshots` (the latest schema), `_AddOwnerProfile` or `_AddCostApprovals`: the
-  **combined path** below. Revert nothing yet: its step 1 takes the one dump and saves the snapshots and
-  `owner_profile` (where applied) first, and its step 2 reverts from the newest applied migration down, with no
+- it ends in `_AddOwnerCv` (the latest schema), `_AddDigestItemSnapshots`, `_AddOwnerProfile` or `_AddCostApprovals`:
+  the **combined path** below. Revert nothing yet: its step 1 takes the one dump and saves `owner_cv`, the snapshots
+  and `owner_profile` (where applied) first, and its step 2 reverts from the newest applied migration down, with no
   second dump;
 - it ends in `_AddDigestFeedback` (`AddCostApprovals` was never applied): the **combined path** below, whose step 2
   then starts at `AddDigestFeedback`;
@@ -1021,12 +1068,12 @@ can be brought back only from the combined path's dump. Finish the combined path
 
 1. **Stop every writer and take the one dump.** Stop the worker and the API (every instance) and
    take and verify the dump at the latest schema (steps 1–3 of "Reverting all offer migrations"),
-   before any table is dropped ("One dump for every rollback"), and save the snapshots and `owner_profile` ("The
+   before any table is dropped ("One dump for every rollback"), and save `owner_cv`, the snapshots and `owner_profile` ("The
    rollback procedure", step 2). Take no other dump in this
    rollback, not even when the database reaches the `AddOfferExtractions` schema: by then the
    digest tables, `offer_scores` and `offer_embeddings` are gone, and a dump written over
    `$HOME/jobradar-backups/jobradar-before-revert.dump` would destroy the only copy of them.
-2. **Prerequisite reverts: `AddDigestItemSnapshots`, then `AddOwnerProfile`, then `AddCostApprovals` (each when it
+2. **Prerequisite reverts: `AddOwnerCv`, then `AddDigestItemSnapshots`, then `AddOwnerProfile`, then `AddCostApprovals` (each when it
    is applied), then `AddDigestFeedback`, then `AddDigests`, then `AddOfferScores`, then `AddOfferEmbeddings`.** Run
    only their revert commands (EF or SQL, from their sections above), in that order. Do not run
    `migrate` or restore anything in between.
