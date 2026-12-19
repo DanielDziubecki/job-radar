@@ -14,7 +14,12 @@ public sealed class CostApproval
     /// <summary>How long an approval stays valid.</summary>
     public static readonly TimeSpan Validity = TimeSpan.FromDays(30);
 
-    /// <summary>Creates the approval of <paramref name="environment"/>, valid for <see cref="Validity"/> from <paramref name="createdAt"/> (UTC).</summary>
+    /// <summary>
+    /// Creates the approval of <paramref name="environment"/>, valid for <see cref="Validity"/> from <paramref name="createdAt"/>
+    /// (UTC). The creation instant is first truncated to whole microseconds, PostgreSQL's timestamp precision, so the
+    /// stored creation time and expiry are exactly the ones derived here and the approval holds until one tick before
+    /// the recorded <see cref="ExpiresAt"/>.
+    /// </summary>
     public CostApproval(string environment, string assumptionsHash, decimal projectedMonthlyUsd, bool warning, string breakdown, DateTimeOffset createdAt)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(environment);
@@ -34,8 +39,9 @@ public sealed class CostApproval
         ProjectedMonthlyUsd = projectedMonthlyUsd;
         Warning = warning;
         Breakdown = breakdown;
-        CreatedAt = createdAt;
-        ExpiresAt = createdAt + Validity;
+        var recorded = createdAt.AddTicks(-(createdAt.UtcTicks % TimeSpan.TicksPerMicrosecond));
+        CreatedAt = recorded;
+        ExpiresAt = recorded + Validity;
     }
 
     /// <summary>The row id.</summary>
