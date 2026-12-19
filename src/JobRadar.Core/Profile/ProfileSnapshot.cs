@@ -44,8 +44,8 @@ public sealed class ProfileSnapshot
     public string Version { get; }
 
     /// <summary>
-    /// The profile's sections. From the database the CV summary and must-haves are empty and there are no deal-breakers
-    /// (hard filters are used from M1-T9 on).
+    /// The profile's sections. From the database the CV summary and must-haves are empty and the deal-breakers are the
+    /// stored hard filters (<see cref="HardFilters.ToDealBreakers"/>); the free-text preferences never become one.
     /// </summary>
     public Profile Profile { get; }
 
@@ -57,7 +57,7 @@ public sealed class ProfileSnapshot
     {
         ArgumentNullException.ThrowIfNull(row);
         var text = row.Preferences.EndsWith('\n') ? row.Preferences : row.Preferences + "\n";
-        return new ProfileSnapshot(ProfileSource.Database, row.Version.Trim(), new Profile(string.Empty, [], [], [row.Preferences]), text);
+        return new ProfileSnapshot(ProfileSource.Database, row.Version.Trim(), new Profile(string.Empty, [], HardFilters.FromJson(row.HardFilters).ToDealBreakers(), [row.Preferences]), text);
     }
 
     /// <summary>The snapshot of a parsed profile file whose bytes hash to <paramref name="sha256"/>.</summary>

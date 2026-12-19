@@ -107,6 +107,39 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         Assert.False(await context.OfferScores.AnyAsync(s => s.OfferId == underpaid.OfferId));
     }
 
+    // ---- M1-T9 AC5: the run lists the ids of the offers the hard filter rejected ----------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheSummaryListsExactlyTheHardFilterRejectedOfferIdsAscendingAndNotSkippedOrIneligibleOffers()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var cobol = await SeedReadyAsync(db, "cobol", requiredSkills: ["COBOL"]);
+        var passing = await SeedReadyAsync(db, "passing");
+        var underpaid = await SeedReadyAsync(db, "underpaid", salary: new SalaryRange("B2B", 100m, 120m, "PLN", SalaryPeriod.Hour));
+        var fake = new ScriptedChatClient().On(passing.Marker, ScriptedAnswer.Reply(Answer(60, "Fits.")));
+        await using (var first = BuildServices(db, profile, fake))
+        {
+            await first.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+        }
+
+        // On the second run: passing is skipped (already scored), a newly seeded rejected offer joins, and an offer
+        // whose raw content changed without re-extraction is ineligible.
+        var later = await SeedReadyAsync(db, "later", requiredSkills: ["COBOL"]);
+        var stale = await SeedReadyAsync(db, "stale", requiredSkills: ["COBOL"]);
+        await ReingestAsync(db, stale);
+        await using var services = BuildServices(db, profile, fake);
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Equal((3, 1, 1), (summary.Rejected, summary.Skipped, summary.Ineligible));
+        Assert.Equal([cobol.OfferId, underpaid.OfferId, later.OfferId], summary.RejectedOfferIds);
+        Assert.Equal(summary.Rejected, summary.RejectedOfferIds.Count);
+        Assert.DoesNotContain(passing.OfferId, summary.RejectedOfferIds);
+        Assert.DoesNotContain(stale.OfferId, summary.RejectedOfferIds);
+    }
+
     // ---- AC3: only canonical offers are sent ---------------------------------------------------------
 
     [Fact]

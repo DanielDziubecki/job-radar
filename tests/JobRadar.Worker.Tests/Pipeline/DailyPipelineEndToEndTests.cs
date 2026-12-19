@@ -355,6 +355,7 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         Assert.All(summary.Stages.Skip(1), s => Assert.Equal(PipelineStageStatus.NotRun, s.Status));
         Assert.Empty(Directory.GetFiles(run.DeliveryDirectory, "*", SearchOption.AllDirectories));
         Assert.Equal(0, await DigestRowsAsync(run.Database));
+        Assert.Equal(HardFilterRejectionReport.Empty, summary.HardFilterRejections);
     }
 
     // ---- AC5: a blank delivery directory starts the host and fails delivery ---------------------------------------
@@ -478,7 +479,9 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
     {
         var railway = new FixedEnvironmentVariables();
         railway.Set(PrivateDataGuard.EnvironmentNameVariable, railwayName);
-        var run = await ArrangeAsync(environment: environment, railway: railway, privateDataEnabled: flag);
+        var run = await ArrangeAsync(
+            environment: environment, railway: railway, privateDataEnabled: flag,
+            profileFile: ProfileFileKind.None, savedPreferences: "Fictional preferences.", hardFilters: new HardFilterInput(WorkMode: "on-site"));
         await SeedPrivateRowsAsync(run.Database);
         var before = await PrivateRowsAsync(run.Database);
 
@@ -506,6 +509,7 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             && e.Category == typeof(DailyPipeline).FullName
             && e.State.Any(p => p.Key == "PrivateDataReason" && Equals(p.Value, reason.ToString())));
         Assert.Empty(run.Ranking.Calls);
+        Assert.Equal(HardFilterRejectionReport.Empty, summary.HardFilterRejections);
     }
 
     // ---- #63 AC10: the guard is evaluated for every run on one host ------------------------------------------------
@@ -758,6 +762,130 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         }
     }
 
+    // ---- M1-T9 AC4: with no hard filters the on-site top offer is scored and in the digest -----------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithNoHardFiltersTheTopScoredOfficeOfferIsSentToRankingAndListedInTheDigest()
+    {
+        var run = await ArrangeAsync(profileFile: ProfileFileKind.None, savedPreferences: "Fictional preferences: retrieval teams.");
+
+        var summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.Single(run.Ranking.CallsFor("synthetic-002"));
+        var office = await OfferIdAsync(run.Database, "002");
+        var items = await DigestOfferIdsAsync(run.Database, Assert.IsType<long>(summary.DigestId));
+        Assert.Equal(office, items[0]);
+        Assert.Equal(0, summary.HardFilterRejections.Count);
+        Assert.Empty(summary.HardFilterRejections.OfferIds);
+    }
+
+    // ---- M1-T9 AC5: a work-mode filter saved on the same unpublished state removes it ----------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnOnSiteHardFilterSavedBeforeTheRunGivesANewVersionDropsTheOfficeOfferBeforeScoringAndReportsIt()
+    {
+        var run = await ArrangeAsync(profileFile: ProfileFileKind.None, savedPreferences: "Fictional preferences: retrieval teams.");
+        var before = await SavedVersionAsync(run.Database);
+        var after = await SaveHardFiltersAsync(run.Database, new HardFilterInput(WorkMode: "on-site"));
+
+        var summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.NotEqual(before, after);
+        Assert.Equal(after, await SavedVersionAsync(run.Database));
+        Assert.Empty(run.Ranking.CallsFor("synthetic-002"));
+        Assert.Equal(2, run.Ranking.Calls.Count);
+        var office = await OfferIdAsync(run.Database, "002");
+        await using var context = PostgresContainerFixture.NewContext(run.Database);
+        Assert.False(await context.OfferScores.AnyAsync(s => s.OfferId == office && s.ProfileVersion == after));
+        Assert.Equal(1, summary.HardFilterRejections.Count);
+        Assert.Equal([office], summary.HardFilterRejections.OfferIds);
+        var digestId = Assert.IsType<long>(summary.DigestId);
+        var digest = await context.Digests.AsNoTracking().SingleAsync(d => d.Id == digestId);
+        Assert.Equal(after, digest.ProfileVersion);
+        var items = await DigestOfferIdsAsync(run.Database, digestId);
+        Assert.Equal(2, items.Count);
+        Assert.DoesNotContain(office, items);
+    }
+
+    // ---- M1-T9 AC6: free-text preferences filter nothing ---------------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task FreeTextPreferencesToAvoidOnSiteWorkStillSendTheOfficeOfferToRankingAndRejectNothing()
+    {
+        var run = await ArrangeAsync(
+            profileFile: ProfileFileKind.None,
+            savedPreferences: "Fictional preferences: avoid on-site work; office-only roles are a poor fit. work-mode: on-site");
+
+        var summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.Single(run.Ranking.CallsFor("synthetic-002"));
+        Assert.Equal(0, summary.HardFilterRejections.Count);
+        Assert.Empty(summary.HardFilterRejections.OfferIds);
+    }
+
+    // ---- M1-T9 AC9: a failed ranking stage reports no rejection, even after filtering ----------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WhenRankingThrowsAfterTheHardFilterDroppedTheOfficeOfferTheReportIsEmptyAndNothingIsComposed()
+    {
+        // Offers are scored in id order (001, 002, 003): 001 is answered and 003 throws, so a call for 002 would have
+        // been made in between had the hard filter not dropped it.
+        var run = await ArrangeAsync(
+            profileFile: ProfileFileKind.None,
+            savedPreferences: "Fictional preferences.",
+            hardFilters: new HardFilterInput(WorkMode: "on-site"),
+            wrapRanking: (_, inner) => new ThrowingForMarkerChatClient(inner, "synthetic-003"));
+
+        var summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        // Fixture 002 was a due canonical office offer: extracted, grouped, and never sent.
+        await using (var context = PostgresContainerFixture.NewContext(run.Database))
+        {
+            var office = await context.Offers.AsNoTracking().SingleAsync(o => o.Url == "https://example.test/offers/synthetic-002");
+            Assert.Equal("office", office.WorkMode);
+            Assert.NotNull(office.DedupGroupId);
+        }
+
+        Assert.Empty(run.Ranking.CallsFor("synthetic-002"));
+        Assert.Single(run.Ranking.CallsFor("synthetic-001"));
+        Assert.Equal(PipelineStageStatus.Failed, summary[PipelineStage.Ranking].Status);
+        Assert.Equal(nameof(InvalidOperationException), summary[PipelineStage.Ranking].ErrorType);
+        Assert.Equal(PipelineStageStatus.NotRun, summary[PipelineStage.Digest].Status);
+        Assert.Equal(0, await DigestRowsAsync(run.Database));
+        Assert.Null(summary.DigestId);
+        Assert.Equal(0, summary.HardFilterRejections.Count);
+        Assert.Empty(summary.HardFilterRejections.OfferIds);
+    }
+
+    /// <summary>Passes calls to the scripted client, but throws for a call whose user message holds <paramref name="marker"/>.</summary>
+    private sealed class ThrowingForMarkerChatClient(IChatClient inner, string marker) : DelegatingChatClient(inner)
+    {
+        public override Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            var received = messages.ToList();
+            return received.Any(m => m.Role == ChatRole.User && m.Text.Contains(marker, StringComparison.Ordinal))
+                ? throw new InvalidOperationException("synthetic ranking failure")
+                : base.GetResponseAsync(received, options, cancellationToken);
+        }
+    }
+
+    private static async Task<long> OfferIdAsync(string database, string fixture)
+    {
+        await using var context = PostgresContainerFixture.NewContext(database);
+        var url = $"https://example.test/offers/synthetic-{fixture}";
+        return await context.Offers.AsNoTracking().Where(o => o.Url == url).Select(o => o.Id).SingleAsync();
+    }
+
+    private static async Task<List<long>> DigestOfferIdsAsync(string database, long digestId)
+    {
+        await using var context = PostgresContainerFixture.NewContext(database);
+        return await context.DigestItems.Where(i => i.DigestId == digestId).OrderBy(i => i.Position).Select(i => i.OfferId).ToListAsync();
+    }
+
     // ---- Arrangement ------------------------------------------------------------------------------------------------
 
     private sealed record ArrangedRun(
@@ -805,12 +933,18 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         RecordingHttpHandler? openRouter = null,
         string environment = "Production",
         FixedEnvironmentVariables? railway = null,
-        string? privateDataEnabled = "true")
+        string? privateDataEnabled = "true",
+        HardFilterInput? hardFilters = null)
     {
         var database = await postgres.CreateMigratedDatabaseAsync();
         if (savedPreferences is not null)
         {
             await SavePreferencesAsync(database, savedPreferences);
+        }
+
+        if (hardFilters is not null)
+        {
+            await SaveHardFiltersAsync(database, hardFilters);
         }
 
         var fixtures = Directory.CreateDirectory(Path.Combine(_root, "fixtures")).FullName;
@@ -940,6 +1074,19 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         return row.Version;
     }
 
+    /// <summary>Saves hard filters through the guarded Core store /profile uses, and returns the row's version.</summary>
+    private static async Task<string> SaveHardFiltersAsync(string database, HardFilterInput input)
+    {
+        var filters = Assert.IsType<HardFilters>(HardFilters.Validate(input).Filters);
+        await using var context = PostgresContainerFixture.NewContext(database);
+        var guard = new PrivateDataGuard(
+            FixedEnvironmentVariables.Staging(),
+            new ConfigurationBuilder().AddInMemoryCollection(PrivateDataTestSettings.Open()).Build(),
+            new NamedHostEnvironment(Environments.Production));
+        var row = await OwnerProfileStore.SaveHardFiltersAsync(guard, context, filters, DateTimeOffset.UtcNow, CancellationToken.None);
+        return Assert.IsType<OwnerProfile>(row).Version;
+    }
+
     private static async Task<string> SavedVersionAsync(string database)
     {
         await using var context = PostgresContainerFixture.NewContext(database);
@@ -1014,7 +1161,8 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         ["seniority"] = "senior",
         ["contractTypes"] = new JsonArray("B2B"),
         ["salaryRanges"] = new JsonArray(),
-        ["workMode"] = "remote",
+        // Fixture 002 (the batch's top score) works on site, so a work-mode hard filter can remove it.
+        ["workMode"] = fixture == "002" ? "office" : "remote",
         ["locations"] = new JsonArray($"Invented City {fixture}"),
         ["requiredSkills"] = new JsonArray("C#"),
         ["niceToHaveSkills"] = new JsonArray(),
