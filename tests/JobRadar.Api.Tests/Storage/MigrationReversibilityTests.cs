@@ -8,7 +8,8 @@ namespace JobRadar.Api.Tests.Storage;
 
 public sealed class MigrationReversibilityTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
-    private static readonly string[] LatestTables = ["digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
+    private static readonly string[] LatestTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
+    private static readonly string[] FeedbackTables = ["digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
     private static readonly string[] DigestTables = ["digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
     private static readonly string[] ScoreTables = ["offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
     private static readonly string[] EmbeddingTables = ["offer_embeddings", "offer_extractions", "offer_salary_ranges", "offers", "raw_offers"];
@@ -49,7 +50,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         Assert.Equal(LatestTables, await OfferTablesPresentAsync(connectionString));
         await using (var context = PostgresContainerFixture.NewContext(connectionString))
         {
-            Assert.Equal(6, (await context.Database.GetAppliedMigrationsAsync()).Count());
+            Assert.Equal(7, (await context.Database.GetAppliedMigrationsAsync()).Count());
         }
     }
 
@@ -300,7 +301,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             await context.GetService<IMigrator>().MigrateAsync("AddDigestFeedback");
         }
 
-        Assert.Equal(LatestTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(FeedbackTables, await OfferTablesPresentAsync(connectionString));
         Assert.Equal(6, await HistoryCountAsync(connectionString));
         await SeedFeedbackAsync(connectionString, digestItemId: 1, vote: "Up");
         Assert.Equal(["1 Up"], await FeedbackRowsAsync(connectionString));
@@ -320,7 +321,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             await context.GetService<IMigrator>().MigrateAsync("AddDigestFeedback");
         }
 
-        Assert.Equal(LatestTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(FeedbackTables, await OfferTablesPresentAsync(connectionString));
         Assert.Equal(before, await EightTableRowsAsync(connectionString));
         Assert.Empty(await FeedbackRowsAsync(connectionString));
         Assert.Equal(6, await HistoryCountAsync(connectionString));
@@ -365,6 +366,75 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         command.Parameters.AddWithValue("item", digestItemId);
         command.Parameters.AddWithValue("vote", vote);
         await command.ExecuteNonQueryAsync();
+    }
+
+    // ---- M1-T11 AC13: AddCostApprovals reverts and re-applies without touching the older tables -----------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddCostApprovalsDropsOnlyTheApprovalsAndReapplyingKeepsEveryOlderTablesRows()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        Assert.Equal(LatestTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(7, await HistoryCountAsync(connectionString));
+        await SeedAllFourTablesAsync(connectionString);
+        await SeedEmbeddingAsync(connectionString);
+        await SeedScoreAsync(connectionString, 'c');
+        await SeedDigestAsync(connectionString, digestId: 1, position: 1);
+        await SeedFeedbackAsync(connectionString, digestItemId: 1, vote: "Up");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO cost_approvals (environment, assumptions_hash, projected_monthly_usd, warning, breakdown, created_at, expires_at) "
+            + "VALUES ('staging', repeat('a', 64), 12.5, false, '[]', now(), now() + interval '30 days');");
+        var before = await EightTableRowsAsync(connectionString);
+        var feedbackBefore = await FeedbackRowSnapshotAsync(connectionString);
+        Assert.Single(feedbackBefore);
+        Assert.Equal(1, await CostApprovalCountAsync(connectionString));
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await context.GetService<IMigrator>().MigrateAsync("AddDigestFeedback");
+        }
+
+        Assert.Equal(FeedbackTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(6, await HistoryCountAsync(connectionString));
+        Assert.Equal(before, await EightTableRowsAsync(connectionString));
+        Assert.Equal(feedbackBefore, await FeedbackRowSnapshotAsync(connectionString));
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await context.Database.MigrateAsync();
+        }
+
+        Assert.Equal(LatestTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(7, await HistoryCountAsync(connectionString));
+        Assert.Equal(before, await EightTableRowsAsync(connectionString));
+        Assert.Equal(feedbackBefore, await FeedbackRowSnapshotAsync(connectionString));
+        Assert.Equal(0, await CostApprovalCountAsync(connectionString));
+    }
+
+    private static async Task<long> CostApprovalCountAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT count(*) FROM cost_approvals", connection);
+        return Assert.IsType<long>(await command.ExecuteScalarAsync());
+    }
+
+    /// <summary>Every column of every digest_feedback row (item, vote and recorded_at), so any rewrite shows.</summary>
+    private static async Task<List<string>> FeedbackRowSnapshotAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT to_jsonb(f)::text FROM digest_feedback f ORDER BY digest_item_id", connection);
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            rows.Add(reader.GetString(0));
+        }
+
+        return rows;
     }
 
     private static async Task<List<string>> FeedbackRowsAsync(string connectionString)

@@ -58,8 +58,9 @@ public static class WorkerHost
 
     /// <summary>
     /// Runs the worker and returns the process exit code. With <c>migrate</c> as the first argument
-    /// it applies the database migrations and exits (0 on success); otherwise it runs the scheduled
-    /// jobs until stopped. Plain startup never applies migrations.
+    /// it applies the database migrations and exits (0 on success); with <c>cost-project</c> it projects the
+    /// worst-case monthly LLM cost and records an approval (0 approved, 2 not approved, 1 failed); otherwise it runs
+    /// the scheduled jobs until stopped. Plain startup never applies migrations.
     /// </summary>
     public static async Task<int> RunAsync(string[] args, Action<HostApplicationBuilder>? configure = null)
     {
@@ -73,6 +74,20 @@ public static class WorkerHost
             configure?.Invoke(builder);
             using var host = builder.Build();
             return await MigrateCommand.RunAsync(host.Services, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        if (args.Length > 0 && args[0] == CostProjectCommand.Name)
+        {
+            var builder = Host.CreateApplicationBuilder(args[1..]);
+            builder.Services.TryAddSingleton(TimeProvider.System);
+            builder.Services.AddJobRadarDatabase();
+
+            // Content-free stdout as in the scheduled worker (EF Core and Npgsql log exception messages and SQL on a
+            // database failure), with no scheduler and no exporters.
+            builder.Services.AddJobRadarContentFreeConsole();
+            configure?.Invoke(builder);
+            using var host = builder.Build();
+            return await CostProjectCommand.RunAsync(host.Services, CancellationToken.None).ConfigureAwait(false);
         }
 
         var workerBuilder = CreateBuilder(args);

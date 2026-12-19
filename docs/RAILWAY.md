@@ -34,8 +34,9 @@ lockfile.
 
 Every other variable on these services is owned by the file too, except the ones in `ignore`: the
 secrets `Llm__ApiKey` and `Digest__LinkSigningKey`, the api's Google sign-in settings `Auth__*` and
-its proxy networks `ForwardedHeaders__*` (see "Google sign-in" below), and the optional
-`Telemetry__*` and `Profile__Path`, and `PrivateData__*` (see "Private data" below). Those live only in Railway. A variable added by hand in Railway and not ignored
+its proxy networks `ForwardedHeaders__*` (see "Google sign-in" below), the optional
+`Telemetry__*` and `Profile__Path`, `PrivateData__*` (see "Private data" below), and the worker's LLM and cost settings `Llm__Steps__*`,
+`Llm__Embeddings__*`, `Llm__Limits__*` and `CostProjection__*` ("Cost approval" below). Those live only in Railway. A variable added by hand in Railway and not ignored
 shows up in the next plan as a removal.
 
 Not in the file, because Railway's IaC does not cover them yet: the environments themselves, the
@@ -170,6 +171,81 @@ with `https://` and ends in `/signin-oidc`. An invalid CIDR stops the api at sta
 
 Sessions last 8 hours (sliding). The api's Data Protection keys are not persisted, so every redeploy
 signs the owner out and old forms expire; sign in again.
+
+## Cost approval: the `cost-project` command
+
+The LLM budget is $30 a month (D5). Before anything priced is allowed to grow (CV-backed ranking, M1-T12, runs only
+under a valid approval), run the worker's `cost-project` command in the environment, for example from its Railway
+shell:
+
+```bash
+dotnet JobRadar.Worker.dll cost-project
+```
+
+It reads the deployed settings, projects the **worst-case** monthly bill of every request the worker allows, and at
+or under $30 records a row in `cost_approvals` (`docs/DATABASE.md`) for this environment (`RAILWAY_ENVIRONMENT_NAME`).
+The approval is bound to a hash of every assumption below and is valid for 30 days; changing a model, a limit, a
+retry count, a price field, a volume or `Llm__BaseUrl` invalidates it, so run the command again after any such change.
+Nothing runs it automatically.
+
+Exit codes: `0` approved (logged with the projected total, its share of the budget and a per-step breakdown;
+above 80% of the budget, $24, it is logged as a warning and the row has `warning = true`); `2` no approval, with one
+reason code logged (`unpinned_model`, `unsupported_route`, `missing_price`, `invalid_price`,
+`unsupported_token_bound`, `uncovered_charge`, `invalid_limit`, `invalid_volume`, `invalid_retries`,
+`unsupported_endpoint` or `over_budget`) and at most the setting's name; `1` an operational failure (the database,
+say), logged with the exception type only.
+
+What it needs, all as worker variables in Railway:
+
+- **Pinned models.** `Llm__Steps__Extraction__Model`, `Llm__Steps__Ranking__Model` and `Llm__Embeddings__Model` must
+  be plain `vendor/model` slugs (lowercase). A preset (`@…`) or `openrouter/…` router gives `unpinned_model`, a
+  `:variant` gives `unsupported_route`. `Llm__BaseUrl` must be unset or the OpenRouter default.
+- **All six limits, set explicitly.** `Llm__Limits__Extraction__MaxInputTokens` and `__MaxOutputTokens`,
+  `Llm__Limits__Ranking__MaxInputTokens` and `__MaxOutputTokens`, `Llm__Limits__Embeddings__MaxInputTokens` and
+  `__MaxBatchSize`, each a whole number of at least 1. These are the limits the worker enforces: a chat request whose
+  complete JSON body is over MaxInputTokens UTF-8 bytes is refused before sending (the offer is stored as
+  `Failed`/`input_too_large`), every chat request carries `max_tokens` = MaxOutputTokens, an embedding input over its
+  limit is never sent, and embedding calls hold at most MaxBatchSize inputs. Nothing is ever truncated. Without these
+  settings the worker uses built-in defaults (64000/4096, 64000/2048, 8000 and 16), but `cost-project` gives
+  `invalid_limit`. Only an absent variable takes its default: a blank one is refused like a malformed one (the call
+  fails naming the setting, nothing is sent), so delete a variable to go back to the default.
+- **Retries.** `Extraction__MaxAttempts` and `Ranking__MaxAttempts` (1–5, default 2 when the variable is absent; a
+  blank or non-numeric value gives `invalid_retries`). Every attempt is priced in full, failed ones included. Both
+  variables are in the config-as-code ignore list (`.railway/railway.ts`), so a config apply keeps a value set in
+  Railway.
+- **One price entry per model**, `CostProjection__Prices__<n>__…` with `<n>` = 0, 1, 2…, every field required
+  (an omitted field is never read as zero). Every entry is validated, also one for a model no step uses:
+  - `Model`: the slug.
+  - `InputUsdPerMillionTokens`, and for chat models `OutputUsdPerMillionTokens`: the **highest** rates of any
+    provider OpenRouter may route the slug to, as invariant decimals (`0.15`, `1.5e-1`), each greater than zero (a
+    zero token rate gives `invalid_price`; the output rate may be left out only for an embedding model, by deleting
+    the variable: a blank value is malformed and gives `invalid_price`). A minus sign (even on `-0`
+    or a value that would round to zero), `NaN`, infinities, a value that would be rounded (more than 28 significant
+    digits, or non-zero below 1e-28) and one too large for a decimal give `invalid_price`; these rules hold for every
+    numeric price field.
+  - `RequestOverheadTokens`: extra input tokens a request may count beyond its bytes (message framing); `0` allowed.
+  - `RequestUsd`: any flat per-request charge; `0` allowed.
+  - `TokenBound` = `utf8-bytes`: your statement that the model counts at most one input token per UTF-8 byte (plus
+    the overhead) and at most `max_tokens` output tokens.
+  - `Coverage` = `all-charges`: your statement that the rates plus `RequestUsd` cover every charge on every route,
+    failed attempts included. Anything else gives `uncovered_charge`.
+  Several entries for one model are allowed; the highest value of each field is used for the projection, and every
+  entry is part of the approval's hash, so changing any of them (a lower one included) invalidates the approval.
+  The command reads each entry once and uses those same validated values for the projection and the hash, so an
+  approval always names the prices it was computed from.
+  An entry with any field set but a missing or blank `Model` gives `invalid_price`: it is never silently dropped.
+- **Volumes**, upper bounds on paid work with backlog and retries included: `CostProjection__Volumes__ExtractedOffersPerDay`,
+  `__RankedOffersPerDay` and `__EmbeddedInputsPerDay` (each at least 1), `__CvReplacementsPerMonth` and
+  `__OffersRescoredPerCvReplacement` (each 0 or more).
+
+How it prices a 31-day month: each extraction or ranking attempt at MaxInputTokens + RequestOverheadTokens input
+tokens, MaxOutputTokens output tokens and RequestUsd, × MaxAttempts; rescoring after CV replacements the same way, at
+the ranking model; embeddings at ceil(EmbeddedInputsPerDay / MaxBatchSize) requests per deduplication attempt, each
+input at MaxInputTokens and each request with its overhead and RequestUsd, × 3 attempts a day. The sum is exact (no
+intermediate rounding, fractional overheads included), so a total of exactly $30.00 is approved and any charge above
+it gives `over_budget`; a reported amount that a decimal
+can't hold exactly is rounded up, never down. Measured costs stay
+where they were (`gen_ai.usage.cost` on each span, and the run summaries).
 
 ## Changing it
 

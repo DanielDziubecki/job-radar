@@ -1,10 +1,10 @@
 # Database: offer storage and migrations
 
-JobRadar stores offers, digests and ratings in Postgres in nine tables, created by six EF Core
+JobRadar stores offers, digests, ratings and cost approvals in Postgres in ten tables, created by seven EF Core
 migrations in `src/JobRadar.Core/Storage/Migrations`: `InitialOfferStorage` creates the first three,
 `AddOfferExtractions` adds `offer_extractions`, `AddOfferEmbeddings` adds `offer_embeddings`,
-`AddOfferScores` adds `offer_scores`, `AddDigests` adds `digests` and `digest_items`, and
-`AddDigestFeedback` adds `digest_feedback`:
+`AddOfferScores` adds `offer_scores`, `AddDigests` adds `digests` and `digest_items`,
+`AddDigestFeedback` adds `digest_feedback`, and `AddCostApprovals` (the latest) adds `cost_approvals`:
 
 | Table | Holds |
 | --- | --- |
@@ -17,6 +17,7 @@ migrations in `src/JobRadar.Core/Storage/Migrations`: `InitialOfferStorage` crea
 | `digests` | One row per composed digest, empty ones included: identity `id`, `composed_at` (UTC), `profile_version` (the profile version whose scores it used) and `offer_count`. |
 | `digest_items` | One row per offer a digest listed: identity `id` (the 👍/👎 link tokens carry it), `digest_id` (deleted with its digest), `offer_id` (an offer listed in a digest cannot be deleted), `position` from 1 (unique per digest) and the `score` it was listed with. See "Which offers a digest lists" below. |
 | `digest_feedback` | The 👍/👎 rating of a digest item, one row per item (`digest_item_id` is the key; deleted with its item): `vote` (`Up` or `Down`) and `recorded_at` (UTC), when the current vote was recorded. Personal data: never logged. See "Ratings: `digest_feedback`" below. |
+| `cost_approvals` | One row per approval the worker's `cost-project` command recorded: identity `id`, `environment`, `assumptions_hash` (lowercase SHA-256 hex of every assumption), `projected_monthly_usd`, `warning` (above 80% of the $30 budget), `breakdown` (`jsonb`: per step, its requests and USD a month), `created_at` (the clock truncated to whole microseconds, the column's precision) and `expires_at` (exactly 30 days later). No foreign keys; nothing private. See "Cost approvals: `cost_approvals`" below. |
 
 EF Core records applied migrations in `__EFMigrationsHistory`.
 
@@ -55,6 +56,15 @@ Each listed offer gets a 👍 and a 👎 link: `Digest:FeedbackBaseUrl` + `?toke
 with HMAC-SHA256 under `Digest:LinkSigningKey`, carrying the `digest_items` id, the vote and a
 random nonce. Tokens are not stored. The key is a secret, set only on the VPS
 (`Digest__LinkSigningKey`, at least 32 bytes); composing fails while it or the base URL is blank.
+
+## Cost approvals: `cost_approvals`
+
+The worker's `cost-project` command (`docs/RAILWAY.md`, "Cost approval") inserts a row when the worst-case monthly LLM
+cost of the deployed settings is at most $30. `CostApprovals.FindValidAsync` returns the newest row for the current
+environment whose `assumptions_hash` equals the hash of the current settings and whose `expires_at` is still in the
+future; changing a model, a limit, a retry count, a price declaration, a volume or `Llm:BaseUrl` makes it invalid.
+Rows are never updated or deleted by the app. They hold no personal data and can always be recreated by running
+`cost-project` again, so no rollback restores them.
 
 ## Ratings: `digest_feedback`
 
@@ -114,8 +124,12 @@ are never compared: changing the model re-embeds every representative on the nex
 settings stop the worker at startup with an error naming the setting. If an offer needs an
 embedding and `Llm:Embeddings:Model` is blank, the run fails before any call.
 
-A run reads the offers, embeds the representatives without a current row in batches of 16,
-committing each batch's rows, and only then writes the group ids in one transaction. If an
+A run reads the offers, embeds the representatives without a current row in batches of
+`Llm:Limits:Embeddings:MaxBatchSize` (default 16), committing each batch's rows, and only then writes the group ids
+in one transaction. A representative whose canonical text is over `Llm:Limits:Embeddings:MaxInputTokens` UTF-8 bytes
+(default 8000) is never embedded or truncated and takes no part in pass 2, even when it has a current row, which is
+kept; it is still grouped by exact keys, does not make the attempt retry, and is counted as `OffersTooLargeToEmbed`
+in the run summary. If an
 embedding call fails, the run fails without changing any `dedup_group_id`; the batches committed
 before the failure are kept, so the next run embeds only the rest.
 
@@ -209,9 +223,9 @@ this; a contracting change needs its own plan across two deploys.
 
 ## Reverting all offer migrations
 
-Reverting to before `InitialOfferStorage` runs the `Down` of `AddDigestFeedback`, then of
+Reverting to before `InitialOfferStorage` runs the `Down` of `AddCostApprovals`, then of `AddDigestFeedback`, then of
 `AddDigests`, then of `AddOfferScores`, then of `AddOfferEmbeddings`, then of `AddOfferExtractions`
-and then of `InitialOfferStorage`, and **drops `digest_feedback`, `digest_items`, `digests`,
+and then of `InitialOfferStorage`, and **drops `cost_approvals`, `digest_feedback`, `digest_items`, `digests`,
 `offer_scores`, `offer_embeddings`, `offer_extractions`, `raw_offers`, `offers` and
 `offer_salary_ranges` with all their data**. `migrate` cannot revert. Reverting is a manual
 operator step with the EF Core tools, for example:
@@ -220,13 +234,16 @@ operator step with the EF Core tools, for example:
 dotnet ef database update 0 --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
 ```
 
-or the same in plain SQL, which is what the six migrations' `Down` do. `digest_feedback` references
+or the same in plain SQL, which is what the seven migrations' `Down` do. `cost_approvals` references nothing and is not
+dumped or restored (run `cost-project` again afterwards). `digest_feedback` references
 `digest_items`, `digest_items` references `digests` and `offers`, `offer_scores` and
 `offer_embeddings` reference `offers` and `offer_extractions` references `raw_offers`, so they are
-dropped first, and all six history entries go in the same transaction:
+dropped first, and all seven history entries go in the same transaction:
 
 ```sql
 BEGIN;
+DROP TABLE cost_approvals;
+DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddCostApprovals';
 DROP TABLE digest_feedback;
 DROP TABLE digest_items;
 DROP TABLE digests;
@@ -371,8 +388,8 @@ Pass passwords through `PGPASSWORD` or a `~/.pgpass` file, never on the command 
 
 ## One dump for every rollback
 
-Every deliberate rollback below starts from a database at the latest migration
-(`AddDigestFeedback`), with one exception: the standalone path of "Reverting
+Every deliberate rollback below starts from a database at the `AddDigestFeedback` schema, that is
+the latest migration with `AddCostApprovals` reverted first ("Reverting `AddCostApprovals`" below), with one exception: the standalone path of "Reverting
 `AddOfferExtractions`", for a database whose newest migration is `AddOfferExtractions`. That path
 has its own four-table dump (`jobradar-before-revert-extractions.dump`) and never uses or writes
 the one below. For every other rollback, take and verify the dump (steps 1–3 above) **once, before dropping any
@@ -390,7 +407,7 @@ Each combined rollback of an older migration (every one except the standalone
 two parts:
 
 1. **Prerequisite reverts**, from the latest schema down to the migration being reverted: the
-   revert commands (EF or SQL) of `AddDigestFeedback`, then of `AddDigests`, then of each newer
+   revert commands (EF or SQL) of `AddCostApprovals`, then of `AddDigestFeedback`, then of `AddDigests`, then of each newer
    migration, in the order of the sections below. Run only their revert commands here; their
    restore steps wait for part 2.
 2. **Reapply and restore**, after the migration itself is reverted: one `migrate` run applies
@@ -401,10 +418,33 @@ two parts:
 
 Tables whose rows survived a revert are never reloaded.
 
+## Reverting `AddCostApprovals` (deliberate rollback)
+
+This is the latest migration, and the first prerequisite revert of every older rollback below. Its `Down` **drops
+`cost_approvals` and every recorded approval**; the nine other tables and their rows are kept. Approvals are not
+restored: once the migration is applied again, run `cost-project` again in each environment that needs one. No writer
+has to stop for this revert: only `cost-project` writes the table. With the EF Core tools:
+
+```bash
+dotnet ef database update AddDigestFeedback --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
+```
+
+or the same in plain SQL:
+
+```sql
+BEGIN;
+DROP TABLE cost_approvals;
+DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddCostApprovals';
+COMMIT;
+```
+
+`migrate` applies it again (an empty table).
+
 ## Reverting `AddDigestFeedback` (deliberate rollback)
 
-Reverting only the latest migration is a separate, deliberate rollback, not part of a restore.
-Its `Down` **drops `digest_feedback` and with it every stored 👍/👎 rating**. The eight other
+Reverting only this migration is a separate, deliberate rollback, not part of a restore. **Prerequisite revert:
+`AddCostApprovals`** (above).
+Its `Down` **drops `digest_feedback` and with it every stored 👍/👎 rating**. The eight older
 tables and their rows are kept.
 
 The ratings are never given up: after `migrate` applies `AddDigestFeedback` again, the table
@@ -782,7 +822,9 @@ psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
 
 Then follow **exactly one** of the two paths:
 
-- it ends in `_AddDigestFeedback` (the latest schema): the **combined path** below;
+- it ends in `_AddCostApprovals` (the latest schema): revert `AddCostApprovals` first (its section above),
+  then the **combined path** below;
+- it ends in `_AddDigestFeedback`: the **combined path** below;
 - it ends in `_AddOfferExtractions`, and no rollback is in progress: the **standalone path**
   ("Standalone path: from the `AddOfferExtractions` schema" below).
 

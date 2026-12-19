@@ -717,6 +717,81 @@ public sealed class SimilarityDeduplicationTests(PostgresContainerFixture postgr
         Assert.Equal(2, info.State.Single(p => p.Key == "OffersEmbedded").Value);
     }
 
+    // ---- M1-T11 AC6: an oversized representative is never embedded nor compared --------------------------
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARepresentativeOverTheEmbeddingInputLimitIsNotSentNorComparedAndStaysInItsExactKeyGroup(bool cachedVector)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var big = Marker();
+        var m1 = Marker();
+        var m2 = Marker();
+        var bigPayload = new JsonObject { ["content"] = $"Made-up oversized offer {big} " + new string('x', 800) }.ToJsonString();
+        var oversized = await AddOfferAsync(db, "board-a", "https://board-a.test/offers/big", "Acme", $"Platform Engineer {big}", ["Warszawa"], Day0, bigPayload);
+        var sameUrl = await AddOfferAsync(db, "board-b", "https://board-a.test/offers/big", "Other", "Another Title", ["Gdańsk"], Day0);
+        var first = await AddOfferAsync(db, "board-a", "https://board-a.test/offers/1", "Acme", $"Backend Developer {m1}", ["Warszawa"], Day0);
+        var second = await AddOfferAsync(db, "board-b", "https://board-b.test/offers/2", "Acme Corp", $"Backend Engineer {m2}", ["Warsaw"], Day0);
+        var bigText = DeduplicationJob.CanonicalText($"Platform Engineer {big}", "Acme", [], bigPayload);
+        Assert.True(Encoding.UTF8.GetByteCount(bigText) > 500);
+        float[] cached = [1f, 0f];
+        if (cachedVector)
+        {
+            await using var context = PostgresContainerFixture.NewContext(db);
+            context.OfferEmbeddings.Add(new OfferEmbedding(oversized, ModelA, Hash(bigText), cached, Day0));
+            await context.SaveChangesAsync();
+        }
+
+        // The cached vector equals the normal offers' vectors, so using it would merge the oversized offer with them.
+        var generator = new ScriptedEmbeddingGenerator().On(m1, 1f, 0f).On(m2, 1f, 0f);
+        await using var services = BuildServices(db, generator, embeddingMaxInputTokens: "500");
+
+        var summary = await services.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
+
+        Assert.Empty(generator.InputsFor(big));
+        Assert.Equal(2, generator.Inputs.Count);
+        Assert.Equal(1, summary.OffersTooLargeToEmbed);
+        var groups = await GroupsAsync(db);
+        Assert.NotNull(groups[oversized]);
+        Assert.Equal(groups[oversized], groups[sameUrl]);
+        Assert.Equal(groups[first], groups[second]);
+        Assert.NotEqual(groups[oversized], groups[first]);
+        var rows = await EmbeddingRowsAsync(db);
+        if (cachedVector)
+        {
+            Assert.Equal(cached, rows[oversized].Vector);
+            Assert.Equal(Hash(bigText), rows[oversized].TextHash);
+        }
+        else
+        {
+            Assert.False(rows.ContainsKey(oversized));
+        }
+    }
+
+    // ---- M1-T11 AC8: embedding batches follow Llm:Limits:Embeddings:MaxBatchSize -----------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task FortyFiveRepresentativesWithBatchSizeTenAreEmbeddedInExactlyFiveCallsTheLastWithFiveInputs()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        for (var i = 0; i < 45; i++)
+        {
+            await AddOfferAsync(db, "board-a", $"https://board-a.test/offers/{i}", $"Company {i}", $"Role {i} {Marker()}", [$"City {i}"], Day0);
+        }
+
+        var generator = new ScriptedEmbeddingGenerator();
+        await using var services = BuildServices(db, generator, embeddingMaxBatchSize: "10");
+
+        var summary = await services.GetRequiredService<IDeduplicationJob>().RunAsync(CancellationToken.None);
+
+        Assert.Equal([10, 10, 10, 10, 5], generator.Calls.Select(c => c.Inputs.Count));
+        Assert.Equal(0, summary.OffersTooLargeToEmbed);
+        Assert.Equal(45, (await EmbeddedOfferIdsAsync(db)).Count);
+    }
+
     // ---- helpers ----------------------------------------------------------------------------------------
 
     private sealed record SeededRaw(long Id, string ExternalId, string Marker, string Url);
@@ -739,7 +814,9 @@ public sealed class SimilarityDeduplicationTests(PostgresContainerFixture postgr
         string? model = ModelA,
         CollectingLoggerProvider? logs = null,
         InMemorySpans? spans = null,
-        string threshold = "0.80")
+        string threshold = "0.80",
+        string? embeddingMaxInputTokens = null,
+        string? embeddingMaxBatchSize = null)
     {
         var services = new ServiceCollection();
         services.AddLogging(logging => logging.ClearProviders().AddProvider(logs ?? new CollectingLoggerProvider()).SetMinimumLevel(LogLevel.Trace));
@@ -750,7 +827,14 @@ public sealed class SimilarityDeduplicationTests(PostgresContainerFixture postgr
             spans.AttachTo(services);
         }
 
-        services.AddSingleton(new LlmOptions { Embeddings = new LlmModelOptions { Model = model } });
+        services.AddSingleton(new LlmOptions
+        {
+            Embeddings = new LlmModelOptions { Model = model },
+            Limits = new LlmLimitsOptions
+            {
+                Embeddings = new LlmEmbeddingLimitsOptions { MaxInputTokens = embeddingMaxInputTokens, MaxBatchSize = embeddingMaxBatchSize },
+            },
+        });
         services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(generator);
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
