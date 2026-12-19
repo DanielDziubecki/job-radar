@@ -459,6 +459,42 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         Assert.Equal((0, 2), (second.Processed, second.Skipped));
     }
 
+    // ---- M1-T11 AC4: an over-limit ranking request is stored as Failed/input_too_large --------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnOfferWhoseRankingRequestIsTooLargeIsStoredFailedAfterOneCallAndSkippedWhileUnchanged()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var big = await SeedReadyAsync(db, "big");
+        var good = await SeedReadyAsync(db, "good");
+        var fake = new ScriptedChatClient()
+            .On(big.Marker, ScriptedAnswer.Throw(new LlmInputTooLargeException(LlmSteps.Ranking, LlmLimits.MaxInputTokensSetting(LlmSteps.Ranking))))
+            .On(good.Marker, ScriptedAnswer.Reply(Answer(70, "Fits.")));
+        await using var services = BuildServices(db, profile, fake, maxAttempts: 3);
+        var job = services.GetRequiredService<IRankingJob>();
+
+        var summary = await job.RunAsync(CancellationToken.None);
+
+        Assert.Single(fake.CallsFor(big.Marker));
+        Assert.Equal((2, 1, 1, 0), (summary.Processed, summary.Scored, summary.Failed, summary.Deferred));
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            var row = await context.OfferScores.AsNoTracking().SingleAsync(s => s.OfferId == big.OfferId);
+            Assert.Equal((ScoreStatus.Failed, 1, "input_too_large"), (row.Status, row.Attempts, row.FailureReason));
+            Assert.Null(row.CostUsd);
+            Assert.Equal(big.ContentHash, row.ContentHash);
+            Assert.Equal(ScoreStatus.Succeeded, (await context.OfferScores.AsNoTracking().SingleAsync(s => s.OfferId == good.OfferId)).Status);
+        }
+
+        var calls = fake.Calls.Count;
+        var second = await job.RunAsync(CancellationToken.None);
+
+        Assert.Equal(calls, fake.Calls.Count);
+        Assert.Equal((0, 2), (second.Processed, second.Skipped));
+    }
+
     // ---- AC11: cost and deferral ----------------------------------------------------------------------
 
     [Fact]
