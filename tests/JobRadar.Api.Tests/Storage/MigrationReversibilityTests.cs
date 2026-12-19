@@ -444,7 +444,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         Assert.Equal(8, await HistoryCountAsync(connectionString));
         Assert.Equal(before, await TenTableRowsAsync(connectionString));
         Assert.Equal(
-            ["id integer", "preferences character varying", "hard_filters jsonb", "version character", "updated_at timestamp with time zone"],
+            ["id integer", "preferences character varying(8000)", "hard_filters jsonb", "version character(64)", "updated_at timestamp with time zone"],
             await OwnerProfileColumnsAsync(connectionString));
         await ExecuteAsync(
             connectionString,
@@ -529,7 +529,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync();
         await using var command = new NpgsqlCommand(
-            "SELECT column_name || ' ' || data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'owner_profile' ORDER BY ordinal_position",
+            "SELECT column_name || ' ' || data_type || coalesce('(' || character_maximum_length || ')', '') FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'owner_profile' ORDER BY ordinal_position",
             connection);
         var columns = new List<string>();
         await using var reader = await command.ExecuteReaderAsync();
