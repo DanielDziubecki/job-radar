@@ -45,9 +45,10 @@ the first two; the third is one click per service.
 ## Setting it up (once)
 
 On a machine with the Railway CLI 5.42.1+ (`npm i -g @railway/cli`), Node 22+, git and openssl.
-The api refuses to start without its Google sign-in settings, and the bootstrap deploys the api as
-soon as it has named the domains, so on a fresh project the services are created and the api's
-settings set **before** the bootstrap runs:
+The api refuses to start without its Google sign-in settings, and the bootstrap deploys the api
+right after it has named the domains, so on a fresh project the services are created and the api's
+settings set **before** the bootstrap runs. The bootstrap checks for them before it deploys each
+environment and stops there if any is missing (step 6):
 
 1. Sign up at railway.com with GitHub and take the Hobby plan. When Railway asks to install its
    GitHub app, give it only this repository.
@@ -72,7 +73,12 @@ settings set **before** the bootstrap runs:
    shows the plan and asks before each apply, asks for the OpenRouter key in a hidden prompt,
    generates the link-signing key, names the domains `job-radar.up.railway.app` and
    `job-radar-staging.up.railway.app` (when free), and deploys `origin/main` once in each
-   environment, now with every api setting in place. It is safe to run again. If it could not name
+   environment, now with every api setting in place. Before deploying in each environment
+   (production, then staging) it checks that `api` has `Auth__OwnerEmail`, `Auth__Google__ClientId`,
+   `Auth__Google__ClientSecret` and `ForwardedHeaders__KnownNetworks`; if any is missing it stops
+   without deploying that environment, naming the missing variables (never values). It only checks
+   that they exist, not that they are right. A stop in staging does not undo production's deploy, and
+   running the script again after step 5 deploys production once more. It is safe to run again. If it could not name
    a domain as planned, add the domain it printed to the Google client's redirect URIs before
    signing in.
 7. In Railway, for `worker` and `api` in both environments: Settings → Source → automatic deploys

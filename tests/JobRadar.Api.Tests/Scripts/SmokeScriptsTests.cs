@@ -213,6 +213,106 @@ public sealed partial class SmokeScriptsTests
         Assert.DoesNotContain("10.20.30.40", run.StandardError, StringComparison.Ordinal);
     }
 
+    private static readonly string[] ApiSignInVariables =
+        ["Auth__OwnerEmail", "Auth__Google__ClientId", "Auth__Google__ClientSecret", "ForwardedHeaders__KnownNetworks"];
+
+    [BashNodeFact]
+    public void BootstrapDeploysWorkerThenApiInProductionThenStagingWhenTheApiHasItsSignInSettings()
+    {
+        using var layout = new BootstrapLayout();
+
+        var run = layout.Run();
+
+        Assert.Equal(0, run.ExitCode);
+        Assert.DoesNotContain("OpenRouter API key", run.StandardError, StringComparison.Ordinal);
+        Assert.Equal(
+            [
+                $"railway redeploy --service worker --environment production --commit {BootstrapLayout.Commit} --yes",
+                $"railway redeploy --service api --environment production --commit {BootstrapLayout.Commit} --yes",
+                $"railway redeploy --service worker --environment staging --commit {BootstrapLayout.Commit} --yes",
+                $"railway redeploy --service api --environment staging --commit {BootstrapLayout.Commit} --yes",
+            ],
+            BootstrapLayout.Redeploys(run));
+    }
+
+    [BashNodeFact]
+    public void BootstrapDeploysNothingWhenTheApiInProductionLacksSignInSettings()
+    {
+        using var layout = new BootstrapLayout();
+        layout.RemoveApiVariables("production", "Auth__Google__ClientSecret", "ForwardedHeaders__KnownNetworks");
+
+        var run = layout.Run();
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.DoesNotContain("OpenRouter API key", run.StandardError, StringComparison.Ordinal);
+        Assert.Empty(BootstrapLayout.Redeploys(run));
+        var failure = FailureLine(run);
+        Assert.Contains("production", failure, StringComparison.Ordinal);
+        Assert.Contains("Auth__Google__ClientSecret", failure, StringComparison.Ordinal);
+        Assert.Contains("ForwardedHeaders__KnownNetworks", failure, StringComparison.Ordinal);
+        Assert.Contains("docs/RAILWAY.md \"Google sign-in\"", failure, StringComparison.Ordinal);
+        Assert.DoesNotContain("Auth__OwnerEmail", failure, StringComparison.Ordinal);
+        Assert.DoesNotContain("Auth__Google__ClientId", failure, StringComparison.Ordinal);
+    }
+
+    [BashNodeFact]
+    public void BootstrapDeploysNothingWhenOnlyTheGoogleClientIdIsMissingInProduction()
+    {
+        using var layout = new BootstrapLayout();
+        layout.RemoveApiVariables("production", "Auth__Google__ClientId");
+
+        var run = layout.Run();
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Empty(BootstrapLayout.Redeploys(run));
+        var failure = FailureLine(run);
+        Assert.Contains("production", failure, StringComparison.Ordinal);
+        Assert.Contains("Auth__Google__ClientId", failure, StringComparison.Ordinal);
+    }
+
+    [BashNodeFact]
+    public void BootstrapDeploysProductionButNotStagingWhenTheApiInStagingLacksTheOwnerEmail()
+    {
+        using var layout = new BootstrapLayout();
+        layout.RemoveApiVariables("staging", "Auth__OwnerEmail");
+
+        var run = layout.Run();
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.DoesNotContain("OpenRouter API key", run.StandardError, StringComparison.Ordinal);
+        Assert.Equal(
+            [
+                $"railway redeploy --service worker --environment production --commit {BootstrapLayout.Commit} --yes",
+                $"railway redeploy --service api --environment production --commit {BootstrapLayout.Commit} --yes",
+            ],
+            BootstrapLayout.Redeploys(run));
+        var failure = FailureLine(run);
+        Assert.Contains("staging", failure, StringComparison.Ordinal);
+        Assert.Contains("Auth__OwnerEmail", failure, StringComparison.Ordinal);
+    }
+
+    [BashNodeTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BootstrapPrintsVariableNamesButNeverTheirValues(bool productionLacksSettings)
+    {
+        using var layout = new BootstrapLayout();
+        if (productionLacksSettings)
+        {
+            layout.RemoveApiVariables("production", "Auth__Google__ClientSecret", "ForwardedHeaders__KnownNetworks");
+        }
+
+        var run = layout.Run();
+
+        Assert.Equal(productionLacksSettings, run.ExitCode != 0);
+        Assert.DoesNotContain("OpenRouter API key", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain(layout.Marker, run.StandardError, StringComparison.Ordinal);
+    }
+
+    private static string FailureLine(ScriptRun run) =>
+        run.StandardError.Split('\n').LastOrDefault(line => line.StartsWith("railway-bootstrap: ", StringComparison.Ordinal))
+        ?? throw new Xunit.Sdk.XunitException($"no railway-bootstrap failure line; {Describe(run)}");
+
     private static int IndexOf(IReadOnlyList<string> calls, string fragment)
     {
         for (var i = 0; i < calls.Count; i++)
@@ -405,6 +505,149 @@ public sealed partial class SmokeScriptsTests
             throw new InvalidOperationException("JobRadar.slnx not found above the test output directory");
         }
     }
+
+    /// <summary>
+    /// A throwaway repo with a copy of scripts/railway-bootstrap.sh and stub railway, git, npm and openssl first on PATH.
+    /// The railway stub answers as an already set-up project whose variable lists come from per-service, per-environment
+    /// JSON files the test controls; every value in them carries <see cref="Marker"/>.
+    /// </summary>
+    private sealed class BootstrapLayout : IDisposable
+    {
+        public const string Commit = "0123456789abcdef0123456789abcdef01234567";
+        private const string Record = "echo \"$(basename \"$0\") $* | cwd=$PWD\" >> \"$STUB_LOG\"\n";
+
+        private readonly string _bin;
+        private readonly string _log;
+        private readonly string _vars;
+        private readonly Dictionary<(string Service, string Environment), List<string>> _keys = [];
+
+        public BootstrapLayout()
+        {
+            Root = Path.Combine(Path.GetTempPath(), $"bootstrap-script-{Guid.NewGuid():N}");
+            Marker = $"marker-{Guid.NewGuid():N}";
+            Directory.CreateDirectory(Path.Combine(Root, "scripts"));
+            File.Copy(
+                Path.Combine(ScriptLayout.FindRepoRoot(), "scripts", "railway-bootstrap.sh"),
+                Path.Combine(Root, "scripts", "railway-bootstrap.sh"));
+            _bin = Path.Combine(Root, ".stub-bin");
+            _log = Path.Combine(Root, ".stub-calls.log");
+            _vars = Path.Combine(Root, ".stub-vars");
+            Directory.CreateDirectory(_bin);
+            Directory.CreateDirectory(_vars);
+            File.WriteAllText(_log, string.Empty);
+
+            foreach (var env in new[] { "production", "staging" })
+            {
+                _keys[("worker", env)] = ["Llm__ApiKey", "Digest__LinkSigningKey"];
+                _keys[("api", env)] = ["Digest__LinkSigningKey", .. ApiSignInVariables];
+            }
+
+            Stub("npm", Record);
+            Stub("openssl", Record + "echo fixed-openssl-output\n");
+            Stub("git", Record + $"if [[ \"$*\" == \"rev-parse origin/main\" ]]; then echo {Commit}; fi\n");
+            Stub("railway", Record + """
+                arg() { local want="$1"; shift; while [[ $# -gt 0 ]]; do [[ "$1" == "$want" ]] && { echo "$2"; return; }; shift; done; }
+                case "$1 $2" in
+                  "whoami "*) exit 0 ;;
+                  "status --json") echo '{"name":"job-radar"}' ;;
+                  "environment list") echo '[{"name":"production"},{"name":"staging"}]' ;;
+                  "config plan"|"config apply") exit 0 ;;
+                  "domain list")
+                    if [[ "$(arg --environment "$@")" == staging ]]; then echo '[{"domain":"job-radar-staging.up.railway.app"}]'
+                    else echo '[{"domain":"job-radar.up.railway.app"}]'; fi ;;
+                  "variable list") cat "$STUB_VARS/$(arg --service "$@")-$(arg --environment "$@").json" ;;
+                  "redeploy "*) exit 0 ;;
+                  *) exit 0 ;;
+                esac
+                """);
+        }
+
+        public string Root { get; }
+
+        public string Marker { get; }
+
+        public void RemoveApiVariables(string environment, params string[] names) =>
+            _keys[("api", environment)].RemoveAll(names.Contains);
+
+        public static IReadOnlyList<string> Redeploys(ScriptRun run) =>
+            [.. run.Calls.Where(call => call.StartsWith("railway redeploy ", StringComparison.Ordinal))
+                .Select(call => call[..call.IndexOf(" | cwd=", StringComparison.Ordinal)])];
+
+        public ScriptRun Run()
+        {
+            foreach (var ((service, env), keys) in _keys)
+            {
+                var json = string.Join(',', keys.Select(key => $"\"{key}\":\"{Marker}-{service}-{env}-{key}\""));
+                File.WriteAllText(Path.Combine(_vars, $"{service}-{env}.json"), "{" + json + "}");
+            }
+
+            var start = new ProcessStartInfo("bash", [Path.Combine("scripts", "railway-bootstrap.sh")])
+            {
+                WorkingDirectory = Root,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            start.Environment["PATH"] = $"{_bin}:{Environment.GetEnvironmentVariable("PATH")}";
+            start.Environment["STUB_LOG"] = _log;
+            start.Environment["STUB_VARS"] = _vars;
+
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("bash did not start");
+            process.StandardInput.Close();
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(TimeSpan.FromSeconds(60)))
+            {
+                process.Kill(entireProcessTree: true);
+                throw new TimeoutException("railway-bootstrap.sh did not finish within 60 s");
+            }
+
+            process.WaitForExit();
+            return new ScriptRun(process.ExitCode, File.ReadAllLines(_log), stderr.Result + stdout.Result);
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                Directory.Delete(Root, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+
+        private void Stub(string name, string body)
+        {
+            var path = Path.Combine(_bin, name);
+            File.WriteAllText(path, "#!/usr/bin/env bash\n" + body + "\n");
+            if (OperatingSystem.IsWindows())
+            {
+                throw new PlatformNotSupportedException("the stubs are bash scripts");
+            }
+
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    /// <summary>A fact that is skipped only where bash or node isn't installed (the bootstrap's JSON helpers use node).</summary>
+    private sealed class BashNodeFactAttribute : FactAttribute
+    {
+        public BashNodeFactAttribute() => Skip = BashSkipReason() ?? NodeSkipReason();
+    }
+
+    /// <summary>A theory that is skipped only where bash or node isn't installed.</summary>
+    private sealed class BashNodeTheoryAttribute : TheoryAttribute
+    {
+        public BashNodeTheoryAttribute() => Skip = BashSkipReason() ?? NodeSkipReason();
+    }
+
+    private static string? NodeSkipReason() =>
+        (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Any(dir => File.Exists(Path.Combine(dir, "node")))
+            ? null
+            : "node is not installed";
 
     /// <summary>A fact that is skipped only where bash isn't installed (the scripts are bash).</summary>
     private sealed class BashFactAttribute : FactAttribute
