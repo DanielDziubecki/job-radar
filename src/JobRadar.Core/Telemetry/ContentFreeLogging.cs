@@ -125,8 +125,11 @@ internal sealed class ExceptionTypeOnly : Exception
 
 /// <summary>
 /// Wraps the console logger provider (hence the <c>Console</c> alias, so <c>Logging:Console</c> rules still apply).
-/// What reaches the console's formatter is content-free: an exception becomes its type name, and a framework
-/// category's structured values and rendered message use <see cref="ContentFreeLogging.Placeholder"/>.
+/// What reaches the console's formatter is content-free: an exception becomes its type name (the formatter and the
+/// log call's own formatter only ever see the type-only stand-in), and a framework category's structured values and
+/// rendered message use <see cref="ContentFreeLogging.Placeholder"/>. Scopes never reach the console: the inner
+/// provider gets an empty scope provider, so <c>IncludeScopes</c> writes nothing, while other providers still read the
+/// shared scopes.
 /// </summary>
 [ProviderAlias("Console")]
 internal sealed class ContentFreeConsoleLoggerProvider(ILoggerProvider inner) : ILoggerProvider, ISupportExternalScope
@@ -137,7 +140,7 @@ internal sealed class ContentFreeConsoleLoggerProvider(ILoggerProvider inner) : 
     {
         if (inner is ISupportExternalScope scoped)
         {
-            scoped.SetScopeProvider(scopeProvider);
+            scoped.SetScopeProvider(NoScopes.Instance);
         }
     }
 
@@ -148,7 +151,7 @@ internal sealed class ContentFreeConsoleLoggerProvider(ILoggerProvider inner) : 
         private readonly bool _framework = ContentFreeLogging.IsFrameworkCategory(category);
 
         public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => inner.BeginScope(state);
+            where TState : notnull => null;
 
         public bool IsEnabled(LogLevel logLevel) => inner.IsEnabled(logLevel);
 
@@ -162,7 +165,7 @@ internal sealed class ContentFreeConsoleLoggerProvider(ILoggerProvider inner) : 
             var typeOnly = exception is null ? null : new ExceptionTypeOnly(exception);
             if (!_framework)
             {
-                inner.Log(logLevel, eventId, state, typeOnly, (s, _) => formatter(s, exception));
+                inner.Log(logLevel, eventId, state, typeOnly, (s, _) => formatter(s, typeOnly));
                 return;
             }
 
@@ -180,6 +183,27 @@ internal sealed class ContentFreeConsoleLoggerProvider(ILoggerProvider inner) : 
             var message = template is null ? ContentFreeLogging.Placeholder : ContentFreeLogging.Render(template, byName);
             var sanitizedState = new SanitizedState(sanitized, message);
             inner.Log(logLevel, eventId, sanitizedState, typeOnly, static (s, _) => s.ToString());
+        }
+    }
+
+    /// <summary>A scope provider that holds no scopes, for the console only.</summary>
+    private sealed class NoScopes : IExternalScopeProvider
+    {
+        public static readonly NoScopes Instance = new();
+
+        public void ForEachScope<TState>(Action<object?, TState> callback, TState state)
+        {
+        }
+
+        public IDisposable Push(object? state) => Empty.Instance;
+
+        private sealed class Empty : IDisposable
+        {
+            public static readonly Empty Instance = new();
+
+            public void Dispose()
+            {
+            }
         }
     }
 
