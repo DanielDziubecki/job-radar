@@ -81,7 +81,11 @@ fixtures live in `tests/JobRadar.Worker.Tests/Ingestion/Fixtures/`.
 
 `src/JobRadar.Worker/Pipeline/PipelineHostedService.cs` is the worker's only job scheduler. Once a day it runs
 `IDailyPipeline`: ingestion, extraction, deduplication, ranking (hard filter, then scoring), digest (compose and
-record) and delivery, in that order, one run at a time. The first stage that fails stops the run: the later stages
+record) and delivery, in that order, one run at a time. The digest is **published in the app** (the owner's
+`/digests/latest`, `/digests` and `/digests/{id}` pages, docs/PROFILE.md) when the Digest stage's transaction commits.
+File delivery is opt-in (`Digest:Delivery:Enabled`, default `false`): while it is off, Delivery is `Skipped` with the
+reason `delivery disabled`, no file is written (even with a `Digest:Delivery:Directory` set), the run summary says
+`Delivered` false, and the run is not a failure. The first stage that fails stops the run: the later stages
 don't run and nothing is delivered. Ingestion fails when any enabled source failed. After deduplication each run
 evaluates the private-data guard (docs/PROFILE.md): while it is closed, ranking, digest and delivery are `Skipped`,
 nothing private is read or written (no score, digest, rating or file, and profile.md is not read), and the run is not
@@ -100,7 +104,8 @@ startup and a missed or overrunning run is not caught up.
 | `Pipeline:RunAt` | local time of day (`hh:mm:ss`) | `06:00:00` | From `00:00:00` to below `24:00:00`. A time skipped by a clock change runs at the change; a repeated one runs once, at its first occurrence. |
 | `Pipeline:Deadline` | local time of day (`hh:mm:ss`) | `07:00:00` | Same range. On the run's local date when later than `RunAt`, otherwise on the next one. The run logs whether it delivered on time. |
 | `Pipeline:TimeZone` | IANA time zone id | `Europe/Warsaw` | Must be known to the system (tzdata). |
-| `Digest:Delivery:Directory` | path | blank | Where the file sink writes `digest-<id>.html`, owner-only (`0600` on Unix). Blank passes startup; the delivery stage then fails naming it. The directory must be private to the worker's user and not writable by untrusted users: the digest holds the ranking and signed feedback links. Each digest is first written to a temporary file and then published with an atomic no-replace operation (a hard link, link(2), on Unix), so the directory's filesystem must support hard links (e.g. ext4, xfs, btrfs, tmpfs). Delivery fails, with no copy or rename fallback and never overwriting, when the filesystem lacks them or `digest-<id>.html` already exists; concurrent sends of one digest deliver it once. |
+| `Digest:Delivery:Enabled` | `true` / `false` | `false` | Whether the Delivery stage writes the digest file. Off: Delivery is `Skipped` and on-time is measured at the publication commit. |
+| `Digest:Delivery:Directory` | path | blank | Used only with `Digest:Delivery:Enabled=true`. Where the file sink writes `digest-<id>.html`, owner-only (`0600` on Unix). Blank passes startup; with delivery on, the delivery stage then fails naming it. The directory must be private to the worker's user and not writable by untrusted users: the digest holds the ranking and signed feedback links. Each digest is first written to a temporary file and then published with an atomic no-replace operation (a hard link, link(2), on Unix), so the directory's filesystem must support hard links (e.g. ext4, xfs, btrfs, tmpfs). Delivery fails, with no copy or rename fallback and never overwriting, when the filesystem lacks them or `digest-<id>.html` already exists; concurrent sends of one digest deliver it once. |
 
 Invalid `Pipeline` settings stop the worker at startup with an `OptionsValidationException` naming the setting.
 Each run is one `pipeline.run` span with a child span per stage (`pipeline.<stage>`), each tagged
@@ -108,5 +113,9 @@ Each run is one `pipeline.run` span with a child span per stage (`pipeline.<stag
 the total cost (extraction + deduplication + ranking), `jobradar.pipeline.cost_complete` and
 `jobradar.pipeline.on_time`. When a cost-bearing stage throws before reporting its cost (for example a second
 embedding batch failing after a paid first one), the total is only the subtotal of the stages that reported one, and
-`cost_complete` is false in the span, the run summary and the not-delivered log. On time means the sender returned by
-the deadline; logging and export after delivery don't count.
+`cost_complete` is false in the span, the run summary and the not-delivered log. With file delivery off (the default),
+on time means the digest's transaction committed by the deadline (`ComposedDigest.PublishedAt`, the clock read right
+after the commit), and the run logs "published … on time" at Information or "published … late" at Warning. With
+`Digest:Delivery:Enabled=true`, on time means the sender returned by the deadline. Either way, logging and export
+afterwards don't count. `Digest:LinkSigningKey` and `Digest:FeedbackBaseUrl` are optional for a run: with either
+blank the digest is still composed and published, without 👍/👎 links in the file body (docs/DATABASE.md).
