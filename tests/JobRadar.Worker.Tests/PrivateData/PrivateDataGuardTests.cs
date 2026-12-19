@@ -84,6 +84,11 @@ public sealed class PrivateDataGuardTests
         Opened("Development, compose postgres", NoMarkers, Settings(null, "Host=postgres;Database=jobradar"), "Development", PrivateDataMode.LocalDevelopment),
         Opened("Development, LOCALHOST", NoMarkers, Settings(null, "Host=LOCALHOST;Database=jobradar"), "Development", PrivateDataMode.LocalDevelopment),
         Opened("Development, two local hosts", NoMarkers, Settings(null, "Host=localhost,127.0.0.1;Database=jobradar"), "Development", PrivateDataMode.LocalDevelopment),
+        Opened("Development, localhost with port", NoMarkers, Settings(null, "Host=localhost:5432;Database=jobradar"), "Development", PrivateDataMode.LocalDevelopment),
+        Opened("Development, compose postgres with port", NoMarkers, Settings(null, "Host=postgres:5433;Database=jobradar"), "Development", PrivateDataMode.LocalDevelopment),
+        Opened("Development, bracketed ::1", NoMarkers, Settings(null, "Host=[::1];Database=jobradar"), "Development", PrivateDataMode.LocalDevelopment),
+        Opened("Development, bracketed ::1 with port", NoMarkers, Settings(null, "Host=[::1]:5432;Database=jobradar"), "Development", PrivateDataMode.LocalDevelopment),
+        Opened("Development, two local hosts with ports", NoMarkers, Settings(null, "Host=localhost:5432,[::1]:5433;Database=jobradar"), "Development", PrivateDataMode.LocalDevelopment),
     ];
 
     public static TheoryData<GuardCase> ClosedCases() =>
@@ -100,6 +105,14 @@ public sealed class PrivateDataGuardTests
         Closed("c: Development, no connection string", NoMarkers, Settings(), "Development", PrivateDataLockReason.ConflictingSignals),
         Closed("c: Development, no host", NoMarkers, Settings(null, "Database=jobradar"), "Development", PrivateDataLockReason.ConflictingSignals),
         Closed("c: Development, unparsable", NoMarkers, Settings(null, "this is = not ; a = connection ; string = ="), "Development", PrivateDataLockReason.ConflictingSignals),
+        Closed("c: Development, text after a bracketed ::1", NoMarkers, Settings(null, "Host=[::1]junk;Database=jobradar"), "Development", PrivateDataLockReason.ConflictingSignals),
+        Closed("c: Development, text after a bracketed port", NoMarkers, Settings(null, "Host=[::1]:5432junk;Database=jobradar"), "Development", PrivateDataLockReason.ConflictingSignals),
+        Closed("c: Development, unclosed bracket", NoMarkers, Settings(null, "Host=[::1;Database=jobradar"), "Development", PrivateDataLockReason.ConflictingSignals),
+        Closed("c: Development, bracketed name", NoMarkers, Settings(null, "Host=[localhost];Database=jobradar"), "Development", PrivateDataLockReason.ConflictingSignals),
+        Closed("c: Development, port that is not a number", NoMarkers, Settings(null, "Host=localhost:not-a-port;Database=jobradar"), "Development", PrivateDataLockReason.ConflictingSignals),
+        Closed("c: Development, empty port", NoMarkers, Settings(null, "Host=localhost:;Database=jobradar"), "Development", PrivateDataLockReason.ConflictingSignals),
+        Closed("c: Development, port out of range", NoMarkers, Settings(null, "Host=localhost:65536;Database=jobradar"), "Development", PrivateDataLockReason.ConflictingSignals),
+        Closed("c: Development, signed port", NoMarkers, Settings(null, "Host=localhost:+5432;Database=jobradar"), "Development", PrivateDataLockReason.ConflictingSignals),
         // (d) staging without the flag.
         Closed("d: staging, flag missing", Railway("staging"), Settings(), "Production", PrivateDataLockReason.StagingNotEnabled),
         Closed("d: staging, flag false", Railway("staging"), Settings("false"), "Production", PrivateDataLockReason.StagingNotEnabled),
@@ -122,6 +135,10 @@ public sealed class PrivateDataGuardTests
         Closed("g: staging only in configuration", NoMarkers, Settings("true", null, ("RAILWAY_ENVIRONMENT_NAME", "staging")), "Production", PrivateDataLockReason.ConflictingSignals),
         Closed("g: another Railway key only in configuration", Railway("staging"), Settings("true", null, ("RAILWAY_SERVICE_ID", "s-1")), "Production", PrivateDataLockReason.ConflictingSignals),
         Closed("g: Railway key only in configuration, Development", NoMarkers, Settings(null, LocalDatabase, ("RAILWAY_ENVIRONMENT_NAME", "staging")), "Development", PrivateDataLockReason.ConflictingSignals),
+        Closed("g: null Railway key only in configuration", NoMarkers, Settings("true", null, ("RAILWAY_ENVIRONMENT_NAME", null)), "Production", PrivateDataLockReason.ConflictingSignals),
+        Closed("g: null Railway key only in configuration, Development", NoMarkers, Settings(null, LocalDatabase, ("RAILWAY_ENVIRONMENT_NAME", null)), "Development", PrivateDataLockReason.ConflictingSignals),
+        Closed("g: null override of a staging marker", Railway("staging"), Settings("true", null, ("RAILWAY_ENVIRONMENT_NAME", null)), "Production", PrivateDataLockReason.ConflictingSignals),
+        Closed("g: null nested Railway key", Railway("staging"), Settings("true", null, ("RAILWAY_X:Y", null)), "Production", PrivateDataLockReason.ConflictingSignals),
     ];
 
     [Theory]
@@ -150,6 +167,37 @@ public sealed class PrivateDataGuardTests
         Assert.Equal(testCase.Reason, decision.Reason);
         var locked = Assert.Throws<PrivateDataLockedException>(guard.EnsureOpen);
         Assert.Equal(testCase.Reason, locked.Reason);
+    }
+
+    [Fact]
+    public void AnAppSettingsMarkerHiddenBehindAMatchingLaterProviderStillKeepsTheGuardClosed()
+    {
+        // appsettings says staging; the environment-variable provider (added later, so it wins) echoes the process.
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(Settings("true", null, ("RAILWAY_ENVIRONMENT_NAME", "staging")))
+            .AddInMemoryCollection(Settings(null, null, ("RAILWAY_ENVIRONMENT_NAME", "production")))
+            .Build();
+        var guard = new PrivateDataGuard(FixedEnvironmentVariables.Production(), configuration, new NamedHostEnvironment("Production"));
+
+        var decision = guard.Evaluate();
+
+        Assert.False(decision.IsOpen);
+        Assert.Equal(PrivateDataLockReason.ConflictingSignals, decision.Reason);
+    }
+
+    [Fact]
+    public void ANullMarkerInALaterProviderOverridingAStagingMarkerKeepsTheGuardClosed()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(Settings("true", null, ("RAILWAY_ENVIRONMENT_NAME", "staging")))
+            .AddInMemoryCollection(Settings(null, null, ("RAILWAY_ENVIRONMENT_NAME", null)))
+            .Build();
+        var guard = new PrivateDataGuard(FixedEnvironmentVariables.Staging(), configuration, new NamedHostEnvironment("Production"));
+
+        var decision = guard.Evaluate();
+
+        Assert.False(decision.IsOpen);
+        Assert.Equal(PrivateDataLockReason.ConflictingSignals, decision.Reason);
     }
 
     [Fact]

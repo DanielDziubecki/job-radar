@@ -176,13 +176,17 @@ public sealed class PrivateDataGuard(IEnvironmentVariableReader environment, ICo
             : PrivateDataDecision.Closed(PrivateDataLockReason.StagingNotEnabled);
     }
 
-    /// <summary>True when configuration holds a <c>RAILWAY_*</c> key that the process does not hold with the same value.</summary>
+    /// <summary>
+    /// True when configuration holds a <c>RAILWAY_*</c> setting that the process does not hold with the same value.
+    /// Every provider that holds the key is compared, not only the one that wins, and a setting a provider holds with
+    /// a null value counts as a setting (it can hide or override a marker). Only a synthetic section (the parent of a
+    /// nested key that no provider holds itself) is skipped; its nested keys are compared on their own.
+    /// </summary>
     private bool ConfigurationDisagrees(IReadOnlyDictionary<string, string> process)
     {
-        foreach (var (key, value) in configuration.AsEnumerable())
+        foreach (var (key, effective) in configuration.AsEnumerable())
         {
-            // A null value is a section (the parent of a nested key), not a setting.
-            if (value is null || !IsRailwayName(key))
+            if (!IsRailwayName(key))
             {
                 continue;
             }
@@ -190,13 +194,45 @@ public sealed class PrivateDataGuard(IEnvironmentVariableReader environment, ICo
             // The environment-variable provider turns "__" into ":"; compare in the process form.
             var processName = key.Replace(":", "__", StringComparison.Ordinal);
             var match = process.FirstOrDefault(p => string.Equals(p.Key, processName, StringComparison.OrdinalIgnoreCase));
-            if (match.Key is null || !string.Equals(match.Value, value, StringComparison.Ordinal))
+            foreach (var value in SettingValues(key, effective))
             {
-                return true;
+                if (match.Key is null || value is null || !string.Equals(match.Value, value, StringComparison.Ordinal))
+                {
+                    return true;
+                }
             }
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// The values configuration holds for <paramref name="key"/>: one per provider that holds it (null included). An
+    /// empty result means a synthetic section. Without access to the providers, the effective value counts, and a null
+    /// one is a setting unless the key has nested keys.
+    /// </summary>
+    private List<string?> SettingValues(string key, string? effective)
+    {
+        if (configuration is IConfigurationRoot root)
+        {
+            var values = new List<string?>();
+            foreach (var provider in root.Providers)
+            {
+                if (provider.TryGet(key, out var value))
+                {
+                    values.Add(value);
+                }
+            }
+
+            return values;
+        }
+
+        if (effective is null && configuration.GetSection(key).GetChildren().Any())
+        {
+            return [];
+        }
+
+        return [effective];
     }
 
     private bool DatabaseIsLocal()
@@ -225,6 +261,11 @@ public sealed class PrivateDataGuard(IEnvironmentVariableReader environment, ICo
         return hosts.Split(',', StringSplitOptions.TrimEntries).All(IsLocalHost);
     }
 
+    /// <summary>
+    /// True when the whole host entry is a local host, optionally with a port: <c>name</c>, <c>name:port</c>,
+    /// <c>::1</c>, <c>[::1]</c> or <c>[::1]:port</c>. Anything else, including trailing text after a bracket or a
+    /// port that is not a number from 1 to 65535, is not local.
+    /// </summary>
     private static bool IsLocalHost(string entry)
     {
         if (LocalHosts.Contains(entry))
@@ -232,16 +273,29 @@ public sealed class PrivateDataGuard(IEnvironmentVariableReader environment, ICo
             return true;
         }
 
-        // host:port, or [::1]:port
         if (entry.StartsWith('['))
         {
             var end = entry.IndexOf(']', StringComparison.Ordinal);
-            return end > 0 && LocalHosts.Contains(entry[1..end]);
+            if (end < 0 || !string.Equals(entry[1..end], "::1", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var rest = entry[(end + 1)..];
+            return rest.Length == 0 || (rest[0] == ':' && IsPort(rest[1..]));
         }
 
         var colon = entry.IndexOf(':', StringComparison.Ordinal);
-        return colon > 0 && colon == entry.LastIndexOf(':') && LocalHosts.Contains(entry[..colon]);
+        return colon > 0
+            && colon == entry.LastIndexOf(':')
+            && LocalHosts.Contains(entry[..colon])
+            && IsPort(entry[(colon + 1)..]);
     }
+
+    private static bool IsPort(string text) =>
+        text.Length is > 0 and <= 5
+        && text.All(char.IsAsciiDigit)
+        && int.Parse(text, System.Globalization.CultureInfo.InvariantCulture) is > 0 and <= 65535;
 }
 
 /// <summary>Registers the guard, shared by both hosts and by every registration that reads or writes private data.</summary>
