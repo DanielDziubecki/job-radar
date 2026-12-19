@@ -64,7 +64,7 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task MigrateOnAnEmptyDatabaseExitsZeroAndCreatesTheElevenTablesWithEightHistoryEntries()
+    public async Task MigrateOnAnEmptyDatabaseExitsZeroAndCreatesTheElevenTablesWithNineHistoryEntries()
     {
         var connectionString = await postgres.CreateEmptyDatabaseAsync();
 
@@ -75,10 +75,10 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
 
         Assert.Equal(0, run.ExitCode);
         Assert.Equal(AppTables, await AppTablesAsync(connectionString));
-        Assert.Equal(8, (await HistoryAsync(connectionString)).Count);
+        Assert.Equal(9, (await HistoryAsync(connectionString)).Count);
         var migrated = Assert.Single(run.Logs, e => e.Level == LogLevel.Information && e.Category.EndsWith("MigrateCommand", StringComparison.Ordinal));
         Assert.StartsWith("Database migrated", migrated.Message, StringComparison.Ordinal);
-        Assert.Contains("8 migration(s) applied", migrated.Message, StringComparison.Ordinal);
+        Assert.Contains("9 migration(s) applied", migrated.Message, StringComparison.Ordinal);
         AssertNoPassword(run, password);
     }
 
@@ -100,7 +100,7 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
         Assert.Equal(0, run.ExitCode);
         Assert.Equal(before, await SchemaSnapshotAsync(connectionString));
         Assert.NotEmpty(before);
-        Assert.Equal(8, historyBefore.Count);
+        Assert.Equal(9, historyBefore.Count);
         Assert.Contains(before, line => line.StartsWith("column digest_items.", StringComparison.Ordinal));
         Assert.Contains(before, line => line.StartsWith("column digest_feedback.", StringComparison.Ordinal));
         Assert.Equal(historyBefore, await HistoryRowsAsync(connectionString));
