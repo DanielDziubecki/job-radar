@@ -11,7 +11,11 @@
 #   3. the secrets: asks for the OpenRouter key in a hidden prompt, generates the digest link-signing
 #      key, and stores both in Railway only (never on disk, never printed);
 #   4. the api's public domain on port 8080, renamed to job-radar(-staging).up.railway.app if free;
-#   5. one deploy of origin/main, worker first (its pre-deploy command runs the migrations).
+#   5. checks that the api has Auth__OwnerEmail, Auth__Google__ClientId, Auth__Google__ClientSecret and
+#      ForwardedHeaders__KnownNetworks (set by you, docs/RAILWAY.md "Google sign-in"); if any is missing it
+#      stops without deploying that environment (or any after it) and names the missing variables;
+#   6. one deploy of origin/main, worker first (its pre-deploy command runs the migrations).
+# A stop in staging leaves production deployed; running the script again deploys production once more.
 # Left to you (Railway has no API for them): turning off automatic deploys, and the two project
 # tokens for the ai-factory. The script ends by saying where to click.
 #
@@ -108,6 +112,16 @@ for env in production staging; do
     domains="$(railway_domains "$env")"
   fi
   echo "api in $env: https://$(grep -x "$want" <<<"$domains" || head -n1 <<<"$domains")"
+
+  say "$env: the api's Google sign-in settings"
+  missing=()
+  for key in Auth__OwnerEmail Auth__Google__ClientId Auth__Google__ClientSecret ForwardedHeaders__KnownNetworks; do
+    has_key api "$env" "$key" || missing+=("$key")
+  done
+  if (( ${#missing[@]} > 0 )); then
+    die "api in $env is missing ${missing[*]}; nothing deployed in $env. Set them as docs/RAILWAY.md \"Google sign-in\" says, then run this again"
+  fi
+  echo "api in $env: all four set"
 
   say "$env: deploy origin/main ($sha), worker then api"
   railway redeploy --service worker --environment "$env" --commit "$sha" --yes
