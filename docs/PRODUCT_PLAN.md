@@ -100,7 +100,8 @@ what I have seen, and has no archive of offers to answer market questions from.
 - Eval set of 30 market questions with expected sources/answers.
 
 ### M4 — Grounded application helper
-- RAG over my own material: CV, project descriptions, notes, read from the private folder.
+- RAG over my own material: the CV (stored in Postgres since M1), project descriptions and
+  notes. Where project descriptions and notes are stored is decided when M4 is planned.
 - For a chosen offer: fit summary, talking points, optional cover letter.
 - Every claim cites a source chunk from my material; ungrounded claims are removed.
 - Eval: share of claims traceable to sources (target 100%), LLM-judge for relevance.
@@ -151,14 +152,15 @@ This repository is public. Nothing personal is committed to it, not even as an e
 | --- | --- | --- |
 | Profile (free-text preferences, hard filters) and CV | Postgres on Railway (staging only while production private data stays locked until the encryption idea ships); locally the Development database | the public repo, logs, traces, issues, PRs |
 | `profile.md` (legacy file profile, until the DB profile replaces it) | A file outside the repo (`Profile__Path`, see `docs/PROFILE.md`); locally in `private/` (git-ignored) | the public repo, logs, traces, issues, PRs |
-| Project descriptions, notes (M4 material) | Postgres, under the same lock as the profile and CV | the public repo, logs, traces, issues, PRs |
+| Project descriptions, notes (M4 material) | Not decided yet; decided when M4 is planned | the public repo, logs, traces, issues, PRs |
 | Eval answer keys and my labelled offers (👍/👎 ranking set, hand-checked extraction set, market-question answers) | Private repo `job-radar-evals`, no agent access | the public repo, agent sandboxes |
 | Secrets (OpenRouter key, Langfuse keys, Google sign-in credentials, link-signing key, database password) | Railway variables only | the repo, logs, agent-visible files, agent sandboxes |
 | The OpenRouter key the eval workflow uses | a GitHub Environment limited to `main` | the repo, PR workflows, agent sandboxes |
 | Offer archive, feedback, embeddings | Postgres on Railway | the repo (tests use synthetic or public sample offers) |
 
-- The code reads private material through configuration (a path or a secret), never from a
-  path inside the repo. Tests and examples use a fictional profile.
+- The profile and CV are read from Postgres. Only the legacy `profile.md` is read from a file,
+  through a configured path (`Profile__Path`), never from a path inside the repo. Secrets come
+  from configuration. Tests and examples use a fictional profile.
 - Telemetry is content-free, and spans and logs redact `profile.md` content (see Constraints → Privacy).
 ## How the factory builds it
 - Agents work in the `job-radar` Incus sandbox (factory ADR-011). They never hold the app's
@@ -204,7 +206,8 @@ Every bug fix starts with a failing test; every prompt change runs the eval sets
 4. ~~Hosting the app~~: decided, Railway (`docs/RAILWAY.md`): the factory deploys staging
    then production there.
 5. ~~Location and backup of `profile.md` and the M4 material~~: superseded; the profile and CV
-   live in Postgres (M1), so they share the database's location and backups.
+   live in Postgres (M1), so they share the database's location and backups. Storage of the
+   other M4 material is decided when M4 is planned.
 
 ## Follow-up ideas (not in M1)
 - CV tailoring: a tailored CV for an offer I rate 👍, with grounding, gap questions, confirmed
