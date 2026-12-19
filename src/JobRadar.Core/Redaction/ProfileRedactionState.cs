@@ -9,7 +9,7 @@ public sealed class ProfileRedactionState
 {
     private readonly Lock _gate = new();
     private readonly List<string> _texts = [];
-    private volatile ProfileMatcher _matcher = new(null);
+    private volatile ProfileMatcher _matcher = new((string?)null);
 
     /// <summary>The current matcher; inactive until non-blank text has been added.</summary>
     public ProfileMatcher Matcher => _matcher;
@@ -30,7 +30,8 @@ public sealed class ProfileRedactionState
             }
 
             _texts.Add(text);
-            _matcher = new ProfileMatcher(string.Join('\n', _texts));
+            // Each text is matched on its own (never joined), so adding one keeps every earlier match.
+            _matcher = new ProfileMatcher(_texts);
         }
     }
 }
