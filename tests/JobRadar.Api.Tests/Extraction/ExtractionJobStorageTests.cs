@@ -177,6 +177,7 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         answer["title"] = "   ";
         answer["company"] = offer.Marker;
         var exporter = new CollectingExporter();
+        IReadOnlyList<Activity> spans;
         using var tracing = Sdk.CreateTracerProviderBuilder()
             .AddSource(JobRadarActivitySources.Name)
             .AddProcessor(new SimpleActivityExportProcessor(exporter))
@@ -185,9 +186,19 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         var fake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(answer.ToJsonString() + " " + offer.Marker));
         await using var services = BuildServices(db, fake, logs: logs);
 
-        await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
-        tracing.ForceFlush();
-        var spans = exporter.Spans;
+        // The tracer provider listens process-wide, and other test classes run extraction in parallel on their own
+        // databases, where raw offer ids also start at 1. A recorded parent activity gives this run its own trace,
+        // so only its spans are checked.
+        using (var run = new Activity("extraction-test-run"))
+        {
+            run.ActivityTraceFlags = ActivityTraceFlags.Recorded;
+            run.Start();
+            await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+            run.Stop();
+            tracing.ForceFlush();
+            var traceId = run.TraceId;
+            spans = [.. exporter.Spans.Where(s => s.TraceId == traceId)];
+        }
 
         var warning = Assert.Single(logs.Entries, e => e.Level == LogLevel.Warning);
         var state = warning.State.ToDictionary(p => p.Key, p => Convert.ToString(p.Value, System.Globalization.CultureInfo.InvariantCulture));
