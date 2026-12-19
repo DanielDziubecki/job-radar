@@ -1,0 +1,102 @@
+using JobRadar.Core.Cost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+
+namespace JobRadar.Core.Storage;
+
+/// <summary>
+/// One cost approval recorded by the worker's <c>cost-project</c> command: the projected worst-case monthly LLM cost
+/// of the deployed settings in one environment, at or under the budget, bound to the hash of every assumption
+/// (<see cref="CostProjection"/>). Valid while the clock is before <see cref="ExpiresAt"/>.
+/// </summary>
+public sealed class CostApproval
+{
+    /// <summary>How long an approval stays valid.</summary>
+    public static readonly TimeSpan Validity = TimeSpan.FromDays(30);
+
+    /// <summary>Creates the approval of <paramref name="environment"/>, valid for <see cref="Validity"/> from <paramref name="createdAt"/> (UTC).</summary>
+    public CostApproval(string environment, string assumptionsHash, decimal projectedMonthlyUsd, bool warning, string breakdown, DateTimeOffset createdAt)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(environment);
+        ArgumentException.ThrowIfNullOrWhiteSpace(breakdown);
+        if (assumptionsHash is not { Length: 64 } || !assumptionsHash.All(c => char.IsAsciiDigit(c) || c is >= 'a' and <= 'f'))
+        {
+            throw new ArgumentException("The assumptions hash must be a lowercase SHA-256 hex string.", nameof(assumptionsHash));
+        }
+
+        if (createdAt.Offset != TimeSpan.Zero)
+        {
+            throw new ArgumentException("The creation time must be in UTC.", nameof(createdAt));
+        }
+
+        Environment = environment;
+        AssumptionsHash = assumptionsHash;
+        ProjectedMonthlyUsd = projectedMonthlyUsd;
+        Warning = warning;
+        Breakdown = breakdown;
+        CreatedAt = createdAt;
+        ExpiresAt = createdAt + Validity;
+    }
+
+    /// <summary>The row id.</summary>
+    public long Id { get; private set; }
+
+    /// <summary>The environment the approval holds in (<c>RAILWAY_ENVIRONMENT_NAME</c>, else the host environment).</summary>
+    public string Environment { get; private set; }
+
+    /// <summary>The SHA-256 of every assumption: models, base URL, prices, limits, retries and volumes.</summary>
+    public string AssumptionsHash { get; private set; }
+
+    /// <summary>The projected worst-case monthly cost, in USD.</summary>
+    public decimal ProjectedMonthlyUsd { get; private set; }
+
+    /// <summary>Whether the projection is above 80% of the budget.</summary>
+    public bool Warning { get; private set; }
+
+    /// <summary>The per-step breakdown as JSON: an array of {step, requests, usd}.</summary>
+    public string Breakdown { get; private set; }
+
+    /// <summary>When the approval was recorded, in UTC.</summary>
+    public DateTimeOffset CreatedAt { get; private set; }
+
+    /// <summary>The end of validity (<see cref="CreatedAt"/> + 30 days), exclusive.</summary>
+    public DateTimeOffset ExpiresAt { get; private set; }
+}
+
+/// <summary>Finding the cost approval that holds for the current settings (M1-T12 gates CV-backed ranking on it).</summary>
+public static class CostApprovals
+{
+    /// <summary>The variable Railway sets to the environment's name.</summary>
+    public const string RailwayEnvironmentSetting = "RAILWAY_ENVIRONMENT_NAME";
+
+    /// <summary>The environment an approval is bound to: <c>RAILWAY_ENVIRONMENT_NAME</c> when set, else <paramref name="hostEnvironmentName"/>.</summary>
+    public static string EnvironmentOf(IConfiguration configuration, string hostEnvironmentName)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        var railway = configuration[RailwayEnvironmentSetting];
+        return string.IsNullOrWhiteSpace(railway) ? hostEnvironmentName : railway.Trim();
+    }
+
+    /// <summary>
+    /// The newest approval for <paramref name="environment"/> whose hash equals the hash of the settings in
+    /// <paramref name="configuration"/> and which is still valid at <paramref name="now"/> (now &lt; ExpiresAt), or null.
+    /// Settings that cannot be approved have no valid approval.
+    /// </summary>
+    public static async Task<CostApproval?> FindValidAsync(
+        OfferDbContext context, IConfiguration configuration, string environment, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var projection = CostProjection.Evaluate(configuration);
+        if (!projection.Approved || projection.AssumptionsHash is not { } hash)
+        {
+            return null;
+        }
+
+        var utcNow = now.ToUniversalTime();
+        return await context.CostApprovals.AsNoTracking()
+            .Where(a => a.Environment == environment && a.AssumptionsHash == hash && a.ExpiresAt > utcNow)
+            .OrderByDescending(a => a.CreatedAt)
+            .ThenByDescending(a => a.Id)
+            .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+    }
+}
