@@ -83,8 +83,10 @@ public sealed partial class DigestFeedbackEndpointTests(PostgresContainerFixture
         Assert.Equal("text/html; charset=utf-8", response.Content.Headers.ContentType?.ToString());
         Assert.True(response.Headers.CacheControl?.NoStore, "Cache-Control: no-store is missing");
         Assert.Contains("Your <em>👍</em> is not recorded yet.", WebUtility.HtmlDecode(body), StringComparison.Ordinal);
-        Assert.Equal(($"/digests/items/{item}/rating", "up"), ConfirmForm(body));
-        Assert.False(string.IsNullOrEmpty(AntiforgeryToken(body)));
+        var form = ConfirmForm(body);
+        Assert.Equal($"/digests/items/{item}/rating", form.Action);
+        Assert.Equal("up", form.Vote);
+        Assert.False(string.IsNullOrEmpty(form.Antiforgery));
         Assert.DoesNotContain(token, body, StringComparison.Ordinal);
         Assert.Empty(await FeedbackRowsAsync(db));
     }
@@ -105,7 +107,9 @@ public sealed partial class DigestFeedbackEndpointTests(PostgresContainerFixture
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Contains("Your <em>👎</em> is not recorded yet.", WebUtility.HtmlDecode(body), StringComparison.Ordinal);
-        Assert.Equal(($"/digests/items/{item}/rating", "down"), ConfirmForm(body));
+        var form = ConfirmForm(body);
+        Assert.Equal($"/digests/items/{item}/rating", form.Action);
+        Assert.Equal("down", form.Vote);
         Assert.Empty(await FeedbackRowsAsync(db));
     }
 
@@ -124,9 +128,9 @@ public sealed partial class DigestFeedbackEndpointTests(PostgresContainerFixture
         await GoogleSignIn.SignInOwnerAsync(browser, google);
         using var page = await browser.GetAsync(FeedbackPath(DigestLinkToken.Create(Signer, item, DigestVote.Up)));
         var body = await page.Content.ReadAsStringAsync();
-        var (action, vote) = ConfirmForm(body);
+        var form = ConfirmForm(body);
 
-        using var confirm = await browser.PostFormAsync(action, [new("__RequestVerificationToken", AntiforgeryToken(body)), new("vote", vote)]);
+        using var confirm = await browser.PostFormAsync(form.Action, form.Fields);
         var afterLink = await FeedbackVotesAsync(db);
         await ClearFeedbackAsync(db);
         using var latest = await browser.GetAsync("/digests/latest");
@@ -174,8 +178,8 @@ public sealed partial class DigestFeedbackEndpointTests(PostgresContainerFixture
 
         using var response = await browser.GetAsync(FeedbackPath(DigestLinkToken.Create(Signer, existing + 1000, DigestVote.Up)));
         var body = await response.Content.ReadAsStringAsync();
-        var (action, vote) = ConfirmForm(body);
-        using var confirm = await browser.PostFormAsync(action, [new("__RequestVerificationToken", AntiforgeryToken(body)), new("vote", vote)]);
+        var form = ConfirmForm(body);
+        using var confirm = await browser.PostFormAsync(form.Action, form.Fields);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, confirm.StatusCode);
@@ -291,7 +295,9 @@ public sealed partial class DigestFeedbackEndpointTests(PostgresContainerFixture
             Assert.Equal("text/html; charset=utf-8", closed.Content.Headers.ContentType?.ToString());
             Assert.True(closed.Headers.CacheControl?.NoStore, "Cache-Control: no-store is missing");
             Assert.Contains("Your <em>👎</em> is not recorded yet.", WebUtility.HtmlDecode(body), StringComparison.Ordinal);
-            Assert.Equal(($"/digests/items/{item}/rating", "down"), ConfirmForm(body));
+            var form = ConfirmForm(body);
+            Assert.Equal($"/digests/items/{item}/rating", form.Action);
+            Assert.Equal("down", form.Vote);
             Assert.DoesNotContain(down, body, StringComparison.Ordinal);
         }
 
@@ -322,7 +328,9 @@ public sealed partial class DigestFeedbackEndpointTests(PostgresContainerFixture
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Contains("This rating link is not valid.", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         Assert.Equal(HttpStatusCode.OK, valid.StatusCode);
-        Assert.Equal(($"/digests/items/{item}/rating", "up"), ConfirmForm(await valid.Content.ReadAsStringAsync()));
+        var form = ConfirmForm(await valid.Content.ReadAsStringAsync());
+        Assert.Equal($"/digests/items/{item}/rating", form.Action);
+        Assert.Equal("up", form.Vote);
         Assert.Empty(await FeedbackRowsAsync(db));
     }
 
@@ -356,8 +364,8 @@ public sealed partial class DigestFeedbackEndpointTests(PostgresContainerFixture
         using (var page = await browser.GetAsync(FeedbackPath(up)))
         {
             var body = await page.Content.ReadAsStringAsync();
-            var (action, vote) = ConfirmForm(body);
-            using var confirm = await browser.PostFormAsync(action, [new("__RequestVerificationToken", AntiforgeryToken(body)), new("vote", vote)]);
+            var form = ConfirmForm(body);
+            using var confirm = await browser.PostFormAsync(form.Action, form.Fields);
             Assert.Equal(HttpStatusCode.SeeOther, confirm.StatusCode);
         }
 
@@ -399,17 +407,36 @@ public sealed partial class DigestFeedbackEndpointTests(PostgresContainerFixture
     [GeneratedRegex("name=\"__RequestVerificationToken\" type=\"hidden\" value=\"(?<value>[^\"]+)\"")]
     private static partial Regex AntiforgeryField();
 
-    [GeneratedRegex("<form class=\"confirm-form\" method=\"post\" action=\"(?<action>[^\"]+)\">.*?<input type=\"hidden\" name=\"vote\" value=\"(?<vote>[^\"]+)\">.*?</form>", RegexOptions.Singleline)]
+    [GeneratedRegex("<form class=\"confirm-form\" method=\"post\" action=\"(?<action>[^\"]+)\">(?<inner>.*?)</form>", RegexOptions.Singleline)]
     private static partial Regex ConfirmFormPattern();
+
+    [GeneratedRegex("<input type=\"hidden\" name=\"vote\" value=\"(?<vote>[^\"]+)\">")]
+    private static partial Regex VoteField();
+
+    [GeneratedRegex("<button[^>]*type=\"submit\"[^>]*>")]
+    private static partial Regex SubmitButton();
 
     private static string AntiforgeryToken(string page) =>
         AntiforgeryField().Matches(page).Select(m => WebUtility.HtmlDecode(m.Groups["value"].Value)).LastOrDefault() ?? string.Empty;
 
-    /// <summary>The confirmation form's action and vote; fails unless the page has exactly one.</summary>
-    private static (string Action, string Vote) ConfirmForm(string page)
+    private sealed record ConfirmationForm(string Action, string Vote, string Antiforgery)
+    {
+        /// <summary>The fields a browser submits with this form: its own vote and antiforgery token, nothing else.</summary>
+        public KeyValuePair<string, string>[] Fields => [new("__RequestVerificationToken", Antiforgery), new("vote", Vote)];
+    }
+
+    /// <summary>
+    /// The page's one confirmation form, read only from inside that form: its action, its single vote field, its single
+    /// antiforgery field (never the sign-out form's) and exactly one submit button. Fails if any of them is missing.
+    /// </summary>
+    private static ConfirmationForm ConfirmForm(string page)
     {
         var match = Assert.Single(ConfirmFormPattern().Matches(page));
-        return (WebUtility.HtmlDecode(match.Groups["action"].Value), match.Groups["vote"].Value);
+        var inner = match.Groups["inner"].Value;
+        var vote = Assert.Single(VoteField().Matches(inner)).Groups["vote"].Value;
+        var antiforgery = WebUtility.HtmlDecode(Assert.Single(AntiforgeryField().Matches(inner)).Groups["value"].Value);
+        Assert.Single(SubmitButton().Matches(inner));
+        return new ConfirmationForm(WebUtility.HtmlDecode(match.Groups["action"].Value), vote, antiforgery);
     }
 
     private static HttpClient CreateClient(WebApplicationFactory<Program> factory) =>
