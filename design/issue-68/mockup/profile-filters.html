@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Profile · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="filters.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, home">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="12" cy="12" r="1.75" fill="currentColor"/>
+        </svg>
+        Job Radar
+      </a>
+      <div class="session">
+        <span class="who" title="Signed in as">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Sign out</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Profile · Hard filters saved</p>
+        <h1>Tell the radar <em>what you're after.</em></h1>
+        <p class="lead">Write it the way you'd brief a friend who reads job boards for you. The next run ranks every new offer against it.</p>
+
+        <form class="editor" method="post" action="/profile">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <div class="panel">
+            <label class="field-label" for="preferences">What I'm looking for</label>
+            <p class="field-hint" id="preferences-hint">
+              <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 7v4.5M8 4.6v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+              <span>This text goes to the ranking model, which weighs every offer against it. It filters out no offer: nothing is hidden because of what you write here.</span>
+            </p>
+            <textarea class="field" id="preferences" name="Preferences" rows="8" maxlength="8000" required aria-describedby="preferences-hint preferences-limit">Senior backend role moving from .NET into AI engineering: building LLM features, retrieval and evaluation pipelines in production, not research.
+
+Stack: C# and .NET stay my core; I want to add Python, vector search and agent frameworks. Teams that already ship LLM features and measure them get a strong plus.
+
+Good signs: a small product team, ownership from design to on-call, a written engineering culture, real users.</textarea>
+            <div class="editor-foot">
+              <span class="count" id="preferences-limit"><strong>486</strong> of 8,000 characters</span>
+              <button class="btn btn-primary" type="submit">Save preferences</button>
+            </div>
+          </div>
+          <p class="stamp">Last saved <span class="mono">18 Dec 2026, 21:10 UTC</span></p>
+        </form>
+
+        <section class="filters-section" id="hard-filters" aria-labelledby="filters-title">
+          <div class="section-head">
+            <h2 id="filters-title">Hard filters</h2>
+            <span class="tally"><strong>5</strong> of 7 rules set</span>
+          </div>
+          <p class="drop-note" id="filters-note">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16l-6 7.5V19l-4 1.5v-8z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+            <span><strong>Matching offers are dropped before ranking.</strong> The model never sees them and they never reach the digest. Separate values with commas; leave a field blank for no rule.</span>
+          </p>
+
+          <div class="notice" role="status">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <p><strong>Hard filters saved.</strong> The next run uses them as a new profile version. A run already in progress keeps the version it started with.</p>
+          </div>
+
+          <form class="filters" method="post" action="/profile?handler=HardFilters">
+            <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+            <div class="panel">
+              <fieldset class="rules" aria-describedby="filters-note">
+                <legend class="panel-label" hidden>Hard filters</legend>
+
+                <div class="rule">
+                  <label class="rule-label" for="hf-company"><span class="dot dot-on" aria-hidden="true"></span>Company</label>
+                  <div class="rule-body">
+                    <input class="input" id="hf-company" name="HardFilters.Company" type="text" value="Northwind Outsourcing, Contoso Staffing, Fabrikam Body Leasing Group" aria-describedby="hf-company-hint">
+                    <p class="rule-hint" id="hf-company-hint">Exact company names, any case.</p>
+                  </div>
+                </div>
+
+                <div class="rule">
+                  <label class="rule-label" for="hf-seniority"><span class="dot dot-on" aria-hidden="true"></span>Seniority</label>
+                  <div class="rule-body">
+                    <input class="input" id="hf-seniority" name="HardFilters.Seniority" type="text" value="junior, mid" aria-describedby="hf-seniority-hint">
+                    <p class="rule-hint" id="hf-seniority-hint">For example <code>junior, mid</code>.</p>
+                  </div>
+                </div>
+
+                <div class="rule">
+                  <label class="rule-label" for="hf-contract"><span class="dot" aria-hidden="true"></span>Contract type</label>
+                  <div class="rule-body">
+                    <input class="input" id="hf-contract" name="HardFilters.ContractType" type="text" value="" placeholder="No rule" aria-describedby="hf-contract-hint">
+                    <p class="rule-hint" id="hf-contract-hint">Dropped only when every contract the offer lists is here.</p>
+                  </div>
+                </div>
+
+                <div class="rule">
+                  <label class="rule-label" for="hf-workmode"><span class="dot dot-on" aria-hidden="true"></span>Work mode</label>
+                  <div class="rule-body">
+                    <input class="input" id="hf-workmode" name="HardFilters.WorkMode" type="text" value="on-site" aria-describedby="hf-workmode-hint">
+                    <p class="rule-hint" id="hf-workmode-hint">Any of <code>remote</code>, <code>hybrid</code>, <code>office</code> or <code>on-site</code>.</p>
+                  </div>
+                </div>
+
+                <div class="rule">
+                  <label class="rule-label" for="hf-location"><span class="dot" aria-hidden="true"></span>Location</label>
+                  <div class="rule-body">
+                    <input class="input" id="hf-location" name="HardFilters.Location" type="text" value="" placeholder="No rule" aria-describedby="hf-location-hint">
+                    <p class="rule-hint" id="hf-location-hint">Dropped only when every location the offer lists is here.</p>
+                  </div>
+                </div>
+
+                <div class="rule">
+                  <label class="rule-label" for="hf-skill"><span class="dot dot-on" aria-hidden="true"></span>Skill</label>
+                  <div class="rule-body">
+                    <input class="input" id="hf-skill" name="HardFilters.Skill" type="text" value="SAP ABAP, COBOL, Delphi" aria-describedby="hf-skill-hint">
+                    <p class="rule-hint" id="hf-skill-hint">Dropped when the offer requires any of these.</p>
+                  </div>
+                </div>
+
+                <div class="rule">
+                  <span class="rule-label" id="hf-floor-label"><span class="dot dot-on" aria-hidden="true"></span>Salary floor</span>
+                  <div class="rule-body" role="group" aria-labelledby="hf-floor-label" aria-describedby="hf-floor-hint">
+                    <div class="floor">
+                      <div class="floor-amount">
+                        <label for="hf-amount">Amount</label>
+                        <input class="input" id="hf-amount" name="HardFilters.SalaryAmount" type="text" inputmode="decimal" value="180.50">
+                      </div>
+                      <div>
+                        <label for="hf-currency">Currency</label>
+                        <input class="input input-currency" id="hf-currency" name="HardFilters.SalaryCurrency" type="text" maxlength="3" value="PLN">
+                      </div>
+                      <div>
+                        <label for="hf-period">Per</label>
+                        <div class="select">
+                          <select class="input" id="hf-period" name="HardFilters.SalaryPeriod">
+                            <option value="">—</option>
+                            <option value="hour" selected>hour</option>
+                            <option value="day">day</option>
+                            <option value="month">month</option>
+                            <option value="year">year</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                    <p class="rule-hint" id="hf-floor-hint">Dropped when every salary in this currency and period tops out below it. Fill all three, or none.</p>
+                  </div>
+                </div>
+              </fieldset>
+
+              <div class="editor-foot">
+                <span class="count">Checked against the next run</span>
+                <button class="btn btn-primary" type="submit">Save hard filters</button>
+              </div>
+            </div>
+            <p class="stamp">Last saved <span class="mono">19 Dec 2026, 08:42 UTC</span></p>
+          </form>
+        </section>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+            <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
+            <line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/>
+            <circle class="blip" cx="24" cy="24" r="2.5"/>
+          </svg>
+          <span class="panel-label" id="usage-title">How the radar uses this</span>
+        </div>
+        <dl class="facts">
+          <div>
+            <dt>Preferences</dt>
+            <dd>Read by the ranking model with <strong>every offer</strong>. They drop nothing.</dd>
+          </div>
+          <div>
+            <dt>Hard filters</dt>
+            <dd>Applied <strong>first</strong>. A matching offer is not scored and not shown.</dd>
+          </div>
+          <div>
+            <dt>Run report</dt>
+            <dd>Each run counts the offers the filters dropped and lists their ids, nothing else.</dd>
+          </div>
+          <div>
+            <dt>Versions</dt>
+            <dd>Changing either one makes a new version. A run that already started keeps its version.</dd>
+          </div>
+          <div>
+            <dt>Privacy</dt>
+            <dd>Stored in your database only. Never written to logs or traces.</dd>
+          </div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · private, single owner</div>
+  </footer>
+</body>
+</html>
