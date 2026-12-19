@@ -96,7 +96,8 @@ public sealed partial class OwnerSignInTests
         using var response = await browser.GetAsync(path);
 
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
-        var location = response.Headers.Location!;
+        var location = response.Headers.Location;
+        Assert.NotNull(location);
         Assert.Equal(FakeGoogle.AuthorizationEndpoint, location.GetLeftPart(UriPartial.Path));
         var query = QueryHelpers.ParseQuery(location.Query);
         Assert.Equal("select_account", query["prompt"].ToString());
@@ -124,7 +125,8 @@ public sealed partial class OwnerSignInTests
         using var response = await browser.GetAsync(path);
 
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
-        var location = response.Headers.Location!;
+        var location = response.Headers.Location;
+        Assert.NotNull(location);
         Assert.Equal(FakeGoogle.AuthorizationEndpoint, location.GetLeftPart(UriPartial.Path));
         Assert.False(QueryHelpers.ParseQuery(location.Query).ContainsKey("prompt"), $"{path} sent a prompt: {location.Query}");
     }
@@ -276,13 +278,14 @@ public sealed partial class OwnerSignInTests
         using var denied = await browser.GetAsync("/denied");
         var retryHref = TryAnotherAccountHref(await denied.Content.ReadAsStringAsync());
         using var challenge = await browser.GetAsync(retryHref);
-        var authorization = challenge.Headers.Location!;
+        Assert.Equal(HttpStatusCode.Redirect, challenge.StatusCode);
+        var authorization = challenge.Headers.Location;
+        Assert.NotNull(authorization);
         var state = QueryHelpers.ParseQuery(authorization.Query)["state"].ToString();
         var code = google.Authorize(authorization, SyntheticAuth.OwnerEmail, true);
         using var callback = await browser.GetAsync($"/signin-oidc?code={Uri.EscapeDataString(code)}&state={Uri.EscapeDataString(state)}");
         using var home = await browser.GetAsync("/");
 
-        Assert.Equal(HttpStatusCode.Redirect, challenge.StatusCode);
         Assert.Equal("select_account", QueryHelpers.ParseQuery(authorization.Query)["prompt"].ToString());
         Assert.Equal(HttpStatusCode.Redirect, callback.StatusCode);
         Assert.Equal("/", callback.Headers.Location?.OriginalString);
