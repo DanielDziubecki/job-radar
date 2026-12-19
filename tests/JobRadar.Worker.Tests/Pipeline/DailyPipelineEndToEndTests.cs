@@ -97,6 +97,100 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         Assert.Equal(3, await context.OfferScores.CountAsync(s => s.Status == JobRadar.Core.Storage.ScoreStatus.Succeeded));
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithNoLimitsConfiguredTheJobsOwnRequestsPassTheRealOpenRouterAdaptersAndGiveTheSameDigest()
+    {
+        // M1-T11 AC1: the same fixture offers and profile, but every extraction, ranking and embedding request the
+        // jobs build goes through the real OpenRouter clients (request policy, limits, max_tokens) to a recording
+        // handler that answers as the scripted clients do. No Llm:Limits setting is configured.
+        var handler = new RecordingHttpHandler { Respond = OpenRouterAnswer };
+        var run = await ArrangeAsync(openRouter: handler);
+
+        var summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.All(summary.Stages, s => Assert.Equal(PipelineStageStatus.Succeeded, s.Status));
+        var digestId = Assert.IsType<long>(summary.DigestId);
+        var offers = HtmlOffers(await File.ReadAllTextAsync(Path.Combine(run.DeliveryDirectory, $"digest-{digestId}.html")));
+        Assert.Equal(
+            [
+                (Title("002"), "Strong fit for retrieval work.", "Missing: LangGraph"),
+                (Title("001"), "Good fit for backend work.", "Missing: Python, Rust"),
+                (Title("003"), "Same score, later offer.", "Missing: nothing"),
+            ],
+            offers.Select(o => (o.Title, o.Reason, o.Gaps)));
+
+        var requests = handler.Requests;
+        var chat = requests.Where(r => r.Uri!.AbsolutePath.EndsWith("/chat/completions", StringComparison.Ordinal)).ToList();
+        Assert.Equal(3, chat.Count(r => ModelOf(r) == ExtractionModel));
+        Assert.Equal(3, chat.Count(r => ModelOf(r) == RankingModel));
+        Assert.All(chat, r => Assert.True(Body(r)["max_tokens"]!.GetValue<int>() > 0));
+        var embedding = Assert.Single(requests, r => r.Uri!.AbsolutePath.EndsWith("/embeddings", StringComparison.Ordinal));
+        Assert.Equal(3, Body(embedding)["input"]!.AsArray().Count);
+        Assert.Equal(7, requests.Count);
+
+        await using var context = JobRadar.Api.Tests.Support.PostgresContainerFixture.NewContext(run.Database);
+        Assert.Empty(await context.OfferExtractions.AsNoTracking().Where(e => e.FailureReason == LlmInputTooLargeException.ReasonCode).ToListAsync());
+        Assert.Empty(await context.OfferScores.AsNoTracking().Where(e => e.FailureReason == LlmInputTooLargeException.ReasonCode).ToListAsync());
+        Assert.Equal(3, await context.OfferExtractions.CountAsync(e => e.Status == JobRadar.Core.Storage.ExtractionStatus.Succeeded));
+        Assert.Equal(3, await context.OfferScores.CountAsync(s => s.Status == JobRadar.Core.Storage.ScoreStatus.Succeeded));
+    }
+
+    private const string ExtractionModel = "synthetic/extract-pinned";
+    private const string RankingModel = "synthetic/rank-pinned";
+    private static readonly string[] FixtureNumbers = ["001", "002", "003"];
+
+    private static JsonNode Body(RecordedLlmRequest request) => JsonNode.Parse(request.Body)!;
+
+    private static string? ModelOf(RecordedLlmRequest request) => Body(request)["model"]?.GetValue<string>();
+
+    /// <summary>
+    /// Answers like the scripted clients: extraction and ranking by the fixture marker in the user message, and one
+    /// orthogonal vector per embedding input (so no two fixture offers are similar).
+    /// </summary>
+    private static HttpResponseMessage OpenRouterAnswer(RecordedLlmRequest request)
+    {
+        var body = Body(request);
+        if (request.Uri!.AbsolutePath.EndsWith("/embeddings", StringComparison.Ordinal))
+        {
+            var inputs = body["input"]!.AsArray().Count;
+            var data = new JsonArray();
+            for (var i = 0; i < inputs; i++)
+            {
+                var vector = new JsonArray();
+                for (var d = 0; d < inputs; d++)
+                {
+                    vector.Add(d == i ? 1f : 0f);
+                }
+
+                data.Add(new JsonObject { ["object"] = "embedding", ["index"] = i, ["embedding"] = vector });
+            }
+
+            return RecordingHttpHandler.Json(HttpStatusCode.OK, new JsonObject
+            {
+                ["object"] = "list",
+                ["model"] = EmbeddingModel,
+                ["data"] = data,
+                ["usage"] = new JsonObject { ["prompt_tokens"] = inputs, ["total_tokens"] = inputs, ["cost"] = EmbeddingCostPerCall },
+            }.ToJsonString());
+        }
+
+        var user = string.Join('\n', body["messages"]!.AsArray()
+            .Where(m => m!["role"]!.GetValue<string>() == "user")
+            .Select(m => m!["content"]!.ToJsonString()));
+        var fixture = FixtureNumbers.Single(f => user.Contains($"synthetic-{f}", StringComparison.Ordinal));
+        var (answer, cost) = ModelOf(request) == ExtractionModel
+            ? (ExtractionAnswer(fixture), ExtractionCostPerCall)
+            : fixture switch
+            {
+                "001" => (RankingAnswer(70, "Good fit for backend work.", ["Python", "Rust"]), RankingCostPerCall),
+                "002" => (RankingAnswer(90, "Strong fit for retrieval work.", ["LangGraph"]), RankingCostPerCall),
+                _ => (RankingAnswer(70, "Same score, later offer.", []), RankingCostPerCall),
+            };
+        var usage = $"{{\"prompt_tokens\":100,\"completion_tokens\":20,\"total_tokens\":120,\"cost\":{cost.ToString("R", System.Globalization.CultureInfo.InvariantCulture)}}}";
+        return RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.ChatJson(answer, usage));
+    }
+
     // ---- AC2: spans per stage with cost, under one run span --------------------------------------------------
 
     [Fact]
@@ -390,7 +484,8 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         Exception? rankingException = null,
         int offerCount = 0,
         ScriptedEmbeddingGenerator? embeddings = null,
-        ILoggerProvider? slowLogger = null)
+        ILoggerProvider? slowLogger = null,
+        RecordingHttpHandler? openRouter = null)
     {
         var database = await postgres.CreateMigratedDatabaseAsync();
         var fixtures = Directory.CreateDirectory(Path.Combine(_root, "fixtures")).FullName;
@@ -455,9 +550,23 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             builder.Services.AddSingleton(time);
         }
 
-        builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Extraction, extraction);
-        builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Ranking, ranking);
-        builder.Services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(embeddings);
+        if (openRouter is null)
+        {
+            builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Extraction, extraction);
+            builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Ranking, ranking);
+            builder.Services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(embeddings);
+        }
+        else
+        {
+            // The real OpenRouter clients, over the recording handler and a synthetic key.
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [TelemetryTestSettings.LlmExtractionModel] = ExtractionModel,
+                [TelemetryTestSettings.LlmRankingModel] = RankingModel,
+            });
+            builder.Services.AddSingleton<ILlmApiKeyProvider>(new FixedLlmApiKeyProvider(SyntheticLlmKey.Create("pipeline")));
+            builder.Services.AddHttpClient(LlmServiceCollectionExtensions.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => openRouter);
+        }
         var spans = new InMemorySpans();
         spans.AttachTo(builder.Services);
         var logs = new CollectingLoggerProvider();

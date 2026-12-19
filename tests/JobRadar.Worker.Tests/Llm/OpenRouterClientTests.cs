@@ -795,43 +795,6 @@ public sealed class OpenRouterClientTests
             c => string.Equals(c.Key, "ApiKey", StringComparison.OrdinalIgnoreCase));
     }
 
-    // ---- M1-T11 AC1: fixture-sized requests pass with no limits configured -----------------------------
-
-    [Fact]
-    public async Task WithNoLimitsConfiguredTheFixtureOffersExtractionRankingAndEmbeddingRequestsAllReachTheHandler()
-    {
-        await using var host = await LlmHost.StartAsync();
-        var fixtures = Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Ingestion", "Fixtures"), "*.json").Order().ToList();
-        var profile = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Profile", "profile.example.md"));
-        Assert.Equal(3, fixtures.Count);
-
-        foreach (var fixture in fixtures)
-        {
-            var payload = await File.ReadAllTextAsync(fixture);
-            await host.Chat(LlmSteps.Extraction).GetResponseAsync(
-                [
-                    new ChatMessage(ChatRole.System, ExtractionJob.SystemPrompt),
-                    new ChatMessage(ChatRole.User, $"{ExtractionJob.PayloadStart}\n{payload}\n{ExtractionJob.PayloadEnd}"),
-                ],
-                new ChatOptions { ResponseFormat = ExtractedOfferParser.ResponseFormat });
-            await host.Chat(LlmSteps.Ranking).GetResponseAsync(
-                [
-                    new ChatMessage(ChatRole.System, RankingJob.SystemPrompt),
-                    new ChatMessage(ChatRole.User, $"{profile}\n{RankingJob.PayloadStart}\n{payload}\n{RankingJob.PayloadEnd}"),
-                ],
-                new ChatOptions { ResponseFormat = RankingAnswerParser.ResponseFormat }.WithProfileData());
-        }
-
-        host.Handler.Respond = EmbeddingPerInput;
-        var texts = fixtures.Select(f => DeduplicationJob.CanonicalText("Synthetic Engineer", "Fictional Company", ["C#"], File.ReadAllText(f))).ToList();
-        var vectors = await host.Embeddings.GenerateAsync(texts);
-
-        Assert.Equal(3, vectors.Count);
-        Assert.Equal(7, host.Handler.Requests.Count);
-        Assert.Equal(6, host.Handler.Requests.Count(r => r.Uri!.AbsolutePath.EndsWith("/chat/completions", StringComparison.Ordinal)));
-        Assert.Single(host.Handler.Requests, r => r.Uri!.AbsolutePath.EndsWith("/embeddings", StringComparison.Ordinal));
-    }
-
     // ---- M1-T11 AC2: the complete body is checked against the step's input limit ----------------------
 
     [Theory]

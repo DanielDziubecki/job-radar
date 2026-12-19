@@ -387,6 +387,8 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             "INSERT INTO cost_approvals (environment, assumptions_hash, projected_monthly_usd, warning, breakdown, created_at, expires_at) "
             + "VALUES ('staging', repeat('a', 64), 12.5, false, '[]', now(), now() + interval '30 days');");
         var before = await EightTableRowsAsync(connectionString);
+        var feedbackBefore = await FeedbackRowSnapshotAsync(connectionString);
+        Assert.Single(feedbackBefore);
         Assert.Equal(1, await CostApprovalCountAsync(connectionString));
 
         await using (var context = PostgresContainerFixture.NewContext(connectionString))
@@ -397,7 +399,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         Assert.Equal(FeedbackTables, await OfferTablesPresentAsync(connectionString));
         Assert.Equal(6, await HistoryCountAsync(connectionString));
         Assert.Equal(before, await EightTableRowsAsync(connectionString));
-        Assert.Equal(["1 Up"], await FeedbackRowsAsync(connectionString));
+        Assert.Equal(feedbackBefore, await FeedbackRowSnapshotAsync(connectionString));
 
         await using (var context = PostgresContainerFixture.NewContext(connectionString))
         {
@@ -407,7 +409,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         Assert.Equal(LatestTables, await OfferTablesPresentAsync(connectionString));
         Assert.Equal(7, await HistoryCountAsync(connectionString));
         Assert.Equal(before, await EightTableRowsAsync(connectionString));
-        Assert.Equal(["1 Up"], await FeedbackRowsAsync(connectionString));
+        Assert.Equal(feedbackBefore, await FeedbackRowSnapshotAsync(connectionString));
         Assert.Equal(0, await CostApprovalCountAsync(connectionString));
     }
 
@@ -417,6 +419,22 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         await connection.OpenAsync();
         await using var command = new NpgsqlCommand("SELECT count(*) FROM cost_approvals", connection);
         return (long)(await command.ExecuteScalarAsync())!;
+    }
+
+    /// <summary>Every column of every digest_feedback row (item, vote and recorded_at), so any rewrite shows.</summary>
+    private static async Task<List<string>> FeedbackRowSnapshotAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT to_jsonb(f)::text FROM digest_feedback f ORDER BY digest_item_id", connection);
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            rows.Add(reader.GetString(0));
+        }
+
+        return rows;
     }
 
     private static async Task<List<string>> FeedbackRowsAsync(string connectionString)
