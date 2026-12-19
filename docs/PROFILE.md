@@ -125,7 +125,9 @@ outside Development), `ConflictingSignals` (Development with a Railway variable 
 is not local, missing or unparsable; or a `RAILWAY_*` key in configuration that the process environment
 doesn't hold with the same value: markers come only from the process), `StagingNotEnabled`,
 `Production` (Railway production never opens it, whatever the flag says) and
-`UnknownRailwayEnvironment` (another, blank or missing environment name). Evaluating it never throws.
+`UnknownRailwayEnvironment` (another, blank or missing environment name). Process variables whose
+names differ only in case (a case-sensitive environment allows them) and whose values differ are also
+`ConflictingSignals`, whichever one is read first. Evaluating it never throws.
 On Railway, only staging sets the flag (docs/RAILWAY.md, "Private data").
 
 The guard caches nothing: a change to configuration or the environment takes effect on the next
@@ -136,6 +138,10 @@ run, call or request. Who checks it:
 - `RankingJob`, `DigestComposer` and `FileDigestSender`, before any profile, database or file access:
   called directly while it is closed, they throw `PrivateDataLockedException`, which carries only the
   reason code;
+- every database context that ranking, composition and the feedback recorder resolve, before its first
+  command: in LocalDevelopment the connection string that context actually holds must also point at a
+  local host, so a configuration reload between the guard's check and the write can't send private rows
+  to another database (`PrivateDataLockedException` with `ConflictingSignals`; the API answers 503);
 - `IProfileProvider.GetProfile` and `ProfileFile` on every access, even once the file was read: while
   the guard is closed they throw `PrivateDataLockedException`;
 - the API's `/digest/feedback` on every request (docs/DATABASE.md).
@@ -145,7 +151,7 @@ run, call or request. Who checks it:
 Nothing reads `profile.md` at startup: a worker with a closed guard never reads it, and a missing or
 malformed file never stops the worker from starting. The first open run that needs the profile (its
 Ranking stage) reads it once; the text and hash stay cached for the process, so after an edit restart
-the worker. That first read fills the telemetry redaction with the file's raw text (a malformed file's
+the worker. The read runs inside the `profile.load` span. That first read fills the telemetry redaction with the file's raw text (a malformed file's
 too) before anything is parsed, logged or traced, so every later span and log is redacted. Once
 filled, the redaction stays on for the life of the process, even if the guard closes later.
 
