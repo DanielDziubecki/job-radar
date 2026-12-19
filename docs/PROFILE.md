@@ -143,7 +143,11 @@ run, call or request. Who checks it:
   local host, so a configuration reload between the guard's check and the write can't send private rows
   to another database (`PrivateDataLockedException` with `ConflictingSignals`; the API answers 503);
 - `IProfileProvider.GetProfile` and `ProfileFile` on every access, even once the file was read: while
-  the guard is closed they throw `PrivateDataLockedException`;
+  the guard is closed they throw `PrivateDataLockedException`. `GetProfile` checks again just before it
+  returns, so a caller that waited for another caller's first load, or whose own load ran while the
+  guard closed, gets the lock and not the profile;
+- the ranking job before every model request that carries the profile, retries included: once the
+  guard closes mid-run no further request is sent and the run ends with `PrivateDataLockedException`;
 - the API's `/digest/feedback` on every request (docs/DATABASE.md).
 
 ## Loading: lazy, inside an open run
