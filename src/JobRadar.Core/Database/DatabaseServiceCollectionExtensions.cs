@@ -12,6 +12,26 @@ public static class DatabaseServiceCollectionExtensions
     /// <summary>The name of the database health check in <c>/health</c>.</summary>
     public const string HealthCheckName = "database";
 
+    /// <summary>The name of the schema readiness health check in the API's <c>/health</c>.</summary>
+    public const string SchemaHealthCheckName = "schema";
+
+    /// <summary>
+    /// Adds the <c>schema</c> readiness check (<see cref="SchemaReadinessHealthCheck"/>) for the API: unhealthy until
+    /// every migration compiled into this build is applied. One instance per host, so a healthy result stays cached.
+    /// Call after <see cref="AddJobRadarDatabase"/>. The worker doesn't use it: its <c>migrate</c> applies the schema.
+    /// </summary>
+    public static IServiceCollection AddJobRadarSchemaReadiness(this IServiceCollection services)
+    {
+        services.AddSingleton(provider => ActivatorUtilities.CreateInstance<SchemaReadinessHealthCheck>(
+            provider, SchemaReadinessHealthCheck.CompiledMigrationIds));
+        services.AddHealthChecks().Add(new HealthCheckRegistration(
+            SchemaHealthCheckName,
+            provider => provider.GetRequiredService<SchemaReadinessHealthCheck>(),
+            HealthStatus.Unhealthy,
+            tags: null));
+        return services;
+    }
+
     /// <summary>
     /// Adds <see cref="IDbConnectionFactory"/> (Npgsql), the <c>database</c> health check,
     /// <see cref="OfferDbContext"/> and <see cref="RawOfferStore"/> (also as <see cref="IRawOfferStore"/>), all on <c>ConnectionStrings:JobRadar</c>.

@@ -13,6 +13,7 @@ using OpenTelemetry.Trace;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddJobRadarDatabase();
+builder.Services.AddJobRadarSchemaReadiness();
 builder.Services.AddJobRadarDigestFeedback(builder.Configuration);
 
 // The hosting diagnostics log every request's full URL ("Request starting …?token=…"); a feedback token is a
@@ -25,7 +26,8 @@ builder.Services.AddJobRadarTelemetry(TelemetryServiceCollectionExtensions.ApiSe
 
 var app = builder.Build();
 
-// Readiness: 200 when every check (the database) is healthy, 503 otherwise. The body carries
+// Readiness: 200 when every check is healthy (the database answers, and every migration this build contains is
+// applied), 503 otherwise, so Railway keeps the previous deployment serving until the worker's migrate lands. The body carries
 // only status names, never descriptions or exceptions, which can hold connection details.
 app.MapHealthChecks("/health", new HealthCheckOptions
 {

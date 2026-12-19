@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # The Playwright smoke suite in e2e/ (make e2e). With E2E_BASE_URL set it runs against that API (the
 # factory's deploy step sets it to staging); without it, against the local stack: Postgres from
-# docker-compose.yml and the built API, torn down afterwards, like scripts/compose-smoke.sh.
+# docker-compose.yml, migrated by the worker's migrate, and the built API, torn down afterwards, like
+# scripts/compose-smoke.sh. A failed migrate stops the run before the API starts.
 # Needs Node 20+; locally also Docker, a .env (cp .env.example .env) and a built solution (make build).
 # No browser is installed: the suite uses Playwright's request fixture only.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
+source scripts/compose-target.sh
 
 run_suite() {
   (cd e2e && npm ci --no-audit --no-fund --loglevel=error && npx --no-install playwright test)
@@ -20,8 +22,12 @@ if [[ -n "${E2E_BASE_URL:-}" ]]; then
 fi
 
 api_dll=src/JobRadar.Api/bin/Debug/net10.0/JobRadar.Api.dll
+worker_dll=src/JobRadar.Worker/bin/Debug/net10.0/JobRadar.Worker.dll
 [[ -f "$api_dll" ]] || { echo "e2e: no $api_dll; run make build first" >&2; exit 1; }
+[[ -f "$worker_dll" ]] || { echo "e2e: no $worker_dll; run make build first" >&2; exit 1; }
 [[ -f .env ]] || { echo "e2e: no .env; cp .env.example .env" >&2; exit 1; }
+
+require_local_docker e2e || exit 1
 
 cleanup() {
   if [[ -n "${api_pid:-}" ]]; then kill "$api_pid" 2>/dev/null || true; fi
@@ -31,6 +37,9 @@ trap cleanup EXIT
 
 docker compose up -d --wait
 connection_string=$(grep '^ConnectionStrings__JobRadar=' .env | cut -d= -f2-)
+require_compose_target "$connection_string" e2e || exit 1
+ConnectionStrings__JobRadar="$connection_string" dotnet "$worker_dll" migrate \
+  || { echo "e2e: the worker's migrate failed" >&2; exit 1; }
 ConnectionStrings__JobRadar="$connection_string" ASPNETCORE_URLS="http://127.0.0.1:5080" dotnet "$api_dll" &
 api_pid=$!
 
