@@ -3,6 +3,7 @@ using JobRadar.Core.Deduplication;
 using JobRadar.Core.Digest;
 using JobRadar.Core.Extraction;
 using JobRadar.Core.Ingestion;
+using JobRadar.Core.PrivateData;
 using JobRadar.Core.Ranking;
 using JobRadar.Core.Telemetry;
 using Microsoft.Extensions.Logging;
@@ -55,6 +56,9 @@ public enum PipelineStageStatus
 
     /// <summary>The stage threw, or (ingestion) a source failed.</summary>
     Failed,
+
+    /// <summary>The private-data guard was closed, so this private stage (ranking, digest, delivery) did not run.</summary>
+    Skipped,
 }
 
 /// <summary>One stage's outcome: its status, how long it took, the LLM cost it reported (0 when none) and, when it failed, why.</summary>
@@ -92,10 +96,14 @@ public sealed record PipelineRunSummary(
 /// type. A stage fails when its job throws; ingestion also fails when any source failed. A failed stage is logged
 /// at Error and the later stages do not run, so nothing is delivered. The clock is read as soon as the sender
 /// returns, and that instant is compared with the deadline, so logging and span export after delivery never make a
-/// run late. A cost-bearing stage that throws leaves the run's cost marked incomplete. Logs and spans carry stage names, counts, costs, ids and
-/// exception types, never offer or profile text.
+/// run late. A cost-bearing stage that throws leaves the run's cost marked incomplete. After deduplication the
+/// <see cref="PrivateDataGuard"/> is evaluated: while it is closed, ranking, digest and delivery are
+/// <see cref="PipelineStageStatus.Skipped"/>, nothing private is read or written, and the run is not a failure (the run
+/// span carries <see cref="PrivateDataTag"/> with the reason code and an Unset status). Logs and spans carry stage
+/// names, counts, costs, ids, reason codes and exception types, never offer or profile text.
 /// </summary>
 public sealed partial class DailyPipeline(
+    PrivateDataGuard guard,
     IIngestionJob ingestion,
     IExtractionJob extraction,
     IDeduplicationJob deduplication,
@@ -125,6 +133,12 @@ public sealed partial class DailyPipeline(
 
     /// <summary>The span tag holding a failed stage's error type.</summary>
     public const string ErrorTypeTag = "error.type";
+
+    /// <summary>
+    /// The span tag on <c>pipeline.run</c> holding the private-data guard's reason code when it was closed (so the
+    /// private stages were skipped); absent when the guard was open or the run stopped before the check.
+    /// </summary>
+    public const string PrivateDataTag = "jobradar.pipeline.private_data_locked";
 
     /// <summary>The error type of an ingestion stage that failed because a source failed.</summary>
     public const string SourceFailedErrorType = "SourceFailed";
@@ -164,7 +178,33 @@ public sealed partial class DailyPipeline(
             && await StageAsync(PipelineStage.Extraction, outcomes, async () =>
                 StageResult.Ok((await extraction.RunAsync(cancellationToken).ConfigureAwait(false)).TotalCostUsd), cancellationToken).ConfigureAwait(false)
             && await StageAsync(PipelineStage.Deduplication, outcomes, async () =>
-                StageResult.Ok((await deduplication.RunAsync(cancellationToken).ConfigureAwait(false)).TotalCostUsd), cancellationToken).ConfigureAwait(false)
+                StageResult.Ok((await deduplication.RunAsync(cancellationToken).ConfigureAwait(false)).TotalCostUsd), cancellationToken).ConfigureAwait(false);
+
+        // The guard is evaluated for every run, after the stages that hold no private data and before any that do.
+        PrivateDataLockReason? locked = null;
+        if (ok)
+        {
+            var decision = guard.Evaluate();
+            if (!decision.IsOpen)
+            {
+                locked = decision.Reason;
+            }
+        }
+
+        if (locked is { } reason)
+        {
+            foreach (var stage in (PipelineStage[])[PipelineStage.Ranking, PipelineStage.Digest, PipelineStage.Delivery])
+            {
+                outcomes.Add(new PipelineStageOutcome(stage, PipelineStageStatus.Skipped, TimeSpan.Zero, 0m, null));
+            }
+
+            var reasonCode = reason.ToString();
+            run?.SetTag(PrivateDataTag, reasonCode);
+            LogPrivateStagesSkipped(logger, reasonCode);
+        }
+        else
+        {
+            ok = ok
             && await StageAsync(PipelineStage.Ranking, outcomes, async () =>
                 StageResult.Ok((await ranking.RunAsync(cancellationToken).ConfigureAwait(false)).TotalCostUsd), cancellationToken).ConfigureAwait(false)
             && await StageAsync(PipelineStage.Digest, outcomes, async () =>
@@ -190,6 +230,7 @@ public sealed partial class DailyPipeline(
 
                 return StageResult.Ok(0m);
             }, cancellationToken).ConfigureAwait(false);
+        }
 
         foreach (var stage in Enum.GetValues<PipelineStage>().Skip(outcomes.Count))
         {
@@ -201,7 +242,8 @@ public sealed partial class DailyPipeline(
         run?.SetTag(CostTag, (double)total);
         run?.SetTag(CostCompleteTag, costComplete);
         var onTime = false;
-        if (ok)
+        // A locked run is neither delivered nor on time, and not a failure: the private stages were skipped on purpose.
+        if (locked is null && ok)
         {
             var finishedAt = deliveredAt ?? timeProvider.GetUtcNow();
             onTime = finishedAt <= deadline;
@@ -214,7 +256,7 @@ public sealed partial class DailyPipeline(
                 LogLate(logger, digestId ?? 0, deadline, finishedAt, total);
             }
         }
-        else
+        else if (locked is null)
         {
             var failed = outcomes.First(o => o.Status == PipelineStageStatus.Failed);
             run?.SetStatus(ActivityStatusCode.Error, StageName(failed.Stage));
@@ -222,7 +264,7 @@ public sealed partial class DailyPipeline(
         }
 
         run?.SetTag(OnTimeTag, onTime);
-        return new PipelineRunSummary(outcomes, total, digestId, path, ok, onTime, deadline) { CostComplete = costComplete };
+        return new PipelineRunSummary(outcomes, total, digestId, path, ok && locked is null, onTime, deadline) { CostComplete = costComplete };
     }
 
     /// <summary>Runs one stage in its span, records its outcome and returns whether it succeeded.</summary>
@@ -276,6 +318,9 @@ public sealed partial class DailyPipeline(
 
         public static StageResult Fail(string errorType) => new(0m, errorType);
     }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline run skipped ranking, digest and delivery: private data is locked ({PrivateDataReason})")]
+    private static partial void LogPrivateStagesSkipped(ILogger logger, string privateDataReason);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline stage {Stage} succeeded in {DurationMs} ms; cost {CostUsd} USD")]
     private static partial void LogStageSucceeded(ILogger logger, string stage, double durationMs, decimal costUsd);

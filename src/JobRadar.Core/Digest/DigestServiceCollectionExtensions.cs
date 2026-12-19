@@ -1,3 +1,4 @@
+using JobRadar.Core.PrivateData;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -28,11 +29,13 @@ public static class DigestServiceCollectionExtensions
     /// <see cref="Storage.OfferDbContext"/> and the profile (<see cref="Profile.IProfileProvider"/> and
     /// <see cref="Profile.ProfileFile"/>), registered by the database and profile registrations. Also binds
     /// <see cref="DigestDeliveryOptions"/> from <c>Digest:Delivery</c> and adds <see cref="FileDigestSender"/> as the
-    /// <see cref="IDigestSender"/>. The daily pipeline runs both; nothing here schedules them.
+    /// <see cref="IDigestSender"/>, and the <see cref="PrivateDataGuard"/> both check (unless registered). The daily
+    /// pipeline runs both; nothing here schedules them.
     /// </summary>
     public static IServiceCollection AddJobRadarDigest(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddJobRadarDigestOptions(configuration);
+        services.AddJobRadarPrivateDataGuard();
         services.TryAddSingleton<IDigestComposer, DigestComposer>();
         services.AddOptions<DigestDeliveryOptions>()
             .Bind(configuration.GetSection(DigestDeliveryOptions.SectionName));
@@ -42,11 +45,13 @@ public static class DigestServiceCollectionExtensions
 
     /// <summary>
     /// Adds the digest options and the scoped <see cref="IDigestFeedbackRecorder"/>, which needs only the
-    /// <see cref="Storage.OfferDbContext"/> (no profile).
+    /// <see cref="Storage.OfferDbContext"/> (no profile), and the <see cref="PrivateDataGuard"/> the feedback endpoint
+    /// checks (unless registered).
     /// </summary>
     public static IServiceCollection AddJobRadarDigestFeedback(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddJobRadarDigestOptions(configuration);
+        services.AddJobRadarPrivateDataGuard();
         services.TryAddScoped<IDigestFeedbackRecorder, DigestFeedbackRecorder>();
         return services;
     }

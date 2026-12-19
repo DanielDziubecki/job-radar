@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Llm;
+using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
 using JobRadar.Core.Ranking;
 using JobRadar.Core.Storage;
@@ -15,6 +16,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 
@@ -548,7 +550,39 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         Assert.Equal(0, await context.OfferScores.CountAsync());
     }
 
+    // ---- #63 AC5: a closed private-data guard stops a direct call before any profile or database access ----
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithTheGuardClosedADirectRunThrowsTheLockWithItsReasonAndTouchesNoProfileModelOrDatabase()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var offer = await SeedReadyAsync(db, "locked");
+        var before = await ScoreRowsAsync(db);
+        var fake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(50, "Never.")));
+        var commands = new CountingCommandInterceptor();
+        var file = new ProfileFile(new ProfileOptions(profile.Path, IsExplicit: true), OpenGuard());
+        var counting = new CountingProfileProvider(new FileProfileProvider(file));
+        await using var services = BuildServices(db, profile, fake, profileProvider: counting, open: false, interceptor: commands);
+
+        var error = await Assert.ThrowsAsync<PrivateDataLockedException>(() => services.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None));
+
+        Assert.Equal(PrivateDataLockReason.Production, error.Reason);
+        Assert.Equal("Private data is locked (Production).", error.Message);
+        Assert.Equal(0, commands.Count);
+        Assert.Equal(0, counting.Calls);
+        Assert.Empty(fake.Calls);
+        Assert.Equal(before, await ScoreRowsAsync(db));
+    }
+
     // ---- helpers ----------------------------------------------------------------------------------------
+
+    /// <summary>A guard opened by substituted staging markers and the flag, for profile files built outside a container.</summary>
+    private static PrivateDataGuard OpenGuard() => new(
+        FixedEnvironmentVariables.Staging(),
+        new ConfigurationBuilder().AddInMemoryCollection(PrivateDataTestSettings.Open()).Build(),
+        new NamedHostEnvironment(Environments.Production));
 
     private sealed record TestProfile(string Path, string Version, string CvSummary, string MustHave, string Preference, string CvSentinel, string MustSentinel, string PrefSentinel, IReadOnlyList<string> NonBlankLines);
 
@@ -597,9 +631,11 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         IChatClient ranking,
         int? maxAttempts = null,
         CollectingLoggerProvider? logs = null,
-        IProfileProvider? profileProvider = null)
+        IProfileProvider? profileProvider = null,
+        bool open = true,
+        CountingCommandInterceptor? interceptor = null)
     {
-        var services = BaseServices(connectionString, profile, maxAttempts, logs, profileProvider, out _);
+        var services = BaseServices(connectionString, profile, maxAttempts, logs, profileProvider, out _, open, interceptor);
         services.AddKeyedSingleton(LlmSteps.Ranking, ranking);
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
     }
@@ -622,22 +658,34 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         int? maxAttempts,
         CollectingLoggerProvider? logs,
         IProfileProvider? profileProvider,
-        out Dictionary<string, string?> settings)
+        out Dictionary<string, string?> settings,
+        bool open = true,
+        CountingCommandInterceptor? interceptor = null)
     {
-        settings = [];
+        settings = PrivateDataTestSettings.Open();
         if (maxAttempts is { } attempts)
         {
             settings["Ranking:MaxAttempts"] = attempts.ToString(CultureInfo.InvariantCulture);
         }
 
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
-        var file = new ProfileFile(new ProfileOptions(profile.Path, IsExplicit: true));
         var services = new ServiceCollection();
         services.AddLogging(logging => logging.ClearProviders().AddProvider(logs ?? new CollectingLoggerProvider()).SetMinimumLevel(LogLevel.Trace));
-        services.AddDbContext<OfferDbContext>(options => options.UseNpgsql(connectionString));
+        services.AddDbContext<OfferDbContext>(options =>
+        {
+            options.UseNpgsql(connectionString);
+            if (interceptor is not null)
+            {
+                options.AddInterceptors(interceptor);
+            }
+        });
         services.AddSingleton(TimeProvider.System);
-        services.AddSingleton(file);
-        services.AddSingleton(profileProvider ?? new FileProfileProvider(file));
+        // What a host supplies, and the substituted process environment: staging opens the guard, production keeps it closed.
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddSingleton<IHostEnvironment>(new NamedHostEnvironment(Environments.Production));
+        services.AddSingleton<IEnvironmentVariableReader>(open ? FixedEnvironmentVariables.Staging() : FixedEnvironmentVariables.Production());
+        services.AddSingleton(provider => new ProfileFile(new ProfileOptions(profile.Path, IsExplicit: true), provider.GetRequiredService<PrivateDataGuard>()));
+        services.AddSingleton(provider => profileProvider ?? new FileProfileProvider(provider.GetRequiredService<ProfileFile>()));
         services.AddJobRadarRanking(configuration);
         return services;
     }
