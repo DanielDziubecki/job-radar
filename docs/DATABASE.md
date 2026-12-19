@@ -174,7 +174,17 @@ schema. Without them `migrate` exits non-zero and applies nothing.
 ## Startup never migrates
 
 Neither the API nor the worker applies migrations when it starts. Run `migrate` before you start
-a new version that needs a new migration. Until then the app fails on the missing tables.
+a new version that needs a new migration. Until then the worker fails on the missing tables, and
+the API's `/health` answers 503: its `schema` check is unhealthy while any migration compiled into
+the API build has no row in `__EFMigrationsHistory` (extra rows from a newer build are fine). Once
+every one is applied, it turns 200 without a restart and keeps that result for the life of the
+process. On Railway this keeps a new API out of traffic until the worker's pre-deploy `migrate` has
+run (`docs/RAILWAY.md`). The check reports only status names and logs no migration, table or SQL.
+
+Migrations must stay **expand-only**: add tables, columns and indexes, never drop, rename or
+narrow what the running version uses. The previous API keeps serving on the newer schema until
+the new one is healthy, and after a failed deploy it stays on that schema. Later M1 tickets rely on
+this; a contracting change needs its own plan across two deploys.
 
 ## Reverting all offer migrations
 

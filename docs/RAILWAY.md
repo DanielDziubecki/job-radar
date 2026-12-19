@@ -17,7 +17,13 @@ lockfile.
   `dotnet JobRadar.Worker.dll migrate`, applies the migrations before the new code runs; a failed
   migration stops the deploy. No public domain.
 - `api`: built from `src/JobRadar.Api/Dockerfile`, listening on 8080. Railway sends traffic to a new
-  deployment only once `/health` answers 200.
+  deployment only once `/health` answers 200. `/health` stays 503 until the worker's pre-deploy
+  `migrate` has applied every migration the api build contains (its `schema` check compares the
+  build's migrations with `__EFMigrationsHistory`), and turns 200 without a restart once they are.
+  A delayed migration therefore delays the switch, within `healthcheckTimeout` (120 s); a failed one
+  means the new api never passes its health check, so the previous api keeps serving. This works
+  only because migrations stay expand-only (see `docs/DATABASE.md`), so the previous api runs on the
+  newer schema; later M1 tickets rely on it.
 - The variables: `ConnectionStrings__JobRadar` (built from references to the database, so no
   password is in the file) and `Digest__FeedbackBaseUrl` (the api's own public domain).
 
