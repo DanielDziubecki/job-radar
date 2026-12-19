@@ -192,6 +192,53 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         Assert.Equal(0, await context.RawOffers.CountAsync());
     }
 
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData("--rehearsal")]
+    [InlineData("--batch")]
+    public async Task WhenTheGuardClosesWhileWaitingForTheRunLockBothBatchModesRefuseWithoutAnyBatchOrDigestQuery(string mode)
+    {
+        var database = await postgres.CreateMigratedDatabaseAsync();
+        var commands = new CountingCommandInterceptor();
+        var railway = FixedEnvironmentVariables.Staging();
+        string[] args = mode == "--batch" ? ["run-pipeline", "--batch", "0123456789ab"] : ["run-pipeline", "--rehearsal"];
+        var holder = await HoldRunLockAsync(database);
+        Task<CommandRun> pending;
+        try
+        {
+            pending = RunAsync(args, database, fixtures: ShippedFixtures(), railway: railway, interceptor: commands);
+            await WaitUntilTheLockIsAwaitedAsync(database);
+            railway.Set(PrivateDataGuard.EnvironmentNameVariable, "production");
+        }
+        finally
+        {
+            await holder.DisposeAsync();
+        }
+
+        var run = await pending.WaitAsync(TimeSpan.FromSeconds(60));
+
+        Assert.Equal(2, run.ExitCode);
+        Assert.Equal(["refused=guard_closed"], run.Lines);
+        Assert.Equal(0, commands.Count);
+        await using var context = PostgresContainerFixture.NewContext(database);
+        Assert.Equal(0, await context.RawOffers.CountAsync());
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AMisspelledPreviewFlagIsRefusedAsBadArgumentsAndNothingIsIngestedOrPublished()
+    {
+        var database = await postgres.CreateMigratedDatabaseAsync();
+        await SaveProfileAsync(database);
+
+        var run = await RunAsync(["run-pipeline", "--rehearsal", "--preveiw"], database, fixtures: ShippedFixtures());
+
+        Assert.Equal(2, run.ExitCode);
+        Assert.Equal(["refused=bad_arguments"], run.Lines);
+        Assert.Equal(0, await CountAsync(database, "raw_offers"));
+        Assert.Equal(0, await CountAsync(database, "digests"));
+    }
+
     // ---- AC8: preview, then publish exactly the previewed ids -------------------------------------------------------------
 
     [Fact]
@@ -230,6 +277,58 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         var unrelated = await UnrelatedOfferIdAsync(database);
         Assert.Equal(1, await ScoreCountAsync(database, unrelated));
         Assert.DoesNotContain(unrelated, previewIds);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task APreviewWithATransientRankingFailureListsNothingAndARepeatedBatchPreviewThenPublishesExactlyItsIds()
+    {
+        var database = await postgres.CreateMigratedDatabaseAsync();
+        await SaveProfileAsync(database);
+        var flaky = Ranking().On(
+            "Rehearsal Engineer offer-002",
+            ScriptedAnswer.Throw(new LlmRequestFailedException(503, "synthetic")),
+            ScriptedAnswer.Reply(RankingAnswer(90)));
+
+        var partial = await RunAsync(["run-pipeline", "--rehearsal", "--preview"], database, fixtures: ShippedFixtures(), ranking: flaky);
+
+        Assert.Equal(1, partial.ExitCode);
+        Assert.Equal("failed", partial.Report["status"]);
+        Assert.Equal(string.Empty, partial.Report["preview_offer_ids"]);
+        Assert.Equal(0, await CountAsync(database, "digests"));
+        var id = partial.Report["rehearsal_id"];
+
+        var preview = await RunAsync(["run-pipeline", "--batch", id, "--preview"], database);
+
+        Assert.Equal(0, preview.ExitCode);
+        var previewIds = preview.Report["preview_offer_ids"].Split(',').Select(long.Parse).ToList();
+        Assert.Equal(3, previewIds.Count);
+        Assert.Equal(0, await CountAsync(database, "digests"));
+
+        var publish = await RunAsync(["run-pipeline", "--batch", id], database);
+
+        Assert.Equal(0, publish.ExitCode);
+        var digestId = long.Parse(publish.Report["digest_id"], System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(previewIds, await DigestOfferIdsAsync(database, digestId));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ABatchPublicationWithATransientRankingFailurePublishesNoDigest()
+    {
+        var database = await postgres.CreateMigratedDatabaseAsync();
+        await SaveProfileAsync(database);
+        var flaky = Ranking().On(
+            "Rehearsal Engineer offer-002",
+            ScriptedAnswer.Throw(new LlmRequestFailedException(503, "synthetic")),
+            ScriptedAnswer.Reply(RankingAnswer(90)));
+
+        var run = await RunAsync(["run-pipeline", "--rehearsal"], database, fixtures: ShippedFixtures(), ranking: flaky);
+
+        Assert.Equal(1, run.ExitCode);
+        Assert.Equal("failed", run.Report["status"]);
+        Assert.Equal("none", run.Report["digest_id"]);
+        Assert.Equal(0, await CountAsync(database, "digests"));
     }
 
     // ---- arrangement ------------------------------------------------------------------------------------------------------
@@ -278,6 +377,7 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         FixedEnvironmentVariables? railway = null,
         ScriptedChatClient? extraction = null,
         CountingCommandInterceptor? interceptor = null,
+        ScriptedChatClient? ranking = null,
         RecordingSender? sender = null,
         Dictionary<string, string?>? settings = null)
     {
@@ -302,7 +402,7 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
             builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(all));
             builder.Services.AddSingleton<IEnvironmentVariableReader>(railway ?? FixedEnvironmentVariables.Staging());
             builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Extraction, extraction ?? Extraction());
-            builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Ranking, Ranking());
+            builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Ranking, ranking ?? Ranking());
             builder.Services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(_embeddings);
             if (sender is not null)
             {
@@ -525,6 +625,41 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
             "digest_items" => await context.DigestItems.LongCountAsync(),
             _ => await context.RawOffers.LongCountAsync(),
         };
+    }
+
+    /// <summary>
+    /// Holds the run lock on a connection of its own, as a run in progress does. The connection is not pooled, so
+    /// disposing it ends the session and releases the lock.
+    /// </summary>
+    private static async Task<IAsyncDisposable> HoldRunLockAsync(string database)
+    {
+        var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(database) { Pooling = false }.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT pg_advisory_lock(@key)", connection);
+        command.Parameters.AddWithValue("key", JobRadar.Worker.Pipeline.PostgresPipelineRunGate.LockKey);
+        await command.ExecuteNonQueryAsync();
+        return connection;
+    }
+
+    /// <summary>Waits until another session of this database waits for the run lock.</summary>
+    private static async Task WaitUntilTheLockIsAwaitedAsync(string database)
+    {
+        await using var connection = new NpgsqlConnection(database);
+        await connection.OpenAsync();
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            await using var command = new NpgsqlCommand(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+                connection);
+            if ((long)(await command.ExecuteScalarAsync() ?? 0L) > 0)
+            {
+                return;
+            }
+
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(30), "run-pipeline never waited for the run lock");
+            await Task.Delay(TimeSpan.FromMilliseconds(20));
+        }
     }
 
     /// <summary>A digest sender that records what it was asked to send.</summary>

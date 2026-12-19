@@ -26,7 +26,8 @@ public interface IDailyPipeline
 
     /// <summary>
     /// Runs every stage as <see cref="RunAsync(DateTimeOffset, CancellationToken)"/> does, with <paramref name="options"/>:
-    /// a preview ranks but writes no digest rows, and a batch restricts the digest to one rehearsal batch.
+    /// a preview ranks but writes no digest rows, and a batch restricts the digest to one rehearsal batch and fails the
+    /// Extraction or Ranking stage (<see cref="DailyPipeline.DeferredErrorType"/>) when an offer was deferred.
     /// </summary>
     Task<PipelineRunSummary> RunAsync(DateTimeOffset deadline, PipelineRunOptions options, CancellationToken cancellationToken) =>
         RunAsync(deadline, cancellationToken);
@@ -220,6 +221,12 @@ public sealed partial class DailyPipeline(
     /// <summary>The span tag on <c>pipeline.run</c> holding why the private stages were skipped with the guard open.</summary>
     public const string SkipReasonTag = "jobradar.pipeline.skip_reason";
 
+    /// <summary>
+    /// The error type of the Extraction or Ranking stage of a batch run (<see cref="PipelineRunOptions.Batch"/>) in which an
+    /// LLM request failed and an offer was deferred: the run neither previews nor publishes a partial selection.
+    /// </summary>
+    public const string DeferredErrorType = "Deferred";
+
     /// <summary>The error type of an ingestion stage that failed because a source failed.</summary>
     public const string SourceFailedErrorType = "SourceFailed";
 
@@ -267,7 +274,12 @@ public sealed partial class DailyPipeline(
             return StageResult.Ok(0m);
         }, cancellationToken).ConfigureAwait(false)
             && await StageAsync(PipelineStage.Extraction, outcomes, async () =>
-                StageResult.Ok((await extraction.RunAsync(cancellationToken).ConfigureAwait(false)).TotalCostUsd), cancellationToken).ConfigureAwait(false)
+            {
+                var extracted = await extraction.RunAsync(cancellationToken).ConfigureAwait(false);
+                return options.Batch is not null && extracted.Deferred > 0
+                    ? StageResult.Fail(DeferredErrorType, extracted.TotalCostUsd)
+                    : StageResult.Ok(extracted.TotalCostUsd);
+            }, cancellationToken).ConfigureAwait(false)
             && await StageAsync(PipelineStage.Deduplication, outcomes, async () =>
                 StageResult.Ok((await deduplication.RunAsync(cancellationToken).ConfigureAwait(false)).TotalCostUsd), cancellationToken).ConfigureAwait(false);
 
@@ -310,7 +322,11 @@ public sealed partial class DailyPipeline(
 
                 var ranked = await ranking.RunAsync(profile, cancellationToken).ConfigureAwait(false);
                 rejections = new HardFilterRejectionReport(ranked.RejectedOfferIds.Count, ranked.RejectedOfferIds);
-                return StageResult.Ok(ranked.TotalCostUsd);
+                // A batch run selects from a complete ranking only: an offer deferred now could be scored by the next
+                // run and change the selection, so a preview would not match the publication that follows it.
+                return options.Batch is not null && ranked.Deferred > 0
+                    ? StageResult.Fail(DeferredErrorType, ranked.TotalCostUsd)
+                    : StageResult.Ok(ranked.TotalCostUsd);
             }, cancellationToken).ConfigureAwait(false);
             if (noProfile)
             {
@@ -377,7 +393,8 @@ public sealed partial class DailyPipeline(
         }
 
         var total = outcomes.Where(o => IsCostBearing(o.Stage)).Sum(o => o.CostUsd);
-        var costComplete = !outcomes.Any(o => o.Status == PipelineStageStatus.Failed && IsCostBearing(o.Stage));
+        // A stage failed for a deferred offer reported its cost before failing.
+        var costComplete = !outcomes.Any(o => o.Status == PipelineStageStatus.Failed && IsCostBearing(o.Stage) && o.ErrorType != DeferredErrorType);
         run?.SetTag(CostTag, (double)total);
         run?.SetTag(CostCompleteTag, costComplete);
         var onTime = false;
@@ -475,7 +492,7 @@ public sealed partial class DailyPipeline(
     {
         public static StageResult Ok(decimal cost) => new(cost, null);
 
-        public static StageResult Fail(string errorType) => new(0m, errorType);
+        public static StageResult Fail(string errorType, decimal cost = 0m) => new(cost, errorType);
 
         public static StageResult Skip(string reason) => new(0m, null, reason);
     }
