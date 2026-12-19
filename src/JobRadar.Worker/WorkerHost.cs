@@ -9,9 +9,11 @@ using JobRadar.Core.Ranking;
 using JobRadar.Core.Telemetry;
 using JobRadar.Worker.Ingestion;
 using JobRadar.Worker.Pipeline;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace JobRadar.Worker;
@@ -35,6 +37,11 @@ public static class WorkerHost
         builder.Services.AddJobRadarProfile(builder.Configuration);
         builder.Services.AddHostedService<HeartbeatService>();
         builder.Services.AddJobRadarDatabase();
+
+        // The worker serves no /health, so its connections keep the driver's logs (parameter logging stays off).
+        builder.Services.Replace(ServiceDescriptor.Singleton<IDbConnectionFactory>(provider =>
+            NpgsqlConnectionFactory.WithDriverLogging(
+                provider.GetRequiredService<IConfiguration>(), provider.GetRequiredService<ILoggerFactory>())));
         builder.Services.AddJobRadarIngestion(builder.Configuration);
         builder.Services.AddJobRadarLlm(builder.Configuration);
         builder.Services.AddJobRadarExtraction(builder.Configuration);

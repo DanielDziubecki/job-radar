@@ -8,9 +8,14 @@ namespace JobRadar.Core.Database;
 /// <summary>
 /// Opens Npgsql connections using <c>ConnectionStrings:JobRadar</c>. The data source is built on
 /// first use, so a missing or invalid connection string fails the caller (e.g. the health check),
-/// not the host's startup. The driver logs through the host's logger factory (so its command and connection logs
-/// reach the same content-free sinks as everything else), and parameter logging is explicitly off: a bound value
-/// can be profile or CV text, and must never reach any log provider.
+/// not the host's startup.
+/// <para>
+/// The public constructor builds the health checks' own data source, with no logger factory: Npgsql's connection
+/// and command logs name the host, port, database and SQL, and a health probe logs nothing through the driver.
+/// <see cref="WithDriverLogging"/> builds one that logs through the host's logger factory, for hosts that serve no
+/// health endpoint. Parameter logging is explicitly off in both: a bound value can be profile or CV text, and must
+/// never reach any log provider.
+/// </para>
 /// </summary>
 public sealed class NpgsqlConnectionFactory : IDbConnectionFactory, IAsyncDisposable
 {
@@ -19,7 +24,13 @@ public sealed class NpgsqlConnectionFactory : IDbConnectionFactory, IAsyncDispos
 
     private readonly Lazy<NpgsqlDataSource> _dataSource;
 
-    public NpgsqlConnectionFactory(IConfiguration configuration, ILoggerFactory? loggerFactory = null)
+    /// <summary>Creates a factory whose data source has no logger factory, so the driver logs nothing.</summary>
+    public NpgsqlConnectionFactory(IConfiguration configuration)
+        : this(configuration, loggerFactory: null)
+    {
+    }
+
+    private NpgsqlConnectionFactory(IConfiguration configuration, ILoggerFactory? loggerFactory)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         _dataSource = new Lazy<NpgsqlDataSource>(() =>
@@ -38,6 +49,16 @@ public sealed class NpgsqlConnectionFactory : IDbConnectionFactory, IAsyncDispos
 
             return builder.EnableParameterLogging(false).Build();
         });
+    }
+
+    /// <summary>
+    /// Creates a factory whose driver logs through <paramref name="loggerFactory"/> (parameter logging still off).
+    /// Not for a host whose health checks serve <c>/health</c>: those must log no connection details.
+    /// </summary>
+    public static NpgsqlConnectionFactory WithDriverLogging(IConfiguration configuration, ILoggerFactory loggerFactory)
+    {
+        ArgumentNullException.ThrowIfNull(loggerFactory);
+        return new NpgsqlConnectionFactory(configuration, loggerFactory);
     }
 
     /// <inheritdoc />
