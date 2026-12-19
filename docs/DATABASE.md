@@ -1,12 +1,12 @@
 # Database: offer storage and migrations
 
-JobRadar stores offers, digests, ratings, cost approvals, the owner's profile and CV in Postgres in twelve tables, created by ten EF Core
+JobRadar stores offers, digests, ratings, cost approvals, the owner's profile and CV and the scheduler's state in Postgres in thirteen tables, created by eleven EF Core
 migrations in `src/JobRadar.Core/Storage/Migrations`: `InitialOfferStorage` creates the first three,
 `AddOfferExtractions` adds `offer_extractions`, `AddOfferEmbeddings` adds `offer_embeddings`,
 `AddOfferScores` adds `offer_scores`, `AddDigests` adds `digests` and `digest_items`,
 `AddDigestFeedback` adds `digest_feedback`, `AddCostApprovals` adds `cost_approvals`, `AddOwnerProfile` adds
-`owner_profile`, `AddDigestItemSnapshots` adds the publication snapshot columns to `digest_items`, and `AddOwnerCv`
-(the latest) adds `owner_cv`:
+`owner_profile`, `AddDigestItemSnapshots` adds the publication snapshot columns to `digest_items`, `AddOwnerCv` adds
+`owner_cv`, and `AddPipelineScheduler` (the latest) adds `pipeline_scheduler`:
 
 | Table | Holds |
 | --- | --- |
@@ -22,6 +22,7 @@ migrations in `src/JobRadar.Core/Storage/Migrations`: `InitialOfferStorage` crea
 | `cost_approvals` | One row per approval the worker's `cost-project` command recorded: identity `id`, `environment`, `assumptions_hash` (lowercase SHA-256 hex of every assumption), `projected_monthly_usd`, `warning` (above 80% of the $30 budget), `breakdown` (`jsonb`: per step, its requests and USD a month), `created_at` (the clock truncated to whole microseconds, the column's precision) and `expires_at` (exactly 30 days later). No foreign keys; nothing private. See "Cost approvals: `cost_approvals`" below. |
 | `owner_profile` | The owner's profile, **at most one row** (`id` = 1, enforced by the check `CK_owner_profile_single_row`): `preferences` (the "What I'm looking for" text, at most 8,000 characters, LF line endings), `hard_filters` (`jsonb`, default `[]`; nothing writes it until M1-T9), `version` (`character(64)`, see below) and `updated_at` (UTC). Personal data: never logged. See "The owner's profile: `owner_profile`" below. |
 | `owner_cv` | The owner's current CV, **at most one row** (`id` = 1, enforced by the check `CK_owner_cv_single_row`): `content` (`bytea`, the uploaded file, at most 5 MB), `file_name`, `extracted_text` (the whole text), `content_type` (`Pdf` or `Docx`), `size_bytes`, `sha256` (`character(64)`, lowercase hex of `content`) and `uploaded_at` (UTC). Private data: never logged. See "The owner's CV: `owner_cv`" below. |
+| `pipeline_scheduler` | The daily pipeline scheduler's state, **one row** (`id` = 1, check `CK_pipeline_scheduler_single_row`, seeded `(1, false)` by its migration): `paused` and `updated_at` (UTC). Set by `scheduler pause` / `scheduler resume`; while `paused` the worker skips its due runs (docs/RAILWAY.md, "Staging rehearsal"). A missing row means not paused. |
 
 EF Core records applied migrations in `__EFMigrationsHistory`.
 
@@ -291,9 +292,9 @@ this; a contracting change needs its own plan across two deploys.
 
 ## Reverting all offer migrations
 
-Reverting to before `InitialOfferStorage` runs the `Down` of `AddOwnerCv`, then of `AddDigestItemSnapshots`, then of `AddOwnerProfile`, then of `AddCostApprovals`, then of `AddDigestFeedback`, then of
+Reverting to before `InitialOfferStorage` runs the `Down` of `AddPipelineScheduler`, then of `AddOwnerCv`, then of `AddDigestItemSnapshots`, then of `AddOwnerProfile`, then of `AddCostApprovals`, then of `AddDigestFeedback`, then of
 `AddDigests`, then of `AddOfferScores`, then of `AddOfferEmbeddings`, then of `AddOfferExtractions`
-and then of `InitialOfferStorage`, and **drops `owner_cv`, `owner_profile`, `cost_approvals`, `digest_feedback`, `digest_items`, `digests`,
+and then of `InitialOfferStorage`, and **drops `pipeline_scheduler`, `owner_cv`, `owner_profile`, `cost_approvals`, `digest_feedback`, `digest_items`, `digests`,
 `offer_scores`, `offer_embeddings`, `offer_extractions`, `raw_offers`, `offers` and
 `offer_salary_ranges` with all their data**. `migrate` cannot revert. Reverting is a manual
 operator step with the EF Core tools, for example:
@@ -302,18 +303,20 @@ operator step with the EF Core tools, for example:
 dotnet ef database update 0 --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
 ```
 
-or the same in plain SQL, which is what the ten migrations' `Down` do. Back up `owner_cv` and `owner_profile` first
+or the same in plain SQL, which is what the eleven migrations' `Down` do. Back up `owner_cv` and `owner_profile` first
 ("The owner's CV" and "The owner's profile" above). `cost_approvals` references nothing. The dump
 below, taken at the latest schema, holds its rows, but the data-only load in "Restoring the data" leaves it out, so
 after that load the table is empty: run `cost-project` again in each environment that needs an approval. Only the
 whole-database restore at the end of that section brings its rows back. `digest_feedback` references
 `digest_items`, `digest_items` references `digests` and `offers`, `offer_scores` and
 `offer_embeddings` reference `offers` and `offer_extractions` references `raw_offers`, so they are
-dropped first, and all ten history entries go in the same transaction (`digest_items` is dropped whole, so the
+dropped first, and all eleven history entries go in the same transaction (`digest_items` is dropped whole, so the
 snapshot columns go with it):
 
 ```sql
 BEGIN;
+DROP TABLE pipeline_scheduler;
+DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddPipelineScheduler';
 DROP TABLE owner_cv;
 DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOwnerCv';
 DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddDigestItemSnapshots';
@@ -471,11 +474,11 @@ Pass passwords through `PGPASSWORD` or a `~/.pgpass` file, never on the command 
 
 ## One dump for every rollback
 
-Every deliberate rollback below starts from the latest schema (`AddOwnerCv` applied), with one exception: the
+Every deliberate rollback below starts from the latest schema (`AddPipelineScheduler` applied), with one exception: the
 standalone path of "Reverting `AddOfferExtractions`", for a database whose newest migration is `AddOfferExtractions`.
 That path has its own four-table dump (`jobradar-before-revert-extractions.dump`) and never uses or writes the one
 below. For every other rollback, take and verify the dump (steps 1–3 above) **once, before the first revert, that is
-before any `Down` runs (before `AddOwnerCv` is reverted)**, so it holds `owner_cv`, `owner_profile`, `cost_approvals`,
+before any `Down` runs (before `AddPipelineScheduler` is reverted)**, so it holds `owner_cv`, `owner_profile`, `cost_approvals`,
 `digest_feedback`, `digests`, `digest_items` (with its snapshot columns), `offer_scores`, `offer_embeddings` and
 `offer_extractions`, and the positions of `digests_id_seq` and `digest_items_id_seq`. Every later step of the rollback reuses that same file: whenever a section below says to take
 and verify the dump and this rollback has already done so, skip that step and go on with the verified file. The
@@ -489,11 +492,11 @@ every dropped table is restored and verified.
 
 ### The rollback procedure
 
-Every rollback of a migration older than `AddOwnerCv` (every one except the standalone
+Every rollback of a migration older than `AddPipelineScheduler` (every one except the standalone
 `AddOfferExtractions` path, which runs no `migrate` and restores only `offer_extractions`) follows these steps, in this
 order. The sections below give each migration's revert command and its restore; they never replace this order. Never
 run an EF `database update <older migration>` before step 2 is done: from the latest schema it runs the `Down` of
-every newer migration, `AddOwnerCv`, `AddDigestItemSnapshots` and `AddOwnerProfile` included, and drops the CV, the
+every newer migration, `AddPipelineScheduler`, `AddOwnerCv`, `AddDigestItemSnapshots` and `AddOwnerProfile` included, and drops the CV, the
 snapshots and the saved profile before they are saved.
 
 0. **Read the actual latest schema** (the newest applied migration):
@@ -511,7 +514,7 @@ snapshots and the saved profile before they are saved.
    is applied, back up `owner_profile` ("The owner's profile: `owner_profile`" above) and write down
    `SELECT count(*), version FROM owner_profile GROUP BY version;`.
 3. **Prerequisite reverts**, from the latest schema down to the migration being reverted, running only their revert
-   commands (EF or SQL): `AddOwnerCv` (its section), then `AddDigestItemSnapshots` (step 3 of its section), then `AddOwnerProfile` (its section), then
+   commands (EF or SQL): `AddPipelineScheduler` (its section), then `AddOwnerCv` (its section), then `AddDigestItemSnapshots` (step 3 of its section), then `AddOwnerProfile` (its section), then
    `AddCostApprovals`, then `AddDigestFeedback`, then `AddDigests`, then each newer migration, in the order of the
    sections below. Their restore steps wait for step 5.
 4. **Revert the migration itself.**
@@ -527,9 +530,32 @@ snapshots and the saved profile before they are saved.
 
 Tables whose rows survived a revert are never reloaded.
 
-## Reverting `AddOwnerCv` (deliberate rollback)
+## Reverting `AddPipelineScheduler` (deliberate rollback)
 
 This is the latest migration, and the first revert of every older rollback ("The rollback procedure" above). Its
+`Down` **drops `pipeline_scheduler`** (the paused flag; with it gone the scheduler is never paused); every other table
+and its rows are kept, and nothing needs a backup. Stop the worker first, then, with the EF Core tools:
+
+```bash
+dotnet ef database update AddOwnerCv --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
+```
+
+or the same in plain SQL:
+
+```sql
+BEGIN;
+DROP TABLE pipeline_scheduler;
+DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddPipelineScheduler';
+COMMIT;
+```
+
+When this is a prerequisite of an older rollback, run only the command above and go on with the next section.
+Otherwise `migrate` applies it again and seeds the row as not paused; run `scheduler pause` again if it was paused.
+The API's `/health` answers 503 while the schema is behind the build.
+
+## Reverting `AddOwnerCv` (deliberate rollback)
+
+It is reverted right after `AddPipelineScheduler`, and is the second revert of every older rollback. Its
 `Down` **drops `owner_cv` and the stored CV**; every other table and its rows are kept. Stop every writer first (the
 API writes the table), back up `owner_cv` ("The owner's CV: `owner_cv`" above), then, with the EF Core tools:
 

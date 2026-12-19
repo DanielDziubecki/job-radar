@@ -68,14 +68,21 @@ text, verbatim.
   field that can't be decoded (for example a lone surrogate escape such as `\ud800`), is skipped and
   counted **failed**.
 - A file that is listed but can't be read (it vanished or became unreadable) is skipped and counted
-  **failed**. Only a directory that can't be listed fails the whole source.
+  **failed**. Only an existing directory that can't be listed fails the whole source (a missing one is skipped, below).
 - A file whose `externalId` was already read in the same run is skipped and counted **failed**.
   The first file in ordinal order wins.
 
 Each skipped file gets a warning that names the file and the reason, never its content.
 
-**Fixtures must be synthetic**: made-up offers only, never copied from a job board. The test
-fixtures live in `tests/JobRadar.Worker.Tests/Ingestion/Fixtures/`.
+A Fixture source reads only while the private-data guard is open (docs/PROFILE.md) and its directory exists:
+otherwise it is **skipped** with the reason `guard_closed` or `folder_missing`, reads nothing, logs the reason at
+Information and does not fail the Ingestion stage; the run's report names the outcome (`IngestionRunSummary.Fixture`:
+`off`, `guard_closed`, `folder_missing` or `ingested`).
+
+**Fixtures must be synthetic**: made-up offers only, never copied from a job board. The fixtures live in
+`src/JobRadar.Worker/Fixtures/`: the worker image ships them in `/app/Fixtures` for staging rehearsals
+(docs/RAILWAY.md, "Staging rehearsal"), and the worker and API tests copy them to `Ingestion/Fixtures/` in their
+output.
 
 ## The daily pipeline
 
@@ -86,7 +93,7 @@ record) and delivery, in that order, one run at a time. The digest is **publishe
 File delivery is opt-in (`Digest:Delivery:Enabled`, default `false`): while it is off, Delivery is `Skipped` with the
 reason `delivery disabled`, no file is written (even with a `Digest:Delivery:Directory` set), the run summary says
 `Delivered` false, and the run is not a failure. The first stage that fails stops the run: the later stages
-don't run and nothing is delivered. Ingestion fails when any enabled source failed. After deduplication each run
+don't run and nothing is delivered. Ingestion fails when any enabled source failed (a skipped source is not a failure). After deduplication each run
 evaluates the private-data guard (docs/PROFILE.md): while it is closed, ranking, digest and delivery are `Skipped`,
 nothing private is read or written (no score, digest, rating or file, and profile.md is not read), and the run is not
 a failure: it logs the reason code at Information and tags `pipeline.run` with
