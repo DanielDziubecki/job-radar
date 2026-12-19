@@ -25,23 +25,30 @@ internal static partial class CostProjectCommand
 
     public const int NotApproved = 2;
 
+    private const string LoggerCategory = "JobRadar.Worker." + nameof(CostProjectCommand);
+
     public static async Task<int> RunAsync(IServiceProvider services, CancellationToken cancellationToken)
     {
-        var logger = services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(CostProjectCommand).FullName!);
+        var logger = services.GetRequiredService<ILoggerFactory>().CreateLogger(LoggerCategory);
         try
         {
             var configuration = services.GetRequiredService<IConfiguration>();
             var projection = CostProjection.Evaluate(configuration);
-            if (!projection.Approved)
+            if (projection.Reason is { } reason)
             {
-                LogNotApproved(logger, projection.Reason!, projection.Setting ?? "-");
+                LogNotApproved(logger, reason, projection.Setting ?? "-");
                 return NotApproved;
+            }
+
+            if (projection.AssumptionsHash is not { } assumptionsHash)
+            {
+                throw new InvalidOperationException("An approvable projection has no assumptions hash.");
             }
 
             var environment = CostApprovals.EnvironmentOf(configuration, services.GetRequiredService<IHostEnvironment>().EnvironmentName);
             var now = services.GetRequiredService<TimeProvider>().GetUtcNow().ToUniversalTime();
             var breakdown = JsonSerializer.Serialize(projection.Steps.Select(s => new { step = s.Step, requests = s.Requests, usd = s.Usd }));
-            var approval = new CostApproval(environment, projection.AssumptionsHash!, projection.MonthlyUsd, projection.Warning, breakdown, now);
+            var approval = new CostApproval(environment, assumptionsHash, projection.MonthlyUsd, projection.Warning, breakdown, now);
             await using (var scope = services.CreateAsyncScope())
             {
                 var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
