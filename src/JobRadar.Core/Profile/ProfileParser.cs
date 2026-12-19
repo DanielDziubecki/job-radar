@@ -25,6 +25,18 @@ public static class ProfileParser
     /// <summary>The preferences section label.</summary>
     public const string PreferencesSection = "Preferences";
 
+    /// <summary>The reason for an empty value between commas in a deal-breaker list.</summary>
+    public const string EmptyValueReason = "deal-breaker has an empty value";
+
+    /// <summary>The reason for a salary-below amount that is not an invariant decimal of at least 0.</summary>
+    public const string SalaryAmountReason = "salary-below amount is not a number of at least 0";
+
+    /// <summary>The reason for a salary-below currency that is not 3 ASCII letters.</summary>
+    public const string SalaryCurrencyReason = "salary-below currency is not 3 ASCII letters";
+
+    /// <summary>The reason for a salary-below period other than hour, day, month or year.</summary>
+    public const string SalaryPeriodReason = "salary-below period is not hour, day, month or year";
+
     private static readonly string[] Sections = [CvSummarySection, MustHavesSection, DealBreakersSection, PreferencesSection];
 
     private static readonly Dictionary<string, DealBreakerKind> Keys = new(StringComparer.Ordinal)
@@ -137,13 +149,12 @@ public static class ProfileParser
             return new DealBreaker(kind, [], ParseSalaryFloor(number, value));
         }
 
-        var values = value.Split(',').Select(v => v.Trim()).ToList();
-        if (values.Any(v => v.Length == 0))
+        if (!TryParseValues(value, out var values))
         {
-            throw new ProfileFormatException(DealBreakersSection, number, "deal-breaker has an empty value");
+            throw new ProfileFormatException(DealBreakersSection, number, EmptyValueReason);
         }
 
-        return new DealBreaker(kind, values.AsReadOnly(), null);
+        return new DealBreaker(kind, values, null);
     }
 
     private static SalaryFloor ParseSalaryFloor(int number, string value)
@@ -155,22 +166,54 @@ public static class ProfileParser
             throw new ProfileFormatException(DealBreakersSection, number, "salary-below is not '<amount> <CCY>/<period>'");
         }
 
-        if (!decimal.TryParse(parts[0], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var amount))
+        if (!TryParseAmount(parts[0], out var amount))
         {
-            throw new ProfileFormatException(DealBreakersSection, number, "salary-below amount is not a number of at least 0");
+            throw new ProfileFormatException(DealBreakersSection, number, SalaryAmountReason);
         }
 
-        var currency = parts[1][..slash];
-        if (currency.Length != 3 || !currency.All(char.IsAsciiLetter))
+        if (!TryParseCurrency(parts[1][..slash], out var currency))
         {
-            throw new ProfileFormatException(DealBreakersSection, number, "salary-below currency is not 3 ASCII letters");
+            throw new ProfileFormatException(DealBreakersSection, number, SalaryCurrencyReason);
         }
 
-        if (!Periods.TryGetValue(parts[1][(slash + 1)..], out var period))
+        if (!TryParsePeriod(parts[1][(slash + 1)..], out var period))
         {
-            throw new ProfileFormatException(DealBreakersSection, number, "salary-below period is not hour, day, month or year");
+            throw new ProfileFormatException(DealBreakersSection, number, SalaryPeriodReason);
         }
 
-        return new SalaryFloor(amount, currency.ToUpperInvariant(), period);
+        return new SalaryFloor(amount, currency, period);
     }
+
+    /// <summary>A deal-breaker value list: split on commas, each value trimmed, order kept; false when a value is empty.</summary>
+    public static bool TryParseValues(string value, out IReadOnlyList<string> values)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        var parsed = value.Split(',').Select(v => v.Trim()).ToList();
+        values = parsed.AsReadOnly();
+        return parsed.TrueForAll(v => v.Length > 0);
+    }
+
+    /// <summary>A salary-below amount: an invariant decimal of at least 0 (digits and an optional decimal point).</summary>
+    public static bool TryParseAmount(string value, out decimal amount) =>
+        decimal.TryParse(value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out amount);
+
+    /// <summary>A salary-below currency: 3 ASCII letters, returned upper case.</summary>
+    public static bool TryParseCurrency(string value, out string currency)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        currency = value.ToUpperInvariant();
+        return value.Length == 3 && value.All(char.IsAsciiLetter);
+    }
+
+    /// <summary>A salary-below period: exactly hour, day, month or year.</summary>
+    public static bool TryParsePeriod(string value, out SalaryPeriod period) => Periods.TryGetValue(value, out period);
+
+    /// <summary>The profile.md spelling of <paramref name="period"/>.</summary>
+    public static string PeriodName(SalaryPeriod period) => Periods.Single(p => p.Value == period).Key;
+
+    /// <summary>The profile.md key of <paramref name="kind"/> (company, ..., salary-below).</summary>
+    public static string KeyOf(DealBreakerKind kind) => Keys.Single(k => k.Value == kind).Key;
+
+    /// <summary>The kind of a profile.md key, or false when it is not one.</summary>
+    public static bool TryParseKey(string key, out DealBreakerKind kind) => Keys.TryGetValue(key, out kind);
 }
