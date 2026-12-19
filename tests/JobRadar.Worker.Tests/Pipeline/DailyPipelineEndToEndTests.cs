@@ -88,6 +88,13 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         Assert.True(summary.Delivered);
         Assert.True(summary.OnTime);
         Assert.Equal(expectedPath, summary.DeliveredPath);
+
+        // M1-T11 AC1: no Llm:Limits are configured here, and no offer failed for being over a limit.
+        await using var context = JobRadar.Api.Tests.Support.PostgresContainerFixture.NewContext(run.Database);
+        Assert.Empty(await context.OfferExtractions.AsNoTracking().Where(e => e.FailureReason == LlmInputTooLargeException.ReasonCode).ToListAsync());
+        Assert.Empty(await context.OfferScores.AsNoTracking().Where(e => e.FailureReason == LlmInputTooLargeException.ReasonCode).ToListAsync());
+        Assert.Equal(3, await context.OfferExtractions.CountAsync(e => e.Status == JobRadar.Core.Storage.ExtractionStatus.Succeeded));
+        Assert.Equal(3, await context.OfferScores.CountAsync(s => s.Status == JobRadar.Core.Storage.ScoreStatus.Succeeded));
     }
 
     // ---- AC2: spans per stage with cost, under one run span --------------------------------------------------
