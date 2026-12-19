@@ -845,7 +845,13 @@ public sealed class OpenRouterClientTests
     [InlineData("Llm:Limits:Embeddings:MaxInputTokens", "0")]
     [InlineData("Llm:Limits:Embeddings:MaxBatchSize", "0")]
     [InlineData("Llm:Limits:Embeddings:MaxBatchSize", "99999999999")]
-    public async Task ALimitBelowOneOrMalformedThrowsNotConfiguredNamingTheSettingAndSendsNothing(string setting, string value)
+    [InlineData("Llm:Limits:Extraction:MaxInputTokens", "")]
+    [InlineData("Llm:Limits:Extraction:MaxOutputTokens", " ")]
+    [InlineData("Llm:Limits:Ranking:MaxInputTokens", "")]
+    [InlineData("Llm:Limits:Ranking:MaxOutputTokens", "  ")]
+    [InlineData("Llm:Limits:Embeddings:MaxInputTokens", "")]
+    [InlineData("Llm:Limits:Embeddings:MaxBatchSize", " ")]
+    public async Task ALimitBelowOneMalformedOrExplicitlyBlankThrowsNotConfiguredNamingTheSettingAndSendsNothing(string setting, string value)
     {
         await using var host = await LlmHost.StartAsync(new() { [setting] = value });
 
@@ -854,7 +860,11 @@ public sealed class OpenRouterClientTests
             : host.Chat(setting.Contains("Extraction", StringComparison.Ordinal) ? LlmSteps.Extraction : LlmSteps.Ranking).GetResponseAsync("hello"));
 
         Assert.Equal(setting, error.Setting);
-        Assert.DoesNotContain(value, error.Message, StringComparison.Ordinal);
+        if (value.Trim().Length > 0)
+        {
+            Assert.DoesNotContain(value, error.Message, StringComparison.Ordinal);
+        }
+
         Assert.Empty(host.Handler.Requests);
     }
 

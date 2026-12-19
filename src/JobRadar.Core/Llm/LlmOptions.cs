@@ -36,7 +36,7 @@ public sealed class LlmOptions
 
     /// <summary>
     /// The per-path request limits under <c>Llm:Limits</c>, as raw setting values. An absent value takes its code
-    /// default (<see cref="LlmLimits"/>); a malformed value or one below 1 makes the path throw
+    /// default (<see cref="LlmLimits"/>); a blank or malformed value or one below 1 makes the path throw
     /// <see cref="LlmNotConfiguredException"/> naming the setting.
     /// </summary>
     public LlmLimitsOptions Limits { get; set; } = new();
@@ -91,18 +91,20 @@ public sealed class LlmOptions
         Effective(Limits.Embeddings.MaxBatchSize, LlmLimits.EmbeddingMaxBatchSizeSetting, LlmLimits.Embeddings.MaxBatchSize));
 
     /// <summary>
-    /// Parses a limit's raw value: an invariant whole number from 1 to <see cref="int.MaxValue"/>. Returns null when
-    /// it is absent (blank) and throws <see cref="LlmNotConfiguredException"/> naming <paramref name="setting"/> when
-    /// it is malformed or out of range; the message never holds the raw value.
+    /// Parses a limit's raw value: an invariant whole number from 1 to <see cref="int.MaxValue"/>. Returns null only
+    /// when the setting is absent; an explicitly blank value, like a malformed or out-of-range one, throws
+    /// <see cref="LlmNotConfiguredException"/> naming <paramref name="setting"/>, so clearing a cap never silently
+    /// restores the higher default. The message never holds the raw value.
     /// </summary>
     public static int? ParseLimit(string? raw, string setting)
     {
-        if (string.IsNullOrWhiteSpace(raw))
+        if (raw is null)
         {
             return null;
         }
 
-        if (!int.TryParse(raw.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value) || value < 1)
+        if (string.IsNullOrWhiteSpace(raw)
+            || !int.TryParse(raw.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value) || value < 1)
         {
             throw new LlmNotConfiguredException(setting, "must be a whole number of at least 1");
         }

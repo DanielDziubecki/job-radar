@@ -177,7 +177,8 @@ What it needs, all as worker variables in Railway:
   `Failed`/`input_too_large`), every chat request carries `max_tokens` = MaxOutputTokens, an embedding input over its
   limit is never sent, and embedding calls hold at most MaxBatchSize inputs. Nothing is ever truncated. Without these
   settings the worker uses built-in defaults (64000/4096, 64000/2048, 8000 and 16), but `cost-project` gives
-  `invalid_limit`.
+  `invalid_limit`. Only an absent variable takes its default: a blank one is refused like a malformed one (the call
+  fails naming the setting, nothing is sent), so delete a variable to go back to the default.
 - **Retries.** `Extraction__MaxAttempts` and `Ranking__MaxAttempts` (1–5, default 2 when the variable is absent; a
   blank or non-numeric value gives `invalid_retries`). Every attempt is priced in full, failed ones included.
 - **One price entry per model**, `CostProjection__Prices__<n>__…` with `<n>` = 0, 1, 2…, every field required
@@ -193,6 +194,7 @@ What it needs, all as worker variables in Railway:
     failed attempts included. Anything else gives `uncovered_charge`.
   Several entries for one model are allowed; the highest value of each field is used for the projection, and every
   entry is part of the approval's hash, so changing any of them (a lower one included) invalidates the approval.
+  An entry with any field set but a missing or blank `Model` gives `invalid_price`: it is never silently dropped.
 - **Volumes**, upper bounds on paid work with backlog and retries included: `CostProjection__Volumes__ExtractedOffersPerDay`,
   `__RankedOffersPerDay` and `__EmbeddedInputsPerDay` (each at least 1), `__CvReplacementsPerMonth` and
   `__OffersRescoredPerCvReplacement` (each 0 or more).
