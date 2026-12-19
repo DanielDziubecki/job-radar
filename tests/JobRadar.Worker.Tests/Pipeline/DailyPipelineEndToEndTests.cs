@@ -364,7 +364,9 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
     {
         { "a: no markers outside Development", "Production", null, "true", PrivateDataLockReason.MissingMarkers },
         { "b: Development with a Railway marker", "Development", "staging", "true", PrivateDataLockReason.ConflictingSignals },
-        { "d: staging without the flag", "Production", "staging", "false", PrivateDataLockReason.StagingNotEnabled },
+        { "d: staging with the flag false", "Production", "staging", "false", PrivateDataLockReason.StagingNotEnabled },
+        { "d: staging with the flag missing", "Production", "staging", null, PrivateDataLockReason.StagingNotEnabled },
+        { "d: staging with an unparsable flag", "Production", "staging", "yes", PrivateDataLockReason.StagingNotEnabled },
         { "e: production with the flag", "Production", "production", "true", PrivateDataLockReason.Production },
     };
 
