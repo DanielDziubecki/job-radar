@@ -12,7 +12,7 @@ namespace JobRadar.Api.Logging;
 /// filter rule can be outranked by a provider-specific rule in configuration, so the cap sits in the logger factory
 /// itself, whatever the filter rules say:
 /// <list type="bullet">
-/// <item>hosting diagnostics pass on only warnings and above;</item>
+/// <item>hosting diagnostics and the Npgsql driver pass on only warnings and above;</item>
 /// <item>authentication and IdentityModel categories pass on only warnings and above, with every string value
 /// replaced by <see cref="ContentFreeLogging.Placeholder"/>, exceptions reduced to their type name, and no scopes of
 /// their own, for every provider.</item>
@@ -22,6 +22,12 @@ internal static partial class RequestUrlSafeLogging
 {
     /// <summary>The ASP.NET Core category that logs request URLs.</summary>
     public const string HostingDiagnosticsCategory = "Microsoft.AspNetCore.Hosting.Diagnostics";
+
+    /// <summary>
+    /// The Npgsql driver's categories. Since the driver logs through the host (#61), its Trace/Debug connection and
+    /// command logs carry the database host, port and name and the SQL text; the API's health probes must not.
+    /// </summary>
+    public const string NpgsqlCategoryPrefix = "Npgsql";
 
     /// <summary>The prefixes of the categories that can log sign-in protocol values.</summary>
     public static readonly IReadOnlyList<string> AuthenticationCategoryPrefixes =
@@ -47,6 +53,7 @@ internal static partial class RequestUrlSafeLogging
             }
 
             return categoryName.StartsWith(HostingDiagnosticsCategory, StringComparison.Ordinal)
+                || categoryName.StartsWith(NpgsqlCategoryPrefix, StringComparison.Ordinal)
                 ? new WarningAndAboveLogger(logger)
                 : logger;
         }

@@ -1,4 +1,9 @@
+using System.Diagnostics;
+using System.Net;
 using System.Text;
+using OpenTelemetry;
+using OpenTelemetry.Logs;
+using OpenTelemetry.Trace;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Storage;
 using Microsoft.AspNetCore.Builder;
@@ -228,6 +233,131 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
         canary.AssertAbsentFrom(output);
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task SignInProtocolValuesNeverReachLogsScopesExceptionsConsoleSpansOrOtlpOnSuccessOrFailure()
+    {
+        await using var langfuse = new OtlpTestReceiver();
+        await using var otlp = new OtlpTestReceiver();
+        await using var google = new FakeGoogle();
+        var logs = new CollectingLoggerProvider();
+        var spans = new InMemorySpans();
+        using var output = new CapturedConsole();
+        var forbidden = new List<string> { SyntheticAuth.ClientCredential };
+        var factory = CreateFactory(
+            await postgres.GetConnectionStringAsync(), langfuse, otlp, string.Empty, string.Empty, logs,
+            new Dictionary<string, string?> { ["Logging:Console:IncludeScopes"] = "true" },
+            services =>
+            {
+                google.AttachTo(services);
+                spans.AttachTo(services);
+            });
+        await using (factory)
+        {
+            factory.StartServer();
+            using var probe = factory.CreateClient();
+            // Straight to the loopback Kestrel port: no proxy, no redirects, cookies kept by the test browser.
+            using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false })
+            {
+                BaseAddress = new Uri($"http://127.0.0.1:{probe.BaseAddress!.Port}"),
+            };
+
+            // A successful sign-in: challenge, GET callback with code and state in the query, backchannel exchange.
+            var owner = new TestBrowser(client);
+            var success = await GoogleSignIn.RunAsync(owner, google, SyntheticAuth.OwnerEmail);
+            using (success.Callback)
+            {
+                Assert.Equal(HttpStatusCode.Redirect, success.Callback.StatusCode);
+                Assert.Equal("/", success.Callback.Headers.Location?.OriginalString);
+            }
+
+            forbidden.AddRange([success.Code, success.State]);
+
+            // A failing exchange: the token endpoint answers 400 with an error body that echoes the code.
+            google.FailTokenExchange = true;
+            var failed = await GoogleSignIn.RunAsync(new TestBrowser(client), google, SyntheticAuth.OwnerEmail);
+            using (failed.Callback)
+            {
+                Assert.Equal("/denied", failed.Callback.Headers.Location?.OriginalString);
+            }
+
+            forbidden.AddRange([failed.Code, failed.State]);
+
+            // A provider error in the callback query.
+            var refused = await GoogleSignIn.RunAsync(new TestBrowser(client), google, SyntheticAuth.OwnerEmail, tamper: (_, state) =>
+                $"error=server_error&error_description=echo+{Uri.EscapeDataString(state)}&state={Uri.EscapeDataString(state)}");
+            using (refused.Callback)
+            {
+                Assert.Equal("/denied", refused.Callback.Headers.Location?.OriginalString);
+            }
+
+            forbidden.AddRange([refused.Code, refused.State]);
+            forbidden.AddRange(google.IssuedTokens);
+
+            await spans.WaitForAsync(_ => CallbackServerSpans(spans).Count >= 3 && TokenClientSpans(spans, google).Count >= 2);
+            factory.Services.GetRequiredService<TracerProvider>().ForceFlush();
+            factory.Services.GetRequiredService<LoggerProvider>().ForceFlush();
+        }
+
+        // First prove the sign-in telemetry was produced and reached every sink.
+        Assert.NotEmpty(google.IssuedTokens);
+        Assert.Equal(2, google.Requests.Count(r => r.Path == "/token"));
+        Assert.Equal(3, CallbackServerSpans(spans).Count);
+        Assert.Equal(2, TokenClientSpans(spans, google).Count);
+        Assert.Contains(spans.Spans, s => s.Activity.Kind == ActivityKind.Server && s.Tag("url.path") == "/signin");
+        foreach (var receiver in new[] { langfuse, otlp })
+        {
+            Assert.True(
+                await receiver.WaitUntilAsync(r => ServerSpans(r, "/signin-oidc").Count() == 3 && TokenSpans(r, google).Count() == 2),
+                "the callback and token-exchange spans were not exported");
+        }
+
+        var authWarnings = logs.Entries.Where(e => e.Category.StartsWith("Microsoft.AspNetCore.Authentication", StringComparison.Ordinal) && e.Level >= LogLevel.Warning).ToList();
+        Assert.NotEmpty(authWarnings);
+        Assert.True(
+            await otlp.WaitUntilAsync(r => Otlp.DetailedLogs(r.Where(x => x.Path == "/v1/logs")).Any(l => l.ScopeName.StartsWith("Microsoft.AspNetCore.Authentication", StringComparison.Ordinal))),
+            "no Authentication-category log record was exported");
+        Assert.Contains(output.Lines, line => line.Contains("Microsoft.AspNetCore.Authentication", StringComparison.Ordinal));
+
+        // Then: none of the protocol values anywhere.
+        foreach (var entry in logs.Entries)
+        {
+            foreach (var text in entry.AllText())
+            {
+                Assert.All(forbidden, value => Assert.False(
+                    text.Contains(value, StringComparison.Ordinal),
+                    $"a protocol value reached a {entry.Category} {entry.Level} log entry"));
+            }
+        }
+
+        foreach (var span in spans.Spans)
+        {
+            var texts = span.Activity.TagObjects.Select(t => $"{t.Key}={t.Value}")
+                .Append(span.Activity.DisplayName)
+                .Append(span.Activity.StatusDescription ?? string.Empty)
+                .Concat(span.Activity.Events.SelectMany(e => e.Tags.Select(t => $"{e.Name} {t.Key}={t.Value}")));
+            foreach (var text in texts)
+            {
+                Assert.All(forbidden, value => Assert.False(text.Contains(value, StringComparison.Ordinal), $"a protocol value reached span {span.Activity.DisplayName}"));
+            }
+        }
+
+        foreach (var value in forbidden)
+        {
+            AssertAbsent(value, output, langfuse, otlp);
+        }
+    }
+
+    private static List<CapturedSpan> CallbackServerSpans(InMemorySpans spans) =>
+        spans.Spans.Where(s => s.Activity.Kind == ActivityKind.Server && s.Tag("url.path") == "/signin-oidc").ToList();
+
+    private static List<CapturedSpan> TokenClientSpans(InMemorySpans spans, FakeGoogle google) =>
+        spans.Spans.Where(s => s.Activity.Kind == ActivityKind.Client && s.Tag("server.port") == google.Port.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
+
+    private static IEnumerable<Otlp.DetailedSpan> TokenSpans(IEnumerable<OtlpRequest> requests, FakeGoogle google) =>
+        Otlp.DetailedSpans(requests.Where(r => r.Path == "/v1/traces"))
+            .Where(s => s.Attributes.TryGetValue("server.port", out var port) && port.Text == google.Port.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
     private static readonly Func<ILogger, string, IDisposable?> DetailScope = LoggerMessage.DefineScope<string>("Scope {Detail}");
 
     private static IEnumerable<Otlp.DetailedSpan> ServerSpans(IEnumerable<OtlpRequest> requests, string path) =>
@@ -273,7 +403,8 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
         string exceptionCanary,
         string responseCanary,
         CollectingLoggerProvider? logs = null,
-        IReadOnlyDictionary<string, string?>? extraSettings = null)
+        IReadOnlyDictionary<string, string?>? extraSettings = null,
+        Action<IServiceCollection>? testServices = null)
     {
         var keys = SyntheticLangfuseKeys.Create("content-free-api");
         var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
@@ -297,7 +428,10 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
                 }
             });
             builder.ConfigureTestServices(services =>
-                services.AddSingleton<IStartupFilter>(new TestRoutes(exceptionCanary, responseCanary)));
+            {
+                services.AddSingleton<IStartupFilter>(new TestRoutes(exceptionCanary, responseCanary));
+                testServices?.Invoke(services);
+            });
         });
         factory.UseKestrel(0);
         return factory;
