@@ -23,6 +23,24 @@ public interface IDailyPipeline
     /// thrown. <paramref name="deadline"/> is the instant the digest should be delivered by.
     /// </summary>
     Task<PipelineRunSummary> RunAsync(DateTimeOffset deadline, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Runs every stage as <see cref="RunAsync(DateTimeOffset, CancellationToken)"/> does, with <paramref name="options"/>:
+    /// a preview ranks but writes no digest rows, and a batch restricts the digest to one rehearsal batch.
+    /// </summary>
+    Task<PipelineRunSummary> RunAsync(DateTimeOffset deadline, PipelineRunOptions options, CancellationToken cancellationToken) =>
+        RunAsync(deadline, cancellationToken);
+}
+
+/// <summary>
+/// How one run composes: <see cref="Preview"/> ranks and selects but records no digest (Digest and Delivery are
+/// Skipped with <see cref="DailyPipeline.PreviewReason"/>), and <see cref="Batch"/> (a rehearsal id, see
+/// <see cref="RehearsalBatch"/>) restricts the selection to that batch's offers.
+/// </summary>
+public sealed record PipelineRunOptions(bool Preview = false, string? Batch = null)
+{
+    /// <summary>A normal run: publishes a digest of every eligible offer.</summary>
+    public static PipelineRunOptions Default { get; } = new();
 }
 
 /// <summary>The stages of a run, in the order they run.</summary>
@@ -119,6 +137,15 @@ public sealed record PipelineRunSummary(
     /// </summary>
     public HardFilterRejectionReport HardFilterRejections { get; init; } = HardFilterRejectionReport.Empty;
 
+    /// <summary>
+    /// The content-free outcome of the Fixture sources (<see cref="IngestionRunSummary.Fixture"/>); <c>off</c> when the
+    /// ingestion stage did not report one.
+    /// </summary>
+    public string Fixture { get; init; } = IngestionRunSummary.FixtureOff;
+
+    /// <summary>In a preview run, the offer ids the digest would list, in order; empty otherwise.</summary>
+    public IReadOnlyList<long> PreviewOfferIds { get; init; } = [];
+
     /// <summary>The outcome of <paramref name="stage"/>.</summary>
     public PipelineStageOutcome this[PipelineStage stage] => Stages.Single(s => s.Stage == stage);
 }
@@ -184,6 +211,9 @@ public sealed partial class DailyPipeline(
     /// <summary>The skip reason of the private stages when there is neither an owner_profile row nor a profile file.</summary>
     public const string NoProfileReason = "no profile";
 
+    /// <summary>The skip reason of the Digest and Delivery stages in a preview run, which records no digest.</summary>
+    public const string PreviewReason = "preview";
+
     /// <summary>The skip reason of the Delivery stage when file delivery is off (<see cref="DigestDeliveryOptions.Enabled"/>).</summary>
     public const string DeliveryDisabledReason = "delivery disabled";
 
@@ -200,8 +230,13 @@ public sealed partial class DailyPipeline(
     public static string StageName(PipelineStage stage) => stage.ToString().ToLowerInvariant();
 
     /// <inheritdoc />
-    public async Task<PipelineRunSummary> RunAsync(DateTimeOffset deadline, CancellationToken cancellationToken)
+    public Task<PipelineRunSummary> RunAsync(DateTimeOffset deadline, CancellationToken cancellationToken) =>
+        RunAsync(deadline, PipelineRunOptions.Default, cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<PipelineRunSummary> RunAsync(DateTimeOffset deadline, PipelineRunOptions options, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(options);
         using var run = JobRadarActivitySources.ActivitySource.StartActivity(RunSpanName);
         var outcomes = new List<PipelineStageOutcome>();
         long? digestId = null;
@@ -210,10 +245,14 @@ public sealed partial class DailyPipeline(
         DateTimeOffset? deliveredAt = null;
         var publishedOnly = false;
         var rejections = HardFilterRejectionReport.Empty;
+        var fixture = IngestionRunSummary.FixtureOff;
+        IReadOnlyList<long> previewIds = [];
+        var previewed = false;
 
         var ok = await StageAsync(PipelineStage.Ingestion, outcomes, async () =>
         {
             var summary = await ingestion.RunAsync(cancellationToken).ConfigureAwait(false);
+            fixture = summary.Fixture;
             var failed = summary.Sources.Where(s => s.SourceFailed).Select(s => s.Source).ToList();
             if (failed.Count > 0)
             {
@@ -289,7 +328,15 @@ public sealed partial class DailyPipeline(
             && await StageAsync(PipelineStage.Digest, outcomes, async () =>
             {
                 var snapshot = profile ?? throw new InvalidOperationException("No profile snapshot was taken.");
-                digest = await composer.ComposeAsync(snapshot, cancellationToken).ConfigureAwait(false);
+                if (options.Preview)
+                {
+                    // Ranked and selected, nothing recorded: the batch stays eligible for a later publication.
+                    previewIds = await composer.PreviewAsync(snapshot, options.Batch, cancellationToken).ConfigureAwait(false);
+                    previewed = true;
+                    return StageResult.Skip(PreviewReason);
+                }
+
+                digest = await composer.ComposeAsync(snapshot, options.Batch, cancellationToken).ConfigureAwait(false);
                 digestId = digest.DigestId;
                 return StageResult.Ok(0m);
             }, cancellationToken).ConfigureAwait(false)
@@ -317,6 +364,11 @@ public sealed partial class DailyPipeline(
 
                 return StageResult.Ok(0m);
             }, cancellationToken).ConfigureAwait(false);
+            if (previewed)
+            {
+                outcomes.Add(new PipelineStageOutcome(PipelineStage.Delivery, PipelineStageStatus.Skipped, TimeSpan.Zero, 0m, null) { SkipReason = PreviewReason });
+                LogPreviewed(logger, previewIds.Count);
+            }
         }
 
         foreach (var stage in Enum.GetValues<PipelineStage>().Skip(outcomes.Count))
@@ -331,7 +383,7 @@ public sealed partial class DailyPipeline(
         var onTime = false;
         // A locked run, or one with no profile, is neither delivered nor on time, and not a failure: the private stages
         // were skipped on purpose.
-        var skipped = locked is not null || noProfile;
+        var skipped = locked is not null || noProfile || previewed;
         if (!skipped && publishedOnly && digest is { } published)
         {
             onTime = published.PublishedAt <= deadline;
@@ -365,7 +417,7 @@ public sealed partial class DailyPipeline(
         }
 
         run?.SetTag(OnTimeTag, onTime);
-        return new PipelineRunSummary(outcomes, total, digestId, path, ok && !skipped && !publishedOnly, onTime, deadline) { CostComplete = costComplete, HardFilterRejections = rejections };
+        return new PipelineRunSummary(outcomes, total, digestId, path, ok && !skipped && !publishedOnly, onTime, deadline) { CostComplete = costComplete, HardFilterRejections = rejections, Fixture = fixture, PreviewOfferIds = previewIds };
     }
 
     /// <summary>Runs one stage in its span, records its outcome and returns whether it succeeded.</summary>
@@ -427,6 +479,9 @@ public sealed partial class DailyPipeline(
 
         public static StageResult Skip(string reason) => new(0m, null, reason);
     }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline preview selected {OfferCount} offers; no digest recorded or delivered")]
+    private static partial void LogPreviewed(ILogger logger, int offerCount);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline run skipped ranking, digest and delivery: {SkipReason}")]
     private static partial void LogNoProfileSkipped(ILogger logger, string skipReason);

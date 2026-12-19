@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Digest;
+using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Pipeline;
 using JobRadar.Core.PrivateData;
@@ -335,28 +336,23 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         Assert.DoesNotContain(run.Logs.Entries, e => e.Message.Contains("on time", StringComparison.Ordinal) || e.Message.Contains(" late", StringComparison.Ordinal));
     }
 
-    // ---- AC4: a failed source fails ingestion ------------------------------------------------------------------
+    // ---- AC4 / #66 AC2: a missing fixture folder is a skipped source, not a failed run --------------------------------
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task ASourceWhoseDirectoryIsMissingFailsTheIngestionStageAndNothingElseRuns()
+    public async Task ASourceWhoseDirectoryIsMissingIsSkippedWithFolderMissingAndTheLaterStagesStillRun()
     {
         var run = await ArrangeAsync(sourceDirectory: Path.Combine(_root, "no-such-directory"));
 
         var summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
 
-        Assert.Equal(ActivityStatusCode.Error, SingleSpan(run, "pipeline.ingestion").Status);
-        Assert.Equal(ActivityStatusCode.Error, SingleSpan(run, DailyPipeline.RunSpanName).Status);
-        Assert.Contains(run.Logs.Entries, e => e.Level == LogLevel.Error
-            && e.Category == typeof(DailyPipeline).FullName
-            && e.Message.Contains("ingestion", StringComparison.Ordinal)
-            && e.Message.Contains("fixture", StringComparison.Ordinal));
-        Assert.DoesNotContain(run.Spans.Spans, s => StageSpans.Skip(1).Contains(s.Activity.DisplayName));
-        Assert.Equal(PipelineStageStatus.Failed, summary[PipelineStage.Ingestion].Status);
-        Assert.All(summary.Stages.Skip(1), s => Assert.Equal(PipelineStageStatus.NotRun, s.Status));
-        Assert.Empty(Directory.GetFiles(run.DeliveryDirectory, "*", SearchOption.AllDirectories));
-        Assert.Equal(0, await DigestRowsAsync(run.Database));
-        Assert.Equal(HardFilterRejectionReport.Empty, summary.HardFilterRejections);
+        Assert.Equal(PipelineStageStatus.Succeeded, summary[PipelineStage.Ingestion].Status);
+        Assert.Equal(FixtureOfferSource.FolderMissingReason, summary.Fixture);
+        Assert.All(summary.Stages, s => Assert.NotEqual(PipelineStageStatus.Failed, s.Status));
+        Assert.All(summary.Stages, s => Assert.NotEqual(PipelineStageStatus.NotRun, s.Status));
+        Assert.NotEqual(ActivityStatusCode.Error, SingleSpan(run, "pipeline.ingestion").Status);
+        Assert.DoesNotContain(run.Logs.Entries, e => e.Level >= LogLevel.Error);
+        Assert.Equal(0, (await CountsAsync(run.Database)).Offers);
     }
 
     // ---- AC5: a blank delivery directory starts the host and fails delivery ---------------------------------------
@@ -591,6 +587,9 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             environment: environment, railway: railway, privateDataEnabled: flag,
             profileFile: ProfileFileKind.None, savedPreferences: "Fictional preferences.", hardFilters: new HardFilterInput(WorkMode: "on-site"));
         await SeedPrivateRowsAsync(run.Database);
+        // The fixture source is skipped while the guard is closed, so public raw offers are seeded directly to show
+        // extraction and dedup still running.
+        await SeedPublicRawOffersAsync(run.Database);
         var before = await PrivateRowsAsync(run.Database);
 
         var summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
@@ -599,6 +598,8 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             [PipelineStageStatus.Succeeded, PipelineStageStatus.Succeeded, PipelineStageStatus.Succeeded,
              PipelineStageStatus.Skipped, PipelineStageStatus.Skipped, PipelineStageStatus.Skipped],
             summary.Stages.Select(s => s.Status));
+        Assert.Equal(FixtureOfferSource.GuardClosedReason, summary.Fixture);
+        Assert.Equal(0, await RawOffersFromAsync(run.Database, "fixture"));
         var counts = await CountsAsync(run.Database);
         Assert.True(counts.Offers >= 4, configuration);
         Assert.Equal(counts.Offers, counts.Grouped);
@@ -1443,6 +1444,32 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             """,
             connection);
         await command.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>The synthetic fixture offers stored as raw offers of a public source, as if a job board had been read.</summary>
+    private static async Task SeedPublicRawOffersAsync(string database)
+    {
+        await using var connection = new NpgsqlConnection(database);
+        await connection.OpenAsync();
+        foreach (var file in Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Ingestion", "Fixtures"), "*.json").Order(StringComparer.Ordinal))
+        {
+            var payload = await File.ReadAllTextAsync(file);
+            await using var command = new NpgsqlCommand(
+                "INSERT INTO raw_offers (source, external_id, fetched_at, payload, content_hash) VALUES ('public', @id, now(), @payload, repeat('d', 64))",
+                connection);
+            command.Parameters.AddWithValue("id", Path.GetFileNameWithoutExtension(file));
+            command.Parameters.AddWithValue("payload", payload);
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
+    private static async Task<long> RawOffersFromAsync(string database, string source)
+    {
+        await using var connection = new NpgsqlConnection(database);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT count(*) FROM raw_offers WHERE source = @source", connection);
+        command.Parameters.AddWithValue("source", source);
+        return (long)(await command.ExecuteScalarAsync() ?? 0L);
     }
 
     /// <summary>Every column of every row of the private tables, with its row version (<c>xmin</c>), so any write shows.</summary>

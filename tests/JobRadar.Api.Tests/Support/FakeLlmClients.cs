@@ -176,14 +176,31 @@ public sealed record ScriptedAnswer(string? Text, double? Cost, Exception? Excep
 
 /// <summary>
 /// A scripted <see cref="IChatClient"/> for extraction tests: each script is keyed by a marker string; a call
-/// whose user message contains the marker gets the script's next answer (the last one repeats). The cost is
-/// reported through <see cref="LlmUsage.CostKey"/>, like the OpenRouter client. Records every call.
+/// whose user message contains the marker gets the script's next answer (the last one repeats). A call no script
+/// matches goes to the request-aware responder (<see cref="Respond"/>) when one is set: it builds the answer from the
+/// user message itself. The cost is reported through <see cref="LlmUsage.CostKey"/>, like the OpenRouter client.
+/// Records every call.
 /// </summary>
 public sealed class ScriptedChatClient : IChatClient
 {
     private readonly ConcurrentQueue<FakeChatCall> _calls = new();
     private readonly Dictionary<string, Queue<ScriptedAnswer>> _scripts = new(StringComparer.Ordinal);
     private readonly Lock _gate = new();
+    private Func<string, ScriptedAnswer?>? _responder;
+
+    /// <summary>
+    /// Answers calls that no marker script matches with <paramref name="responder"/>, given the user message text; a null
+    /// answer counts as no match.
+    /// </summary>
+    public ScriptedChatClient Respond(Func<string, ScriptedAnswer?> responder)
+    {
+        lock (_gate)
+        {
+            _responder = responder;
+        }
+
+        return this;
+    }
 
     public IReadOnlyList<FakeChatCall> Calls => _calls.ToArray();
 
@@ -210,9 +227,10 @@ public sealed class ScriptedChatClient : IChatClient
         ScriptedAnswer answer;
         lock (_gate)
         {
-            var script = _scripts.FirstOrDefault(s => user.Contains(s.Key, StringComparison.Ordinal)).Value
-                ?? throw new InvalidOperationException("No script matches the call.");
-            answer = script.Count > 1 ? script.Dequeue() : script.Peek();
+            var script = _scripts.FirstOrDefault(s => user.Contains(s.Key, StringComparison.Ordinal)).Value;
+            answer = script is not null
+                ? script.Count > 1 ? script.Dequeue() : script.Peek()
+                : _responder?.Invoke(user) ?? throw new InvalidOperationException("No script matches the call.");
         }
 
         if (answer.Exception is { } exception)
