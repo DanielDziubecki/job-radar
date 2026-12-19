@@ -9,6 +9,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/compose-target.sh"
 worker_dll=src/JobRadar.Worker/bin/Debug/net10.0/JobRadar.Worker.dll
 [[ -f "$worker_dll" ]] || { echo "compose-smoke: no $worker_dll; run make build first" >&2; exit 1; }
 
+require_local_docker compose-smoke || exit 1
+
 cleanup() {
   if [[ -n "${api_pid:-}" ]]; then kill "$api_pid" 2>/dev/null || true; fi
   docker compose down -v

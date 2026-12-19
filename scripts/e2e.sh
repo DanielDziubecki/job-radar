@@ -27,6 +27,8 @@ worker_dll=src/JobRadar.Worker/bin/Debug/net10.0/JobRadar.Worker.dll
 [[ -f "$worker_dll" ]] || { echo "e2e: no $worker_dll; run make build first" >&2; exit 1; }
 [[ -f .env ]] || { echo "e2e: no .env; cp .env.example .env" >&2; exit 1; }
 
+require_local_docker e2e || exit 1
+
 cleanup() {
   if [[ -n "${api_pid:-}" ]]; then kill "$api_pid" 2>/dev/null || true; fi
   docker compose down -v
