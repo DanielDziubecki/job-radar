@@ -458,6 +458,113 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         Assert.Equal(false, SingleSpan(run, DailyPipeline.RunSpanName).GetTagItem(DailyPipeline.OnTimeTag));
     }
 
+    // ---- #65 AC6: with file delivery off (the default) the digest is published at the commit -------------------
+
+    public static TheoryData<bool, bool> DeliveryOffCases => new()
+    {
+        { false, true },
+        { false, false },
+        { true, true },
+        { true, false },
+    };
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [MemberData(nameof(DeliveryOffCases))]
+    public async Task WithDeliveryOffTheRunIsPublishedAtTheCommitDeliverySkippedAndOnTimeFollowsOnlyTheCommitInstant(bool directorySet, bool deadlineAfterCommit)
+    {
+        // Composition starts at T0; the digest rows are written at T0+2m, still inside the uncommitted transaction; the
+        // commit completes at T0+5m; post-commit work moves to T0+15m. The late deadline (T0+3m) lies between the
+        // pre-commit and committed instants, so a timestamp sampled before the commit would wrongly count as on time.
+        var start = new DateTimeOffset(2027, 6, 1, 4, 30, 0, TimeSpan.Zero);
+        var time = new FakeTimeProvider(start);
+        var directory = directorySet ? Directory.CreateDirectory(Path.Combine(_root, "delivery-off")).FullName : string.Empty;
+        var run = await ArrangeAsync(
+            time: time,
+            deliveryDirectory: directory,
+            deliveryEnabled: null,
+            interceptor: new ClockAdvancingDigestInsertAndCommit(time, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(3)),
+            slowLogger: new ClockAdvancingLoggerProvider(time, "Digest {DigestId} composed", null, TimeSpan.FromMinutes(10)));
+        var deadline = deadlineAfterCommit ? start.AddMinutes(10) : start.AddMinutes(3);
+
+        var summary = await run.Pipeline.RunAsync(deadline, CancellationToken.None);
+
+        Assert.Equal(start.AddMinutes(15), time.GetUtcNow());
+        Assert.Equal(PipelineStageStatus.Succeeded, summary[PipelineStage.Ranking].Status);
+        Assert.Equal(PipelineStageStatus.Succeeded, summary[PipelineStage.Digest].Status);
+        Assert.Equal(PipelineStageStatus.Skipped, summary[PipelineStage.Delivery].Status);
+        Assert.Equal(DailyPipeline.DeliveryDisabledReason, summary[PipelineStage.Delivery].SkipReason);
+        Assert.IsType<long>(summary.DigestId);
+        Assert.False(summary.Delivered);
+        Assert.Null(summary.DeliveredPath);
+        if (directorySet)
+        {
+            Assert.Empty(Directory.GetFiles(directory, "*", SearchOption.AllDirectories));
+        }
+
+        Assert.Empty(Directory.GetFiles(_root, "digest-*", SearchOption.AllDirectories));
+        var root = SingleSpan(run, DailyPipeline.RunSpanName);
+        Assert.NotEqual(ActivityStatusCode.Error, root.Status);
+        Assert.DoesNotContain(run.Logs.Entries, e => e.Level >= LogLevel.Error);
+        Assert.Equal(deadlineAfterCommit, summary.OnTime);
+        Assert.Equal(deadlineAfterCommit, root.GetTagItem(DailyPipeline.OnTimeTag));
+        var warnings = run.Logs.Entries.Where(e => e.Level == LogLevel.Warning && e.Category == typeof(DailyPipeline).FullName).ToList();
+        if (deadlineAfterCommit)
+        {
+            Assert.Empty(warnings);
+            Assert.Contains(run.Logs.Entries, e => e.Level == LogLevel.Information && e.Message.Contains("published digest", StringComparison.Ordinal));
+        }
+        else
+        {
+            var late = Assert.Single(warnings);
+            Assert.Contains("published", late.Message, StringComparison.Ordinal);
+            Assert.Contains("late", late.Message, StringComparison.Ordinal);
+            Assert.Contains(late.State, p => p.Key == "FinishedAt" && Equals(p.Value, start.AddMinutes(5)));
+        }
+    }
+
+    // ---- #65 AC8: a local Development host publishes with a saved profile and no file, key, URL or directory ------
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALocalDevelopmentHostWithASavedProfileAndNoLinkOrDeliverySettingsPublishesOnTimeWithSnapshots(bool legacySettings)
+    {
+        var run = await ArrangeAsync(
+            environment: "Development",
+            railway: new FixedEnvironmentVariables(),
+            privateDataEnabled: null,
+            savedPreferences: "Fictional preferences: small product teams, remote in the EU.",
+            profileFile: ProfileFileKind.None,
+            deliveryEnabled: null,
+            legacyDigestSettings: legacySettings);
+        Assert.Equal(PrivateDataMode.LocalDevelopment, run.Host.Services.GetRequiredService<PrivateDataGuard>().Evaluate().Mode);
+
+        await run.Host.StartAsync();
+        PipelineRunSummary summary;
+        try
+        {
+            summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        }
+        finally
+        {
+            await run.Host.StopAsync();
+        }
+
+        Assert.All(summary.Stages.Take(5), s => Assert.Equal(PipelineStageStatus.Succeeded, s.Status));
+        Assert.Equal(PipelineStageStatus.Skipped, summary[PipelineStage.Delivery].Status);
+        Assert.True(summary.OnTime);
+        Assert.False(summary.Delivered);
+        var digestId = Assert.IsType<long>(summary.DigestId);
+        await using var context = PostgresContainerFixture.NewContext(run.Database);
+        var titles = await context.DigestItems.AsNoTracking().Where(i => i.DigestId == digestId).OrderBy(i => i.Position).Select(i => i.Title).ToListAsync();
+        Assert.Equal([Title("002"), Title("001"), Title("003")], titles);
+        Assert.Empty(Directory.GetFiles(_root, "digest-*", SearchOption.AllDirectories));
+        Assert.Empty(Directory.GetFiles(run.DeliveryDirectory, "*", SearchOption.AllDirectories));
+        Assert.Equal(0, run.FileReads.Reads);
+    }
+
     // ---- #63 AC4: a closed private-data guard skips ranking, composition and delivery ------------------------------
 
     /// <summary>The closed configurations of #63 AC3 (a), (b), (d) and (e): host environment, Railway markers, flag.</summary>
@@ -934,6 +1041,9 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         string environment = "Production",
         FixedEnvironmentVariables? railway = null,
         string? privateDataEnabled = "true",
+        string? deliveryEnabled = "true",
+        bool legacyDigestSettings = true,
+        Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? interceptor = null,
         HardFilterInput? hardFilters = null)
     {
         var database = await postgres.CreateMigratedDatabaseAsync();
@@ -1004,11 +1114,21 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             },
             [TelemetryTestSettings.OtlpEndpoint] = otlp?.BaseUrl ?? string.Empty,
             [TelemetryTestSettings.LlmEmbeddingModel] = EmbeddingModel,
-            ["Digest:LinkSigningKey"] = _signer,
-            ["Digest:FeedbackBaseUrl"] = FeedbackUrl,
-            ["Digest:Delivery:Directory"] = delivery,
             [PrivateDataGuard.EnabledSetting] = privateDataEnabled,
         };
+        if (legacyDigestSettings)
+        {
+            settings["Digest:LinkSigningKey"] = _signer;
+            settings["Digest:FeedbackBaseUrl"] = FeedbackUrl;
+            settings["Digest:Delivery:Directory"] = delivery;
+        }
+
+        // File delivery is opt-in (#65): most of these tests exercise it, so they turn it on; null leaves it as shipped.
+        if (deliveryEnabled is not null)
+        {
+            settings[DigestDeliveryOptions.EnabledSetting] = deliveryEnabled;
+        }
+
         var builder = WorkerHost.CreateBuilder(["--contentRoot", IsolatedContentRoot(), "--environment", environment]);
         builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings));
         builder.Services.AddSingleton<IEnvironmentVariableReader>(railway ?? FixedEnvironmentVariables.Staging());
@@ -1017,6 +1137,11 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         if (time is not null)
         {
             builder.Services.AddSingleton(time);
+        }
+
+        if (interceptor is not null)
+        {
+            builder.Services.ConfigureDbContext<OfferDbContext>(options => options.AddInterceptors(interceptor));
         }
 
         if (openRouter is null)
@@ -1199,7 +1324,7 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
     /// A logger that stands in for a slow log sink: when an entry with <paramref name="template"/> and the given
     /// stage is written, it advances the fake clock by <paramref name="delay"/>.
     /// </summary>
-    private sealed class ClockAdvancingLoggerProvider(FakeTimeProvider time, string template, string stage, TimeSpan delay) : ILoggerProvider
+    private sealed class ClockAdvancingLoggerProvider(FakeTimeProvider time, string template, string? stage, TimeSpan delay) : ILoggerProvider
     {
         public ILogger CreateLogger(string categoryName) => new Logger(time, template, stage, delay);
 
@@ -1207,7 +1332,7 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         {
         }
 
-        private sealed class Logger(FakeTimeProvider time, string template, string stage, TimeSpan delay) : ILogger
+        private sealed class Logger(FakeTimeProvider time, string template, string? stage, TimeSpan delay) : ILogger
         {
             public IDisposable? BeginScope<TState>(TState state)
                 where TState : notnull => null;
@@ -1218,11 +1343,51 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             {
                 if (state is IReadOnlyList<KeyValuePair<string, object?>> pairs
                     && pairs.Any(p => p.Key == "{OriginalFormat}" && p.Value is string format && format.StartsWith(template, StringComparison.Ordinal))
-                    && pairs.Any(p => p.Key == "Stage" && Equals(p.Value, stage)))
+                    && (stage is null || pairs.Any(p => p.Key == "Stage" && Equals(p.Value, stage))))
                 {
                     time.Advance(delay);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Advances the fake clock by <paramref name="insertDelay"/> when the composer writes its digests row (inside its not
+    /// yet committed transaction), and by <paramref name="commitDelay"/> when that transaction's commit has completed,
+    /// before CommitAsync returns to the composer.
+    /// </summary>
+    private sealed class ClockAdvancingDigestInsertAndCommit(FakeTimeProvider time, TimeSpan insertDelay, TimeSpan commitDelay)
+        : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor, Microsoft.EntityFrameworkCore.Diagnostics.IDbTransactionInterceptor
+    {
+        private bool _digestInserted;
+
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+            System.Data.Common.DbCommand command,
+            Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("INSERT INTO digests", StringComparison.Ordinal))
+            {
+                _digestInserted = true;
+                time.Advance(insertDelay);
+            }
+
+            return ValueTask.FromResult(result);
+        }
+
+        public Task TransactionCommittedAsync(
+            System.Data.Common.DbTransaction transaction,
+            Microsoft.EntityFrameworkCore.Diagnostics.TransactionEndEventData eventData,
+            CancellationToken cancellationToken = default)
+        {
+            if (_digestInserted)
+            {
+                _digestInserted = false;
+                time.Advance(commitDelay);
+            }
+
+            return Task.CompletedTask;
         }
     }
 

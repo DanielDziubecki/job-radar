@@ -33,14 +33,20 @@ public sealed record ComposedDigest(
     string ProfileVersion,
     IReadOnlyList<ComposedDigestItem> Items,
     string HtmlBody,
-    string TextBody);
+    string TextBody)
+{
+    /// <summary>When the digest was published: the clock read right after its transaction committed.</summary>
+    public DateTimeOffset PublishedAt { get; init; } = ComposedAt;
+}
 
 /// <summary>
 /// Picks qualifying canonical offers (<see cref="DedupGroupQueries.CanonicalOffers"/>) with a Succeeded
 /// <c>offer_scores</c> row for the snapshot's profile version whose content hash equals the raw offer's current one,
 /// and whose dedup group has no member in an earlier digest. Takes the top <see cref="DigestOptions.MaxOffers"/>
-/// by score (ties: lowest <c>offers.id</c>), records the digest and its items in one transaction, and renders both
-/// bodies with signed 👍/👎 links (<see cref="DigestLinkToken"/>). Logs carry only the digest id and counts. While the
+/// by score (ties: lowest <c>offers.id</c>), records the digest and its items (with each item's immutable snapshot of
+/// title, company, URL, salary ranges, reason and gaps) in one transaction, and renders both bodies. The bodies carry
+/// signed 👍/👎 links (<see cref="DigestLinkToken"/>) only when <see cref="DigestOptions.LinkSigningKey"/> and
+/// <see cref="DigestOptions.FeedbackBaseUrl"/> are both set. Logs carry only the digest id and counts. While the
 /// private-data guard is closed it throws <see cref="PrivateDataLockedException"/> before any database access.
 /// </summary>
 public sealed partial class DigestComposer(
@@ -56,16 +62,8 @@ public sealed partial class DigestComposer(
         ArgumentNullException.ThrowIfNull(profile);
         guard.EnsureOpen();
         var settings = options.Value;
-        if (string.IsNullOrWhiteSpace(settings.LinkSigningKey))
-        {
-            throw new DigestNotConfiguredException(DigestOptions.LinkSigningKeySetting);
-        }
-
-        if (string.IsNullOrWhiteSpace(settings.FeedbackBaseUrl))
-        {
-            throw new DigestNotConfiguredException(DigestOptions.FeedbackBaseUrlSetting);
-        }
-
+        // Feedback links are optional: both settings set gives signed 👍/👎 links, otherwise the bodies have none.
+        var withLinks = !string.IsNullOrWhiteSpace(settings.LinkSigningKey) && !string.IsNullOrWhiteSpace(settings.FeedbackBaseUrl);
         var profileVersion = profile.Version;
 
         var scope = scopes.CreateAsyncScope();
@@ -87,22 +85,24 @@ public sealed partial class DigestComposer(
                 var now = timeProvider.GetUtcNow().ToUniversalTime();
                 var composedAt = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
                 var digest = new Storage.Digest(composedAt, profileVersion);
-                var items = selected.Select(s => digest.Add(s.OfferId, s.Score)).ToList();
+                // The snapshot of what each item shows, written with the digest row in this transaction and never updated.
+                var snapshots = selected.Select(s => Snapshot(offers[s.OfferId], s)).ToList();
+                var items = selected.Select((s, index) => digest.Add(s.OfferId, s.Score, snapshots[index])).ToList();
                 context.Digests.Add(digest);
                 await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
                 var entries = items
                     .Select((item, index) => new DigestEntry(
-                        item,
-                        offers[item.OfferId],
-                        selected[index].Reason,
-                        selected[index].Gaps,
-                        Link(settings, item.Id, DigestVote.Up),
-                        Link(settings, item.Id, DigestVote.Down)))
+                        item.Position,
+                        snapshots[index],
+                        withLinks ? Link(settings, item.Id, DigestVote.Up) : null,
+                        withLinks ? Link(settings, item.Id, DigestVote.Down) : null))
                     .ToList();
                 var html = DigestRenderer.Html(entries);
                 var text = DigestRenderer.Text(entries);
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                // Publication is the commit: the digest is readable in the app from this instant.
+                var publishedAt = timeProvider.GetUtcNow();
 
                 LogComposed(logger, digest.Id, digest.OfferCount);
                 return new ComposedDigest(
@@ -111,7 +111,10 @@ public sealed partial class DigestComposer(
                     profileVersion,
                     items.Select(i => new ComposedDigestItem(i.Id, i.OfferId, i.Position, i.Score)).ToList(),
                     html,
-                    text);
+                    text)
+                {
+                    PublishedAt = publishedAt,
+                };
             }
         }
     }
@@ -136,6 +139,14 @@ public sealed partial class DigestComposer(
             .ToList();
     }
 
+    private static DigestItemSnapshot Snapshot(Offer offer, Selected selected) => new(
+        offer.Title,
+        offer.Company,
+        offer.Url,
+        offer.SalaryRanges.OrderBy(r => r.Position).Select(DigestSalarySnapshot.Of).ToList(),
+        selected.Reason,
+        selected.Gaps);
+
     private static string Link(DigestOptions settings, long digestItemId, DigestVote vote) =>
         $"{settings.FeedbackBaseUrl}?token={DigestLinkToken.Create(settings.LinkSigningKey ?? string.Empty, digestItemId, vote)}";
 
@@ -145,5 +156,5 @@ public sealed partial class DigestComposer(
     private static partial void LogComposed(ILogger logger, long digestId, int offerCount);
 }
 
-/// <summary>One offer as the renderer needs it: the stored item, the offer, its reason and gaps, and both links.</summary>
-internal sealed record DigestEntry(DigestItem Item, Offer Offer, string Reason, IReadOnlyList<string> Gaps, string UpLink, string DownLink);
+/// <summary>One offer as the renderer needs it: its position, the item's snapshot, and both links (null when links are off).</summary>
+internal sealed record DigestEntry(int Position, DigestItemSnapshot Snapshot, string? UpLink, string? DownLink);

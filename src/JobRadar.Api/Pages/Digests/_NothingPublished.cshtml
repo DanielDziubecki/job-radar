@@ -1,0 +1,14 @@
+@model string
+<div>
+  <p class="eyebrow"><span class="dot" aria-hidden="true"></span>@Model · None yet</p>
+  <h1>The radar is on. <em>Nothing published yet.</em></h1>
+  <p class="lead">@JobRadar.Api.Pages.Digests.DigestPageModel.NothingPublished The first one appears here after the next daily run, by 07:00.</p>
+
+  <section class="panel" aria-labelledby="empty-title">
+    <span class="panel-label">What to expect</span>
+    <h2 id="empty-title">Each morning, a short ranked list.</h2>
+    <p>Every offer comes with its company, salary, a link to the posting, one paragraph on why it fits and the gaps to close. Earlier digests stay in the archive exactly as they were published.</p>
+  </section>
+</div>
+
+<partial name="Digests/_Radar" />

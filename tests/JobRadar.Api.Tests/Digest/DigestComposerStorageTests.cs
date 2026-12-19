@@ -362,27 +362,98 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         Assert.Equal(scriptUrl, text[1].Url);
     }
 
-    // ---- AC10: not configured: throws and writes nothing ------------------------------------
+    // ---- #65 AC5: blank link settings still compose, record snapshots and render no feedback href --------------
 
     [Theory]
     [Trait("Category", "Integration")]
     [InlineData("Digest:LinkSigningKey")]
     [InlineData("Digest:FeedbackBaseUrl")]
-    public async Task ABlankDigestSettingThrowsNamingItAndWritesNothing(string setting)
+    [InlineData("both")]
+    public async Task ABlankLinkSettingStillComposesAndRecordsTheDigestWithSnapshotsButNoFeedbackHref(string blank)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var offer = await SeedAsync(db, "ready");
+        await ScoreAsync(db, offer, profile.Version, 80, "Fits the platform work.", ["Rust"]);
+        await using var services = BuildServices(
+            db,
+            profile,
+            signer: blank is "Digest:LinkSigningKey" or "both" ? "" : Signer,
+            baseUrl: blank is "Digest:FeedbackBaseUrl" or "both" ? " " : BaseUrl);
+
+        var digest = await services.GetRequiredService<IDigestComposer>().ComposeAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Equal([offer.OfferId], digest.Items.Select(i => i.OfferId));
+        Assert.Equal([$"{digest.DigestId} 1 {profile.Version}"], await DigestRowsAsync(db));
+        Assert.Equal([$"{offer.Title}|Fits the platform work.|{{Rust}}"], await SnapshotTextAsync(db));
+        Assert.Equal([offer.Url], AllHrefs(digest.HtmlBody));
+        Assert.DoesNotContain("token=", digest.HtmlBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("token=", digest.TextBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("👍", digest.TextBody, StringComparison.Ordinal);
+        Assert.Contains("Fits the platform work.", digest.TextBody, StringComparison.Ordinal);
+    }
+
+    // ---- #65 AC2: each item stores its snapshot in the digest's transaction ------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task EachItemStoresTheOffersTitleCompanyUrlOrderedExactSalariesAndTheScoresReasonAndGaps()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var paid = await SeedAsync(
+            db,
+            "paid",
+            company: "Acme Synthetic",
+            salaries: [new SalaryRange("B2B", 180.125m, 220.4999m, "PLN", SalaryPeriod.Hour), new SalaryRange("UoP", 15000m, null, "EUR", SalaryPeriod.Month)]);
+        var bare = await SeedAsync(db, "bare", company: null);
+        await ScoreAsync(db, paid, profile.Version, 80, "Strong fit for retrieval work.", ["LangGraph", "Python"]);
+        await ScoreAsync(db, bare, profile.Version, 60, "Partial fit.", []);
+        await using var services = BuildServices(db, profile);
+
+        var digest = await services.GetRequiredService<IDigestComposer>().ComposeAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Equal([paid.OfferId, bare.OfferId], digest.Items.Select(i => i.OfferId));
+        var rows = await QueryAsync(db, connection => new NpgsqlCommand(
+            """
+            SELECT title || '|' || coalesce(company, '<null>') || '|' || url || '|' || salary_ranges::text || '|' || reason || '|' || gaps::text
+            FROM digest_items ORDER BY position
+            """,
+            connection));
+        Assert.Equal(
+            [
+                $"{paid.Title}|Acme Synthetic|{paid.Url}|"
+                    + """[{"max": 220.4999, "min": 180.125, "period": "Hour", "currency": "PLN", "contractType": "B2B"}, {"max": null, "min": 15000, "period": "Month", "currency": "EUR", "contractType": "UoP"}]"""
+                    + "|Strong fit for retrieval work.|{LangGraph,Python}",
+                $"{bare.Title}|<null>|{bare.Url}|[]|Partial fit.|{{}}",
+            ],
+            rows);
+        var types = await QueryAsync(db, connection => new NpgsqlCommand(
+            "SELECT jsonb_typeof(r->'min') || ' ' || jsonb_typeof(r->'max') FROM digest_items i, jsonb_array_elements(i.salary_ranges) r ORDER BY i.position",
+            connection));
+        Assert.Equal(["number number", "number null"], types);
+    }
+
+    // ---- #65 AC3: a failure before the commit leaves neither the digest nor its items -------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AFailureAfterTheRowsAreSavedButBeforeTheCommitLeavesNoDigestAndNoItem()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         var profile = WriteProfile();
         var offer = await SeedAsync(db, "ready");
         await ScoreAsync(db, offer, profile.Version, 80);
-        await using var services = BuildServices(
-            db, profile, signer: setting == "Digest:LinkSigningKey" ? "" : Signer, baseUrl: setting == "Digest:FeedbackBaseUrl" ? " " : BaseUrl);
+        var commit = new FailingCommitInterceptor();
+        await using var services = BuildServices(db, profile, interceptor: commit);
 
-        var error = await Assert.ThrowsAsync<DigestNotConfiguredException>(
+        await Assert.ThrowsAsync<InvalidOperationException>(
             () => services.GetRequiredService<IDigestComposer>().ComposeAsync(profile.Snapshot, CancellationToken.None));
 
-        Assert.Contains(setting, error.Message, StringComparison.Ordinal);
-        Assert.Empty(await DigestRowsAsync(db));
-        Assert.Empty(await DigestItemRowsAsync(db));
+        Assert.True(commit.SawSavedItems, "the commit was attempted before the digest_items rows were written");
+        await using var fresh = PostgresContainerFixture.NewContext(db);
+        Assert.Equal(0, await fresh.Digests.CountAsync());
+        Assert.Equal(0, await fresh.DigestItems.CountAsync());
     }
 
     // ---- #63 AC5: a closed private-data guard stops a direct call before any profile or database access ----
@@ -621,7 +692,7 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         string? baseUrl = null,
         CollectingLoggerProvider? logs = null,
         bool open = true,
-        CountingCommandInterceptor? interceptor = null)
+        Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? interceptor = null)
     {
         var settings = PrivateDataTestSettings.Open();
         settings["Digest:LinkSigningKey"] = signer ?? Signer;
@@ -715,6 +786,33 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         connection => new NpgsqlCommand(
             "SELECT id || ' ' || digest_id || ' ' || offer_id || ' ' || position || ' ' || score FROM digest_items ORDER BY digest_id, position",
             connection));
+
+    private static Task<List<string>> SnapshotTextAsync(string connectionString) => QueryAsync(
+        connectionString,
+        connection => new NpgsqlCommand("SELECT title || '|' || reason || '|' || gaps::text FROM digest_items ORDER BY digest_id, position", connection));
+
+    /// <summary>
+    /// Throws when the composer's transaction is about to commit, after checking (on the same connection, inside the
+    /// transaction) that its digest_items rows were already written.
+    /// </summary>
+    private sealed class FailingCommitInterceptor : Microsoft.EntityFrameworkCore.Diagnostics.DbTransactionInterceptor
+    {
+        public bool SawSavedItems { get; private set; }
+
+        public override async ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult> TransactionCommittingAsync(
+            System.Data.Common.DbTransaction transaction,
+            Microsoft.EntityFrameworkCore.Diagnostics.TransactionEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult result,
+            CancellationToken cancellationToken = default)
+        {
+            var connection = transaction.Connection ?? throw new InvalidOperationException("The transaction has no connection.");
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = "SELECT count(*) FROM digest_items WHERE title IS NOT NULL";
+            SawSavedItems = Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) > 0;
+            throw new InvalidOperationException("Synthetic failure before the commit.");
+        }
+    }
 
     private static async Task<List<string>> QueryAsync(string connectionString, Func<NpgsqlConnection, NpgsqlCommand> createCommand)
     {

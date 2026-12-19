@@ -32,13 +32,15 @@ public sealed class DigestOptions
 
     /// <summary>
     /// The secret that signs the 👍/👎 link tokens (HMAC-SHA256), at least <see cref="MinSigningKeyBytes"/> UTF-8
-    /// bytes. Set only on the VPS (<c>Digest__LinkSigningKey</c>). Blank passes startup; composing then fails.
+    /// bytes (<c>Digest__LinkSigningKey</c>). Optional: with it or <see cref="FeedbackBaseUrl"/> blank, composing still
+    /// succeeds and the bodies have no feedback links.
     /// </summary>
     public string? LinkSigningKey { get; set; }
 
     /// <summary>
     /// The absolute http(s) URL, without query or fragment, that each feedback link points at with
-    /// <c>?token=</c> appended. Blank passes startup; composing then fails.
+    /// <c>?token=</c> appended. Optional: with it or <see cref="LinkSigningKey"/> blank, composing still succeeds and the
+    /// bodies have no feedback links.
     /// </summary>
     public string? FeedbackBaseUrl { get; set; }
 
@@ -84,7 +86,8 @@ public sealed class DigestOptionsValidator : IValidateOptions<DigestOptions>
 }
 
 /// <summary>
-/// A digest was requested while a setting it needs is blank. The message names the setting, never a value.
+/// A digest operation needs a setting that is blank (file delivery's directory, the feedback endpoint's key). The
+/// message names the setting, never a value.
 /// </summary>
 public sealed class DigestNotConfiguredException : InvalidOperationException
 {

@@ -4,6 +4,7 @@
 @using JobRadar.Core.Profile
 @{
     ViewData["Title"] = "Profile";
+    ViewData["Nav"] = JobRadar.Api.Pages.Digests.DigestNav.Profile;
     var culture = CultureInfo.InvariantCulture;
     string Stamp(DateTimeOffset at) => at.UtcDateTime.ToString("d MMM yyyy, HH:mm", culture) + " UTC";
 }

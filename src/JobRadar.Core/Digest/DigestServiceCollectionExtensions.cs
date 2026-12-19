@@ -44,6 +44,17 @@ public static class DigestServiceCollectionExtensions
     }
 
     /// <summary>
+    /// Adds the scoped <see cref="IDigestReader"/> the owner's digest pages read through, which needs the
+    /// <see cref="Storage.OfferDbContext"/>, and the <see cref="PrivateDataGuard"/> it evaluates on every call (unless registered).
+    /// </summary>
+    public static IServiceCollection AddJobRadarDigestReader(this IServiceCollection services)
+    {
+        services.AddJobRadarPrivateDataGuard();
+        services.TryAddScoped<IDigestReader, DigestReader>();
+        return services;
+    }
+
+    /// <summary>
     /// Adds the digest options and the scoped <see cref="IDigestFeedbackRecorder"/>, which needs only the
     /// <see cref="Storage.OfferDbContext"/> (no profile), and the <see cref="PrivateDataGuard"/> the feedback endpoint
     /// checks (unless registered).

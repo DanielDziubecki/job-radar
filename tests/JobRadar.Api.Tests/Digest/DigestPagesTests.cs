@@ -1,0 +1,639 @@
+using System.Collections.Concurrent;
+using System.Data.Common;
+using System.Net;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Digest;
+using JobRadar.Core.PrivateData;
+using JobRadar.Core.Profile;
+using JobRadar.Core.Storage;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+
+namespace JobRadar.Api.Tests.Digest;
+
+/// <summary>
+/// The owner's digest pages (/, /digests/latest, /digests, /digests/{id}) through the app's real routes against
+/// Postgres: owner sign-in, the snapshot shown as published, pre-snapshot items, the private-data guard, and inert
+/// rendering of hostile values.
+/// </summary>
+[Collection(HostTestsGroup.Name)]
+public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
+{
+    private const string SignOutForm = "<form method=\"post\" action=\"/signout\">";
+    private const string LockedNotice = "Reason and gaps hidden while private data is locked.";
+    private const string LockedBanner = "Reasons and gaps are hidden here.";
+    private const string NothingPublished = "No digest has been published yet.";
+    private const string EmptyDigest = "No new offers match your profile today.";
+    private const string Version = "1111111111111111111111111111111111111111111111111111111111111111";
+
+    // ---- AC9: home redirects, latest, archive and details show the digests in order ----------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheOwnerIsSentFromHomeToTheLatestDigestAndCanOpenTheArchiveAndAnEarlierDigest()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var a = await SeedOfferAsync(db, "older-a");
+        var b = await SeedOfferAsync(db, "older-b");
+        var c = await SeedOfferAsync(db, "newer-c");
+        // 23:30 UTC on 18 December is 00:30 on Saturday 19 December in Europe/Warsaw.
+        var older = await SeedDigestAsync(db, new DateTimeOffset(2026, 12, 17, 5, 41, 0, TimeSpan.Zero),
+            (a.Id, 90, new DigestItemSnapshot(a.Title, "Acme Synthetic", a.Url,
+                [new DigestSalarySnapshot("B2B", 180.125m, 220m, "PLN", SalaryPeriod.Hour), new DigestSalarySnapshot("UoP", 15000m, null, "EUR", SalaryPeriod.Month)],
+                "Strong fit for retrieval work.", ["LangGraph", "Python"])),
+            (b.Id, 70, new DigestItemSnapshot(b.Title, null, b.Url, [], "Partial fit.", [])));
+        var newer = await SeedDigestAsync(db, new DateTimeOffset(2026, 12, 18, 23, 30, 0, TimeSpan.Zero),
+            (c.Id, 80, new DigestItemSnapshot(c.Title, "Contoso Synthetic", c.Url, [], "Newest fit.", ["Rust"])));
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var home = await browser.GetAsync("/");
+        using var latest = await browser.GetAsync("/digests/latest");
+        using var archive = await browser.GetAsync("/digests");
+        using var details = await browser.GetAsync($"/digests/{older}");
+        var latestPage = await latest.Content.ReadAsStringAsync();
+        var archivePage = await archive.Content.ReadAsStringAsync();
+        var detailsPage = await details.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.Redirect, home.StatusCode);
+        Assert.Equal("/digests/latest", home.Headers.Location?.OriginalString);
+        Assert.Equal("no-store", home.Headers.CacheControl?.ToString());
+        foreach (var (response, page) in new[] { (latest, latestPage), (archive, archivePage), (details, detailsPage) })
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
+            Assert.Contains(SignOutForm, page, StringComparison.Ordinal);
+            Assert.False(string.IsNullOrEmpty(AntiforgeryToken(page)));
+        }
+
+        Assert.Equal([c.Title], Titles(latestPage));
+        Assert.Contains("Saturday, <em>19 December</em>", latestPage, StringComparison.Ordinal);
+        Assert.Contains("Times in Europe/Warsaw", latestPage, StringComparison.Ordinal);
+        Assert.Equal(
+            [($"/digests/{newer}", "Sat, 19 Dec 2026", "1 offer"), ($"/digests/{older}", "Thu, 17 Dec 2026", "2 offers")],
+            ArchiveRows(archivePage));
+        Assert.Equal(
+            [
+                new Shown(a.Title, "Acme Synthetic", "B2B 180.125–220 PLN/hour; UoP 15000+ EUR/month", a.Url, a.Url, "Strong fit for retrieval work.", "Missing: LangGraph, Python"),
+                new Shown(b.Title, "Company not given", "Salary not given", b.Url, b.Url, "Partial fit.", "Missing: nothing"),
+            ],
+            Items(detailsPage));
+    }
+
+    // ---- The landing page keeps the owner's route to the profile editor ------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheSignedInLandingPageLinksToTheProfileEditorEvenBeforeAnyDigestIsPublished()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var home = await browser.GetAsync("/");
+        using var landing = await browser.GetAsync(home.Headers.Location!.OriginalString);
+        var landingPage = await landing.Content.ReadAsStringAsync();
+        var profileHref = Assert.Single(AllHrefs().Matches(landingPage), m => m.Groups["href"].Value == "/profile").Groups["href"].Value;
+        using var profile = await browser.GetAsync(profileHref);
+
+        Assert.Equal(HttpStatusCode.OK, landing.StatusCode);
+        Assert.Contains(NothingPublished, landingPage, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.OK, profile.StatusCode);
+    }
+
+    // ---- AC10: empty states and 404s ---------------------------------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithNoDigestLatestAndArchiveSayNothingWasPublishedAnEmptyDigestSaysSoAndUnknownIdsAre404()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var latest = await browser.GetAsync("/digests/latest");
+        using var archive = await browser.GetAsync("/digests");
+        var empty = await SeedDigestAsync(db, new DateTimeOffset(2026, 12, 16, 5, 35, 0, TimeSpan.Zero));
+        using var emptyDigest = await browser.GetAsync($"/digests/{empty}");
+        using var unknown = await browser.GetAsync("/digests/999999");
+        using var notANumber = await browser.GetAsync("/digests/abc");
+
+        Assert.Equal(HttpStatusCode.OK, latest.StatusCode);
+        Assert.Contains(NothingPublished, await latest.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.OK, archive.StatusCode);
+        Assert.Contains(NothingPublished, await archive.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.OK, emptyDigest.StatusCode);
+        Assert.Contains(EmptyDigest, await emptyDigest.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, notANumber.StatusCode);
+    }
+
+    // ---- AC11: signed-out visitors and non-owners see no digest and cause no digest query ---------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ASignedOutVisitorIsSentToSignInAndANonOwnerIsDeniedWithoutAnyDigestQuery()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offer = await SeedOfferAsync(db, "private");
+        var canary = TelemetryCanary.Create();
+        var id = await SeedDigestAsync(db, DateTimeOffset.UtcNow,
+            (offer.Id, 80, new DigestItemSnapshot($"Title {canary}", "Acme", offer.Url, [], $"Reason {canary}", [$"gap {canary}"])));
+        var sql = new SqlRecorder();
+        await using var google = new FakeGoogle();
+        await using var anonymousFactory = CreateFactory(db, google, sql);
+        await using var strangerFactory = CreateFactory(db, google, sql, principalEmail: "stranger@example.test");
+        var anonymous = new TestBrowser(CreateClient(anonymousFactory));
+        var stranger = new TestBrowser(CreateClient(strangerFactory));
+        string[] paths = ["/digests/latest", "/digests", $"/digests/{id}"];
+
+        foreach (var path in paths)
+        {
+            using var signedOut = await anonymous.GetAsync(path);
+            using var denied = await stranger.GetAsync(path);
+
+            Assert.Equal(HttpStatusCode.Redirect, signedOut.StatusCode);
+            Assert.StartsWith("/signin?ReturnUrl=", signedOut.Headers.Location?.OriginalString, StringComparison.Ordinal);
+            Assert.Equal(HttpStatusCode.Redirect, denied.StatusCode);
+            Assert.Equal("/denied", denied.Headers.Location?.OriginalString);
+            Assert.DoesNotContain(canary.Value, await signedOut.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+            Assert.DoesNotContain(canary.Value, await denied.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotContain(sql.Commands, c => c.Contains("digest", StringComparison.OrdinalIgnoreCase));
+
+        // The real Google callback still refuses a non-owner account.
+        var refused = await GoogleSignIn.RunAsync(new TestBrowser(CreateClient(anonymousFactory)), google, "stranger@example.test");
+        using var callback = refused.Callback;
+        Assert.Equal("/denied", callback.Headers.Location?.OriginalString);
+    }
+
+    // ---- AC4: re-extracting and rescoring doesn't change what a digest shows -----------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ReExtractingAndRescoringAnOfferAfterPublicationChangesNeitherTheSnapshotNorThePage()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offer = await SeedOfferAsync(db, "original", company: "Original Company",
+            salaries: [new SalaryRange("B2B", 100.5m, 120m, "PLN", SalaryPeriod.Hour)]);
+        await ScoreAsync(db, offer, "Original reason.", ["OriginalGap"]);
+        var digest = await ComposeAsync(db);
+        var item = Assert.Single(digest.Items);
+        var snapshotBefore = await SnapshotJsonAsync(db, item.DigestItemId);
+
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            var stored = await context.Offers.Include(o => o.SalaryRanges).SingleAsync(o => o.Id == offer.Id);
+            stored.ReplaceExtractedFields(
+                "Re-extracted Title", "https://example.test/re-extracted", "New Company", null, ["UoP"],
+                [new SalaryRange("UoP", 9000m, 9999m, "EUR", SalaryPeriod.Month)], null, [], [], [], null);
+            var score = await context.OfferScores.SingleAsync(s => s.OfferId == offer.Id);
+            score.Record(offer.ContentHash, ScoreStatus.Succeeded, 10, "Rescored reason.", ["NewGap"], 1, null, 0.001m, DateTimeOffset.UtcNow);
+            await context.SaveChangesAsync();
+        }
+
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        using var response = await browser.GetAsync($"/digests/{digest.DigestId}");
+        var page = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(snapshotBefore, await SnapshotJsonAsync(db, item.DigestItemId));
+        Assert.Equal(
+            [new Shown(offer.Title, "Original Company", "B2B 100.5–120 PLN/hour", offer.Url, offer.Url, "Original reason.", "Missing: OriginalGap")],
+            Items(page));
+        foreach (var changed in new[] { "Re-extracted Title", "re-extracted", "New Company", "9000", "Rescored reason.", "NewGap" })
+        {
+            Assert.DoesNotContain(changed, page, StringComparison.Ordinal);
+        }
+    }
+
+    // ---- AC12: a real pre-migration item shows current offer data and 'not recorded' in both guard states ---------
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APreMigrationItemShowsTheOffersCurrentFieldsLabelledAndNotRecordedReasonAndGapsWithoutReadingScores(bool guardOpen)
+    {
+        var db = await postgres.CreateDatabaseMigratedToAsync("AddOwnerProfile");
+        var canary = TelemetryCanary.Create();
+        var offer = await SeedOfferAsync(db, "legacy", company: "Legacy Company",
+            salaries: [new SalaryRange("B2B", 150m, null, "PLN", SalaryPeriod.Hour), new SalaryRange("UoP", 20000m, 25000m, "PLN", SalaryPeriod.Month)]);
+        await ScoreAsync(db, offer, $"Legacy reason {canary}", [$"legacy-gap-{canary}"]);
+        long digestId;
+        await using (var connection = new NpgsqlConnection(db))
+        {
+            await connection.OpenAsync();
+            await using var insert = new NpgsqlCommand(
+                """
+                INSERT INTO digests (composed_at, profile_version, offer_count) VALUES ('2026-12-10T05:40:00Z', @version, 1) RETURNING id;
+                """,
+                connection);
+            insert.Parameters.AddWithValue("version", Version);
+            digestId = Assert.IsType<long>(await insert.ExecuteScalarAsync());
+            await using var item = new NpgsqlCommand("INSERT INTO digest_items (digest_id, offer_id, position, score) VALUES (@digest, @offer, 1, 77);", connection);
+            item.Parameters.AddWithValue("digest", digestId);
+            item.Parameters.AddWithValue("offer", offer.Id);
+            await item.ExecuteNonQueryAsync();
+        }
+
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            await context.GetService<IMigrator>().MigrateAsync("AddDigestItemSnapshots");
+        }
+
+        var sql = new SqlRecorder();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, sql, railway: guardOpen ? null : FixedEnvironmentVariables.Production());
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        using var response = await browser.GetAsync($"/digests/{digestId}");
+        var page = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(
+            [new Shown(offer.Title, "Legacy Company", "B2B 150+ PLN/hour; UoP 20000–25000 PLN/month", offer.Url, offer.Url, "not recorded", "not recorded")],
+            Items(page));
+        Assert.Contains(">current offer data</span>", page, StringComparison.Ordinal);
+        Assert.DoesNotContain(LockedNotice, page, StringComparison.Ordinal);
+        Assert.DoesNotContain(canary.Value, page, StringComparison.Ordinal);
+        Assert.NotEmpty(sql.Commands);
+        Assert.DoesNotContain(sql.Commands, c => c.Contains("offer_scores", StringComparison.Ordinal));
+        if (!guardOpen)
+        {
+            Assert.DoesNotContain(sql.Commands, NamesReasonOrGaps);
+        }
+    }
+
+    // ---- AC13: with the guard closed the pages never select reason or gaps ------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithTheGuardClosedThePagesShowTheSnapshotWithTheLockedNoticeAndNeverSelectReasonOrGaps()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var canary = TelemetryCanary.Create();
+        var first = await SeedOfferAsync(db, "first");
+        var second = await SeedOfferAsync(db, "second");
+        await ScoreAsync(db, first, $"Score reason {canary}", [$"score-gap-{canary}"]);
+        var older = await SeedDigestAsync(db, new DateTimeOffset(2026, 12, 16, 5, 0, 0, TimeSpan.Zero),
+            (first.Id, 90, new DigestItemSnapshot(first.Title, "First Company", first.Url,
+                [new DigestSalarySnapshot("B2B", 210m, 260m, "PLN", SalaryPeriod.Hour)], $"Snapshot reason {canary}", [$"snapshot-gap-{canary}"])));
+        var newer = await SeedDigestAsync(db, new DateTimeOffset(2026, 12, 17, 5, 0, 0, TimeSpan.Zero),
+            (second.Id, 80, new DigestItemSnapshot(second.Title, null, second.Url, [], $"Newer reason {canary}", [$"newer-gap-{canary}"])));
+        var sql = new SqlRecorder();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, sql, railway: FixedEnvironmentVariables.Production());
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var latest = await browser.GetAsync("/digests/latest");
+        using var archive = await browser.GetAsync("/digests");
+        using var details = await browser.GetAsync($"/digests/{older}");
+        var latestPage = await latest.Content.ReadAsStringAsync();
+        var archivePage = await archive.Content.ReadAsStringAsync();
+        var detailsPage = await details.Content.ReadAsStringAsync();
+
+        Assert.All([latest, archive, details], r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
+        Assert.Equal(
+            [new Shown(second.Title, "Company not given", "Salary not given", second.Url, second.Url, null, null)],
+            Items(latestPage));
+        Assert.Equal(
+            [new Shown(first.Title, "First Company", "B2B 210–260 PLN/hour", first.Url, first.Url, null, null)],
+            Items(detailsPage));
+        foreach (var page in new[] { latestPage, detailsPage })
+        {
+            Assert.Contains(LockedBanner, page, StringComparison.Ordinal);
+            Assert.Contains(LockedNotice, page, StringComparison.Ordinal);
+            Assert.DoesNotContain("class=\"why\"", page, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(
+            [($"/digests/{newer}", "Thu, 17 Dec 2026", "1 offer"), ($"/digests/{older}", "Wed, 16 Dec 2026", "1 offer")],
+            ArchiveRows(archivePage));
+        Assert.Empty(Titles(archivePage));
+        Assert.DoesNotContain(first.Title, archivePage, StringComparison.Ordinal);
+        Assert.DoesNotContain(second.Title, archivePage, StringComparison.Ordinal);
+        foreach (var page in new[] { latestPage, archivePage, detailsPage })
+        {
+            Assert.DoesNotContain(canary.Value, page, StringComparison.Ordinal);
+        }
+
+        Assert.NotEmpty(sql.Commands);
+        Assert.DoesNotContain(sql.Commands, NamesReasonOrGaps);
+        Assert.DoesNotContain(sql.Commands, c => c.Contains("offer_scores", StringComparison.Ordinal));
+    }
+
+    // ---- AC14: hostile values render as inert text, and only http(s) URLs become links -------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task MarkupInAnyFieldIsShownAsTextAndOnlyHttpUrlsBecomeLinks()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        const string script = "<script>alert(1)</script>";
+        const string breakout = "\"><img src=x onerror=alert(2)>";
+        const string bold = "<b>x</b>";
+        const string scriptUrl = "javascript:alert(1)";
+        const string dataUrl = "data:text/html,<script>alert(3)</script>";
+        const string queryUrl = "https://example.test/o?a=1&b=\"x\"";
+        const string plainUrl = "http://example.test/p";
+        var o1 = await SeedOfferAsync(db, "o1");
+        var o2 = await SeedOfferAsync(db, "o2");
+        var o3 = await SeedOfferAsync(db, "o3");
+        var legacy = await SeedOfferAsync(db, "legacy", title: $"{bold} legacy {script}", company: breakout, url: dataUrl,
+            salaries: [new SalaryRange(script, 1m, 2m, "PLN", SalaryPeriod.Hour)]);
+        var id = await SeedDigestAsync(db, new DateTimeOffset(2026, 12, 15, 5, 0, 0, TimeSpan.Zero),
+            (o1.Id, 90, new DigestItemSnapshot(script, breakout, scriptUrl, [new DigestSalarySnapshot(bold, 1m, null, "PLN", SalaryPeriod.Day)], bold, [script, breakout])),
+            (o2.Id, 80, new DigestItemSnapshot(breakout, bold, queryUrl, [], script, [bold])),
+            (o3.Id, 70, new DigestItemSnapshot(bold, script, plainUrl, [], breakout, [])));
+        await AppendLegacyItemAsync(db, id, legacy.Id, position: 4);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var response = await browser.GetAsync($"/digests/{id}");
+        var page = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.DoesNotContain("<script", page, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<img", page, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<b>", page, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(
+            [
+                new Shown(script, breakout, $"{bold} 1+ PLN/day", scriptUrl, null, bold, $"Missing: {script}, {breakout}"),
+                new Shown(breakout, bold, "Salary not given", queryUrl, queryUrl, script, $"Missing: {bold}"),
+                new Shown(bold, script, "Salary not given", plainUrl, plainUrl, breakout, "Missing: nothing"),
+                new Shown($"{bold} legacy {script}", breakout, $"{script} 1–2 PLN/hour", dataUrl, null, "not recorded", "not recorded"),
+            ],
+            Items(page));
+        Assert.Equal([queryUrl, plainUrl], OfferLinks().Matches(page).Select(m => WebUtility.HtmlDecode(m.Groups["href"].Value)));
+        Assert.DoesNotContain(AllHrefs().Matches(page).Select(m => WebUtility.HtmlDecode(m.Groups["href"].Value).Trim()), href =>
+            href.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase) || href.StartsWith("data:", StringComparison.OrdinalIgnoreCase));
+    }
+
+    // ---- helpers ------------------------------------------------------------------------------------------------
+
+    /// <summary>One offer as a page shows it: decoded texts, its link's href (null without a link), and why and gaps (null when locked).</summary>
+    private sealed record Shown(string Title, string Company, string Salary, string Url, string? Href, string? Reason, string? Gaps);
+
+    private sealed record SeededOffer(long Id, string Title, string Url, string ContentHash);
+
+    private static bool NamesReasonOrGaps(string command) => ReasonOrGaps().IsMatch(command);
+
+    [GeneratedRegex("\\b(reason|gaps)\\b")]
+    private static partial Regex ReasonOrGaps();
+
+    [GeneratedRegex("<a class=\"offer-link\" href=\"(?<href>[^\"]*)\">")]
+    private static partial Regex OfferLinks();
+
+    [GeneratedRegex("href=\"(?<href>[^\"]*)\"")]
+    private static partial Regex AllHrefs();
+
+    [GeneratedRegex("<li class=\"offer\">(?<body>.*?)</li>", RegexOptions.Singleline)]
+    private static partial Regex OfferBlocks();
+
+    [GeneratedRegex("<h2 id=\"o\\d+\">(?<v>.*?)</h2>", RegexOptions.Singleline)]
+    private static partial Regex TitleField();
+
+    [GeneratedRegex("<span class=\"company[^\"]*\">(?<v>.*?)</span>", RegexOptions.Singleline)]
+    private static partial Regex CompanyField();
+
+    [GeneratedRegex("<span class=\"salary[^\"]*\">(?<v>.*?)</span>", RegexOptions.Singleline)]
+    private static partial Regex SalaryField();
+
+    [GeneratedRegex("<span class=\"offer-url\">(?:<a class=\"offer-link\" href=\"(?<href>[^\"]*)\">(?<v>.*?)</a>|(?<v>[^<]*))</span>", RegexOptions.Singleline)]
+    private static partial Regex UrlField();
+
+    [GeneratedRegex("<dt>Why</dt>\\s*<dd>(?<v>.*?)</dd>", RegexOptions.Singleline)]
+    private static partial Regex WhyField();
+
+    [GeneratedRegex("<dt>Gaps</dt>\\s*<dd>(?<v>.*?)</dd>", RegexOptions.Singleline)]
+    private static partial Regex GapsField();
+
+    [GeneratedRegex("<li><a href=\"(?<href>/digests/\\d+)\"><span class=\"day\">(?<day>[^<]*)(?:<span[^>]*>latest</span>)?</span><span class=\"count[^\"]*\">(?<count>[^<]*)</span>")]
+    private static partial Regex ArchiveRow();
+
+    [GeneratedRegex("name=\"__RequestVerificationToken\" type=\"hidden\" value=\"(?<value>[^\"]+)\"")]
+    private static partial Regex AntiforgeryField();
+
+    private static string AntiforgeryToken(string page) =>
+        AntiforgeryField().Match(page) is { Success: true } match ? WebUtility.HtmlDecode(match.Groups["value"].Value) : string.Empty;
+
+    private static List<string> Titles(string page) => Items(page).Select(i => i.Title).ToList();
+
+    private static List<Shown> Items(string page) =>
+        OfferBlocks().Matches(page).Select(block =>
+        {
+            var body = block.Groups["body"].Value;
+            string Field(Regex regex) => WebUtility.HtmlDecode(regex.Match(body) is { Success: true } m ? m.Groups["v"].Value.Trim() : throw new InvalidOperationException($"no {regex} in {body}"));
+            string? Optional(Regex regex) => regex.Match(body) is { Success: true } m ? WebUtility.HtmlDecode(m.Groups["v"].Value.Trim()) : null;
+            var url = UrlField().Match(body);
+            return new Shown(
+                Field(TitleField()),
+                Field(CompanyField()),
+                Field(SalaryField()),
+                WebUtility.HtmlDecode(url.Groups["v"].Value),
+                url.Groups["href"].Success ? WebUtility.HtmlDecode(url.Groups["href"].Value) : null,
+                Optional(WhyField()),
+                Optional(GapsField()));
+        }).ToList();
+
+    private static List<(string Href, string Day, string Count)> ArchiveRows(string page) =>
+        ArchiveRow().Matches(page).Select(m => (m.Groups["href"].Value, m.Groups["day"].Value, m.Groups["count"].Value)).ToList();
+
+    private static async Task<SeededOffer> SeedOfferAsync(
+        string db, string label, string? title = null, string? company = "Acme Synthetic", string? url = null, SalaryRange[]? salaries = null)
+    {
+        var externalId = $"{label}-{Guid.NewGuid():N}";
+        var payload = $$"""{ "externalId": "{{externalId}}", "content": "Made-up offer for tests." }""";
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
+        title ??= $"Synthetic Engineer {label} {Guid.NewGuid():N}";
+        url ??= $"https://example.test/offers/{externalId}";
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var raw = new RawOffer("fixture", externalId, DateTimeOffset.UtcNow, payload, hash);
+        await new RawOfferStore(context).SaveAsync(raw, CancellationToken.None);
+        var offer = new Offer(title, url, raw.Id) { Company = company, SalaryRanges = salaries ?? [], DedupGroupId = Guid.NewGuid() };
+        context.Offers.Add(offer);
+        context.OfferExtractions.Add(new OfferExtraction(raw.Id, hash, ExtractionStatus.Succeeded, 1, null, 0.001m, DateTimeOffset.UtcNow));
+        await context.SaveChangesAsync();
+        return new SeededOffer(offer.Id, title, url, hash);
+    }
+
+    private static async Task ScoreAsync(string db, SeededOffer offer, string reason, string[] gaps)
+    {
+        await using var context = PostgresContainerFixture.NewContext(db);
+        context.OfferScores.Add(new OfferScore(offer.Id, Version, offer.ContentHash, ScoreStatus.Succeeded, 80, reason, gaps, 1, null, 0.001m, DateTimeOffset.UtcNow));
+        await context.SaveChangesAsync();
+    }
+
+    /// <summary>Records a digest with snapshot items, as the composer stores them; returns its id.</summary>
+    private static async Task<long> SeedDigestAsync(string db, DateTimeOffset composedAt, params (long OfferId, int Score, DigestItemSnapshot Snapshot)[] items)
+    {
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var digest = new Core.Storage.Digest(composedAt, Version);
+        foreach (var (offerId, score, snapshot) in items)
+        {
+            digest.Add(offerId, score, snapshot);
+        }
+
+        context.Digests.Add(digest);
+        await context.SaveChangesAsync();
+        return digest.Id;
+    }
+
+    /// <summary>Adds an item without a snapshot to a digest, as rows recorded before AddDigestItemSnapshots are.</summary>
+    private static async Task AppendLegacyItemAsync(string db, long digestId, long offerId, int position)
+    {
+        await using var connection = new NpgsqlConnection(db);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "INSERT INTO digest_items (digest_id, offer_id, position, score) VALUES (@digest, @offer, @position, 50); UPDATE digests SET offer_count = offer_count + 1 WHERE id = @digest;",
+            connection);
+        command.Parameters.AddWithValue("digest", digestId);
+        command.Parameters.AddWithValue("offer", offerId);
+        command.Parameters.AddWithValue("position", position);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task<string> SnapshotJsonAsync(string db, long digestItemId)
+    {
+        await using var connection = new NpgsqlConnection(db);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "SELECT jsonb_build_object('title', title, 'company', company, 'url', url, 'salary_ranges', salary_ranges, 'reason', reason, 'gaps', gaps)::text FROM digest_items WHERE id = @id",
+            connection);
+        command.Parameters.AddWithValue("id", digestItemId);
+        return Assert.IsType<string>(await command.ExecuteScalarAsync());
+    }
+
+    /// <summary>Composes a digest with the real composer for the seeded scores (profile version <see cref="Version"/>), guard open.</summary>
+    private static async Task<ComposedDigest> ComposeAsync(string db)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(PrivateDataTestSettings.Open()).Build();
+        var services = new ServiceCollection();
+        services.AddLogging(logging => logging.ClearProviders());
+        services.AddDbContext<OfferDbContext>(options => options.UseNpgsql(db));
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddSingleton<IHostEnvironment>(new NamedHostEnvironment(Environments.Production));
+        services.AddSingleton<IEnvironmentVariableReader>(FixedEnvironmentVariables.Staging());
+        services.AddJobRadarDigest(configuration);
+        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        var profile = ProfileSnapshot.FromFile(ProfileParser.Parse("## CV summary\nA fictional engineer.\n\n## Must-haves\n- C#\n\n## Deal-breakers\n- skill: COBOL\n\n## Preferences\n- Small teams\n"), Version);
+        return await provider.GetRequiredService<IDigestComposer>().ComposeAsync(profile, CancellationToken.None);
+    }
+
+    private static HttpClient CreateClient(WebApplicationFactory<Program> factory) =>
+        factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = false,
+            BaseAddress = new Uri("https://localhost"),
+        });
+
+    /// <summary>
+    /// The API as deployed (Production) with substituted staging markers and the flag, so the guard is open unless
+    /// <paramref name="railway"/> says otherwise. <paramref name="principalEmail"/> makes every request carry a test-only
+    /// authenticated principal with that verified email, set before the app's own pipeline.
+    /// </summary>
+    private static WebApplicationFactory<Program> CreateFactory(
+        string connectionString,
+        FakeGoogle google,
+        SqlRecorder? sql = null,
+        FixedEnvironmentVariables? railway = null,
+        string? principalEmail = null) =>
+        new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Production");
+            builder.UseSetting("ConnectionStrings:JobRadar", connectionString);
+            var settings = PrivateDataTestSettings.Open();
+            settings["ConnectionStrings:JobRadar"] = connectionString;
+            builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings)));
+            builder.ConfigureTestServices(services =>
+            {
+                google.AttachTo(services);
+                services.AddSingleton<IEnvironmentVariableReader>(railway ?? FixedEnvironmentVariables.Staging());
+                if (sql is not null)
+                {
+                    services.ConfigureDbContext<OfferDbContext>(options => options.AddInterceptors(sql));
+                }
+
+                if (principalEmail is not null)
+                {
+                    services.AddSingleton<IStartupFilter>(new TestPrincipal(principalEmail));
+                }
+            });
+        });
+
+    /// <summary>Signs every request in as an authenticated, verified <paramref name="email"/> that is not the owner.</summary>
+    private sealed class TestPrincipal(string email) : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use((context, nextMiddleware) =>
+            {
+                context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("email", email), new Claim("email_verified", "true")], "Test"));
+                return nextMiddleware(context);
+            });
+            next(app);
+        };
+    }
+
+    /// <summary>Records the text of every database command an OfferDbContext runs.</summary>
+    private sealed class SqlRecorder : DbCommandInterceptor
+    {
+        private readonly ConcurrentQueue<string> _commands = new();
+
+        public IReadOnlyCollection<string> Commands => _commands.ToArray();
+
+        public override InterceptionResult<DbDataReader> ReaderExecuting(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result)
+        {
+            _commands.Enqueue(command.CommandText);
+            return result;
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            _commands.Enqueue(command.CommandText);
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            _commands.Enqueue(command.CommandText);
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<InterceptionResult<object>> ScalarExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<object> result, CancellationToken cancellationToken = default)
+        {
+            _commands.Enqueue(command.CommandText);
+            return ValueTask.FromResult(result);
+        }
+    }
+}

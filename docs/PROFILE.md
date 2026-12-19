@@ -224,7 +224,14 @@ run, call or request. Who checks it:
   guard closed, gets the lock and not the profile;
 - the ranking job before every model request that carries the profile, retries included: once the
   guard closes mid-run no further request is sent and the run ends with `PrivateDataLockedException`;
-- the API's `/digest/feedback` on every request (docs/DATABASE.md).
+- the API's `/digest/feedback` on every request (docs/DATABASE.md);
+- the API's digest pages (`/digests/latest`, `/digests`, `/digests/{id}`, owner only), through `IDigestReader`, on
+  every request. Open (and, in LocalDevelopment, bound to the context's database), detail and latest show each item's
+  snapshot with its reason and gaps. Closed, the reader uses a locked projection whose query names neither
+  `digest_items.reason` nor `digest_items.gaps`: the pages show title, company, URL and salary as published, a banner
+  ("Reasons and gaps are hidden here.") and, per item, "Reason and gaps hidden while private data is locked." The
+  archive (`/digests`) shows only each digest's date and offer count in either state. The pages never read
+  `offer_scores`; a pre-snapshot item shows "not recorded" for reason and gaps in both states (docs/DATABASE.md).
 
 ## Loading: lazy, inside an open run
 

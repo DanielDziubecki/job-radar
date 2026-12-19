@@ -1,0 +1,10 @@
+@page "/digests/{id:long}"
+@model JobRadar.Api.Pages.Digests.DetailsModel
+@{
+    ViewData["Title"] = "Digest";
+    ViewData["Nav"] = Model.Nav;
+}
+@if (Model.Digest is { } digest)
+{
+  <partial name="Digests/_Digest" model="new JobRadar.Api.Pages.Digests.DigestPartial(Model, digest, IsLatest: false)" />
+}
