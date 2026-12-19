@@ -17,6 +17,9 @@ internal static partial class RatingEndpoint
     /// <summary>The route pattern.</summary>
     public const string Pattern = "/digests/items/{id:long}/rating";
 
+    /// <summary>The log category of the rating event.</summary>
+    private const string LoggerCategory = "JobRadar.Api.Digests." + nameof(RatingEndpoint);
+
     /// <summary>The form action for item <paramref name="digestItemId"/>.</summary>
     public static string Path(long digestItemId) => string.Create(CultureInfo.InvariantCulture, $"/digests/items/{digestItemId}/rating");
 
@@ -32,7 +35,7 @@ internal static partial class RatingEndpoint
         IAntiforgery antiforgery,
         ILoggerFactory loggers)
     {
-        var logger = loggers.CreateLogger(typeof(RatingEndpoint).FullName!);
+        var logger = loggers.CreateLogger(LoggerCategory);
         if (!await antiforgery.IsRequestValidAsync(context))
         {
             return Results.BadRequest();
