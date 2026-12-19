@@ -74,6 +74,18 @@ public sealed class OwnerProfile
         UpdatedAt = Truncate(updatedAt);
     }
 
+    /// <summary>
+    /// Replaces the hard filters with <paramref name="hardFiltersJson"/> (a JSON array), and recomputes the version and
+    /// the update time.
+    /// </summary>
+    public void SetHardFilters(string hardFiltersJson, DateTimeOffset updatedAt)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(hardFiltersJson);
+        HardFilters = hardFiltersJson;
+        Version = ComputeVersion(Preferences, hardFiltersJson);
+        UpdatedAt = Truncate(updatedAt);
+    }
+
     /// <summary>CRLF→LF: the form the text is stored, counted and hashed in.</summary>
     public static string Normalize(string preferences)
     {
