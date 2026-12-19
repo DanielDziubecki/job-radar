@@ -129,6 +129,9 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         { "CostProjection:Prices:2:RequestUsd", "-0.0000000000000000000000000000001", "invalid_price" },
         { "CostProjection:Prices:1:OutputUsdPerMillionTokens", "Infinity", "invalid_price" },
         { "CostProjection:Prices:1:OutputUsdPerMillionTokens", "NaN", "invalid_price" },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "0", "invalid_price" },
+        { "CostProjection:Prices:0:OutputUsdPerMillionTokens", "0.0", "invalid_price" },
+        { "CostProjection:Prices:2:InputUsdPerMillionTokens", "0e0", "invalid_price" },
         { "CostProjection:Volumes:EmbeddedInputsPerDay", "lots", "invalid_volume" },
         { "Ranking:MaxAttempts", "6", "invalid_retries" },
         { "Extraction:MaxAttempts", "two", "invalid_retries" },
@@ -192,6 +195,33 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         Assert.Contains(entry.State, p => p.Key == "Reason" && Equals(p.Value, "invalid_price"));
         Assert.Contains(entry.State, p => p.Key == "Setting" && Equals(p.Value, "CostProjection:Prices:3:Model"));
         Assert.All(run.Logs, e => Assert.All(e.AllText(), text => Assert.DoesNotContain("900", text, StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData("InputUsdPerMillionTokens", "-1", "invalid_price")]
+    [InlineData("OutputUsdPerMillionTokens", "0", "invalid_price")]
+    [InlineData("Coverage", "tokens-only", "uncovered_charge")]
+    public async Task AnInvalidPriceEntryForAModelNoStepUsesExitsTwoWithNoRow(string field, string value, string reason)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var settings = Approvable();
+        settings["CostProjection:Prices:3:Model"] = "vendor-z/unused-9";
+        settings["CostProjection:Prices:3:InputUsdPerMillionTokens"] = "0.3";
+        settings["CostProjection:Prices:3:OutputUsdPerMillionTokens"] = "0.6";
+        settings["CostProjection:Prices:3:RequestOverheadTokens"] = "10";
+        settings["CostProjection:Prices:3:RequestUsd"] = "0";
+        settings["CostProjection:Prices:3:TokenBound"] = "utf8-bytes";
+        settings["CostProjection:Prices:3:Coverage"] = "all-charges";
+        settings[$"CostProjection:Prices:3:{field}"] = value;
+
+        var run = await RunAsync(db, settings);
+
+        Assert.Equal(2, run.ExitCode);
+        Assert.Empty(await ApprovalsAsync(db));
+        var entry = Assert.Single(run.Logs, e => e.Level >= LogLevel.Warning);
+        Assert.Contains(entry.State, p => p.Key == "Reason" && Equals(p.Value, reason));
+        Assert.Contains(entry.State, p => p.Key == "Setting" && Equals(p.Value, $"CostProjection:Prices:3:{field}"));
     }
 
     [Fact]
@@ -261,7 +291,8 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         Assert.DoesNotContain("INSERT INTO", console, StringComparison.Ordinal);
         Assert.DoesNotContain("does not exist", console, StringComparison.Ordinal);
         Assert.DoesNotContain("   at ", console, StringComparison.Ordinal);
-        Assert.DoesNotContain(new Npgsql.NpgsqlConnectionStringBuilder(db).Database!, console, StringComparison.Ordinal);
+        var databaseName = Assert.IsType<string>(new Npgsql.NpgsqlConnectionStringBuilder(db).Database);
+        Assert.DoesNotContain(databaseName, console, StringComparison.Ordinal);
     }
 
     // ---- AC11: validity --------------------------------------------------------------------------------------------

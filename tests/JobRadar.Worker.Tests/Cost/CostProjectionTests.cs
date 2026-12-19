@@ -75,6 +75,12 @@ public sealed class CostProjectionTests
         return settings;
     }
 
+    private static Dictionary<string, string?> Changed(Dictionary<string, string?> settings, string key, string value)
+    {
+        settings[key] = value;
+        return settings;
+    }
+
     private static CostStepProjection Step(CostProjectionResult result, string step) => Assert.Single(result.Steps, s => s.Step == step);
 
     // ---- AC7, AC8: exact request counts and USD -------------------------------------------------------------------
@@ -210,6 +216,12 @@ public sealed class CostProjectionTests
         { "CostProjection:Prices:2:RequestOverheadTokens", "-5", CostRejection.InvalidPrice },
         { "CostProjection:Prices:2:RequestUsd", null, CostRejection.InvalidPrice },
         { "CostProjection:Prices:2:RequestUsd", "abc", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "0", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "0.0", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:0:OutputUsdPerMillionTokens", "0.00", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:OutputUsdPerMillionTokens", "0e5", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:InputUsdPerMillionTokens", "0", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:OutputUsdPerMillionTokens", "0", CostRejection.InvalidPrice },
         { "CostProjection:Prices:2:TokenBound", null, CostRejection.InvalidPrice },
         { "CostProjection:Prices:2:TokenBound", "tokenizer", CostRejection.UnsupportedTokenBound },
         { "CostProjection:Prices:2:Coverage", null, CostRejection.UncoveredCharge },
@@ -249,11 +261,10 @@ public sealed class CostProjectionTests
     }
 
     [Theory]
-    [InlineData("CostProjection:Prices:0:InputUsdPerMillionTokens")]
-    [InlineData("CostProjection:Prices:0:OutputUsdPerMillionTokens")]
     [InlineData("CostProjection:Prices:0:RequestOverheadTokens")]
+    [InlineData("CostProjection:Prices:2:RequestOverheadTokens")]
     [InlineData("CostProjection:Prices:1:RequestUsd")]
-    public void AnExplicitZeroRateOverheadOrRequestUsdIsAccepted(string key)
+    public void AnExplicitZeroOverheadOrRequestUsdIsAcceptedButNeverAZeroTokenRate(string key)
     {
         var result = Evaluate(With((key, "0")));
 
@@ -271,6 +282,68 @@ public sealed class CostProjectionTests
         Assert.True(result.Approved, result.Reason);
         // Ranking without its 0.0001 RequestUsd: each request 0.0222 → 930 × 0.0222 = 20.646.
         Assert.Equal(20.646m, Step(result, "ranking").Usd);
+    }
+
+    /// <summary>The baseline plus a fourth price entry for a model no step uses, complete and valid unless changed.</summary>
+    private static Dictionary<string, string?> WithUnusedModelEntry(string? field = null, string? value = null)
+    {
+        var settings = With(
+            ("CostProjection:Prices:3:Model", "vendor-z/unused-9"),
+            ("CostProjection:Prices:3:InputUsdPerMillionTokens", "0.3"),
+            ("CostProjection:Prices:3:OutputUsdPerMillionTokens", "0.6"),
+            ("CostProjection:Prices:3:RequestOverheadTokens", "10"),
+            ("CostProjection:Prices:3:RequestUsd", "0"),
+            ("CostProjection:Prices:3:TokenBound", "utf8-bytes"),
+            ("CostProjection:Prices:3:Coverage", "all-charges"));
+        if (field is not null)
+        {
+            var key = $"CostProjection:Prices:3:{field}";
+            if (value is null)
+            {
+                settings.Remove(key);
+            }
+            else
+            {
+                settings[key] = value;
+            }
+        }
+
+        return settings;
+    }
+
+    [Fact]
+    public void AValidPriceEntryForAModelNoStepUsesChangesNothingAndNeedsNoOutputRate()
+    {
+        var withEntry = Evaluate(WithUnusedModelEntry());
+        var withoutOutput = Evaluate(WithUnusedModelEntry("OutputUsdPerMillionTokens", null));
+
+        Assert.True(withEntry.Approved, withEntry.Reason);
+        Assert.Equal(23.78973m, withEntry.MonthlyUsd);
+        Assert.True(withoutOutput.Approved, withoutOutput.Reason);
+    }
+
+    public static TheoryData<string, string?, string> UnusedModelRejections() => new()
+    {
+        { "InputUsdPerMillionTokens", "-1", CostRejection.InvalidPrice },
+        { "InputUsdPerMillionTokens", "0", CostRejection.InvalidPrice },
+        { "InputUsdPerMillionTokens", null, CostRejection.InvalidPrice },
+        { "OutputUsdPerMillionTokens", "NaN", CostRejection.InvalidPrice },
+        { "OutputUsdPerMillionTokens", "0", CostRejection.InvalidPrice },
+        { "RequestOverheadTokens", "-5", CostRejection.InvalidPrice },
+        { "RequestUsd", null, CostRejection.InvalidPrice },
+        { "TokenBound", "tokenizer", CostRejection.UnsupportedTokenBound },
+        { "Coverage", null, CostRejection.UncoveredCharge },
+    };
+
+    [Theory]
+    [MemberData(nameof(UnusedModelRejections))]
+    public void AnInvalidPriceEntryForAModelNoStepUsesStillGivesNoApproval(string field, string? value, string reason)
+    {
+        var result = Evaluate(WithUnusedModelEntry(field, value));
+
+        Assert.Equal(reason, result.Reason);
+        Assert.Equal($"CostProjection:Prices:3:{field}", result.Setting);
+        Assert.Null(result.AssumptionsHash);
     }
 
     [Theory]
@@ -294,32 +367,44 @@ public sealed class CostProjectionTests
     // ---- AC10: warning boundaries -----------------------------------------------------------------------------------
 
     /// <summary>
-    /// Settings whose only cost is RequestUsd 0.01 on each ranking request: 31 ranking requests (1 a day, 1 attempt) plus
-    /// one CV replacement rescoring <paramref name="rescored"/> offers, so the monthly total is 0.31 + 0.01 × rescored.
+    /// Settings whose monthly total is 0.93 + 0.01 × <paramref name="rescored"/>, every token rate positive:
+    /// extraction 31 requests (1 a day, 1 attempt) of 10000 input and 1000 output tokens at 1 USD per million = 0.011 each,
+    /// 0.341; ranking 31 requests plus one CV replacement rescoring <paramref name="rescored"/> offers, each 1000 input and
+    /// 500 output tokens at 1 USD per million plus RequestUsd 0.0085 = 0.01; embeddings 1 input of 2000 tokens a day at
+    /// 1 USD per million plus RequestUsd 0.001 = 0.003 per snapshot attempt × 93 = 0.279. No overhead anywhere.
     /// </summary>
-    private static Dictionary<string, string?> RankingRequestsOnly(int rescored) => With(
+    private static Dictionary<string, string?> RoundTotal(int rescored) => With(
+        ("Extraction:MaxAttempts", "1"),
         ("Ranking:MaxAttempts", "1"),
+        ("Llm:Limits:Ranking:MaxInputTokens", "1000"),
+        ("Llm:Limits:Ranking:MaxOutputTokens", "500"),
+        ("CostProjection:Volumes:ExtractedOffersPerDay", "1"),
         ("CostProjection:Volumes:RankedOffersPerDay", "1"),
+        ("CostProjection:Volumes:EmbeddedInputsPerDay", "1"),
         ("CostProjection:Volumes:CvReplacementsPerMonth", "1"),
         ("CostProjection:Volumes:OffersRescoredPerCvReplacement", rescored.ToString(System.Globalization.CultureInfo.InvariantCulture)),
-        ("CostProjection:Prices:0:InputUsdPerMillionTokens", "0"),
-        ("CostProjection:Prices:0:OutputUsdPerMillionTokens", "0"),
-        ("CostProjection:Prices:1:InputUsdPerMillionTokens", "0"),
-        ("CostProjection:Prices:1:OutputUsdPerMillionTokens", "0"),
-        ("CostProjection:Prices:1:RequestUsd", "0.01"),
-        ("CostProjection:Prices:2:InputUsdPerMillionTokens", "0"),
-        ("CostProjection:Prices:2:RequestUsd", "0"));
+        ("CostProjection:Prices:0:InputUsdPerMillionTokens", "1"),
+        ("CostProjection:Prices:0:OutputUsdPerMillionTokens", "1"),
+        ("CostProjection:Prices:0:RequestOverheadTokens", "0"),
+        ("CostProjection:Prices:0:RequestUsd", "0"),
+        ("CostProjection:Prices:1:InputUsdPerMillionTokens", "1"),
+        ("CostProjection:Prices:1:OutputUsdPerMillionTokens", "1"),
+        ("CostProjection:Prices:1:RequestOverheadTokens", "0"),
+        ("CostProjection:Prices:1:RequestUsd", "0.0085"),
+        ("CostProjection:Prices:2:InputUsdPerMillionTokens", "1"),
+        ("CostProjection:Prices:2:RequestOverheadTokens", "0"),
+        ("CostProjection:Prices:2:RequestUsd", "0.001"));
 
     [Theory]
-    [InlineData(2369, "24.00", true, false)]
-    [InlineData(2370, "24.01", true, true)]
-    [InlineData(2969, "30.00", true, true)]
-    [InlineData(2970, "30.01", false, true)]
+    [InlineData(2307, "24.00", true, false)]
+    [InlineData(2308, "24.01", true, true)]
+    [InlineData(2907, "30.00", true, true)]
+    [InlineData(2908, "30.01", false, true)]
     public void TheWarningStartsAboveTwentyFourDollarsAndApprovalEndsAboveThirty(int rescored, string total, bool approved, bool warning)
     {
         var expected = decimal.Parse(total, System.Globalization.CultureInfo.InvariantCulture);
 
-        var result = Evaluate(RankingRequestsOnly(rescored));
+        var result = Evaluate(RoundTotal(rescored));
 
         Assert.Equal(expected, result.MonthlyUsd);
         Assert.Equal(approved, result.Approved);
@@ -328,6 +413,29 @@ public sealed class CostProjectionTests
         {
             Assert.Equal(CostRejection.OverBudget, result.Reason);
         }
+    }
+
+    [Fact]
+    public void ExactlyThirtyDollarsPlusAChargeBelowDecimalPrecisionIsOverBudget()
+    {
+        // Extraction's input rate 1 + 1e-27 USD per million: each of the 31 requests sends 10000 input tokens, so the
+        // month costs 31 × 10000 × 1e-27 / 1e6 = 3.1e-28 USD more than the exact $30.00 of RoundTotal(2907). A decimal
+        // product 10000 × 1.000000000000000000000000001 needs 32 digits and would round that charge away.
+        var result = Evaluate(Changed(RoundTotal(2907), "CostProjection:Prices:0:InputUsdPerMillionTokens", "1.000000000000000000000000001"));
+
+        Assert.Equal(CostRejection.OverBudget, result.Reason);
+        Assert.False(result.Approved);
+        Assert.True(result.MonthlyUsd > 30m);
+        Assert.True(Step(result, "extraction").Usd > 0.341m);
+    }
+
+    [Fact]
+    public void ExactlyTwentyFourDollarsPlusAChargeBelowDecimalPrecisionWarns()
+    {
+        var result = Evaluate(Changed(RoundTotal(2307), "CostProjection:Prices:0:InputUsdPerMillionTokens", "1.000000000000000000000000001"));
+
+        Assert.True(result.Approved, result.Reason);
+        Assert.True(result.Warning);
     }
 
     // ---- AC11: the hash covers every assumption ----------------------------------------------------------------------
