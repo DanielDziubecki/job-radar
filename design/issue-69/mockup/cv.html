@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CV · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="cv.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, home">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="12" cy="12" r="1.75" fill="currentColor"/>
+        </svg>
+        Job Radar
+      </a>
+      <div class="session">
+        <span class="who" title="Signed in as">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Sign out</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>CV · On file</p>
+        <h1>The CV the radar <em>reads you by.</em></h1>
+        <p class="lead">One CV at a time. Upload a new one to replace it; if the new file can't be read, this one stays.</p>
+
+        <div class="notice" role="status">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <p><strong>Stored.</strong> This CV replaced the previous one.</p>
+        </div>
+
+        <section class="panel" aria-labelledby="doc-name">
+          <span class="panel-label">Current CV</span>
+          <div class="doc">
+            <div class="doc-mark" aria-hidden="true"><span>DOCX</span></div>
+            <div>
+              <h2 class="doc-name" id="doc-name">alex-demo-senior-dotnet-ai-engineer-cv-2026-december-final-v3.docx</h2>
+              <dl class="doc-meta">
+                <div><dt>Type</dt><dd>DOCX</dd></div>
+                <div><dt>Size</dt><dd>184 KB</dd></div>
+                <div><dt>Uploaded</dt><dd><time datetime="2026-12-19T09:14:00Z">19 Dec 2026, 09:14 UTC</time></dd></div>
+              </dl>
+            </div>
+          </div>
+        </section>
+
+        <form class="upload" method="post" action="/profile/cv" enctype="multipart/form-data">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <div class="panel">
+            <label class="upload-title" for="cv-file">Replace the CV</label>
+            <p class="upload-hint" id="cv-hint">The new file takes this one's place only if its text can be read.</p>
+            <div class="well">
+              <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path d="M9 4h10l6 6v18H9z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M19 4v6h6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M17 23v-8m-3.5 3.5L17 15l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <input class="file" id="cv-file" name="file" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required aria-describedby="cv-hint cv-limits">
+            </div>
+            <div class="upload-foot">
+              <p class="limits" id="cv-limits"><strong>PDF or DOCX</strong> · up to 5 MB · text, not scans</p>
+              <button class="btn btn-primary" type="submit">Upload CV</button>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+            <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
+            <line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/>
+            <circle class="blip" cx="24" cy="24" r="2.5"/>
+          </svg>
+          <span class="panel-label" id="usage-title">What happens to the file</span>
+        </div>
+        <dl class="facts">
+          <div>
+            <dt>Read</dt>
+            <dd>Its text is pulled out once, when you upload. Scanned, image-only files have no text and are refused.</dd>
+          </div>
+          <div>
+            <dt>Kept</dt>
+            <dd><strong>One CV.</strong> A new upload replaces it only when it succeeds.</dd>
+          </div>
+          <div>
+            <dt>Ranking</dt>
+            <dd>Later runs will rank offers against its text.</dd>
+          </div>
+          <div>
+            <dt>Privacy</dt>
+            <dd>Stored in your database only. Never written to logs or traces.</dd>
+          </div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · private, single owner</div>
+  </footer>
+</body>
+</html>
