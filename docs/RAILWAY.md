@@ -180,13 +180,16 @@ What it needs, all as worker variables in Railway:
   `invalid_limit`. Only an absent variable takes its default: a blank one is refused like a malformed one (the call
   fails naming the setting, nothing is sent), so delete a variable to go back to the default.
 - **Retries.** `Extraction__MaxAttempts` and `Ranking__MaxAttempts` (1–5, default 2 when the variable is absent; a
-  blank or non-numeric value gives `invalid_retries`). Every attempt is priced in full, failed ones included.
+  blank or non-numeric value gives `invalid_retries`). Every attempt is priced in full, failed ones included. Both
+  variables are in the config-as-code ignore list (`.railway/railway.ts`), so a config apply keeps a value set in
+  Railway.
 - **One price entry per model**, `CostProjection__Prices__<n>__…` with `<n>` = 0, 1, 2…, every field required
   (an omitted field is never read as zero). Every entry is validated, also one for a model no step uses:
   - `Model`: the slug.
   - `InputUsdPerMillionTokens`, and for chat models `OutputUsdPerMillionTokens`: the **highest** rates of any
     provider OpenRouter may route the slug to, as invariant decimals (`0.15`, `1.5e-1`), each greater than zero (a
-    zero token rate gives `invalid_price`; the output rate may be left out only for an embedding model). A minus sign (even on `-0`
+    zero token rate gives `invalid_price`; the output rate may be left out only for an embedding model, by deleting
+    the variable: a blank value is malformed and gives `invalid_price`). A minus sign (even on `-0`
     or a value that would round to zero), `NaN`, infinities, a value that would be rounded (more than 28 significant
     digits, or non-zero below 1e-28) and one too large for a decimal give `invalid_price`; these rules hold for every
     numeric price field.
@@ -209,7 +212,8 @@ How it prices a 31-day month: each extraction or ranking attempt at MaxInputToke
 tokens, MaxOutputTokens output tokens and RequestUsd, × MaxAttempts; rescoring after CV replacements the same way, at
 the ranking model; embeddings at ceil(EmbeddedInputsPerDay / MaxBatchSize) requests per deduplication attempt, each
 input at MaxInputTokens and each request with its overhead and RequestUsd, × 3 attempts a day. The sum is exact (no
-intermediate rounding), so any positive charge above $30.00 gives `over_budget`; a reported amount that a decimal
+intermediate rounding, fractional overheads included), so a total of exactly $30.00 is approved and any charge above
+it gives `over_budget`; a reported amount that a decimal
 can't hold exactly is rounded up, never down. Measured costs stay
 where they were (`gen_ai.usage.cost` on each span, and the run summaries).
 
