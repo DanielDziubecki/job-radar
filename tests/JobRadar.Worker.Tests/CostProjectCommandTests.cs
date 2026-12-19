@@ -216,6 +216,41 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
 
     [Theory]
     [Trait("Category", "Integration")]
+    [InlineData("Vendor-B/Rank-2")]
+    [InlineData("vendor-b/rank-2:online")]
+    [InlineData("@preset/ranking")]
+    [InlineData("openrouter/auto")]
+    [InlineData("vendor-b")]
+    public async Task AHigherPricedEntryWithAMalformedModelNextToValidPricesExitsTwoAsInvalidPriceWithNoRow(string model)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var settings = Approvable();
+        settings["CostProjection:Prices:3:Model"] = model;
+        settings["CostProjection:Prices:3:InputUsdPerMillionTokens"] = "900";
+        settings["CostProjection:Prices:3:OutputUsdPerMillionTokens"] = "900";
+        settings["CostProjection:Prices:3:RequestOverheadTokens"] = "200";
+        settings["CostProjection:Prices:3:RequestUsd"] = "0.5";
+        settings["CostProjection:Prices:3:TokenBound"] = "utf8-bytes";
+        settings["CostProjection:Prices:3:Coverage"] = "all-charges";
+
+        var run = await RunAsync(db, settings);
+
+        Assert.Equal(2, run.ExitCode);
+        Assert.Empty(await ApprovalsAsync(db));
+        var entry = Assert.Single(run.Logs, e => e.Level >= LogLevel.Warning);
+        Assert.Equal("JobRadar.Worker.CostProjectCommand", entry.Category);
+        Assert.Equal(["Reason", "Setting", "{OriginalFormat}"], entry.State.Select(p => p.Key).Order(StringComparer.Ordinal));
+        Assert.Contains(entry.State, p => p.Key == "Reason" && Equals(p.Value, "invalid_price"));
+        Assert.Contains(entry.State, p => p.Key == "Setting" && Equals(p.Value, "CostProjection:Prices:3:Model"));
+        Assert.All(run.Logs, e => Assert.All(e.AllText(), text =>
+        {
+            Assert.DoesNotContain(model, text, StringComparison.Ordinal);
+            Assert.DoesNotContain("900", text, StringComparison.Ordinal);
+        }));
+    }
+
+    [Theory]
+    [Trait("Category", "Integration")]
     [InlineData("InputUsdPerMillionTokens", "-1", "invalid_price")]
     [InlineData("OutputUsdPerMillionTokens", "0", "invalid_price")]
     [InlineData("Coverage", "tokens-only", "uncovered_charge")]
