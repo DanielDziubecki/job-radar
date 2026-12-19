@@ -114,12 +114,13 @@ for env in production staging; do
   echo "api in $env: https://$(grep -x "$want" <<<"$domains" || head -n1 <<<"$domains")"
 
   say "$env: the api's Google sign-in settings"
-  missing=()
+  # A plain string, not an array: Bash 3.2 (macOS) with set -u treats an empty array as unbound.
+  missing=""
   for key in Auth__OwnerEmail Auth__Google__ClientId Auth__Google__ClientSecret ForwardedHeaders__KnownNetworks; do
-    has_key api "$env" "$key" || missing+=("$key")
+    has_key api "$env" "$key" || missing="${missing:+$missing }$key"
   done
-  if (( ${#missing[@]} > 0 )); then
-    die "api in $env is missing ${missing[*]}; nothing deployed in $env. Set them as docs/RAILWAY.md \"Google sign-in\" says, then run this again"
+  if [[ -n "$missing" ]]; then
+    die "api in $env is missing $missing; nothing deployed in $env. Set them as docs/RAILWAY.md \"Google sign-in\" says, then run this again"
   fi
   echo "api in $env: all four set"
 
