@@ -43,6 +43,7 @@ public sealed class HealthEndpointTests(PostgresContainerFixture postgres) : ICl
         Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
         Assert.Equal(AllHealthy, body);
         HealthAssertions.AssertExactBody(body, "Healthy");
+        Assert.DoesNotContain(logs.Entries, e => e.Category.StartsWith("Npgsql", StringComparison.Ordinal));
     }
 
     [Fact]
