@@ -68,7 +68,8 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
     {
         var connectionString = await postgres.CreateEmptyDatabaseAsync();
 
-        var password = new NpgsqlConnectionStringBuilder(connectionString).Password!;
+        var password = new NpgsqlConnectionStringBuilder(connectionString).Password;
+        Assert.False(string.IsNullOrEmpty(password), "the fixture's connection string carries no password to look for");
 
         var run = await RunMigrateAsync(connectionString);
 
@@ -86,7 +87,8 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
     public async Task MigrateOnAnAlreadyMigratedDatabaseExitsZeroAndChangesNothing()
     {
         var connectionString = await postgres.CreateEmptyDatabaseAsync();
-        var password = new NpgsqlConnectionStringBuilder(connectionString).Password!;
+        var password = new NpgsqlConnectionStringBuilder(connectionString).Password;
+        Assert.False(string.IsNullOrEmpty(password), "the fixture's connection string carries no password to look for");
         var first = await RunMigrateAsync(connectionString);
         Assert.Equal(0, first.ExitCode);
         AssertNoPassword(first, password);
