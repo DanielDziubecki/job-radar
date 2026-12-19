@@ -217,8 +217,10 @@ What it needs, all as worker variables in Railway:
   (an omitted field is never read as zero). Every entry is validated, also one for a model no step uses:
   - `Model`: the slug, a plain lowercase `vendor/model` slug like the step models (surrounding spaces are trimmed).
     It is checked on every entry, also one for a model no step uses: a preset (`@…`), an `openrouter/…` router, a
-    `:variant` or any other malformed slug (`Vendor-B/Rank-2`, `vendor-b`) gives `invalid_price`, so a typo can never
-    hide a higher price behind a model no step uses.
+    `:variant` or any other malformed slug (`Vendor-B/Rank-2`, `vendor-b`) gives `invalid_price`, so a malformed slug
+    can never hide a higher price behind a model no step uses. A typo that still forms a well-formed slug
+    (`vendor-b/rank-3` for `vendor-b/rank-2`) is accepted as an entry for a model no step uses: check every `Model`
+    against the step models before you run the command.
   - `InputUsdPerMillionTokens`, and for chat models `OutputUsdPerMillionTokens`: the **highest** rates of any
     provider OpenRouter may route the slug to, as invariant decimals (`0.15`, `1.5e-1`), each greater than zero (a
     zero token rate gives `invalid_price`; the output rate may be left out only for an embedding model, by deleting
