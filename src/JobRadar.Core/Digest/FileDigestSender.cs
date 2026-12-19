@@ -15,6 +15,16 @@ public sealed class DigestDeliveryOptions
     /// <summary>The full name of the <see cref="Directory"/> setting.</summary>
     public const string DirectorySetting = SectionName + ":" + nameof(Directory);
 
+    /// <summary>The full name of the <see cref="Enabled"/> setting.</summary>
+    public const string EnabledSetting = SectionName + ":" + nameof(Enabled);
+
+    /// <summary>
+    /// Whether the daily pipeline delivers each digest through the <see cref="IDigestSender"/> (the file sink). Defaults
+    /// to false: the digest is published in the app when its transaction commits, the Delivery stage is Skipped and
+    /// on-time is measured at that commit.
+    /// </summary>
+    public bool Enabled { get; set; }
+
     /// <summary>
     /// The pickup directory <see cref="FileDigestSender"/> writes each digest into. Blank passes startup; delivering
     /// then fails naming this setting.

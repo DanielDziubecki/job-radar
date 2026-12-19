@@ -35,10 +35,13 @@ public sealed class Digest
     /// <summary>The listed offers, in digest order.</summary>
     public IList<DigestItem> Items { get; private init; } = [];
 
-    /// <summary>Appends <paramref name="offerId"/> with <paramref name="score"/> at the next position (from 1).</summary>
-    public DigestItem Add(long offerId, int score)
+    /// <summary>
+    /// Appends <paramref name="offerId"/> with <paramref name="score"/> and what it shows (<paramref name="snapshot"/>)
+    /// at the next position (from 1).
+    /// </summary>
+    public DigestItem Add(long offerId, int score, DigestItemSnapshot snapshot)
     {
-        var item = new DigestItem(offerId, Items.Count + 1, score);
+        var item = new DigestItem(offerId, Items.Count + 1, score, snapshot);
         Items.Add(item);
         OfferCount = Items.Count;
         return item;

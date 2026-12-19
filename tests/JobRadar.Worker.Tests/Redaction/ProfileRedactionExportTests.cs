@@ -824,6 +824,8 @@ public sealed class ProfileRedactionExportTests(PostgresContainerFixture postgre
             settings["Digest:LinkSigningKey"] = string.Concat(Enumerable.Repeat("synthetic-redaction-signing-", 2)) + Guid.NewGuid().ToString("N");
             settings["Digest:FeedbackBaseUrl"] = "https://feedback.example.test/digest/feedback";
             settings["Digest:Delivery:Directory"] = delivery;
+            // File delivery is opt-in (#65); this run exercises every stage, delivery included.
+            settings["Digest:Delivery:Enabled"] = "true";
             var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory, "--environment", "Production"]);
             builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings));
             builder.Services.AddSingleton<IEnvironmentVariableReader>(FixedEnvironmentVariables.Staging());

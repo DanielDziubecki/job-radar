@@ -88,7 +88,8 @@ public sealed class HealthEndpointTests(PostgresContainerFixture postgres) : ICl
     [Trait("Category", "Integration")]
     public async Task HealthTurns200WithoutRestartOnceThePendingMigrationIsApplied()
     {
-        var db = await postgres.CreateDatabaseMigratedToAsync("AddDigests");
+        // #65 AC15: every migration except AddDigestItemSnapshots is applied.
+        var db = await postgres.CreateDatabaseMigratedToAsync("AddOwnerProfile");
         var logs = new CollectingLoggerProvider();
         await using var factory = CreateFactory(db, logs);
         using var client = factory.CreateClient();

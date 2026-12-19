@@ -131,9 +131,17 @@ namespace JobRadar.Core.Storage.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
+                    b.Property<string>("Company")
+                        .HasColumnType("text")
+                        .HasColumnName("company");
+
                     b.Property<long>("DigestId")
                         .HasColumnType("bigint")
                         .HasColumnName("digest_id");
+
+                    b.PrimitiveCollection<string[]>("Gaps")
+                        .HasColumnType("text[]")
+                        .HasColumnName("gaps");
 
                     b.Property<long>("OfferId")
                         .HasColumnType("bigint")
@@ -143,9 +151,25 @@ namespace JobRadar.Core.Storage.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("position");
 
+                    b.Property<string>("Reason")
+                        .HasColumnType("text")
+                        .HasColumnName("reason");
+
+                    b.Property<string>("SalaryRanges")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("salary_ranges");
+
                     b.Property<int>("Score")
                         .HasColumnType("integer")
                         .HasColumnName("score");
+
+                    b.Property<string>("Title")
+                        .HasColumnType("text")
+                        .HasColumnName("title");
+
+                    b.Property<string>("Url")
+                        .HasColumnType("text")
+                        .HasColumnName("url");
 
                     b.HasKey("Id");
 
