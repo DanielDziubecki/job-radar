@@ -1,5 +1,6 @@
 using JobRadar.Api.Auth;
 using JobRadar.Core.Digest;
+using JobRadar.Core.PrivateData;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.Extensions.Options;
 
@@ -7,11 +8,12 @@ namespace JobRadar.Api.Pages.Digest;
 
 /// <summary>
 /// GET /digest/feedback, owner only and read-only: a 👍/👎 link from an older digest no longer records anything. A
-/// valid token answers 200, a tampered or missing one 400, and a blank signing key 503. Nothing is looked up or
+/// valid token answers 200, a tampered or missing one 400, and a blank signing key 503. While the private-data guard
+/// is closed (evaluated on every request) every link answers 503 before its token is checked. Nothing is looked up or
 /// written, and the token is never shown or logged.
 /// </summary>
 [UnauthorizedWithoutRedirect]
-public sealed class FeedbackModel(IOptions<DigestOptions> options) : PageModel
+public sealed class FeedbackModel(IOptions<DigestOptions> options, PrivateDataGuard guard) : PageModel
 {
     /// <summary>Which page to show.</summary>
     public FeedbackOutcome Outcome { get; private set; }
@@ -24,7 +26,7 @@ public sealed class FeedbackModel(IOptions<DigestOptions> options) : PageModel
     {
         var token = Request.Query.TryGetValue("token", out var values) && values.Count == 1 ? values[0] : null;
         var key = options.Value.LinkSigningKey;
-        Outcome = string.IsNullOrWhiteSpace(key) ? FeedbackOutcome.Unavailable
+        Outcome = string.IsNullOrWhiteSpace(key) || !guard.Evaluate().IsOpen ? FeedbackOutcome.Unavailable
             : DigestLinkToken.Verify(token, key) is null ? FeedbackOutcome.Invalid
             : FeedbackOutcome.ReadOnly;
         Response.StatusCode = Outcome switch
@@ -45,6 +47,6 @@ public enum FeedbackOutcome
     /// <summary>A tampered, foreign or missing token.</summary>
     Invalid,
 
-    /// <summary>No signing key is configured.</summary>
+    /// <summary>No signing key is configured, or the private-data guard is closed.</summary>
     Unavailable,
 }
