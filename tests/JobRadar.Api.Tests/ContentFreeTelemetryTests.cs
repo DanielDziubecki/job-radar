@@ -196,6 +196,40 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
         Assert.Equal(value, record.Attributes["Detail"].Text);
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ConsoleScopesNeverCarryContentToStdoutWhileOtherProvidersStillSeeThem()
+    {
+        var canary = TelemetryCanary.Create();
+        await using var langfuse = new OtlpTestReceiver();
+        await using var otlp = new OtlpTestReceiver();
+        var logs = new CollectingLoggerProvider();
+        using var output = new CapturedConsole();
+        var factory = CreateFactory(
+            await postgres.GetConnectionStringAsync(), langfuse, otlp, string.Empty, string.Empty, logs,
+            new Dictionary<string, string?> { ["Logging:Console:IncludeScopes"] = "true" });
+        await using (factory)
+        {
+            factory.StartServer();
+            var loggers = factory.Services.GetRequiredService<ILoggerFactory>();
+            foreach (var category in new[] { "Microsoft.Test.Scoped", "JobRadar.Api.Tests.Scoped" })
+            {
+                var logger = loggers.CreateLogger(category);
+                using (DetailScope(logger, $"scope {canary.Value}"))
+                {
+                    LogStructured(logger, LogLevel.Warning, "Scoped entry {Count}", ("Count", 1));
+                }
+            }
+        }
+
+        Assert.Contains(output.Lines, line => line.Contains("Scoped entry 1", StringComparison.Ordinal));
+        Assert.Contains(logs.Entries, e => e.Category == "Microsoft.Test.Scoped" && (e.Scopes ?? []).Any(s => s.Contains(canary.Value, StringComparison.Ordinal)));
+        canary.AssertAbsentFrom(langfuse, otlp);
+        canary.AssertAbsentFrom(output);
+    }
+
+    private static readonly Func<ILogger, string, IDisposable?> DetailScope = LoggerMessage.DefineScope<string>("Scope {Detail}");
+
     private static IEnumerable<Otlp.DetailedSpan> ServerSpans(IEnumerable<OtlpRequest> requests, string path) =>
         Otlp.DetailedSpans(requests.Where(r => r.Path == "/v1/traces"))
             .Where(s => s.Attributes.TryGetValue("url.path", out var value) && value.Text == path);
@@ -238,7 +272,8 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
         OtlpTestReceiver otlp,
         string exceptionCanary,
         string responseCanary,
-        CollectingLoggerProvider? logs = null)
+        CollectingLoggerProvider? logs = null,
+        IReadOnlyDictionary<string, string?>? extraSettings = null)
     {
         var keys = SyntheticLangfuseKeys.Create("content-free-api");
         var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
@@ -252,7 +287,7 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
                 [TelemetryTestSettings.LangfuseEndpoint] = langfuse.BaseUrl,
                 [TelemetryTestSettings.OtlpEndpoint] = otlp.BaseUrl,
                 ["Logging:LogLevel:Default"] = "Trace",
-            })));
+            }.Concat(extraSettings ?? new Dictionary<string, string?>()).ToDictionary())));
             builder.ConfigureLogging(logging =>
             {
                 logging.SetMinimumLevel(LogLevel.Trace);
