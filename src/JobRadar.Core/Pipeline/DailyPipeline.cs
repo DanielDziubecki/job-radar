@@ -8,6 +8,7 @@ using JobRadar.Core.Profile;
 using JobRadar.Core.Ranking;
 using JobRadar.Core.Telemetry;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace JobRadar.Core.Pipeline;
 
@@ -60,7 +61,8 @@ public enum PipelineStageStatus
 
     /// <summary>
     /// This private stage (ranking, digest, delivery) did not run on purpose: the private-data guard was closed, or there
-    /// is no profile (<see cref="PipelineStageOutcome.SkipReason"/> is <see cref="DailyPipeline.NoProfileReason"/>).
+    /// is no profile (<see cref="PipelineStageOutcome.SkipReason"/> is <see cref="DailyPipeline.NoProfileReason"/>), or
+    /// (delivery only) file delivery is off (<see cref="DailyPipeline.DeliveryDisabledReason"/>).
     /// </summary>
     Skipped,
 }
@@ -74,8 +76,9 @@ public sealed record PipelineStageOutcome(PipelineStage Stage, PipelineStageStat
 
 /// <summary>
 /// The outcome of one run: every stage (in order), the run's total cost (extraction + deduplication + ranking), the
-/// composed digest's id and the delivered path when it got that far, whether it was delivered, and whether it was
-/// delivered by the deadline (false when it was not delivered). When a cost-bearing stage threw before reporting its
+/// composed digest's id and the delivered path when it got that far, whether it was delivered by the file sink, and
+/// whether it was on time: delivered by the deadline, or, with file delivery off, published (committed) by it (false
+/// when it was neither). When a cost-bearing stage threw before reporting its
 /// cost, <see cref="TotalCostUsd"/> is only the subtotal of the stages that reported one and
 /// <see cref="CostComplete"/> is false.
 /// </summary>
@@ -102,9 +105,12 @@ public sealed record PipelineRunSummary(
 /// Runs the stages inside one <c>pipeline.run</c> span, each in a child span <c>pipeline.&lt;stage&gt;</c> tagged with
 /// <see cref="StageTag"/>, <see cref="CostTag"/> (0 for stages that call no model) and, when it failed, its error
 /// type. A stage fails when its job throws; ingestion also fails when any source failed. A failed stage is logged
-/// at Error and the later stages do not run, so nothing is delivered. The clock is read as soon as the sender
-/// returns, and that instant is compared with the deadline, so logging and span export after delivery never make a
-/// run late. A cost-bearing stage that throws leaves the run's cost marked incomplete. After deduplication the
+/// at Error and the later stages do not run, so nothing is delivered. The digest is published in the app when its
+/// transaction commits. With <see cref="DigestDeliveryOptions.Enabled"/> false (the default) the Delivery stage is
+/// <see cref="PipelineStageStatus.Skipped"/> with <see cref="DeliveryDisabledReason"/>, no sender is called, and the
+/// commit instant (<see cref="ComposedDigest.PublishedAt"/>) is compared with the deadline. With it true the clock is
+/// read as soon as the sender returns, and that instant is compared with the deadline. Either way logging and span
+/// export afterwards never make a run late. A cost-bearing stage that throws leaves the run's cost marked incomplete. After deduplication the
 /// <see cref="PrivateDataGuard"/> is evaluated: while it is closed, ranking, digest and delivery are
 /// <see cref="PipelineStageStatus.Skipped"/>, nothing private is read or written, and the run is not a failure (the run
 /// span carries <see cref="PrivateDataTag"/> with the reason code and an Unset status). With the guard open, the Ranking
@@ -122,6 +128,7 @@ public sealed partial class DailyPipeline(
     IRankingJob ranking,
     IDigestComposer composer,
     IDigestSender sender,
+    IOptions<DigestDeliveryOptions> delivery,
     TimeProvider timeProvider,
     ILogger<DailyPipeline> logger) : IDailyPipeline
 {
@@ -155,6 +162,9 @@ public sealed partial class DailyPipeline(
     /// <summary>The skip reason of the private stages when there is neither an owner_profile row nor a profile file.</summary>
     public const string NoProfileReason = "no profile";
 
+    /// <summary>The skip reason of the Delivery stage when file delivery is off (<see cref="DigestDeliveryOptions.Enabled"/>).</summary>
+    public const string DeliveryDisabledReason = "delivery disabled";
+
     /// <summary>The span tag on <c>pipeline.run</c> holding why the private stages were skipped with the guard open.</summary>
     public const string SkipReasonTag = "jobradar.pipeline.skip_reason";
 
@@ -176,6 +186,7 @@ public sealed partial class DailyPipeline(
         string? path = null;
         ComposedDigest? digest = null;
         DateTimeOffset? deliveredAt = null;
+        var publishedOnly = false;
 
         var ok = await StageAsync(PipelineStage.Ingestion, outcomes, async () =>
         {
@@ -260,6 +271,13 @@ public sealed partial class DailyPipeline(
             && await StageAsync(PipelineStage.Delivery, outcomes, async () =>
             {
                 var composed = digest ?? throw new InvalidOperationException("No digest was composed.");
+                if (!delivery.Value.Enabled)
+                {
+                    // Published in the app at the commit; nothing is sent.
+                    publishedOnly = true;
+                    return StageResult.Skip(DeliveryDisabledReason);
+                }
+
                 try
                 {
                     path = await sender.SendAsync(composed, cancellationToken).ConfigureAwait(false);
@@ -289,7 +307,19 @@ public sealed partial class DailyPipeline(
         // A locked run, or one with no profile, is neither delivered nor on time, and not a failure: the private stages
         // were skipped on purpose.
         var skipped = locked is not null || noProfile;
-        if (!skipped && ok)
+        if (!skipped && publishedOnly && digest is { } published)
+        {
+            onTime = published.PublishedAt <= deadline;
+            if (onTime)
+            {
+                LogPublishedOnTime(logger, published.DigestId, deadline, total);
+            }
+            else
+            {
+                LogPublishedLate(logger, published.DigestId, deadline, published.PublishedAt, total);
+            }
+        }
+        else if (!skipped && ok)
         {
             var finishedAt = deliveredAt ?? timeProvider.GetUtcNow();
             onTime = finishedAt <= deadline;
@@ -310,7 +340,7 @@ public sealed partial class DailyPipeline(
         }
 
         run?.SetTag(OnTimeTag, onTime);
-        return new PipelineRunSummary(outcomes, total, digestId, path, ok && !skipped, onTime, deadline) { CostComplete = costComplete };
+        return new PipelineRunSummary(outcomes, total, digestId, path, ok && !skipped && !publishedOnly, onTime, deadline) { CostComplete = costComplete };
     }
 
     /// <summary>Runs one stage in its span, records its outcome and returns whether it succeeded.</summary>
@@ -393,6 +423,12 @@ public sealed partial class DailyPipeline(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Pipeline run did not deliver a digest: stage {Stage} failed ({ErrorType}); total cost {TotalCostUsd} USD (cost complete: {CostComplete})")]
     private static partial void LogNotDelivered(ILogger logger, string stage, string errorType, decimal totalCostUsd, bool costComplete);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline run published digest {DigestId} on time (deadline {Deadline}); total cost {TotalCostUsd} USD")]
+    private static partial void LogPublishedOnTime(ILogger logger, long digestId, DateTimeOffset deadline, decimal totalCostUsd);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Pipeline run published digest {DigestId} late: deadline {Deadline}, published {FinishedAt}; total cost {TotalCostUsd} USD")]
+    private static partial void LogPublishedLate(ILogger logger, long digestId, DateTimeOffset deadline, DateTimeOffset finishedAt, decimal totalCostUsd);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline run delivered digest {DigestId} on time (deadline {Deadline}); total cost {TotalCostUsd} USD")]
     private static partial void LogOnTime(ILogger logger, long digestId, DateTimeOffset deadline, decimal totalCostUsd);
