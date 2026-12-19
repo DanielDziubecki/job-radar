@@ -472,7 +472,9 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
     [MemberData(nameof(DeliveryOffCases))]
     public async Task WithDeliveryOffTheRunIsPublishedAtTheCommitDeliverySkippedAndOnTimeFollowsOnlyTheCommitInstant(bool directorySet, bool deadlineAfterCommit)
     {
-        // Composition starts at T0; the digest rows are written (and committed) at T0+5m; post-commit work moves to T0+15m.
+        // Composition starts at T0; the digest rows are written at T0+2m, still inside the uncommitted transaction; the
+        // commit completes at T0+5m; post-commit work moves to T0+15m. The late deadline (T0+3m) lies between the
+        // pre-commit and committed instants, so a timestamp sampled before the commit would wrongly count as on time.
         var start = new DateTimeOffset(2027, 6, 1, 4, 30, 0, TimeSpan.Zero);
         var time = new FakeTimeProvider(start);
         var directory = directorySet ? Directory.CreateDirectory(Path.Combine(_root, "delivery-off")).FullName : string.Empty;
@@ -480,9 +482,9 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             time: time,
             deliveryDirectory: directory,
             deliveryEnabled: null,
-            interceptor: new ClockAdvancingDigestInsert(time, TimeSpan.FromMinutes(5)),
+            interceptor: new ClockAdvancingDigestInsertAndCommit(time, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(3)),
             slowLogger: new ClockAdvancingLoggerProvider(time, "Digest {DigestId} composed", null, TimeSpan.FromMinutes(10)));
-        var deadline = deadlineAfterCommit ? start.AddMinutes(10) : start.AddMinutes(2);
+        var deadline = deadlineAfterCommit ? start.AddMinutes(10) : start.AddMinutes(3);
 
         var summary = await run.Pipeline.RunAsync(deadline, CancellationToken.None);
 
@@ -1201,9 +1203,16 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         }
     }
 
-    /// <summary>Advances the fake clock when the composer writes its digests row, inside its not yet committed transaction.</summary>
-    private sealed class ClockAdvancingDigestInsert(FakeTimeProvider time, TimeSpan delay) : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    /// <summary>
+    /// Advances the fake clock by <paramref name="insertDelay"/> when the composer writes its digests row (inside its not
+    /// yet committed transaction), and by <paramref name="commitDelay"/> when that transaction's commit has completed,
+    /// before CommitAsync returns to the composer.
+    /// </summary>
+    private sealed class ClockAdvancingDigestInsertAndCommit(FakeTimeProvider time, TimeSpan insertDelay, TimeSpan commitDelay)
+        : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor, Microsoft.EntityFrameworkCore.Diagnostics.IDbTransactionInterceptor
     {
+        private bool _digestInserted;
+
         public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
             System.Data.Common.DbCommand command,
             Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
@@ -1212,10 +1221,25 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         {
             if (command.CommandText.Contains("INSERT INTO digests", StringComparison.Ordinal))
             {
-                time.Advance(delay);
+                _digestInserted = true;
+                time.Advance(insertDelay);
             }
 
             return ValueTask.FromResult(result);
+        }
+
+        public Task TransactionCommittedAsync(
+            System.Data.Common.DbTransaction transaction,
+            Microsoft.EntityFrameworkCore.Diagnostics.TransactionEndEventData eventData,
+            CancellationToken cancellationToken = default)
+        {
+            if (_digestInserted)
+            {
+                _digestInserted = false;
+                time.Advance(commitDelay);
+            }
+
+            return Task.CompletedTask;
         }
     }
 
