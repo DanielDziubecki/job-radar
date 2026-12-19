@@ -230,7 +230,7 @@ run, call or request. Who checks it:
 - `RankingJob`, `DigestComposer` and `FileDigestSender`, before any profile, database or file access:
   called directly while it is closed, they throw `PrivateDataLockedException`, which carries only the
   reason code;
-- every database context that ranking, composition and the feedback recorder resolve, before its first
+- every database context that ranking and composition resolve, before its first
   command: in LocalDevelopment the connection string that context actually holds must also point at a
   local host, so a configuration reload between the guard's check and the write can't send private rows
   to another database (`PrivateDataLockedException` with `ConflictingSignals`; the API answers 503);
@@ -240,7 +240,8 @@ run, call or request. Who checks it:
   guard closed, gets the lock and not the profile;
 - the ranking job before every model request that carries the profile, retries included: once the
   guard closes mid-run no further request is sent and the run ends with `PrivateDataLockedException`;
-- the API's `/digest/feedback` on every request (docs/DATABASE.md);
+- not ratings: `/digest/feedback` and `POST /digests/items/{id}/rating` work while the guard is closed, and the
+  digest pages read each item's vote in both states (#67, docs/DATABASE.md);
 - the API's digest pages (`/digests/latest`, `/digests`, `/digests/{id}`, owner only), through `IDigestReader`, on
   every request. Open (and, in LocalDevelopment, bound to the context's database), detail and latest show each item's
   snapshot with its reason and gaps. Closed, the reader uses a locked projection whose query names neither

@@ -141,17 +141,18 @@ at that route of the API (for example `https://<api host>/digest/feedback`), and
 worker must run with the **same** `Digest:LinkSigningKey`. The API needs no profile.
 
 Since #62 the route is **owner-only and read-only**: opening a link never writes a rating (a mail
-scanner or link preview could otherwise rate offers). Rating moves into the app in #67.
+scanner or link preview could otherwise rate offers). Since #67 a valid link opens a confirmation page
+whose form posts the vote to the in-app rating command below.
 
 - Signed out: `401`, with no redirect to sign-in and no `Location` header.
-- Signed in as the owner: a valid token gets `200`, a short HTML page saying links no longer record
-  ratings; nothing is looked up (an unknown item also gets `200`) and nothing is written. A missing,
-  malformed or tampered token gets `400`; a blank `Digest:LinkSigningKey` in the API gets `503`. No
-  page echoes the token. A non-blank key shorter than 32 bytes stops the API at startup.
-- While the private-data guard is closed (docs/PROFILE.md, "The private-data guard"; on Railway:
-  everywhere but opted-in staging), the owner's request with a non-blank key gets `503` with the
-  "not available right now" page, before the token is checked. The guard is evaluated on every
-  request, so turning `PrivateData:Enabled` on or off needs no restart.
+- Signed in as the owner: a valid token gets `200`, a confirmation page ("Your 👍 is not recorded
+  yet.") with a form that POSTs `vote` and the antiforgery field to `/digests/items/{id}/rating`;
+  nothing is looked up (an unknown item also gets `200`, and confirming it `404`) and nothing is
+  written until the owner confirms. The page carries only the item id and the vote, never the token.
+  A missing, malformed or tampered token gets `400`; a blank `Digest:LinkSigningKey` in the API gets
+  `503`. A non-blank key shorter than 32 bytes stops the API at startup.
+- The private-data guard does not apply to ratings (#67): the answers above are the same whether it
+  is open or closed.
 - Every response is `Cache-Control: no-store`.
 - The token is a capability: the API never logs the token or the key. The request URL is kept out of
   the hosting logs: the API's logger factory caps `Microsoft.AspNetCore.Hosting.Diagnostics` at
@@ -159,9 +160,24 @@ scanner or link preview could otherwise rate offers). Rating moves into the app 
   reads the token from the query itself rather than as a handler argument MVC would log. Spans keep
   ASP.NET Core's default `url.query` redaction.
 
-No current code writes `digest_feedback`. Earlier deployments of the API did (a `GET` stored the
-vote), and a rollback can bring one back, so every rollback below still counts the API as a writer
-that stays stopped until the ratings are restored.
+**The one write path** is `IDigestFeedbackRecorder.RateAsync(digestItemId, vote)`, behind the API's
+owner-only `POST /digests/items/{id}/rating` (form fields `vote` = `up` or `down`, any case, the
+antiforgery field and an optional local `returnUrl`). The digest pages (`/digests/latest`,
+`/digests/{id}`) show 👍/👎 buttons per item posting there, with the current vote marked
+`aria-pressed="true"`; the vote can be changed, not cleared.
+
+- Signed out: `401` with no `Location`; a non-owner is redirected to `/denied`.
+- A missing or invalid antiforgery token: `400`. A vote other than up/down: `400`. No such item: `404`.
+- Stored: `303 See Other` to the local `returnUrl`, else `/digests/{digestId}#o{position}`.
+- One upsert under a key-share lock of the item keeps one row per item; a different vote replaces the
+  vote and `recorded_at`, the same vote changes nothing.
+- Not gated by the private-data guard: votes are stored in every environment, so later work can
+  reconcile them. The digest pages read each item's vote in both guard states; reason and gaps stay
+  guarded.
+- Each stored rating logs one Information event carrying only the item id and the vote.
+
+The API is the writer of `digest_feedback`, so every rollback below counts the API as a writer that
+stays stopped until the ratings are restored.
 
 ## Deduplication groups: `offers.dedup_group_id`
 
