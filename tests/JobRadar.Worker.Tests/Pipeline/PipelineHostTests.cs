@@ -3,6 +3,7 @@ using System.Diagnostics;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Pipeline;
 using JobRadar.Worker.Pipeline;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -14,7 +15,7 @@ namespace JobRadar.Worker.Tests.Pipeline;
 
 /// <summary>The daily pipeline schedule in the real worker host, with a fake clock and a recording pipeline.</summary>
 [Collection(HostTestsGroup.Name)]
-public sealed class PipelineHostTests
+public sealed class PipelineHostTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
     private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(100);
@@ -298,6 +299,49 @@ public sealed class PipelineHostTests
         Assert.Equal(new DateTimeOffset(2027, 10, 31, 0, 30, 0, TimeSpan.Zero), run.StartedAt);
     }
 
+    // ---- #66 AC4: staging with Fixture off and no profile -------------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task InStagingWithFixtureOffAndNoProfileAScheduledRunIngestsNoFixtureOffersAndSkipsRankingDigestAndDelivery()
+    {
+        var database = await postgres.CreateMigratedDatabaseAsync();
+        var time = new FakeTimeProvider(new DateTimeOffset(2027, 6, 1, 3, 0, 0, TimeSpan.Zero));
+        var logs = new CollectingLoggerProvider();
+        var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory, "--environment", "Production"]);
+        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:JobRadar"] = database,
+            [Core.PrivateData.PrivateDataGuard.EnabledSetting] = "true",
+            // The only Ingestion override: the folder the image ships; Enabled stays false as shipped.
+            ["Ingestion:Sources:fixture:Directory"] = Path.Combine(AppContext.BaseDirectory, "Ingestion", "Fixtures"),
+        }));
+        builder.Services.AddSingleton<Core.PrivateData.IEnvironmentVariableReader>(FixedEnvironmentVariables.Staging());
+        builder.Services.AddSingleton<TimeProvider>(time);
+        builder.Logging.ClearProviders().AddProvider(logs).SetMinimumLevel(LogLevel.Information);
+        using var host = builder.Build();
+        Assert.False(host.Services.GetRequiredService<IConfiguration>().GetValue<bool>("Ingestion:Sources:fixture:Enabled"));
+
+        await host.StartAsync();
+        await Task.Delay(Settle);
+        await AdvanceTo(time, new DateTimeOffset(2027, 6, 1, 4, 0, 0, TimeSpan.Zero));
+        await WaitFor(() => logs.Entries.Any(e => e.Message.Contains(DailyPipeline.NoProfileReason, StringComparison.Ordinal)), "the run never reported its no-profile skip");
+        await host.StopAsync();
+
+        var pipelineLogs = logs.Entries.Where(e => e.Category == typeof(DailyPipeline).FullName).ToList();
+        foreach (var stage in new[] { "ingestion", "extraction", "deduplication" })
+        {
+            Assert.Contains(pipelineLogs, e => e.Message.StartsWith($"Pipeline stage {stage} succeeded", StringComparison.Ordinal));
+        }
+
+        Assert.Contains(pipelineLogs, e => e.Level == LogLevel.Information
+            && e.Message == $"Pipeline run skipped ranking, digest and delivery: {DailyPipeline.NoProfileReason}");
+        Assert.DoesNotContain(logs.Entries, e => e.Level >= LogLevel.Error);
+        await using var context = PostgresContainerFixture.NewContext(database);
+        Assert.Equal(0, await context.RawOffers.CountAsync(r => r.Source == "fixture"));
+        Assert.Equal(0, await context.Digests.CountAsync());
+    }
+
     /// <summary>
     /// The real worker host over the shipped appsettings.json and the given overrides, with a controllable clock
     /// and a recording pipeline in place of the real one.
@@ -308,6 +352,8 @@ public sealed class PipelineHostTests
         builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(overrides));
         builder.Services.AddSingleton(time);
         builder.Services.AddSingleton(pipeline);
+        // No database here: an always-open gate, never paused (the real one is tested in SchedulerGateTests).
+        builder.Services.AddSingleton<IPipelineRunGate>(new OpenGate());
         builder.Logging.ClearProviders().SetMinimumLevel(LogLevel.Trace);
         if (logs is not null)
         {
@@ -359,6 +405,20 @@ public sealed class PipelineHostTests
     }
 
     private sealed record Run(DateTimeOffset StartedAt, DateTimeOffset Deadline);
+
+    private sealed class OpenGate : IPipelineRunGate
+    {
+        public Task<IAsyncDisposable> AcquireAsync(CancellationToken cancellationToken) => Task.FromResult<IAsyncDisposable>(new Released());
+
+        public Task<bool> IsPausedAsync(CancellationToken cancellationToken) => Task.FromResult(false);
+
+        public Task SetPausedAsync(bool paused, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        private sealed class Released : IAsyncDisposable
+        {
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
+    }
 
     private sealed class RecordingPipeline(TimeProvider time, bool throwOnFirstRun = false) : IDailyPipeline
     {

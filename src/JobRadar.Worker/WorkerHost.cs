@@ -15,6 +15,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Console;
 using Microsoft.Extensions.Options;
 
 namespace JobRadar.Worker;
@@ -29,6 +30,18 @@ public static class WorkerHost
     public static HostApplicationBuilder CreateBuilder(string[] args)
     {
         var builder = Host.CreateApplicationBuilder(args);
+        AddPipelineServices(builder);
+        builder.Services.AddHostedService<HeartbeatService>();
+        builder.Services.AddHostedService<PipelineHostedService>();
+        return builder;
+    }
+
+    /// <summary>
+    /// Everything a daily pipeline run needs (options, telemetry, the private-data guard, the database, every stage, the
+    /// pipeline and the run gate), without the worker's own hosted services.
+    /// </summary>
+    private static void AddPipelineServices(HostApplicationBuilder builder)
+    {
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<IValidateOptions<WorkerOptions>, WorkerOptionsValidator>();
         builder.Services.AddOptions<WorkerOptions>()
@@ -38,7 +51,6 @@ public static class WorkerHost
         // Evaluated per run and per call; profile.md is read only by an open run that needs it, never at startup.
         builder.Services.AddJobRadarPrivateDataGuard();
         builder.Services.AddJobRadarProfile(builder.Configuration);
-        builder.Services.AddHostedService<HeartbeatService>();
         builder.Services.AddJobRadarDatabase();
 
         // The worker serves no /health, so its connections keep the driver's logs (parameter logging stays off).
@@ -52,9 +64,12 @@ public static class WorkerHost
         builder.Services.AddJobRadarRanking(builder.Configuration);
         builder.Services.AddJobRadarDigest(builder.Configuration);
         builder.Services.AddJobRadarPipeline(builder.Configuration);
-        builder.Services.AddHostedService<PipelineHostedService>();
-        return builder;
+        builder.Services.TryAddSingleton<IPipelineRunGate, PostgresPipelineRunGate>();
     }
+
+    /// <summary>Every console log line goes to stderr, so a command's stdout holds only its report.</summary>
+    private static void LogToStandardError(HostApplicationBuilder builder) =>
+        builder.Services.Configure<ConsoleLoggerOptions>(options => options.LogToStandardErrorThreshold = LogLevel.Trace);
 
     /// <summary>
     /// Runs the worker and returns the process exit code. With <c>migrate</c> as the first argument
@@ -88,6 +103,29 @@ public static class WorkerHost
             configure?.Invoke(builder);
             using var host = builder.Build();
             return await CostProjectCommand.RunAsync(host.Services, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        if (args.Length > 0 && args[0] == RunPipelineCommand.Name)
+        {
+            var arguments = RunPipelineCommand.Parse(args[1..]);
+            var builder = Host.CreateApplicationBuilder(arguments.Rest);
+            AddPipelineServices(builder);
+            LogToStandardError(builder);
+            configure?.Invoke(builder);
+            using var host = builder.Build();
+            return await RunPipelineCommand.RunAsync(host.Services, arguments, Console.Out, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        if (args.Length > 0 && args[0] == SchedulerCommand.Name)
+        {
+            var builder = Host.CreateApplicationBuilder(args.Length > 2 ? args[2..] : []);
+            builder.Services.AddJobRadarDatabase();
+            builder.Services.TryAddSingleton<IPipelineRunGate, PostgresPipelineRunGate>();
+            builder.Services.AddJobRadarContentFreeConsole();
+            LogToStandardError(builder);
+            configure?.Invoke(builder);
+            using var host = builder.Build();
+            return await SchedulerCommand.RunAsync(host.Services, args.Length > 1 ? args[1] : null, Console.Out, CancellationToken.None).ConfigureAwait(false);
         }
 
         var workerBuilder = CreateBuilder(args);
