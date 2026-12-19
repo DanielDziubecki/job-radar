@@ -191,11 +191,19 @@ public sealed partial class CvUploadEndpointTests(PostgresContainerFixture postg
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, farOver.Response.StatusCode);
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, envelope.Response.StatusCode);
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, declared.Response.StatusCode);
-        Assert.InRange(host.BytesRead(oneOver.Id), MaxFileBytes + 1, MaxRequestBytes);
+        // The one-over case is the boundary check: its whole body fits under this bound, so it can't show that reading
+        // stopped. The far-over case below is the proof that the app stops after its probe.
+        Assert.InRange(host.BytesRead(oneOver.Id), MaxFileBytes + 1, MaxFileBytes + 8_192);
         // The app's last read is the probe, plus at most MultipartReader's 4 KB buffer of read-ahead and the part headers.
         Assert.InRange(host.BytesRead(farOver.Id), MaxFileBytes + 1, MaxFileBytes + 8_192);
         Assert.InRange(host.BytesRead(envelope.Id), 1, MaxRequestBytes);
         Assert.Equal(0, host.BytesRead(declared.Id));
+        foreach (var upload in new[] { oneOver, farOver, envelope, declared })
+        {
+            var body = await upload.Response.Content.ReadAsStringAsync();
+            Assert.Equal("too_large", JsonDocument.Parse(body).RootElement.GetProperty("reason").GetString());
+        }
+
         Assert.Equal(0, extractor.Calls);
         Assert.Equal(before, await RowJsonAsync(db));
         foreach (var upload in new[] { oneOver, farOver, envelope, declared })
