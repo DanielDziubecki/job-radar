@@ -76,6 +76,10 @@ public static class WorkerHost
             var builder = Host.CreateApplicationBuilder(args[1..]);
             builder.Services.TryAddSingleton(TimeProvider.System);
             builder.Services.AddJobRadarDatabase();
+
+            // Content-free stdout as in the scheduled worker (EF Core and Npgsql log exception messages and SQL on a
+            // database failure), with no scheduler and no exporters.
+            builder.Services.AddJobRadarContentFreeConsole();
             configure?.Invoke(builder);
             using var host = builder.Build();
             return await CostProjectCommand.RunAsync(host.Services, CancellationToken.None).ConfigureAwait(false);

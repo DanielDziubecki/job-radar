@@ -34,7 +34,7 @@ internal static partial class CostProjectCommand
             var projection = CostProjection.Evaluate(configuration);
             if (!projection.Approved)
             {
-                LogNotApproved(logger, projection.Reason!, projection.Setting ?? "-", projection.MonthlyUsd);
+                LogNotApproved(logger, projection.Reason!, projection.Setting ?? "-");
                 return NotApproved;
             }
 
@@ -73,8 +73,8 @@ internal static partial class CostProjectCommand
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Cost projection gives no approval: {Reason} ({Setting}); projected {ProjectedMonthlyUsd} USD a month")]
-    private static partial void LogNotApproved(ILogger logger, string reason, string setting, decimal projectedMonthlyUsd);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Cost projection gives no approval: {Reason} ({Setting})")]
+    private static partial void LogNotApproved(ILogger logger, string reason, string setting);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Cost approval recorded for {Environment}: projected {ProjectedMonthlyUsd} USD a month ({BudgetShare} of the budget), valid until {ExpiresAt}")]
     private static partial void LogApproved(ILogger logger, string environment, decimal projectedMonthlyUsd, string budgetShare, DateTimeOffset expiresAt);
