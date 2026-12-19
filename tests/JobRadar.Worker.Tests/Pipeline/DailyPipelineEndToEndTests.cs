@@ -646,7 +646,6 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
     {
         await using var otlp = new OtlpTestReceiver();
         var run = await ArrangeAsync(profileFile: ProfileFileKind.Malformed, savedPreferences: "Fictional preferences: data platform teams.", otlp: otlp);
-        _ = run.Host.Services.GetRequiredService<LoggerProvider>();
         Assert.Equal(0, run.FileReads.Reads);
 
         await run.Host.StartAsync();
@@ -666,6 +665,10 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         var version = await SavedVersionAsync(run.Database);
         Assert.Equal([version], (await VersionsAsync(run.Database)).Digests);
         Assert.True(await otlp.WaitUntilAsync(r => Otlp.Spans(r.Where(x => x.Path == "/v1/traces")).Any(span => span.Name == RankingJob.SpanName)), "no ranking span was exported");
+        Assert.True(
+            await otlp.WaitUntilAsync(r => Otlp.DetailedLogs(r.Where(x => x.Path == "/v1/logs")).Any(l => l.ScopeName == typeof(RankingJob).FullName && l.Body.StartsWith("Ranking run:", StringComparison.Ordinal))),
+            "the run's ranking log was not exported");
+        Assert.Equal(0, run.FileReads.Reads);
     }
 
     // ---- M1-T5 AC11: no row: the profile.md fallback, versioned by the file's SHA-256 -----------------------------
@@ -902,7 +905,13 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         var spans = new InMemorySpans();
         spans.AttachTo(builder.Services);
         var logs = new CollectingLoggerProvider();
-        builder.Logging.ClearProviders().AddProvider(logs).SetMinimumLevel(LogLevel.Trace);
+        if (otlp is null)
+        {
+            builder.Logging.ClearProviders();
+        }
+
+        // With a receiver the worker's own providers stay, so its OTLP log exporter is the one the run uses.
+        builder.Logging.AddProvider(logs).SetMinimumLevel(LogLevel.Trace);
         if (slowLogger is not null)
         {
             builder.Logging.AddProvider(slowLogger);
