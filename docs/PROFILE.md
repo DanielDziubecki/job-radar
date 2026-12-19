@@ -1,9 +1,45 @@
 # Profile: format, location and what is logged
 
-The worker reads one `profile.md`: a CV summary, must-haves, deal-breakers and preferences. The
-real file is private and never enters this repository. `profile.example.md` at the repository
-root is a made-up example in the format below; copy it to `private/profile.md` (git-ignored) to
-start.
+The owner's profile lives in Postgres: the one `owner_profile` row (docs/DATABASE.md), edited on the api's
+`/profile` page. The legacy `profile.md` (a CV summary, must-haves, deal-breakers and preferences) is the fallback a
+run uses only when there is no row. The real file is private and never enters this repository.
+`profile.example.md` at the repository root is a made-up example in the format below; copy it to
+`private/profile.md` (git-ignored) to start.
+
+## The profile in the app: `/profile`
+
+`/profile` (owner only, M1-T3's sign-in) has one box, **What I'm looking for**, with a note that its text goes to the
+ranking model and filters out no offer. Hard filters and the CV come in later steps.
+
+- Every GET and POST checks, in order: sign-in, the private-data guard, schema readiness, and only then the database.
+  A closed guard shows the locked page with no stored text (GET 200, POST 403) and never queries `owner_profile`; a
+  schema without `AddOwnerProfile` answers 503, like `/health`.
+- A save needs the page's antiforgery token. The text is stored with CRLF→LF and must be 1–8,000 characters
+  (.NET string length after that) and not blank or whitespace only. A rejected save re-renders the form with 200 and
+  its message, changes nothing, and logs one Information event `profile save rejected: {Reason}, length {Length}`
+  (`too_long` or `blank`, never the text).
+- The version is the lowercase SHA-256 hex of the UTF-8 canonical JSON `{"preferences":…,"hardFilters":[]}`.
+  Saving the same text keeps it; any change gives a new version, and the next run scores every passing offer again.
+
+## The run's profile snapshot
+
+Each open-guard pipeline run takes **one** `ProfileSnapshot` (`src/JobRadar.Core/Profile/ProfileSnapshot.cs`) at the
+start of its Ranking stage and passes the same instance to `RankingJob` and `DigestComposer`, so every score and the
+digest of a run carry one profile version, even when the owner saves during the run.
+
+1. **The `owner_profile` row**, when there is one: version `owner_profile.version`; the ranking request carries the
+   saved text between `PreferencesStart` and `PreferencesEnd`, the CV-summary and must-have sections are empty, and
+   there are no deal-breakers. `profile.md` is never opened.
+2. **Else `profile.md`** (the lazy fallback below): version the SHA-256 of the file's bytes.
+3. **Else no profile**: ranking, digest and delivery are `Skipped` with the reason `no profile`, logged at Information;
+   the run succeeds and writes no score or digest (docs/INGESTION.md).
+
+A configured file that is missing, unreadable or malformed (and no row) fails that run's Ranking stage with
+`ProfileLoadException`; the worker keeps running, and saving a row fixes the next run.
+
+**Redaction is run-fed:** nothing opens `profile.md` to build the telemetry redaction. When the snapshot reads the row
+or the file, it adds that text to the shared redaction before ranking emits any span or log, so from then on that
+text is exported only as a `[REDACTED profile ...]` marker. The matching rules are unchanged.
 
 ## Code
 
@@ -12,7 +48,11 @@ start.
 | `src/JobRadar.Core/Profile/ProfileParser.cs` | Parses the text into `Profile` / `DealBreaker` |
 | `src/JobRadar.Core/Profile/ProfileOptions.cs` | Resolves `Profile:Path` |
 | `src/JobRadar.Core/PrivateData/PrivateDataGuard.cs` | The fail-closed private-data guard every private read and write checks |
-| `src/JobRadar.Core/Profile/ProfileFile.cs` | Reads the file lazily, at most once per process, through an open guard (text and SHA-256), and fills the redaction |
+| `src/JobRadar.Core/Profile/ProfileFile.cs` | Reads the file lazily, at most once per process, through an open guard (text and SHA-256), and fills the redaction; every open goes through `IProfileFileReader` |
+| `src/JobRadar.Core/Profile/ProfileSnapshot.cs` | The per-run snapshot and its source: the `owner_profile` row, then the file, then "no profile" |
+| `src/JobRadar.Core/Profile/OwnerProfileStore.cs` | Reads and saves the `owner_profile` row |
+| `src/JobRadar.Core/Storage/OwnerProfile.cs` | The row: validation (8,000 characters, not blank) and the canonical version |
+| `src/JobRadar.Api/Pages/Profile.cshtml(.cs)` | The `/profile` page |
 | `src/JobRadar.Core/Profile/ProfileServices.cs` | `IProfileProvider`: the first load (`profile.load` span and log) |
 | `src/JobRadar.Core/Profile/ProfileServiceCollectionExtensions.cs` | `AddJobRadarProfile` |
 
@@ -103,8 +143,9 @@ leading or trailing spaces included. A path that can't be resolved (for example,
 fails as `file could not be read`.
 
 Not configured: the first open use of the profile (`IProfileProvider.GetProfile`) logs `Profile is not
-configured` once at Information and throws `ProfileLoadException` saying `Profile:Path is not set`;
-the open run's Ranking stage fails with it.
+configured` once at Information and throws `ProfileLoadException` saying `Profile:Path is not set`.
+The run's snapshot source treats that as "no profile" when there is no `owner_profile` row: the private
+stages are skipped and the run succeeds.
 
 Where the file lives on the VPS and how it is backed up is decided before the first deploy
 (product plan, open question 5); only the configured path changes.
@@ -153,15 +194,15 @@ run, call or request. Who checks it:
 ## Loading: lazy, inside an open run
 
 Nothing reads `profile.md` at startup: a worker with a closed guard never reads it, and a missing or
-malformed file never stops the worker from starting. The first open run that needs the profile (its
-Ranking stage) reads it once; the text and hash stay cached for the process, so after an edit restart
+malformed file never stops the worker from starting. A run with an `owner_profile` row never reads it.
+The first open run that has no row (its Ranking stage) reads it once; the text and hash stay cached for the process, so after an edit restart
 the worker. The read runs inside the `profile.load` span. That first read fills the telemetry redaction with the file's raw text (a malformed file's
 too) before anything is parsed, logged or traced, so every later span and log is redacted. Once
 filled, the redaction stays on for the life of the process, even if the guard closes later.
 
 ## Run-time failures
 
-When the profile can't be loaded, the open run's Ranking stage fails with `ProfileLoadException`
+When a configured profile file can't be loaded and there is no `owner_profile` row, the open run's Ranking stage fails with `ProfileLoadException`
 (Digest and Delivery don't run) and later uses get the same cached error. The worker keeps running.
 `ProfileLoadException` names `Profile:Path`, the resolved path and a fixed reason:
 
@@ -191,10 +232,11 @@ code puts in a span or log is exported as a `[REDACTED profile ...]` marker.
 
 ## Profile version and ranking
 
-The SHA-256 of the file bytes (the `profile.sha256` above) is the **profile version** of every
-score in `offer_scores` (docs/DATABASE.md). Any edit to the file, even whitespace, gives a new
-version: after a restart, the next open run scores every passing canonical offer again with the ranking model, at
-LLM cost. Rows of the old version stay in the table.
+The run's snapshot version is the **profile version** of every score in `offer_scores` and of the digest
+(docs/DATABASE.md): `owner_profile.version` for the row, or the SHA-256 of the file bytes (the `profile.sha256`
+above) for the fallback. Any change gives a new version (for the file, even whitespace, after a restart): the next
+open run scores every passing canonical offer again with the ranking model, at LLM cost. Rows of the old version stay
+in the table.
 
 The ranking call sends the CV summary, must-haves and preferences (not the deal-breakers, which
 `HardFilter` applies before the call) to the model with the profile-data marker, so OpenRouter
