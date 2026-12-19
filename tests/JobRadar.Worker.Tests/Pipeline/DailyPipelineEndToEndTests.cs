@@ -6,6 +6,7 @@ using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Digest;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Pipeline;
+using JobRadar.Core.PrivateData;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
@@ -13,6 +14,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
+using Npgsql;
 using OpenTelemetry.Trace;
 
 namespace JobRadar.Worker.Tests.Pipeline;
@@ -355,6 +357,102 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         Assert.Equal(false, SingleSpan(run, DailyPipeline.RunSpanName).GetTagItem(DailyPipeline.OnTimeTag));
     }
 
+    // ---- #63 AC4: a closed private-data guard skips ranking, composition and delivery ------------------------------
+
+    /// <summary>The closed configurations of #63 AC3 (a), (b), (d) and (e): host environment, Railway markers, flag.</summary>
+    public static TheoryData<string, string, string?, string?, PrivateDataLockReason> ClosedGuards => new()
+    {
+        { "a: no markers outside Development", "Production", null, "true", PrivateDataLockReason.MissingMarkers },
+        { "b: Development with a Railway marker", "Development", "staging", "true", PrivateDataLockReason.ConflictingSignals },
+        { "d: staging without the flag", "Production", "staging", "false", PrivateDataLockReason.StagingNotEnabled },
+        { "e: production with the flag", "Production", "production", "true", PrivateDataLockReason.Production },
+    };
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [MemberData(nameof(ClosedGuards))]
+    public async Task WithTheGuardClosedIngestionExtractionAndDedupRunWhileRankingDigestAndDeliveryAreSkippedAndNoPrivateRowOrFileChanges(
+        string configuration, string environment, string? railwayName, string? flag, PrivateDataLockReason reason)
+    {
+        var railway = new FixedEnvironmentVariables();
+        railway.Set(PrivateDataGuard.EnvironmentNameVariable, railwayName);
+        var run = await ArrangeAsync(environment: environment, railway: railway, privateDataEnabled: flag);
+        await SeedPrivateRowsAsync(run.Database);
+        var before = await PrivateRowsAsync(run.Database);
+
+        var summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.Equal(
+            [PipelineStageStatus.Succeeded, PipelineStageStatus.Succeeded, PipelineStageStatus.Succeeded,
+             PipelineStageStatus.Skipped, PipelineStageStatus.Skipped, PipelineStageStatus.Skipped],
+            summary.Stages.Select(s => s.Status));
+        var counts = await CountsAsync(run.Database);
+        Assert.True(counts.Offers >= 4, configuration);
+        Assert.Equal(counts.Offers, counts.Grouped);
+        Assert.Equal(before, await PrivateRowsAsync(run.Database));
+        Assert.Empty(Directory.GetFiles(run.DeliveryDirectory, "*", SearchOption.AllDirectories));
+        Assert.False(summary.Delivered);
+        Assert.Null(summary.DigestId);
+        Assert.Null(summary.DeliveredPath);
+        var root = SingleSpan(run, DailyPipeline.RunSpanName);
+        Assert.Equal(reason.ToString(), root.GetTagItem(DailyPipeline.PrivateDataTag));
+        Assert.Equal(ActivityStatusCode.Unset, root.Status);
+        Assert.DoesNotContain(run.Spans.Spans, s => s.Activity.DisplayName is "pipeline.ranking" or "pipeline.digest" or "pipeline.delivery" or "profile.load");
+        Assert.DoesNotContain(run.Logs.Entries, e => e.Level >= LogLevel.Warning && e.Category == typeof(DailyPipeline).FullName);
+        Assert.DoesNotContain(run.Logs.Entries, e => e.Message.Contains("did not deliver", StringComparison.Ordinal));
+        Assert.Contains(run.Logs.Entries, e => e.Level == LogLevel.Information
+            && e.Category == typeof(DailyPipeline).FullName
+            && e.State.Any(p => p.Key == "PrivateDataReason" && Equals(p.Value, reason.ToString())));
+        Assert.Empty(run.Ranking.Calls);
+    }
+
+    // ---- #63 AC10: the guard is evaluated for every run on one host ------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task OnOneHostAClosedRunAnOpenRunAndAClosedRunFollowTheGuardEachTime()
+    {
+        var railway = new FixedEnvironmentVariables();
+        var run = await ArrangeAsync(railway: railway, privateDataEnabled: "true");
+        var configuration = run.Host.Services.GetRequiredService<IConfiguration>();
+
+        var first = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        Assert.Equal(PipelineStageStatus.Skipped, first[PipelineStage.Ranking].Status);
+        Assert.Equal(0, (await CountsAsync(run.Database)).Scores);
+
+        railway.Set(PrivateDataGuard.EnvironmentNameVariable, "staging");
+        var second = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        Assert.All(second.Stages, s => Assert.Equal(PipelineStageStatus.Succeeded, s.Status));
+        Assert.True(second.Delivered);
+        Assert.Single(Directory.GetFiles(run.DeliveryDirectory));
+        var item = (await DigestItemIdsAsync(run.Database, Assert.IsType<long>(second.DigestId)))[0];
+        await using (var connection = new NpgsqlConnection(run.Database))
+        {
+            await connection.OpenAsync();
+            await using var vote = new NpgsqlCommand("INSERT INTO digest_feedback (digest_item_id, vote, recorded_at) VALUES (@item, 'Up', now())", connection);
+            vote.Parameters.AddWithValue("item", item);
+            await vote.ExecuteNonQueryAsync();
+        }
+
+        var afterOpen = await PrivateRowsAsync(run.Database);
+        var callsAfterOpen = run.Ranking.Calls.Count;
+
+        configuration[PrivateDataGuard.EnabledSetting] = "false";
+        var third = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.Equal(
+            [PipelineStageStatus.Skipped, PipelineStageStatus.Skipped, PipelineStageStatus.Skipped],
+            third.Stages.Skip(3).Select(s => s.Status));
+        Assert.Equal(PipelineStageStatus.Succeeded, third[PipelineStage.Deduplication].Status);
+        Assert.Equal(afterOpen, await PrivateRowsAsync(run.Database));
+        Assert.Equal(callsAfterOpen, run.Ranking.Calls.Count);
+        Assert.Single(Directory.GetFiles(run.DeliveryDirectory));
+        var runs = run.Spans.Spans.Where(s => s.Activity.DisplayName == DailyPipeline.RunSpanName).Select(s => s.Activity).OrderBy(a => a.StartTimeUtc).ToList();
+        Assert.Equal(
+            [nameof(PrivateDataLockReason.MissingMarkers), null, nameof(PrivateDataLockReason.StagingNotEnabled)],
+            runs.Select(a => a.GetTagItem(DailyPipeline.PrivateDataTag) as string));
+    }
+
     // ---- Arrangement ------------------------------------------------------------------------------------------------
 
     private sealed record ArrangedRun(
@@ -364,14 +462,17 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         string DeliveryDirectory,
         ScriptedEmbeddingGenerator Embeddings,
         InMemorySpans Spans,
-        CollectingLoggerProvider Logs);
+        CollectingLoggerProvider Logs,
+        ScriptedChatClient Ranking);
 
     private static string Title(string fixture) => $"Synthetic Engineer {fixture}";
 
     /// <summary>
     /// A migrated database and the real worker host over the shipped appsettings.json, with: the fixture source over a
     /// temp copy of the synthetic offers, a fictional profile, synthetic digest settings, a temp delivery directory, a
-    /// pinned synthetic embedding model, and scripted extraction, ranking and embedding clients that report costs.
+    /// pinned synthetic embedding model, and scripted extraction, ranking and embedding clients that report costs. The
+    /// host runs as deployed (Production) with substituted Railway staging markers and <c>PrivateData:Enabled=true</c>,
+    /// so the private-data guard is open, unless the test passes another environment, markers or flag.
     /// </summary>
     private async Task<ArrangedRun> ArrangeAsync(
         bool throwFromRanking = false,
@@ -383,7 +484,10 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         Exception? rankingException = null,
         int offerCount = 0,
         ScriptedEmbeddingGenerator? embeddings = null,
-        ILoggerProvider? slowLogger = null)
+        ILoggerProvider? slowLogger = null,
+        string environment = "Production",
+        FixedEnvironmentVariables? railway = null,
+        string? privateDataEnabled = "true")
     {
         var database = await postgres.CreateMigratedDatabaseAsync();
         var fixtures = Directory.CreateDirectory(Path.Combine(_root, "fixtures")).FullName;
@@ -440,9 +544,11 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             ["Digest:LinkSigningKey"] = _signer,
             ["Digest:FeedbackBaseUrl"] = FeedbackUrl,
             ["Digest:Delivery:Directory"] = delivery,
+            [PrivateDataGuard.EnabledSetting] = privateDataEnabled,
         };
-        var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory, "--environment", "Production"]);
+        var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory, "--environment", environment]);
         builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings));
+        builder.Services.AddSingleton<IEnvironmentVariableReader>(railway ?? FixedEnvironmentVariables.Staging());
         if (time is not null)
         {
             builder.Services.AddSingleton(time);
@@ -464,7 +570,7 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
 
         // The tracer provider listens only once it is resolved; the tests that don't start the host resolve it here.
         _ = host.Services.GetRequiredService<TracerProvider>();
-        return new ArrangedRun(host, host.Services.GetRequiredService<IDailyPipeline>(), database, delivery, embeddings, spans, logs);
+        return new ArrangedRun(host, host.Services.GetRequiredService<IDailyPipeline>(), database, delivery, embeddings, spans, logs, ranking);
     }
 
     private string WriteProfile()
@@ -560,6 +666,75 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
 
     private static Activity SingleSpan(ArrangedRun run, string name) =>
         Assert.Single(run.Spans.Spans, s => s.Activity.DisplayName == name).Activity;
+
+    /// <summary>
+    /// Seeds private rows the pipeline must not touch while the guard is closed: one extracted offer with a score, a
+    /// digest with that offer as its item, and a 👍 rating of the item.
+    /// </summary>
+    private static async Task SeedPrivateRowsAsync(string database)
+    {
+        await using var connection = new NpgsqlConnection(database);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            WITH raw AS (
+                INSERT INTO raw_offers (source, external_id, fetched_at, payload, content_hash)
+                VALUES ('seeded', 'seeded-private-1', now(), 'Made-up seeded offer for tests.', repeat('b', 64)) RETURNING id),
+            extracted AS (
+                INSERT INTO offer_extractions (raw_offer_id, content_hash, status, attempts, cost_usd, extracted_at)
+                SELECT id, repeat('b', 64), 'Succeeded', 1, 0.001, now() FROM raw RETURNING raw_offer_id),
+            offer AS (
+                INSERT INTO offers (raw_offer_id, title, url, contract_types, locations, required_skills, nice_to_have_skills, dedup_group_id)
+                SELECT raw_offer_id, 'Seeded Synthetic Engineer', 'https://example.test/offers/seeded-private-1', '{B2B}', '{}', '{C#}', '{}', gen_random_uuid() FROM extracted RETURNING id),
+            score AS (
+                INSERT INTO offer_scores (offer_id, profile_version, content_hash, status, score, reason, gaps, attempts, cost_usd, scored_at)
+                SELECT id, repeat('c', 64), repeat('b', 64), 'Succeeded', 77, 'Seeded reason.', '{Seeded gap}', 1, 0.001, now() FROM offer RETURNING offer_id),
+            digest AS (
+                INSERT INTO digests (composed_at, profile_version, offer_count) VALUES (now(), repeat('c', 64), 1) RETURNING id),
+            item AS (
+                INSERT INTO digest_items (digest_id, offer_id, position, score)
+                SELECT digest.id, score.offer_id, 1, 77 FROM digest, score RETURNING id)
+            INSERT INTO digest_feedback (digest_item_id, vote, recorded_at) SELECT id, 'Up', now() FROM item;
+            """,
+            connection);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>Every column of every row of the private tables, with its row version (<c>xmin</c>), so any write shows.</summary>
+    private static async Task<List<string>> PrivateRowsAsync(string database)
+    {
+        await using var connection = new NpgsqlConnection(database);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT 'offer_scores ' || t.xmin::text || ' ' || to_jsonb(t)::text FROM offer_scores t
+            UNION ALL SELECT 'digests ' || t.xmin::text || ' ' || to_jsonb(t)::text FROM digests t
+            UNION ALL SELECT 'digest_items ' || t.xmin::text || ' ' || to_jsonb(t)::text FROM digest_items t
+            UNION ALL SELECT 'digest_feedback ' || t.xmin::text || ' ' || to_jsonb(t)::text FROM digest_feedback t
+            ORDER BY 1
+            """,
+            connection);
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            rows.Add(reader.GetString(0));
+        }
+
+        return rows;
+    }
+
+    private static async Task<(long Offers, long Grouped, long Scores)> CountsAsync(string database)
+    {
+        await using var connection = new NpgsqlConnection(database);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "SELECT (SELECT count(*) FROM offers), (SELECT count(*) FROM offers WHERE dedup_group_id IS NOT NULL), (SELECT count(*) FROM offer_scores)",
+            connection);
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        return (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2));
+    }
 
     private static async Task<int> DigestRowsAsync(string database)
     {
