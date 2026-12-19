@@ -6,7 +6,7 @@ using Microsoft.Extensions.Options;
 
 namespace JobRadar.Api.Pages.Digests;
 
-/// <summary>Which item of the top bar's digest nav the page is.</summary>
+/// <summary>Which item of the top bar's nav the page is.</summary>
 public enum DigestNav
 {
     /// <summary>Neither.</summary>
@@ -17,6 +17,9 @@ public enum DigestNav
 
     /// <summary>/digests and /digests/{id}.</summary>
     Archive,
+
+    /// <summary>/profile, the preferences editor.</summary>
+    Profile,
 }
 
 /// <summary>

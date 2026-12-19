@@ -97,6 +97,29 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
             Items(detailsPage));
     }
 
+    // ---- The landing page keeps the owner's route to the profile editor ------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheSignedInLandingPageLinksToTheProfileEditorEvenBeforeAnyDigestIsPublished()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var home = await browser.GetAsync("/");
+        using var landing = await browser.GetAsync(home.Headers.Location!.OriginalString);
+        var landingPage = await landing.Content.ReadAsStringAsync();
+        var profileHref = Assert.Single(AllHrefs().Matches(landingPage), m => m.Groups["href"].Value == "/profile").Groups["href"].Value;
+        using var profile = await browser.GetAsync(profileHref);
+
+        Assert.Equal(HttpStatusCode.OK, landing.StatusCode);
+        Assert.Contains(NothingPublished, landingPage, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.OK, profile.StatusCode);
+    }
+
     // ---- AC10: empty states and 404s ---------------------------------------------------------------------------
 
     [Fact]

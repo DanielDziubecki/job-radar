@@ -30,9 +30,10 @@
       </a>
       @if (signedIn)
       {
-        <nav class="topnav" aria-label="Digests">
+        <nav class="topnav" aria-label="Main">
           <a href="/digests/latest" aria-current="@(nav == DigestNav.Latest ? "page" : null)">Latest</a>
           <a href="/digests" aria-current="@(nav == DigestNav.Archive ? "page" : null)">Archive</a>
+          <a href="/profile" aria-current="@(nav == DigestNav.Profile ? "page" : null)">Profile</a>
         </nav>
         <div class="session">
           <span class="who" title="Signed in as">@email</span>
