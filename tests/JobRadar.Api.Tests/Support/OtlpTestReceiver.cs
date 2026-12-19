@@ -287,8 +287,22 @@ public static class Otlp
             span.Messages(11).Select(e => new SpanEvent(e.Text(2) ?? string.Empty, Values(e, 3))).ToList(),
             span.Messages(13).Select(l => (IReadOnlyDictionary<string, Value>)Values(l, 4)).ToList());
 
-    /// <summary>One log record with its body and every attribute entry in wire order (repeated keys and string arrays kept).</summary>
-    public sealed record DetailedLog(string ServiceName, string Body, IReadOnlyList<KeyValuePair<string, Value>> AttributeEntries)
+    /// <summary>OTLP SeverityNumber values (opentelemetry-proto): Error and Fatal.</summary>
+    public const ulong SeverityError = 17;
+
+    /// <summary>The first SeverityNumber above Error: Fatal (a Critical log).</summary>
+    public const ulong SeverityFatal = 21;
+
+    /// <summary>
+    /// One log record with its body and every attribute entry in wire order (repeated keys and string arrays kept),
+    /// its severity number and the name of its instrumentation scope (the logger category).
+    /// </summary>
+    public sealed record DetailedLog(
+        string ServiceName,
+        string Body,
+        IReadOnlyList<KeyValuePair<string, Value>> AttributeEntries,
+        ulong SeverityNumber = 0,
+        string ScopeName = "")
     {
         /// <summary>The attribute values by key (the last entry wins for a repeated key).</summary>
         public IReadOnlyDictionary<string, Value> Attributes =>
@@ -298,14 +312,15 @@ public static class Otlp
         public IEnumerable<string> AllValues => AttributeEntries.SelectMany(e => e.Value.Texts).Prepend(Body);
     }
 
-    // LogRecord.body=5 (AnyValue.string_value=1), attributes=6.
+    // ScopeLogs.scope=1 (InstrumentationScope.name=1); LogRecord.severity_number=2, body=5 (AnyValue.string_value=1), attributes=6.
     public static IEnumerable<DetailedLog> DetailedLogs(IEnumerable<OtlpRequest> requests) =>
         from request in requests
         from resource in request.Payload.Messages(1)
         let service = ServiceName(resource)
         from scope in resource.Messages(2)
+        let scopeName = scope.Message(1)?.Text(1) ?? string.Empty
         from record in scope.Messages(2)
-        select new DetailedLog(service, record.Message(5)?.Text(1) ?? string.Empty, Entries(record, 6));
+        select new DetailedLog(service, record.Message(5)?.Text(1) ?? string.Empty, Entries(record, 6), record.Varint(2) ?? 0, scopeName);
 
     private static Dictionary<string, Value> Values(ProtoMessage owner, int field)
     {
