@@ -1,6 +1,7 @@
 using JobRadar.Core.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using Testcontainers.PostgreSql;
@@ -41,6 +42,15 @@ public sealed class PostgresContainerFixture : IAsyncLifetime
         var connectionString = await CreateEmptyDatabaseAsync();
         await using var context = NewContext(connectionString);
         await context.Database.MigrateAsync();
+        return connectionString;
+    }
+
+    /// <summary>Creates a new database migrated only up to the named target migration; later ones stay pending.</summary>
+    public async Task<string> CreateDatabaseMigratedToAsync(string targetMigration)
+    {
+        var connectionString = await CreateEmptyDatabaseAsync();
+        await using var context = NewContext(connectionString);
+        await context.GetService<IMigrator>().MigrateAsync(targetMigration);
         return connectionString;
     }
 
