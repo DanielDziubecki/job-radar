@@ -214,25 +214,36 @@ public sealed class HealthEndpointTests(PostgresContainerFixture postgres) : ICl
     {
         var credential = Guid.NewGuid().ToString("N");
         var marker = $"raw-msg-{Guid.NewGuid():N}";
+        var port = FreeLocalPort();
+        var portText = port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var password = $"fake-{Guid.NewGuid():N}";
+        var connectionString = $"Host=127.0.0.1;Port={portText};Username=jobradar;Password={password};Database=jobradar";
         var logs = new CollectingLoggerProvider();
-        await using var factory = CreateFactory("Host=127.0.0.1;Port=1", logs).WithWebHostBuilder(builder =>
+        await using var factory = CreateFactory(connectionString, logs).WithWebHostBuilder(builder =>
             builder.ConfigureTestServices(services =>
             {
                 services.RemoveAll<IDbConnectionFactory>();
                 services.AddSingleton<IDbConnectionFactory>(new ThrowingConnectionFactory(credential, marker));
             }));
         using var client = factory.CreateClient();
+        client.Timeout = MaxResponseTime;
+        var stopwatch = Stopwatch.StartNew();
 
         using var response = await client.GetAsync(HealthUri);
         var body = await response.Content.ReadAsStringAsync();
+        stopwatch.Stop();
 
+        Assert.True(stopwatch.Elapsed < MaxResponseTime, $"/health took {stopwatch.Elapsed}");
         Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
         Assert.Equal(AllUnhealthy, body);
+        Assert.All([connectionString, password, credential, marker, "127.0.0.1", portText, "Exception", "Npgsql", "Timeout", "   at "],
+            text => Assert.DoesNotContain(text, body, StringComparison.Ordinal));
         var entries = logs.Entries;
         Assert.Contains(entries, e => e.Category.StartsWith("Microsoft.Extensions.Diagnostics.HealthChecks", StringComparison.Ordinal));
         Assert.Contains(entries, e => e.Level == LogLevel.Warning
             && e.Message.Contains(nameof(InvalidOperationException), StringComparison.Ordinal));
-        AssertNoProbeLeaks(logs, [credential, marker, "Host=db"]);
+        AssertNoProbeLeaks(logs,
+            [credential, marker, "Host=db", connectionString, password, "127.0.0.1", $":{portText}", $"Port={portText}"]);
     }
 
     private static async Task AssertUnhealthyWithoutLeaks(string connectionString, string password, int port)
