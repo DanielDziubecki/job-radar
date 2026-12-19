@@ -24,8 +24,11 @@ namespace JobRadar.Core.Ranking;
 /// </summary>
 public interface IRankingJob
 {
-    /// <summary>Scores every due canonical offer that passes the hard filter; returns the run's counts and cost.</summary>
-    Task<RankingRunSummary> RunAsync(CancellationToken cancellationToken);
+    /// <summary>
+    /// Scores every due canonical offer that passes the hard filter against <paramref name="profile"/>, the run's one
+    /// snapshot; returns the run's counts and cost.
+    /// </summary>
+    Task<RankingRunSummary> RunAsync(ProfileSnapshot profile, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -54,20 +57,17 @@ public sealed record RankingRunSummary(
 /// successfully for its current content, applies <see cref="HardFilter"/>, and sends the offers that pass to the
 /// <see cref="IChatClient"/> keyed <see cref="LlmSteps.Ranking"/> with the embedded ranking prompt, a JSON-schema
 /// response format and the profile-data marker. A valid answer is stored in <c>offer_scores</c> for the offer and
-/// the profile version (the SHA-256 of the profile file); an answer that stays invalid after
+/// the snapshot's profile version (<see cref="ProfileSnapshot.Version"/>); an answer that stays invalid after
 /// <see cref="RankingOptions.MaxAttempts"/> calls is stored as Failed, and so is a request over the step's limit
 /// (<see cref="LlmInputTooLargeException"/>, reason <c>input_too_large</c>) after one call, so it is skipped while
 /// its content and the profile version are unchanged. An <see cref="LlmRequestFailedException"/>
-/// writes nothing, so the next run tries again; <see cref="LlmNotConfiguredException"/> and
-/// <see cref="ProfileLoadException"/> stop the run. While the private-data guard is closed the run throws
-/// <see cref="PrivateDataLockedException"/> before any profile or database access. Logs and spans carry ids, counts and reason codes, never
+/// writes nothing, so the next run tries again; <see cref="LlmNotConfiguredException"/> stops the run. While the
+/// private-data guard is closed the run throws <see cref="PrivateDataLockedException"/> before any database access. Logs and spans carry ids, counts and reason codes, never
 /// profile, offer or answer text.
 /// </summary>
 public sealed partial class RankingJob(
     PrivateDataGuard guard,
     IServiceScopeFactory scopes,
-    IProfileProvider profileProvider,
-    ProfileFile profileFile,
     IOptions<RankingOptions> options,
     TimeProvider timeProvider,
     ILogger<RankingJob> logger) : IRankingJob
@@ -108,7 +108,7 @@ public sealed partial class RankingJob(
     /// <summary>The span tag holding the offer id.</summary>
     public const string OfferIdTag = "jobradar.offer.id";
 
-    /// <summary>The span tag holding the profile version (the profile file's SHA-256).</summary>
+    /// <summary>The span tag holding the profile version (<see cref="ProfileSnapshot.Version"/>).</summary>
     public const string ProfileVersionTag = "jobradar.ranking.profile_version";
 
     /// <summary>The span tag holding the outcome: Succeeded, Failed or Deferred.</summary>
@@ -129,12 +129,11 @@ public sealed partial class RankingJob(
     private static readonly JsonSerializerOptions FieldsJson = new() { WriteIndented = true };
 
     /// <inheritdoc />
-    public async Task<RankingRunSummary> RunAsync(CancellationToken cancellationToken)
+    public async Task<RankingRunSummary> RunAsync(ProfileSnapshot profile, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(profile);
         guard.EnsureOpen();
-        var profile = profileProvider.GetProfile();
-        var profileVersion = profileFile.Sha256
-            ?? throw new ProfileLoadException(profileFile.Options.Path, FileProfileProvider.NotConfiguredReason);
+        var profileVersion = profile.Version;
         var maxAttempts = options.Value.MaxAttempts;
         var tally = new Tally();
         var due = new List<DueOffer>();
@@ -182,7 +181,7 @@ public sealed partial class RankingJob(
                 {
                     tally.Skipped++;
                 }
-                else if (!HardFilter.Evaluate(offer, profile.DealBreakers).Passed)
+                else if (!HardFilter.Evaluate(offer, profile.Profile.DealBreakers).Passed)
                 {
                     tally.Rejected++;
                 }
@@ -217,7 +216,7 @@ public sealed partial class RankingJob(
     }
 
     private async Task ScoreAsync(
-        IChatClient client, Profile.Profile profile, string profileVersion, DueOffer offer, int maxAttempts, Tally tally, CancellationToken cancellationToken)
+        IChatClient client, ProfileSnapshot profile, string profileVersion, DueOffer offer, int maxAttempts, Tally tally, CancellationToken cancellationToken)
     {
         var offerId = offer.Offer.Id;
         using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
@@ -345,14 +344,16 @@ public sealed partial class RankingJob(
 
     /// <summary>
     /// The system message is exactly the prompt; the user message holds the profile (without deal-breakers) and
-    /// the offer, each part between fixed delimiter lines.
+    /// the offer, each part between fixed delimiter lines. A database snapshot has an empty CV summary and must-haves,
+    /// and its saved text as the preferences.
     /// </summary>
-    private static List<ChatMessage> Messages(Profile.Profile profile, DueOffer offer)
+    private static List<ChatMessage> Messages(ProfileSnapshot snapshot, DueOffer offer)
     {
+        var profile = snapshot.Profile;
         var user = new StringBuilder()
             .Append(CvSummaryStart).Append('\n').Append(profile.CvSummary).Append('\n').Append(CvSummaryEnd).Append('\n')
             .Append(MustHavesStart).Append('\n').Append(Bullets(profile.MustHaves)).Append(MustHavesEnd).Append('\n')
-            .Append(PreferencesStart).Append('\n').Append(Bullets(profile.Preferences)).Append(PreferencesEnd).Append('\n')
+            .Append(PreferencesStart).Append('\n').Append(snapshot.PreferencesText).Append(PreferencesEnd).Append('\n')
             .Append(OfferFieldsStart).Append('\n').Append(OfferFields(offer.Offer)).Append('\n').Append(OfferFieldsEnd).Append('\n')
             .Append(PayloadStart).Append('\n').Append(offer.Payload).Append('\n').Append(PayloadEnd)
             .ToString();

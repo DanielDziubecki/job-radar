@@ -1,4 +1,4 @@
-/* Job Radar, dark: the shared stylesheet of the layout and its pages, from design/issue-62/mockup/site.css. Tokens only. */
+/* Job Radar, dark: the shared stylesheet of the layout and its pages, from design/issue-62/mockup/site.css plus the /profile editor of design/issue-64. Tokens only. */
 *, *::before, *::after { box-sizing: border-box; }
 
 html { color-scheme: dark; background: var(--color-paper); }
@@ -182,12 +182,15 @@ h1 em { font-style: italic; color: var(--color-accent); }
 .soon li {
   display: flex;
   justify-content: space-between;
+  align-items: baseline;
   gap: var(--space-md);
   padding-top: var(--space-sm);
   border-top: var(--space-hair) dashed var(--color-line-strong);
   color: var(--color-ink-soft);
 }
 .soon .mono { color: var(--color-muted); }
+.soon li.ready { border-top-style: solid; border-top-color: var(--color-accent-soft); color: var(--color-ink); }
+.soon .open { font-family: var(--font-mono); font-size: var(--font-size-small); white-space: nowrap; }
 
 .facts { margin: var(--space-xxl) 0 0; padding: 0; }
 .facts div {
@@ -230,6 +233,138 @@ h1 em { font-style: italic; color: var(--color-accent); }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-md); margin-top: var(--space-xl); }
 .note { font-family: var(--font-mono); font-size: var(--font-size-meta); color: var(--color-muted); }
 
+/* ---------- /profile (#64) ---------- */
+
+/* Status line under the lead: saved, rejected */
+.notice {
+  display: flex;
+  gap: var(--space-md);
+  align-items: flex-start;
+  margin-top: var(--space-xl);
+  padding: var(--space-md) var(--space-lg);
+  border-radius: var(--radius-md);
+  border: var(--space-hair) solid var(--color-accent-soft);
+  background: var(--color-accent-soft);
+  color: var(--color-ink);
+}
+.notice svg { flex: none; width: var(--space-lg); height: var(--space-lg); color: var(--color-accent); margin-top: var(--space-hair); }
+.notice p { margin: 0; }
+.notice strong { font-weight: var(--font-weight-medium); }
+.notice-stop { border-color: var(--color-stop-soft); background: var(--color-stop-soft); }
+.notice-stop svg { color: var(--color-stop); }
+
+/* The editor */
+.editor { margin-top: var(--space-xl); }
+.editor .panel { margin-top: 0; }
+
+.field-label {
+  display: block;
+  font-family: var(--font-serif);
+  font-size: var(--font-size-title);
+  line-height: var(--line-height-tight);
+  color: var(--color-ink);
+}
+.field-hint {
+  display: flex;
+  gap: var(--space-sm);
+  align-items: flex-start;
+  margin: var(--space-md) 0 var(--space-lg);
+  font-size: var(--font-size-small);
+  color: var(--color-ink-soft);
+}
+.field-hint svg { flex: none; width: var(--space-md); height: var(--space-md); margin-top: var(--space-xs); color: var(--color-accent); }
+
+.field {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  padding: var(--space-md);
+  background: var(--color-field);
+  color: var(--color-ink);
+  border: var(--space-hair) solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+}
+.field::placeholder { color: var(--color-muted); }
+.field:hover { border-color: var(--color-muted); }
+.field:focus-visible { border-color: var(--color-accent); outline-offset: 0; }
+.field[aria-invalid="true"] { border-color: var(--color-stop); }
+
+.field-error {
+  display: flex;
+  gap: var(--space-sm);
+  align-items: flex-start;
+  margin: var(--space-sm) 0 0;
+  font-size: var(--font-size-small);
+  color: var(--color-stop);
+}
+.field-error svg { flex: none; width: var(--space-md); height: var(--space-md); margin-top: var(--space-xs); }
+
+.editor-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  margin-top: var(--space-lg);
+  padding-top: var(--space-lg);
+  border-top: var(--space-hair) solid var(--color-line);
+}
+.count { font-family: var(--font-mono); font-size: var(--font-size-meta); color: var(--color-muted); }
+.count strong { color: var(--color-ink); font-weight: var(--font-weight-medium); }
+.count-over strong { color: var(--color-stop); }
+
+.stamp {
+  margin: var(--space-md) 0 0;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  color: var(--color-muted);
+  overflow-wrap: anywhere;
+}
+.stamp .mono { color: var(--color-ink-soft); }
+
+/* Right column: how the box is used */
+.usage { align-self: start; justify-self: end; width: 100%; max-width: var(--space-radar); padding-top: var(--space-xs); }
+.usage-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  margin-bottom: var(--space-lg);
+}
+.usage-head svg { width: var(--space-xxl); height: var(--space-xxl); color: var(--color-line-strong); }
+.usage-head svg .beam { stroke: var(--color-accent); }
+.usage-head svg .blip { fill: var(--color-accent); }
+.usage .facts { margin-top: 0; }
+.usage .facts div { grid-template-columns: 1fr; gap: var(--space-xs); }
+.usage .facts dd strong { color: var(--color-ink); font-weight: var(--font-weight-medium); }
+
+/* Locked state */
+.lock-mark {
+  display: grid;
+  place-items: center;
+  width: var(--space-xxl);
+  height: var(--space-xxl);
+  margin-bottom: var(--space-lg);
+  border-radius: var(--radius-pill);
+  border: var(--space-hair) solid var(--color-line-strong);
+  color: var(--color-ink-soft);
+}
+.lock-mark svg { width: var(--space-lg); height: var(--space-lg); }
+.locked-box {
+  margin-top: var(--space-lg);
+  padding: var(--space-lg);
+  border: var(--space-hair) dashed var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-align: center;
+}
+
 /* Decorative radar */
 .radar { align-self: start; justify-self: end; width: 100%; max-width: var(--space-radar); color: var(--color-line-strong); }
 .radar svg { display: block; width: 100%; height: auto; overflow: visible; }
@@ -256,11 +391,15 @@ footer .frame {
 @media (max-width: 720px) {
   .frame { padding: 0 var(--space-md); }
   .who { display: none; }
-  main .frame { grid-template-columns: minmax(0, 1fr); padding-top: var(--space-xl); padding-bottom: var(--space-xxl); }
+  main .frame { grid-template-columns: minmax(0, 1fr); gap: var(--space-xl); padding-top: var(--space-xl); padding-bottom: var(--space-xxl); }
   .radar { display: none; }
+  .usage { justify-self: stretch; max-width: none; }
+  .usage-head svg { display: none; }
   h1 { font-size: var(--font-size-title); }
   .lead { font-size: var(--font-size-body); }
-  .panel h2 { font-size: var(--font-size-lead); }
+  .panel { padding: var(--space-md); }
+  .panel h2, .field-label { font-size: var(--font-size-lead); }
   .facts div { grid-template-columns: 1fr; gap: var(--space-xs); }
   .panel, .facts { margin-top: var(--space-xl); }
+  .editor-foot .btn { width: 100%; justify-content: center; }
 }
