@@ -72,6 +72,8 @@ export default defineRailway(() => {
         "worker/Llm__Embeddings__*",
         "worker/Llm__Limits__*",
         "worker/CostProjection__*",
+        "worker/Extraction__MaxAttempts",
+        "worker/Ranking__MaxAttempts",
       ],
     },
     resources: [db, worker, api],
