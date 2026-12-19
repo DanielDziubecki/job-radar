@@ -12,6 +12,7 @@ using JobRadar.Core.Profile;
 using JobRadar.Core.Ranking;
 using JobRadar.Core.Redaction;
 using JobRadar.Core.Telemetry;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -465,6 +466,72 @@ public sealed class ProfileRedactionExportTests(PostgresContainerFixture postgre
         }
     }
 
+    // ---- M1-T5 AC11: with no owner_profile row, the snapshot source's file fallback feeds the redaction ---------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithNoSavedProfileTheFallbackFileReadByTheSnapshotRedactsASpanAndALogEmittedAfterTheRun()
+    {
+        var directory = Directory.CreateTempSubdirectory("job-radar-redaction-fallback-").FullName;
+        try
+        {
+            var path = Path.Combine(directory, "profile.md");
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Profile", "profile.example.md"), path);
+            var text = File.ReadAllText(path);
+            var line = Assert.Single(ReadNonBlankLines(text), l => l.StartsWith("- Retrieval and ranking", StringComparison.Ordinal));
+            await using var langfuse = new OtlpTestReceiver();
+            await using var otlp = new OtlpTestReceiver();
+            var reader = new CountingFileReader();
+            int? readsBeforeRun = null;
+            long? savedRows = null;
+
+            var summary = await RunOpenPipelineAsync(
+                langfuse,
+                otlp,
+                path,
+                reader,
+                new RankingStartProbe(),
+                echo: null,
+                afterStart: _ => readsBeforeRun = reader.Reads,
+                afterRunInHost: async (host, database) =>
+                {
+                    await using (var context = PostgresContainerFixture.NewContext(database))
+                    {
+                        savedRows = await context.OwnerProfiles.LongCountAsync();
+                    }
+
+                    using (var span = JobRadarActivitySources.ActivitySource.StartActivity("fallback line"))
+                    {
+                        Assert.NotNull(span);
+                        span.SetTag(TestCaseTag, "fallback");
+                        span.SetTag("fallback.line", line);
+                    }
+
+                    var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger(LogCategory);
+                    Log(logger, "Fallback line {Line} for {TestCase}", ("Line", line), (TestCaseProperty, "fallback"));
+                });
+
+            Assert.Equal(0, readsBeforeRun);
+            Assert.Equal(0, savedRows);
+            Assert.All(summary.Stages, s => Assert.Equal(PipelineStageStatus.Succeeded, s.Status));
+            Assert.Equal(1, reader.Reads);
+            var arrived = await BothHaveSpans(langfuse, otlp, "fallback") && await otlp.WaitUntilAsync(_ => LogsAt(otlp, "fallback").Any());
+
+            Assert.True(arrived, "the fallback span and log did not arrive");
+            foreach (var receiver in new[] { langfuse, otlp })
+            {
+                Assert.Equal(Marker(line), Assert.Single(SpansAt(receiver, "fallback")).Attributes["fallback.line"].Text);
+            }
+
+            Assert.Equal(Marker(line), Assert.Single(LogsAt(otlp, "fallback")).Attributes["Line"]);
+            AssertNoProfileTextExported(text, langfuse, otlp);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     // ---- #63 AC9: a malformed profile fails the open run's Ranking and is still redacted ----------------------
 
     [Fact]
@@ -733,7 +800,8 @@ public sealed class ProfileRedactionExportTests(PostgresContainerFixture postgre
         RankingStartProbe starts,
         ProfileEchoingRankingClient? echo,
         Action? afterRun = null,
-        Action<IHost>? afterStart = null)
+        Action<IHost>? afterStart = null,
+        Func<IHost, string, Task>? afterRunInHost = null)
     {
         var database = await postgres.CreateMigratedDatabaseAsync();
         var root = Directory.CreateTempSubdirectory("job-radar-redaction-run-").FullName;
@@ -783,6 +851,11 @@ public sealed class ProfileRedactionExportTests(PostgresContainerFixture postgre
                 afterStart?.Invoke(host);
                 summary = await host.Services.GetRequiredService<IDailyPipeline>().RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
                 afterRun?.Invoke();
+                if (afterRunInHost is not null)
+                {
+                    await afterRunInHost(host, database);
+                }
+
                 await host.StopAsync();
             }
 
