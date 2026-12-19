@@ -620,6 +620,33 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         Assert.Equal(before, await ScoreRowsAsync(db));
     }
 
+    // ---- #63 review: no profile-bearing model call once the guard has closed -----------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AGuardThatClosesWhileTheModelAnswersInvalidlyStopsTheRetrySoTheProfileIsNotSentAgainAndNothingIsWritten()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var offer = await SeedReadyAsync(db, "closing");
+        var later = await SeedReadyAsync(db, "later");
+        var before = await ScoreRowsAsync(db);
+        var railway = FixedEnvironmentVariables.Staging();
+        // The first answer is invalid, so the job would retry; the deployment turns into production while it arrives.
+        var fake = new ReloadingChatClient(
+            new ScriptedChatClient()
+                .On(offer.Marker, ScriptedAnswer.Reply("not json"), ScriptedAnswer.Reply(Answer(70, "Never.")))
+                .On(later.Marker, ScriptedAnswer.Reply(Answer(70, "Never."))),
+            () => railway.Set(PrivateDataGuard.EnvironmentNameVariable, "production"));
+        await using var services = BuildServices(db, profile, fake, maxAttempts: 3, railway: railway);
+
+        var error = await Assert.ThrowsAsync<PrivateDataLockedException>(() => services.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None));
+
+        Assert.Equal(PrivateDataLockReason.Production, error.Reason);
+        Assert.Equal(1, fake.Calls);
+        Assert.Equal(before, await ScoreRowsAsync(db));
+    }
+
     // ---- helpers ----------------------------------------------------------------------------------------
 
     /// <summary>A ranking model whose answer arrives after the deployment's connection string was changed.</summary>
@@ -700,9 +727,10 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         CollectingLoggerProvider? logs = null,
         IProfileProvider? profileProvider = null,
         bool open = true,
-        CountingCommandInterceptor? interceptor = null)
+        CountingCommandInterceptor? interceptor = null,
+        FixedEnvironmentVariables? railway = null)
     {
-        var services = BaseServices(connectionString, profile, maxAttempts, logs, profileProvider, out _, open, interceptor);
+        var services = BaseServices(connectionString, profile, maxAttempts, logs, profileProvider, out _, open, interceptor, railway);
         services.AddKeyedSingleton(LlmSteps.Ranking, ranking);
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
     }
@@ -727,7 +755,8 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         IProfileProvider? profileProvider,
         out Dictionary<string, string?> settings,
         bool open = true,
-        CountingCommandInterceptor? interceptor = null)
+        CountingCommandInterceptor? interceptor = null,
+        FixedEnvironmentVariables? railway = null)
     {
         settings = PrivateDataTestSettings.Open();
         if (maxAttempts is { } attempts)
@@ -750,7 +779,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         // What a host supplies, and the substituted process environment: staging opens the guard, production keeps it closed.
         services.AddSingleton<IConfiguration>(configuration);
         services.AddSingleton<IHostEnvironment>(new NamedHostEnvironment(Environments.Production));
-        services.AddSingleton<IEnvironmentVariableReader>(open ? FixedEnvironmentVariables.Staging() : FixedEnvironmentVariables.Production());
+        services.AddSingleton<IEnvironmentVariableReader>(railway ?? (open ? FixedEnvironmentVariables.Staging() : FixedEnvironmentVariables.Production()));
         services.AddSingleton(provider => new ProfileFile(new ProfileOptions(profile.Path, IsExplicit: true), provider.GetRequiredService<PrivateDataGuard>()));
         services.AddSingleton(provider => profileProvider ?? new FileProfileProvider(provider.GetRequiredService<ProfileFile>()));
         services.AddJobRadarRanking(configuration);

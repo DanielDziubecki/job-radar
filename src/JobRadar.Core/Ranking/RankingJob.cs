@@ -233,6 +233,8 @@ public sealed partial class RankingJob(
             ChatResponse response;
             try
             {
+                // Every request carries the profile: none is sent, not even a retry, once the guard has closed.
+                guard.EnsureOpen();
                 response = await client.GetResponseAsync(messages, chatOptions, cancellationToken).ConfigureAwait(false);
             }
             catch (LlmRequestFailedException exception)
@@ -247,6 +249,11 @@ public sealed partial class RankingJob(
             catch (LlmNotConfiguredException)
             {
                 activity?.SetStatus(ActivityStatusCode.Error, nameof(LlmNotConfiguredException));
+                throw;
+            }
+            catch (PrivateDataLockedException)
+            {
+                activity?.SetStatus(ActivityStatusCode.Error, nameof(PrivateDataLockedException));
                 throw;
             }
 
