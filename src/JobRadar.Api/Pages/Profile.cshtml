@@ -1,6 +1,7 @@
 @page "/profile"
 @model ProfileModel
 @using System.Globalization
+@using JobRadar.Core.Profile
 @{
     ViewData["Title"] = "Profile";
     var culture = CultureInfo.InvariantCulture;
@@ -17,10 +18,10 @@
       <div class="lock-mark" aria-hidden="true">
         <svg viewBox="0 0 24 24" focusable="false"><rect x="5" y="10.5" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="15.5" r="1.25" fill="currentColor"/></svg>
       </div>
-      <span class="panel-label">What I'm looking for</span>
+      <span class="panel-label">What I'm looking for · Hard filters</span>
       <h2 id="locked-title">Not shown here.</h2>
-      <p>The page did not read your preferences, so it cannot show them, and a save from here is refused. Open the profile where private data is enabled to read or change it.</p>
-      <div class="locked-box">Preferences hidden · saving refused</div>
+      <p>The page did not read your preferences or hard filters, so it cannot show them, and a save from here is refused. Open the profile where private data is enabled to read or change them.</p>
+      <div class="locked-box">Preferences and hard filters hidden · saving refused</div>
     </section>
 
     <div class="actions">
@@ -131,6 +132,153 @@ else
         <p class="stamp">Last saved <span class="mono">@Stamp(savedAt)</span>@(rejected ? " · unchanged" : string.Empty)</p>
       }
     </form>
+
+    @{
+      var filtersRejected = Model.FiltersState == HardFiltersState.Rejected;
+      var errorIcon = Html.Raw("<svg viewBox=\"0 0 16 16\" aria-hidden=\"true\" focusable=\"false\"><circle cx=\"8\" cy=\"8\" r=\"6.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.25\"/><path d=\"M8 4.5V9M8 11.4v.1\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\"/></svg>");
+      string DotClass(HardFilterField field, string? value) =>
+        Model.FilterErrors.ContainsKey(field) ? "dot dot-stop" : string.IsNullOrWhiteSpace(value) ? "dot" : "dot dot-on";
+      var listRules = new (HardFilterField Field, string Id, string Name, string Label, string? Value, Microsoft.AspNetCore.Html.IHtmlContent Hint)[]
+      {
+        (HardFilterField.Company, "hf-company", "HardFilters.Company", "Company", Model.HardFilters.Company, Html.Raw("Exact company names, any case.")),
+        (HardFilterField.Seniority, "hf-seniority", "HardFilters.Seniority", "Seniority", Model.HardFilters.Seniority, Html.Raw("For example <code>junior, mid</code>.")),
+        (HardFilterField.ContractType, "hf-contract", "HardFilters.ContractType", "Contract type", Model.HardFilters.ContractType, Html.Raw("Dropped only when every contract the offer lists is here.")),
+        (HardFilterField.WorkMode, "hf-workmode", "HardFilters.WorkMode", "Work mode", Model.HardFilters.WorkMode, Html.Raw("Any of <code>remote</code>, <code>hybrid</code>, <code>office</code> or <code>on-site</code>.")),
+        (HardFilterField.Location, "hf-location", "HardFilters.Location", "Location", Model.HardFilters.Location, Html.Raw("Dropped only when every location the offer lists is here.")),
+        (HardFilterField.Skill, "hf-skill", "HardFilters.Skill", "Skill", Model.HardFilters.Skill, Html.Raw("Dropped when the offer requires any of these.")),
+      };
+      var floorError = Model.FilterErrors.TryGetValue(HardFilterField.SalaryFloor, out var floorReason) ? floorReason : (HardFilterError?)null;
+      var floorDot = floorError is not null ? "dot dot-stop" : string.IsNullOrWhiteSpace(Model.HardFilters.SalaryAmount) ? "dot" : "dot dot-on";
+      var period = Model.HardFilters.SalaryPeriod ?? string.Empty;
+    }
+    <section class="filters-section" id="hard-filters" aria-labelledby="filters-title">
+      <div class="section-head">
+        <h2 id="filters-title">Hard filters</h2>
+        @if (filtersRejected)
+        {
+          <span class="tally"><strong>@Model.FilterErrors.Count</strong> @(Model.FilterErrors.Count == 1 ? "field" : "fields") to fix</span>
+        }
+        else
+        {
+          <span class="tally"><strong>@Model.RuleCount</strong> of 7 rules set</span>
+        }
+      </div>
+      <p class="drop-note" id="filters-note">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16l-6 7.5V19l-4 1.5v-8z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+        <span><strong>Matching offers are dropped before ranking.</strong> The model never sees them and they never reach the digest. Separate values with commas; leave a field blank for no rule.</span>
+      </p>
+
+      @if (Model.FiltersState == HardFiltersState.Saved)
+      {
+        <div class="notice" role="status">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <p><strong>Hard filters saved.</strong> The next run uses them as a new profile version. A run already in progress keeps the version it started with.</p>
+        </div>
+      }
+      @if (filtersRejected || Model.FiltersNotice is not null)
+      {
+        <div class="notice notice-stop" role="alert">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.5l9.5 16.5h-19z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M12 10v4.5M12 17.2v.1" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+          @if (Model.FiltersNotice is { } notice)
+          {
+            <p><strong>Nothing was saved.</strong> @notice</p>
+          }
+          else
+          {
+            <p><strong>Nothing was saved.</strong> Your earlier hard filters still apply and the profile version is unchanged. Fix the marked fields and save again.</p>
+          }
+        </div>
+      }
+
+      <form class="filters" method="post" action="/profile?handler=HardFilters" asp-antiforgery="true">
+        <div class="panel">
+          <fieldset class="rules" aria-describedby="filters-note">
+            <legend class="panel-label" hidden>Hard filters</legend>
+            @foreach (var rule in listRules)
+            {
+              var error = Model.FilterErrors.TryGetValue(rule.Field, out var reason) ? reason : (HardFilterError?)null;
+              <div class="rule">
+                <label class="rule-label" for="@rule.Id"><span class="@DotClass(rule.Field, rule.Value)" aria-hidden="true"></span>@rule.Label</label>
+                <div class="rule-body">
+                  @if (error is { } failed)
+                  {
+                    <input class="input" id="@rule.Id" name="@rule.Name" type="text" value="" placeholder="Enter the values again" aria-invalid="true" aria-describedby="@(rule.Id)-error @(rule.Id)-hint">
+                    <p class="field-error" id="@(rule.Id)-error">
+                      @errorIcon
+                      <span>@ProfileModel.HardFilterMessage(failed)</span>
+                    </p>
+                  }
+                  else
+                  {
+                    <input class="input" id="@rule.Id" name="@rule.Name" type="text" value="@rule.Value" placeholder="No rule" aria-describedby="@(rule.Id)-hint">
+                  }
+                  <p class="rule-hint" id="@(rule.Id)-hint">@rule.Hint</p>
+                </div>
+              </div>
+            }
+
+            <div class="rule">
+              <span class="rule-label" id="hf-floor-label"><span class="@floorDot" aria-hidden="true"></span>Salary floor</span>
+              <div class="rule-body" role="group" aria-labelledby="hf-floor-label" aria-describedby="@(floorError is null ? "hf-floor-hint" : "hf-floor-error hf-floor-hint")">
+                <div class="floor">
+                  <div class="floor-amount">
+                    <label for="hf-amount">Amount</label>
+                    @if (floorError is null)
+                    {
+                      <input class="input" id="hf-amount" name="HardFilters.SalaryAmount" type="text" inputmode="decimal" value="@Model.HardFilters.SalaryAmount">
+                    }
+                    else
+                    {
+                      <input class="input" id="hf-amount" name="HardFilters.SalaryAmount" type="text" inputmode="decimal" value="" aria-invalid="true" aria-describedby="hf-floor-error">
+                    }
+                  </div>
+                  <div>
+                    <label for="hf-currency">Currency</label>
+                    @if (floorError is null)
+                    {
+                      <input class="input input-currency" id="hf-currency" name="HardFilters.SalaryCurrency" type="text" maxlength="3" value="@Model.HardFilters.SalaryCurrency">
+                    }
+                    else
+                    {
+                      <input class="input input-currency" id="hf-currency" name="HardFilters.SalaryCurrency" type="text" maxlength="3" value="" aria-invalid="true" aria-describedby="hf-floor-error">
+                    }
+                  </div>
+                  <div>
+                    <label for="hf-period">Per</label>
+                    <div class="select">
+                      <select class="input" id="hf-period" name="HardFilters.SalaryPeriod" aria-invalid="@(floorError is null ? "false" : "true")">
+                        <option value="" selected="@(period.Length == 0)">—</option>
+                        @foreach (var option in new[] { "hour", "day", "month", "year" })
+                        {
+                          <option value="@option" selected="@(period == option)">@option</option>
+                        }
+                      </select>
+                    </div>
+                  </div>
+                  @if (floorError is { } failedFloor)
+                  {
+                    <p class="field-error" id="hf-floor-error">
+                      @errorIcon
+                      <span>@ProfileModel.HardFilterMessage(failedFloor)</span>
+                    </p>
+                  }
+                </div>
+                <p class="rule-hint" id="hf-floor-hint">Dropped when every salary in this currency and period tops out below it. Fill all three, or none.</p>
+              </div>
+            </div>
+          </fieldset>
+
+          <div class="editor-foot">
+            <span class="count">@(filtersRejected ? "Nothing changed in the stored filters" : Model.RuleCount == 0 ? "No rules: every offer is ranked" : "Checked against the next run")</span>
+            <button class="btn btn-primary" type="submit">Save hard filters</button>
+          </div>
+        </div>
+        @if (Model.SavedAt is { } filtersSavedAt)
+        {
+          <p class="stamp">Last saved <span class="mono">@Stamp(filtersSavedAt)</span>@(filtersRejected ? " · unchanged" : string.Empty)</p>
+        }
+      </form>
+    </section>
   </div>
 
   <aside class="usage" aria-labelledby="usage-title">
@@ -141,20 +289,24 @@ else
         <line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/>
         <circle class="blip" cx="24" cy="24" r="2.5"/>
       </svg>
-      <span class="panel-label" id="usage-title">Where this text goes</span>
+      <span class="panel-label" id="usage-title">How the radar uses this</span>
     </div>
     <dl class="facts">
       <div>
-        <dt>Ranking</dt>
-        <dd>Read by the ranking model with <strong>every offer</strong>, on every run.</dd>
+        <dt>Preferences</dt>
+        <dd>Read by the ranking model with <strong>every offer</strong>. They drop nothing.</dd>
       </div>
       <div>
-        <dt>Filters</dt>
-        <dd><strong>None.</strong> Every offer is still scored. Hard filters come in a later step.</dd>
+        <dt>Hard filters</dt>
+        <dd>Applied <strong>first</strong>. A matching offer is not scored and not shown.</dd>
+      </div>
+      <div>
+        <dt>Run report</dt>
+        <dd>Each run counts the offers the filters dropped and lists their ids, nothing else.</dd>
       </div>
       <div>
         <dt>Versions</dt>
-        <dd>Each save is a new version. A run that already started keeps the version it began with.</dd>
+        <dd>Changing either one makes a new version. A run that already started keeps its version.</dd>
       </div>
       <div>
         <dt>Privacy</dt>
