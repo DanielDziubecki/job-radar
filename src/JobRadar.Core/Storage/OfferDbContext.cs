@@ -5,7 +5,7 @@ namespace JobRadar.Core.Storage;
 
 /// <summary>
 /// The offer tables (raw_offers, offers, offer_salary_ranges, offer_extractions, offer_embeddings and offer_scores),
-/// the digest tables (digests, digest_items and digest_feedback) and cost_approvals.
+/// the digest tables (digests, digest_items and digest_feedback), cost_approvals and owner_profile.
 /// </summary>
 public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : DbContext(options)
 {
@@ -38,6 +38,9 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
 
     /// <summary>The recorded cost approvals.</summary>
     public DbSet<CostApproval> CostApprovals => Set<CostApproval>();
+
+    /// <summary>The owner's profile: at most one row.</summary>
+    public DbSet<OwnerProfile> OwnerProfiles => Set<OwnerProfile>();
 
     /// <inheritdoc />
     public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
@@ -178,6 +181,17 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             approval.Property(a => a.CreatedAt).HasColumnType("timestamp with time zone");
             approval.Property(a => a.ExpiresAt).HasColumnType("timestamp with time zone");
             approval.HasIndex(a => new { a.Environment, a.AssumptionsHash });
+        });
+
+        modelBuilder.Entity<OwnerProfile>(profile =>
+        {
+            profile.ToTable("owner_profile", table => table.HasCheckConstraint("CK_owner_profile_single_row", "id = 1"));
+            profile.HasKey(p => p.Id);
+            profile.Property(p => p.Id).ValueGeneratedNever();
+            profile.Property(p => p.Preferences).HasMaxLength(OwnerProfile.MaxPreferencesLength);
+            profile.Property(p => p.HardFilters).HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb");
+            profile.Property(p => p.Version).HasMaxLength(64).IsFixedLength();
+            profile.Property(p => p.UpdatedAt).HasColumnType("timestamp with time zone");
         });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())

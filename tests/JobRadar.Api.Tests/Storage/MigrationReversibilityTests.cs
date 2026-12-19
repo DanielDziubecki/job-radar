@@ -8,7 +8,8 @@ namespace JobRadar.Api.Tests.Storage;
 
 public sealed class MigrationReversibilityTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
-    private static readonly string[] LatestTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
+    private static readonly string[] LatestTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_profile", "raw_offers"];
+    private static readonly string[] CostApprovalTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
     private static readonly string[] FeedbackTables = ["digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
     private static readonly string[] DigestTables = ["digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
     private static readonly string[] ScoreTables = ["offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
@@ -32,6 +33,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             Assert.Equal(0, await context.Digests.CountAsync());
             Assert.Equal(0, await context.DigestItems.CountAsync());
             Assert.Equal(0, await context.DigestFeedback.CountAsync());
+            Assert.Equal(0, await context.OwnerProfiles.CountAsync());
 
             await context.GetService<IMigrator>().MigrateAsync(Migration.InitialDatabase);
         }
@@ -48,9 +50,11 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         }
 
         Assert.Equal(LatestTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
         await using (var context = PostgresContainerFixture.NewContext(connectionString))
         {
-            Assert.Equal(7, (await context.Database.GetAppliedMigrationsAsync()).Count());
+            Assert.Equal(8, (await context.Database.GetAppliedMigrationsAsync()).Count());
+            Assert.Equal(0, await context.OwnerProfiles.CountAsync());
         }
     }
 
@@ -374,8 +378,9 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
     [Trait("Category", "Integration")]
     public async Task RevertingAddCostApprovalsDropsOnlyTheApprovalsAndReapplyingKeepsEveryOlderTablesRows()
     {
-        var connectionString = await postgres.CreateMigratedDatabaseAsync();
-        Assert.Equal(LatestTables, await OfferTablesPresentAsync(connectionString));
+        // Scoped to its own target schema: the database is at AddCostApprovals, not at the latest migration.
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddCostApprovals");
+        Assert.Equal(CostApprovalTables, await OfferTablesPresentAsync(connectionString));
         Assert.Equal(7, await HistoryCountAsync(connectionString));
         await SeedAllFourTablesAsync(connectionString);
         await SeedEmbeddingAsync(connectionString);
@@ -403,14 +408,170 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
 
         await using (var context = PostgresContainerFixture.NewContext(connectionString))
         {
-            await context.Database.MigrateAsync();
+            await context.GetService<IMigrator>().MigrateAsync("AddCostApprovals");
         }
 
-        Assert.Equal(LatestTables, await OfferTablesPresentAsync(connectionString));
+        Assert.Equal(CostApprovalTables, await OfferTablesPresentAsync(connectionString));
         Assert.Equal(7, await HistoryCountAsync(connectionString));
         Assert.Equal(before, await EightTableRowsAsync(connectionString));
         Assert.Equal(feedbackBefore, await FeedbackRowSnapshotAsync(connectionString));
         Assert.Equal(0, await CostApprovalCountAsync(connectionString));
+    }
+
+    // ---- M1-T5 AC1: AddOwnerProfile adds and drops only owner_profile -----------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddOwnerProfileDropsOnlyTheProfileAndReapplyingRecreatesItEmpty()
+    {
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddCostApprovals");
+        Assert.Equal(CostApprovalTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(7, await HistoryCountAsync(connectionString));
+        await SeedAllFourTablesAsync(connectionString);
+        await SeedEmbeddingAsync(connectionString);
+        await SeedScoreAsync(connectionString, 'c');
+        await SeedDigestAsync(connectionString, digestId: 1, position: 1);
+        await SeedFeedbackAsync(connectionString, digestItemId: 1, vote: "Up");
+        await SeedCostApprovalAsync(connectionString);
+        var before = await TenTableRowsAsync(connectionString);
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await context.GetService<IMigrator>().MigrateAsync("AddOwnerProfile");
+        }
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(8, await HistoryCountAsync(connectionString));
+        Assert.Equal(before, await TenTableRowsAsync(connectionString));
+        Assert.Equal(
+            ["id integer", "preferences character varying", "hard_filters jsonb", "version character", "updated_at timestamp with time zone"],
+            await OwnerProfileColumnsAsync(connectionString));
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO owner_profile (id, preferences, version, updated_at) VALUES (1, 'Small fictional teams.', repeat('e', 64), now());");
+        Assert.Equal(["[]"], await OwnerProfileHardFiltersAsync(connectionString));
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await context.GetService<IMigrator>().MigrateAsync("AddCostApprovals");
+        }
+
+        Assert.Equal(CostApprovalTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(7, await HistoryCountAsync(connectionString));
+        Assert.Equal(before, await TenTableRowsAsync(connectionString));
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await context.Database.MigrateAsync();
+        }
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(8, await HistoryCountAsync(connectionString));
+        Assert.Equal(before, await TenTableRowsAsync(connectionString));
+        Assert.Empty(await OwnerProfileHardFiltersAsync(connectionString));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ASecondOwnerProfileRowIsRejectedByTheSingleRowCheck()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO owner_profile (id, preferences, version, updated_at) VALUES (1, 'Small fictional teams.', repeat('e', 64), now());");
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(
+            connectionString,
+            "INSERT INTO owner_profile (id, preferences, version, updated_at) VALUES (2, 'Another fictional row.', repeat('f', 64), now());"));
+
+        Assert.Equal(PostgresErrorCodes.CheckViolation, error.SqlState);
+        Assert.Equal(["[]"], await OwnerProfileHardFiltersAsync(connectionString));
+    }
+
+    private static Task SeedCostApprovalAsync(string connectionString) => ExecuteAsync(
+        connectionString,
+        "INSERT INTO cost_approvals (environment, assumptions_hash, projected_monthly_usd, warning, breakdown, created_at, expires_at) "
+        + "VALUES ('staging', repeat('a', 64), 12.5, false, '[]', now(), now() + interval '30 days');");
+
+    /// <summary>Every column of every row of the ten tables AddOwnerProfile must keep.</summary>
+    private static async Task<List<string>> TenTableRowsAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT 'raw ' || to_jsonb(r)::text FROM raw_offers r
+            UNION ALL SELECT 'offer ' || to_jsonb(o)::text FROM offers o
+            UNION ALL SELECT 'range ' || to_jsonb(s)::text FROM offer_salary_ranges s
+            UNION ALL SELECT 'extraction ' || to_jsonb(e)::text FROM offer_extractions e
+            UNION ALL SELECT 'embedding ' || to_jsonb(m)::text FROM offer_embeddings m
+            UNION ALL SELECT 'score ' || to_jsonb(c)::text FROM offer_scores c
+            UNION ALL SELECT 'digest ' || to_jsonb(d)::text FROM digests d
+            UNION ALL SELECT 'item ' || to_jsonb(i)::text FROM digest_items i
+            UNION ALL SELECT 'feedback ' || to_jsonb(f)::text FROM digest_feedback f
+            UNION ALL SELECT 'approval ' || to_jsonb(a)::text FROM cost_approvals a
+            ORDER BY 1
+            """,
+            connection);
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            rows.Add(reader.GetString(0));
+        }
+
+        Assert.Equal(10, rows.Count);
+        return rows;
+    }
+
+    private static async Task<List<string>> OwnerProfileColumnsAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "SELECT column_name || ' ' || data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'owner_profile' ORDER BY ordinal_position",
+            connection);
+        var columns = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            columns.Add(reader.GetString(0));
+        }
+
+        return columns;
+    }
+
+    private static async Task<List<string>> OwnerProfileHardFiltersAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT hard_filters::text FROM owner_profile ORDER BY id", connection);
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            rows.Add(reader.GetString(0));
+        }
+
+        return rows;
+    }
+
+    /// <summary>Every table in the public schema except EF's migration history, so an unexpected extra table shows.</summary>
+    private static async Task<List<string>> AllAppTablesAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name <> '__EFMigrationsHistory' ORDER BY table_name",
+            connection);
+        var names = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            names.Add(reader.GetString(0));
+        }
+
+        return names;
     }
 
     private static async Task<long> CostApprovalCountAsync(string connectionString)
