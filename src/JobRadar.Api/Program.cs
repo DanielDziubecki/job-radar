@@ -3,9 +3,11 @@ using JobRadar.Api.Logging;
 using JobRadar.Core.Database;
 using JobRadar.Core.Digest;
 using JobRadar.Core.Health;
+using JobRadar.Core.PrivateData;
 using JobRadar.Core.Telemetry;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using OpenTelemetry;
 using OpenTelemetry.Metrics;
@@ -15,6 +17,9 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddJobRadarDatabase();
 builder.Services.AddJobRadarSchemaReadiness();
 builder.Services.AddJobRadarDigestFeedback(builder.Configuration);
+// /profile: the guard every private read and write checks, and the clock a save is stamped with.
+builder.Services.AddJobRadarPrivateDataGuard();
+builder.Services.TryAddSingleton(TimeProvider.System);
 builder.Services.AddOwnerAuthentication(builder.Configuration);
 builder.Services.AddRazorPages();
 
