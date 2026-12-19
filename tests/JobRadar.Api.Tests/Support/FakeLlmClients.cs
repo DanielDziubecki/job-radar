@@ -402,3 +402,32 @@ public sealed class ScriptedEmbeddingGenerator : IEmbeddingGenerator<string, Emb
         return vector;
     }
 }
+
+/// <summary>
+/// Wraps a chat client and, on the first call only, awaits <paramref name="beforeFirstAnswer"/> (for example, a
+/// committed write the test makes mid-run) before the inner client answers. Later calls go straight through.
+/// </summary>
+public sealed class FirstCallHookChatClient(IChatClient inner, Func<Task> beforeFirstAnswer) : IChatClient
+{
+    private int _calls;
+
+    /// <summary>How many calls arrived.</summary>
+    public int Calls => Volatile.Read(ref _calls);
+
+    public async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        if (Interlocked.Increment(ref _calls) == 1)
+        {
+            await beforeFirstAnswer();
+        }
+
+        return await inner.GetResponseAsync(messages, options, cancellationToken);
+    }
+
+    public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("The first-call hook client does not stream.");
+
+    public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+    public void Dispose() => inner.Dispose();
+}

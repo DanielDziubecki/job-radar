@@ -2,11 +2,15 @@ using System.Diagnostics;
 using System.Net;
 using System.Text;
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Llm;
+using JobRadar.Core.PrivateData;
+using JobRadar.Core.Profile;
 using JobRadar.Core.Storage;
 using JobRadar.Core.Telemetry;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -406,6 +410,134 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
         {
             return exception;
         }
+    }
+
+    // ---- M1-T5 AC14: saved preferences echoed by the ranking model never reach telemetry or the console ---------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ACanaryInTheSavedPreferencesEchoedIntoReasonGapsAndAnInvalidAnswerNeverReachesTelemetryOrStdout()
+    {
+        var canary = TelemetryCanary.Create();
+        var database = await postgres.CreateMigratedDatabaseAsync();
+        await using (var context = PostgresContainerFixture.NewContext(database))
+        {
+            await OwnerProfileStore.SaveAsync(context, $"Fictional preferences: retrieval teams. {canary}", DateTimeOffset.UtcNow, CancellationToken.None);
+        }
+
+        var root = Directory.CreateTempSubdirectory("job-radar-canary-run-").FullName;
+        await using var langfuse = new OtlpTestReceiver();
+        await using var otlp = new OtlpTestReceiver();
+        var ranking = new ScriptedChatClient()
+            .On("synthetic-001", ScriptedAnswer.Reply(RankingAnswer(80, $"Fits the saved wish {canary}.", [$"gap {canary}"])))
+            .On("synthetic-002", ScriptedAnswer.Reply($"not json {canary}"));
+        Dictionary<string, OfferScore> scores;
+        try
+        {
+            using var output = new CapturedConsole();
+            using (var host = BuildPipelineHost(langfuse, otlp, database, root, ranking))
+            {
+                await host.StartAsync();
+                var summary = await host.Services.GetRequiredService<JobRadar.Core.Pipeline.IDailyPipeline>()
+                    .RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+                Assert.All(summary.Stages, s => Assert.Equal(JobRadar.Core.Pipeline.PipelineStageStatus.Succeeded, s.Status));
+                await host.StopAsync();
+            }
+
+            await using (var context = PostgresContainerFixture.NewContext(database))
+            {
+                scores = await (
+                    from score in context.OfferScores.AsNoTracking()
+                    join offer in context.Offers on score.OfferId equals offer.Id
+                    select new { offer.Url, score })
+                    .ToDictionaryAsync(x => x.Url.EndsWith("synthetic-001", StringComparison.Ordinal) ? "001" : "002", x => x.score);
+            }
+
+            // Positive proof first: the echo was stored, the invalid offer used up its attempts, and ranking telemetry arrived.
+            Assert.Equal(ScoreStatus.Succeeded, scores["001"].Status);
+            Assert.Contains(canary.Value, scores["001"].Reason, StringComparison.Ordinal);
+            Assert.Contains(scores["001"].Gaps ?? [], g => g.Contains(canary.Value, StringComparison.Ordinal));
+            Assert.Equal((ScoreStatus.Failed, 2), (scores["002"].Status, scores["002"].Attempts));
+            Assert.Equal(2, ranking.CallsFor("synthetic-002").Count);
+            Assert.True(
+                await otlp.WaitUntilAsync(r => Otlp.Spans(r.Where(x => x.Path == "/v1/traces")).Count(span => span.Name == JobRadar.Core.Ranking.RankingJob.SpanName) == 2),
+                "the ranking spans never reached OTLP");
+            Assert.True(
+                await langfuse.WaitUntilAsync(r => Otlp.Spans(r).Count(span => span.Name == JobRadar.Core.Ranking.RankingJob.SpanName) == 2),
+                "the ranking spans never reached Langfuse");
+            Assert.True(
+                await otlp.WaitUntilAsync(r => Otlp.DetailedLogs(r.Where(x => x.Path == "/v1/logs")).Any(l => l.ScopeName == typeof(JobRadar.Core.Ranking.RankingJob).FullName)),
+                "no ranking log reached OTLP");
+
+            canary.AssertAbsentFrom(langfuse, otlp);
+            canary.AssertAbsentFrom(output);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static string RankingAnswer(int score, string reason, string[] gaps) => new System.Text.Json.Nodes.JsonObject
+    {
+        ["score"] = score,
+        ["reason"] = reason,
+        ["gaps"] = new System.Text.Json.Nodes.JsonArray(gaps.Select(g => (System.Text.Json.Nodes.JsonNode?)System.Text.Json.Nodes.JsonValue.Create(g)).ToArray()),
+    }.ToJsonString();
+
+    private static string ExtractionAnswer(string fixture) => new System.Text.Json.Nodes.JsonObject
+    {
+        ["title"] = $"Synthetic Engineer {fixture}",
+        ["company"] = $"Fictional Company {fixture}",
+        ["seniority"] = "senior",
+        ["contractTypes"] = new System.Text.Json.Nodes.JsonArray("B2B"),
+        ["salaryRanges"] = new System.Text.Json.Nodes.JsonArray(),
+        ["workMode"] = "remote",
+        ["locations"] = new System.Text.Json.Nodes.JsonArray($"Invented City {fixture}"),
+        ["requiredSkills"] = new System.Text.Json.Nodes.JsonArray("C#"),
+        ["niceToHaveSkills"] = new System.Text.Json.Nodes.JsonArray(),
+        ["postedDate"] = null,
+        ["url"] = $"https://example.test/offers/synthetic-{fixture}",
+    }.ToJsonString();
+
+    /// <summary>
+    /// A guard-open worker host (staging markers and the flag) exporting to Langfuse and OTLP, over two fixture offers,
+    /// scripted extraction and embeddings, <paramref name="ranking"/>, the legacy digest settings and no profile.md.
+    /// </summary>
+    private static IHost BuildPipelineHost(OtlpTestReceiver langfuse, OtlpTestReceiver otlp, string database, string root, ScriptedChatClient ranking)
+    {
+        var fixtures = Directory.CreateDirectory(Path.Combine(root, "fixtures")).FullName;
+        foreach (var fixture in new[] { "001", "002" })
+        {
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Ingestion", "Fixtures", $"offer-{fixture}.json"), Path.Combine(fixtures, $"offer-{fixture}.json"));
+        }
+
+        var contentRoot = Directory.CreateDirectory(Path.Combine(root, "content")).FullName;
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "appsettings.json"), Path.Combine(contentRoot, "appsettings.json"));
+        var keys = SyntheticLangfuseKeys.Create("content-free-ranking");
+        var settings = PrivateDataTestSettings.Open();
+        settings[TelemetryTestSettings.LangfusePublicKey] = keys.PublicValue;
+        settings[TelemetryTestSettings.LangfuseSecretKey] = keys.SecretValue;
+        settings[TelemetryTestSettings.LangfuseEndpoint] = langfuse.BaseUrl;
+        settings[TelemetryTestSettings.OtlpEndpoint] = otlp.BaseUrl;
+        settings[TelemetryTestSettings.LlmEmbeddingModel] = "synthetic/embed-pinned";
+        settings["Logging:LogLevel:Default"] = "Trace";
+        settings["ConnectionStrings:JobRadar"] = database;
+        settings["Ingestion:Sources:fixture:Enabled"] = "true";
+        settings["Ingestion:Sources:fixture:Directory"] = fixtures;
+        settings["Digest:LinkSigningKey"] = string.Concat(Enumerable.Repeat("synthetic-canary-signing-", 2)) + Guid.NewGuid().ToString("N");
+        settings["Digest:FeedbackBaseUrl"] = "https://feedback.example.test/digest/feedback";
+        settings["Digest:Delivery:Directory"] = Directory.CreateDirectory(Path.Combine(root, "delivery")).FullName;
+        var builder = WorkerHost.CreateBuilder(["--contentRoot", contentRoot, "--environment", "Production"]);
+        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings));
+        builder.Services.AddSingleton<IEnvironmentVariableReader>(FixedEnvironmentVariables.Staging());
+        builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Extraction, new ScriptedChatClient()
+            .On("synthetic-001", ScriptedAnswer.Reply(ExtractionAnswer("001")))
+            .On("synthetic-002", ScriptedAnswer.Reply(ExtractionAnswer("002"))));
+        builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Ranking, ranking);
+        builder.Services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(new ScriptedEmbeddingGenerator());
+        builder.Logging.SetMinimumLevel(LogLevel.Trace);
+        return builder.Build();
     }
 
     private static IEnumerable<Otlp.DetailedLog> FailureLogs(IEnumerable<OtlpRequest> requests) =>

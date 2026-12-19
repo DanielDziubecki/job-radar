@@ -86,7 +86,13 @@ don't run and nothing is delivered. Ingestion fails when any enabled source fail
 evaluates the private-data guard (docs/PROFILE.md): while it is closed, ranking, digest and delivery are `Skipped`,
 nothing private is read or written (no score, digest, rating or file, and profile.md is not read), and the run is not
 a failure: it logs the reason code at Information and tags `pipeline.run` with
-`jobradar.pipeline.private_data_locked` and no Error status. Ingestion, extraction and deduplication run either way. A run is never started at worker
+`jobradar.pipeline.private_data_locked` and no Error status. Ingestion, extraction and deduplication run either way.
+With the guard open, the Ranking stage first takes the run's one profile snapshot (docs/PROFILE.md): the
+`owner_profile` row, else profile.md, and passes the same snapshot to ranking and to the digest, so a save during the
+run never splits its versions. With neither a row nor a profile file, ranking, digest and delivery are `Skipped`
+with the reason `no profile` (`PipelineStageOutcome.SkipReason`): no score or digest is written, nothing is delivered,
+the run logs the reason at Information, tags `pipeline.run` with `jobradar.pipeline.skip_reason` and is not a failure.
+A configured profile file that is missing or malformed (with no row) still fails that run's Ranking stage. A run is never started at worker
 startup and a missed or overrunning run is not caught up.
 
 | Setting | Unit / format | Default | Rule |

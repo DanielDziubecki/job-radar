@@ -16,8 +16,11 @@ namespace JobRadar.Core.Digest;
 /// </summary>
 public interface IDigestComposer
 {
-    /// <summary>Selects, renders and records a digest; an empty digest is recorded too.</summary>
-    Task<ComposedDigest> ComposeAsync(CancellationToken cancellationToken);
+    /// <summary>
+    /// Selects, renders and records a digest for <paramref name="profile"/>, the run's one snapshot; an empty digest is
+    /// recorded too.
+    /// </summary>
+    Task<ComposedDigest> ComposeAsync(ProfileSnapshot profile, CancellationToken cancellationToken);
 }
 
 /// <summary>One listed offer: its <c>digest_items</c> id (which its feedback tokens carry), offer, position from 1 and score.</summary>
@@ -34,24 +37,23 @@ public sealed record ComposedDigest(
 
 /// <summary>
 /// Picks qualifying canonical offers (<see cref="DedupGroupQueries.CanonicalOffers"/>) with a Succeeded
-/// <c>offer_scores</c> row for the current profile version whose content hash equals the raw offer's current one,
+/// <c>offer_scores</c> row for the snapshot's profile version whose content hash equals the raw offer's current one,
 /// and whose dedup group has no member in an earlier digest. Takes the top <see cref="DigestOptions.MaxOffers"/>
 /// by score (ties: lowest <c>offers.id</c>), records the digest and its items in one transaction, and renders both
 /// bodies with signed 👍/👎 links (<see cref="DigestLinkToken"/>). Logs carry only the digest id and counts. While the
-/// private-data guard is closed it throws <see cref="PrivateDataLockedException"/> before any profile or database access.
+/// private-data guard is closed it throws <see cref="PrivateDataLockedException"/> before any database access.
 /// </summary>
 public sealed partial class DigestComposer(
     PrivateDataGuard guard,
     IServiceScopeFactory scopes,
-    IProfileProvider profileProvider,
-    ProfileFile profileFile,
     IOptions<DigestOptions> options,
     TimeProvider timeProvider,
     ILogger<DigestComposer> logger) : IDigestComposer
 {
     /// <inheritdoc />
-    public async Task<ComposedDigest> ComposeAsync(CancellationToken cancellationToken)
+    public async Task<ComposedDigest> ComposeAsync(ProfileSnapshot profile, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(profile);
         guard.EnsureOpen();
         var settings = options.Value;
         if (string.IsNullOrWhiteSpace(settings.LinkSigningKey))
@@ -64,9 +66,7 @@ public sealed partial class DigestComposer(
             throw new DigestNotConfiguredException(DigestOptions.FeedbackBaseUrlSetting);
         }
 
-        _ = profileProvider.GetProfile();
-        var profileVersion = profileFile.Sha256
-            ?? throw new ProfileLoadException(profileFile.Options.Path, FileProfileProvider.NotConfiguredReason);
+        var profileVersion = profile.Version;
 
         var scope = scopes.CreateAsyncScope();
         await using (scope.ConfigureAwait(false))
