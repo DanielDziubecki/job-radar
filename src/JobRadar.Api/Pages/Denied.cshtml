@@ -1,0 +1,38 @@
+@page "/denied"
+@attribute [Microsoft.AspNetCore.Authorization.AllowAnonymous]
+@{
+    ViewData["Title"] = "Not allowed";
+    ViewData["HideSession"] = true;
+    Response.StatusCode = StatusCodes.Status403Forbidden;
+}
+<div>
+  <p class="eyebrow eyebrow-stop"><span class="dot dot-stop" aria-hidden="true"></span>403 · Access denied</p>
+  <h1>This account is not allowed in.</h1>
+  <p class="lead">Job Radar is private and has a single owner. The Google account you used isn't it, so no session was started.</p>
+
+  <ol class="causes" aria-label="Likely causes">
+    <li><span><strong>A different Google account.</strong> You may be signed in to Google with a work or second account. Switch accounts on Google's chooser and try again.</span></li>
+    <li><span><strong>An unverified email.</strong> Google didn't confirm this address as verified, so it can't be trusted as the owner.</span></li>
+    <li><span><strong>The sign-in didn't finish.</strong> It was cancelled or expired on the way back from Google. Starting again usually fixes it.</span></li>
+  </ol>
+
+  <div class="actions">
+    <a class="btn btn-primary" href="/signin">Try another account</a>
+    <span class="note">No cookie was set.</span>
+  </div>
+</div>
+
+<div class="radar radar-stop" aria-hidden="true">
+  <svg viewBox="0 0 400 400" focusable="false">
+    <circle class="ring-faint" cx="200" cy="200" r="196"/>
+    <circle class="ring" cx="200" cy="200" r="150"/>
+    <circle class="ring-faint" cx="200" cy="200" r="104"/>
+    <circle class="ring" cx="200" cy="200" r="58"/>
+    <line class="ring-faint" x1="4" y1="200" x2="396" y2="200"/>
+    <line class="ring-faint" x1="200" y1="4" x2="200" y2="396"/>
+    <path class="sweep" d="M200 200 L62 341 A196 196 0 0 1 7 235 Z"/>
+    <line class="beam" x1="200" y1="200" x2="62" y2="341"/>
+    <circle class="blip" cx="110" cy="262" r="5"/>
+    <circle class="blip-dim" cx="200" cy="200" r="4"/>
+  </svg>
+</div>

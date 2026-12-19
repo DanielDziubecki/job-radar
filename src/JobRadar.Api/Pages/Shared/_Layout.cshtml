@@ -1,0 +1,52 @@
+@using JobRadar.Api.Auth
+@using JobRadar.Api.Styles
+@{
+    var signedIn = User.Identity?.IsAuthenticated == true && !(ViewData["HideSession"] is true);
+    var email = User.FindFirst(OwnerAuthentication.EmailClaim)?.Value;
+}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>@ViewData["Title"] · Job Radar</title>
+  <style>@Html.Raw(Stylesheets.All)</style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, home">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="12" cy="12" r="1.75" fill="currentColor"/>
+        </svg>
+        Job Radar
+      </a>
+      @if (signedIn)
+      {
+        <div class="session">
+          <span class="who" title="Signed in as">@email</span>
+          <form method="post" action="/signout">
+            @Html.AntiForgeryToken()
+            <button class="btn btn-quiet" type="submit">Sign out</button>
+          </form>
+        </div>
+      }
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      @RenderBody()
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · private, single owner</div>
+  </footer>
+</body>
+</html>

@@ -23,6 +23,7 @@
     <Compile Include="../JobRadar.Api.Tests/Support/InMemorySpans.cs" Link="Support/InMemorySpans.cs" />
     <Compile Include="../JobRadar.Api.Tests/Support/SyntheticLangfuseKeys.cs" Link="Support/SyntheticLangfuseKeys.cs" />
     <Compile Include="../JobRadar.Api.Tests/Support/TelemetryTestSettings.cs" Link="Support/TelemetryTestSettings.cs" />
+    <Compile Include="../JobRadar.Api.Tests/Support/SyntheticAuth.cs" Link="Support/SyntheticAuth.cs" />
     <Compile Include="../JobRadar.Api.Tests/Support/AmbientTelemetryEnvironment.cs" Link="Support/AmbientTelemetryEnvironment.cs" />
     <Compile Include="../JobRadar.Api.Tests/Support/HostTestsGroup.cs" Link="Support/HostTestsGroup.cs" />
     <!-- The telemetry canary and console capture, shared with the API's content-free telemetry tests. -->

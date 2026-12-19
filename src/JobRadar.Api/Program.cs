@@ -1,4 +1,4 @@
-using System.Net;
+using JobRadar.Api.Auth;
 using JobRadar.Api.Logging;
 using JobRadar.Core.Database;
 using JobRadar.Core.Digest;
@@ -6,7 +6,6 @@ using JobRadar.Core.Health;
 using JobRadar.Core.Telemetry;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using Microsoft.Extensions.Options;
 using OpenTelemetry;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;
@@ -15,6 +14,8 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddJobRadarDatabase();
 builder.Services.AddJobRadarSchemaReadiness();
 builder.Services.AddJobRadarDigestFeedback(builder.Configuration);
+builder.Services.AddOwnerAuthentication(builder.Configuration);
+builder.Services.AddRazorPages();
 
 // The hosting diagnostics log every request's full URL ("Request starting …?token=…"); a feedback token is a
 // capability. Filter rules can be overridden per provider, so the logger factory itself caps that category at
@@ -42,58 +43,29 @@ app.MapHealthChecks("/health", new HealthCheckOptions
         context.Response.ContentType = "application/json";
         return context.Response.WriteAsync(HealthReportJson.Serialize(report));
     },
-});
+}).AllowAnonymous();
 
-// A 👍/👎 link from a digest: verify the signed token, record the vote, answer with a small HTML page.
-// Nothing here logs the token, the key or the vote.
-app.MapGet("/digest/feedback", static async (
-    string? token,
-    HttpContext context,
-    IOptions<DigestOptions> options,
-    CancellationToken cancellationToken) =>
+// Every response is private to the owner or carries a capability: nothing may be cached. Registered first, so this
+// OnStarting callback runs last and overrides what a handler set (the cookie and OIDC handlers set no-cache).
+app.Use(static (context, next) =>
 {
-    context.Response.Headers.CacheControl = "no-store";
-    var key = options.Value.LinkSigningKey;
-    if (string.IsNullOrWhiteSpace(key))
+    context.Response.OnStarting(static state =>
     {
-        return FeedbackPage.Error(StatusCodes.Status503ServiceUnavailable, "Feedback is not available right now.");
-    }
-
-    if (DigestLinkToken.Verify(token, key) is not { } claims)
-    {
-        return FeedbackPage.Error(StatusCodes.Status400BadRequest, "This feedback link is not valid.");
-    }
-
-    // Resolved only now: the recorder's DbContext needs the connection string, which a disabled endpoint may lack.
-    var recorder = context.RequestServices.GetRequiredService<IDigestFeedbackRecorder>();
-    var result = await recorder.RecordAsync(claims, cancellationToken);
-    return result.Outcome == DigestFeedbackOutcome.Recorded
-        ? FeedbackPage.Recorded(claims.Vote, result.OfferTitle ?? string.Empty)
-        : FeedbackPage.Error(StatusCodes.Status404NotFound, "This offer is no longer in any digest.");
+        ((HttpResponse)state).Headers.CacheControl = "no-store";
+        return Task.CompletedTask;
+    }, context.Response);
+    return next(context);
 });
+app.UseForwardedHeaders();
+app.UseRouting();
+app.UseAuthentication();
+app.UseAuthorization();
+
+app.MapGet(OwnerAuthentication.SignInPath, static (string? returnUrl) => OwnerAuthentication.SignIn(returnUrl)).AllowAnonymous();
+app.MapPost(OwnerAuthentication.SignOutPath, OwnerAuthentication.SignOutAsync);
+app.MapRazorPages();
 
 await app.RunAsync();
 
 /// <summary>Entry point, public so tests can host the app with WebApplicationFactory.</summary>
 public partial class Program;
-
-/// <summary>The minimal HTML pages of the feedback endpoint. Dynamic text is HTML-encoded; the token is never shown.</summary>
-internal static class FeedbackPage
-{
-    private const string ContentType = "text/html; charset=utf-8";
-
-    public static IResult Recorded(DigestVote vote, string offerTitle)
-    {
-        var symbol = vote == DigestVote.Up ? "👍" : "👎";
-        return Results.Content(
-            Page("Feedback recorded", $"<p>Recorded {symbol} for <strong>{WebUtility.HtmlEncode(offerTitle)}</strong>.</p>"),
-            ContentType,
-            statusCode: StatusCodes.Status200OK);
-    }
-
-    public static IResult Error(int statusCode, string message) =>
-        Results.Content(Page("Feedback not recorded", $"<p>{WebUtility.HtmlEncode(message)}</p>"), ContentType, statusCode: statusCode);
-
-    private static string Page(string title, string body) =>
-        $"<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>{title}</title></head>\n<body>\n<h1>{title}</h1>\n{body}\n</body>\n</html>\n";
-}
