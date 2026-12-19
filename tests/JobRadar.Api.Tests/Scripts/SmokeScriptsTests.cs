@@ -330,6 +330,10 @@ public sealed partial class SmokeScriptsTests
             start.Environment.Remove("E2E_BASE_URL");
             start.Environment.Remove("DOCKER_HOST");
             start.Environment.Remove("DOCKER_CONTEXT");
+            // The scripts must supply the Auth settings themselves: nothing from the caller's shell may stand in for them.
+            start.Environment.Remove("Auth__OwnerEmail");
+            start.Environment.Remove("Auth__Google__ClientId");
+            start.Environment.Remove("Auth__Google__ClientSecret");
             SetIfGiven(start, "DOCKER_HOST", dockerHost);
             SetIfGiven(start, "STUB_PUBLISHED", publishedPostgres);
             SetIfGiven(start, "STUB_CONTEXT_ENDPOINT", dockerContextEndpoint);
