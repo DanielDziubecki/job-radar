@@ -428,9 +428,18 @@ public sealed class ProfileRedactionExportTests(PostgresContainerFixture postgre
             var reader = new CountingFileReader();
             var starts = new RankingStartProbe();
             var echo = new ProfileEchoingRankingClient(line, Answer(80, "Fits."));
+            int? readsAfterStart = null;
+            bool? activeAfterStart = null;
 
-            var summary = await RunOpenPipelineAsync(langfuse, otlp, path, reader, starts, echo);
+            var summary = await RunOpenPipelineAsync(langfuse, otlp, path, reader, starts, echo, afterStart: host =>
+            {
+                readsAfterStart = reader.Reads;
+                activeAfterStart = host.Services.GetRequiredService<ProfileRedactionState>().Matcher.IsActive;
+            });
 
+            // The open host read nothing at startup: the run's first use is the one read.
+            Assert.Equal(0, readsAfterStart);
+            Assert.False(activeAfterStart);
             Assert.All(summary.Stages, s => Assert.Equal(PipelineStageStatus.Succeeded, s.Status));
             Assert.Equal(1, reader.Reads);
             Assert.NotEmpty(starts.MatcherActiveAtStart);
@@ -723,7 +732,8 @@ public sealed class ProfileRedactionExportTests(PostgresContainerFixture postgre
         CountingFileReader reader,
         RankingStartProbe starts,
         ProfileEchoingRankingClient? echo,
-        Action? afterRun = null)
+        Action? afterRun = null,
+        Action<IHost>? afterStart = null)
     {
         var database = await postgres.CreateMigratedDatabaseAsync();
         var root = Directory.CreateTempSubdirectory("job-radar-redaction-run-").FullName;
@@ -770,6 +780,7 @@ public sealed class ProfileRedactionExportTests(PostgresContainerFixture postgre
             using (var host = builder.Build())
             {
                 await host.StartAsync();
+                afterStart?.Invoke(host);
                 summary = await host.Services.GetRequiredService<IDailyPipeline>().RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
                 afterRun?.Invoke();
                 await host.StopAsync();
