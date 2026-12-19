@@ -121,12 +121,12 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             offers.Select(o => (o.Title, o.Reason, o.Gaps)));
 
         var requests = handler.Requests;
-        var chat = requests.Where(r => r.Uri!.AbsolutePath.EndsWith("/chat/completions", StringComparison.Ordinal)).ToList();
+        var chat = requests.Where(r => PathOf(r).EndsWith("/chat/completions", StringComparison.Ordinal)).ToList();
         Assert.Equal(3, chat.Count(r => ModelOf(r) == ExtractionModel));
         Assert.Equal(3, chat.Count(r => ModelOf(r) == RankingModel));
-        Assert.All(chat, r => Assert.True(Body(r)["max_tokens"]!.GetValue<int>() > 0));
-        var embedding = Assert.Single(requests, r => r.Uri!.AbsolutePath.EndsWith("/embeddings", StringComparison.Ordinal));
-        Assert.Equal(3, Body(embedding)["input"]!.AsArray().Count);
+        Assert.All(chat, r => Assert.True(Assert.IsAssignableFrom<JsonValue>(Body(r)["max_tokens"]).GetValue<int>() > 0));
+        var embedding = Assert.Single(requests, r => PathOf(r).EndsWith("/embeddings", StringComparison.Ordinal));
+        Assert.Equal(3, Assert.IsType<JsonArray>(Body(embedding)["input"]).Count);
         Assert.Equal(7, requests.Count);
 
         await using var context = JobRadar.Api.Tests.Support.PostgresContainerFixture.NewContext(run.Database);
@@ -140,7 +140,9 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
     private const string RankingModel = "synthetic/rank-pinned";
     private static readonly string[] FixtureNumbers = ["001", "002", "003"];
 
-    private static JsonNode Body(RecordedLlmRequest request) => JsonNode.Parse(request.Body)!;
+    private static JsonObject Body(RecordedLlmRequest request) => Assert.IsType<JsonObject>(JsonNode.Parse(request.Body));
+
+    private static string PathOf(RecordedLlmRequest request) => Assert.IsType<Uri>(request.Uri).AbsolutePath;
 
     private static string? ModelOf(RecordedLlmRequest request) => Body(request)["model"]?.GetValue<string>();
 
@@ -151,9 +153,9 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
     private static HttpResponseMessage OpenRouterAnswer(RecordedLlmRequest request)
     {
         var body = Body(request);
-        if (request.Uri!.AbsolutePath.EndsWith("/embeddings", StringComparison.Ordinal))
+        if (PathOf(request).EndsWith("/embeddings", StringComparison.Ordinal))
         {
-            var inputs = body["input"]!.AsArray().Count;
+            var inputs = Assert.IsType<JsonArray>(body["input"]).Count;
             var data = new JsonArray();
             for (var i = 0; i < inputs; i++)
             {
@@ -175,9 +177,10 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             }.ToJsonString());
         }
 
-        var user = string.Join('\n', body["messages"]!.AsArray()
-            .Where(m => m!["role"]!.GetValue<string>() == "user")
-            .Select(m => m!["content"]!.ToJsonString()));
+        var user = string.Join('\n', Assert.IsType<JsonArray>(body["messages"])
+            .Select(m => Assert.IsType<JsonObject>(m))
+            .Where(m => m["role"]?.GetValue<string>() == "user")
+            .Select(m => Assert.IsAssignableFrom<JsonNode>(m["content"]).ToJsonString()));
         var fixture = FixtureNumbers.Single(f => user.Contains($"synthetic-{f}", StringComparison.Ordinal));
         var (answer, cost) = ModelOf(request) == ExtractionModel
             ? (ExtractionAnswer(fixture), ExtractionCostPerCall)
