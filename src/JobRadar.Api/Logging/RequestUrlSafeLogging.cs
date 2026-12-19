@@ -95,7 +95,7 @@ internal static partial class RequestUrlSafeLogging
                 .ToList();
             var template = pairs.FirstOrDefault(p => p.Key == ContentFreeLogging.OriginalFormatKey).Value as string;
             var message = template is null ? ContentFreeLogging.Placeholder : Render(template, sanitized);
-            var typeOnly = exception is null ? null : new ExceptionTypeName(exception);
+            var typeOnly = exception is null ? null : new TypeOnlyException(exception);
             inner.Log(logLevel, eventId, new SanitizedState(sanitized, message), typeOnly, static (s, _) => s.ToString());
         }
 
@@ -106,34 +106,6 @@ internal static partial class RequestUrlSafeLogging
                 var value = values.FirstOrDefault(p => p.Key == name).Value ?? ContentFreeLogging.Placeholder;
                 return Convert.ToString(value, CultureInfo.InvariantCulture) ?? ContentFreeLogging.Placeholder;
             });
-    }
-
-    /// <summary>Stands in for an exception: its message and text are the original's type name, with no stack or inner exception.</summary>
-    private sealed class ExceptionTypeName : Exception
-    {
-        private readonly string _typeName;
-
-        public ExceptionTypeName(Exception original)
-            : base(ContentFreeLogging.ExceptionTypeName(original)) => _typeName = ContentFreeLogging.ExceptionTypeName(original);
-
-        public ExceptionTypeName()
-            : this(new InvalidOperationException())
-        {
-        }
-
-        public ExceptionTypeName(string message)
-            : this(new InvalidOperationException(message))
-        {
-        }
-
-        public ExceptionTypeName(string message, Exception innerException)
-            : this(innerException)
-        {
-        }
-
-        public override string? StackTrace => null;
-
-        public override string ToString() => _typeName;
     }
 
     /// <summary>The sanitized pairs, rendering as the sanitized message.</summary>

@@ -39,10 +39,19 @@ public static partial class ContentFreeLogging
     public static object? Sanitize(string? category, string key, object? value) =>
         key == OriginalFormatKey || !IsFrameworkCategory(category) || IsContentFree(value) ? value : Placeholder;
 
-    /// <summary>The name an exception is recorded by: its type's full name, never its message or stack.</summary>
+    /// <summary>
+    /// The name an exception is recorded by: its type's full name, never its message or stack. For an
+    /// <see cref="TypeOnlyException"/> stand-in it is the original exception's type, so a sink downstream of another
+    /// sanitizer still records what actually failed.
+    /// </summary>
     public static string ExceptionTypeName(Exception exception)
     {
         ArgumentNullException.ThrowIfNull(exception);
+        if (exception is TypeOnlyException typeOnly)
+        {
+            return typeOnly.OriginalTypeName;
+        }
+
         var type = exception.GetType();
         return type.FullName ?? type.Name;
     }
@@ -91,27 +100,32 @@ public static partial class ContentFreeLogging
 }
 
 /// <summary>
-/// Stands in for an exception on the way to the console: its <see cref="ToString"/> and <see cref="Message"/> are the
-/// original exception's type name, so a formatter writes the type and nothing else.
+/// Stands in for an exception on the way to a log sink: its <see cref="ToString"/> and <see cref="Message"/> are the
+/// original exception's type name, so a formatter writes the type and nothing else. It carries no stack, inner
+/// exception or message of the original, and <see cref="ContentFreeLogging.ExceptionTypeName"/> reads the original's
+/// type from it, so wrapping it again keeps that type.
 /// </summary>
-internal sealed class ExceptionTypeOnly : Exception
+public sealed class TypeOnlyException : Exception
 {
     private readonly string _typeName;
 
-    public ExceptionTypeOnly(Exception original)
+    public TypeOnlyException(Exception original)
         : base(ContentFreeLogging.ExceptionTypeName(original)) => _typeName = ContentFreeLogging.ExceptionTypeName(original);
 
-    public ExceptionTypeOnly()
+    /// <summary>The full type name of the exception this stands in for.</summary>
+    public string OriginalTypeName => _typeName;
+
+    public TypeOnlyException()
         : this(new InvalidOperationException())
     {
     }
 
-    public ExceptionTypeOnly(string message)
+    public TypeOnlyException(string message)
         : this(new InvalidOperationException(message))
     {
     }
 
-    public ExceptionTypeOnly(string message, Exception innerException)
+    public TypeOnlyException(string message, Exception innerException)
         : this(innerException)
     {
     }
@@ -162,7 +176,7 @@ internal sealed class ContentFreeConsoleLoggerProvider(ILoggerProvider inner) : 
                 return;
             }
 
-            var typeOnly = exception is null ? null : new ExceptionTypeOnly(exception);
+            var typeOnly = exception is null ? null : new TypeOnlyException(exception);
             if (!_framework)
             {
                 inner.Log(logLevel, eventId, state, typeOnly, (s, _) => formatter(s, typeOnly));

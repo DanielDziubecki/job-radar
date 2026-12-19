@@ -6,6 +6,7 @@ using OpenTelemetry.Logs;
 using OpenTelemetry.Trace;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Storage;
+using JobRadar.Core.Telemetry;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -271,6 +272,15 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
                 Assert.Equal("/", success.Callback.Headers.Location?.OriginalString);
             }
 
+            // The successful sign-in issued a usable session: with its auth cookie an unknown route is the owner's 404,
+            // where a signed-out request would be redirected to /signin. (Pages render an antiforgery token, which
+            // needs https; this loopback host is plain http.)
+            Assert.True(owner.Cookies.ContainsKey("JobRadar.Auth"), "the successful callback set no auth cookie");
+            using (var signedIn = await owner.GetAsync("/no-such-route"))
+            {
+                Assert.Equal(HttpStatusCode.NotFound, signedIn.StatusCode);
+            }
+
             forbidden.AddRange([success.Code, success.State]);
 
             // A failing exchange: the token endpoint answers 400 with an error body that echoes the code.
@@ -312,12 +322,18 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
                 "the callback and token-exchange spans were not exported");
         }
 
-        var authWarnings = logs.Entries.Where(e => e.Category.StartsWith("Microsoft.AspNetCore.Authentication", StringComparison.Ordinal) && e.Level >= LogLevel.Warning).ToList();
-        Assert.NotEmpty(authWarnings);
+        // The failed exchange's diagnostic, identified by its safe category, event and severity, reached the raw
+        // logger, the console and OTLP, each carrying the original exception type and nothing more.
+        var protocolFailure = Assert.Single(logs.Entries, e =>
+            e.Category == OpenIdConnectHandlerCategory && e.EventId.Id == ExceptionProcessingMessageEvent && e.Level == LogLevel.Error);
+        Assert.Equal(ProtocolExceptionType, protocolFailure.Exception?.Message);
+        Assert.Contains(output.Lines, line => line.StartsWith($"fail: {OpenIdConnectHandlerCategory}[{ExceptionProcessingMessageEvent}]", StringComparison.Ordinal));
+        Assert.Contains(output.Lines, line => line.Trim() == ProtocolExceptionType);
         Assert.True(
-            await otlp.WaitUntilAsync(r => Otlp.DetailedLogs(r.Where(x => x.Path == "/v1/logs")).Any(l => l.ScopeName.StartsWith("Microsoft.AspNetCore.Authentication", StringComparison.Ordinal))),
-            "no Authentication-category log record was exported");
-        Assert.Contains(output.Lines, line => line.Contains("Microsoft.AspNetCore.Authentication", StringComparison.Ordinal));
+            await otlp.WaitUntilAsync(r => ProtocolFailureLogs(r).Any()),
+            "the sign-in failure diagnostic was not exported");
+        var exported = Assert.Single(ProtocolFailureLogs(otlp.Requests));
+        Assert.Equal(ProtocolExceptionType, exported.Attributes[ContentFreeLogging.ExceptionTypeAttribute].Text);
 
         // Then: none of the protocol values anywhere.
         foreach (var entry in logs.Entries)
@@ -347,6 +363,20 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
             AssertAbsent(value, output, langfuse, otlp);
         }
     }
+
+    private const string OpenIdConnectHandlerCategory = "Microsoft.AspNetCore.Authentication.OpenIdConnect.OpenIdConnectHandler";
+
+    /// <summary>OpenIdConnectHandler's "Exception occurred while processing message." event.</summary>
+    private const int ExceptionProcessingMessageEvent = 17;
+
+    private const string ProtocolExceptionType = "Microsoft.IdentityModel.Protocols.OpenIdConnect.OpenIdConnectProtocolException";
+
+    private static IEnumerable<Otlp.DetailedLog> ProtocolFailureLogs(IEnumerable<OtlpRequest> requests) =>
+        Otlp.DetailedLogs(requests.Where(r => r.Path == "/v1/logs"))
+            .Where(l => l.ScopeName == OpenIdConnectHandlerCategory
+                && l.SeverityNumber == Otlp.SeverityError
+                && l.Body == "Exception occurred while processing message."
+                && l.Attributes.ContainsKey(ContentFreeLogging.ExceptionTypeAttribute));
 
     private static List<CapturedSpan> CallbackServerSpans(InMemorySpans spans) =>
         spans.Spans.Where(s => s.Activity.Kind == ActivityKind.Server && s.Tag("url.path") == "/signin-oidc").ToList();
