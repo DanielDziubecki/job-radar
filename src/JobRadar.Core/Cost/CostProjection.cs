@@ -248,8 +248,7 @@ public static partial class CostProjection
                 (Volumes.CvReplacementsPerMonth, cvReplacements),
                 (Volumes.OffersRescoredPerCvReplacement, rescoredPerReplacement),
             ],
-            [extractionModel, rankingModel, embeddingModel],
-            prices);
+            [extractionPrice, rankingPrice, embeddingPrice]);
         return new CostProjectionResult(null, null, steps, total, hash);
     }
 
@@ -324,18 +323,28 @@ public static partial class CostProjection
     }
 
     /// <summary>
-    /// Every price entry by model; a model with several entries keeps the highest value of each numeric field. An entry
-    /// without a Model is incomplete and gives invalid_price: dropping it could leave a lower declaration in force.
+    /// Every price entry by model, each field read from configuration exactly once into an immutable snapshot, so the
+    /// projection and the hash use the same declarations even if configuration reloads meanwhile. An entry without a
+    /// Model is incomplete and gives invalid_price: dropping it could leave a lower declaration in force.
     /// </summary>
     private static Dictionary<string, List<RawPrice>> Prices(IConfiguration configuration)
     {
         var byModel = new Dictionary<string, List<RawPrice>>(StringComparer.Ordinal);
         foreach (var entry in configuration.GetSection(PricesSection).GetChildren())
         {
-            var model = entry[nameof(Price.Model)]?.Trim();
+            var raw = new RawPrice(
+                entry.Path,
+                entry[nameof(RawPrice.Model)],
+                entry[nameof(RawPrice.InputUsdPerMillionTokens)],
+                entry[nameof(RawPrice.OutputUsdPerMillionTokens)],
+                entry[nameof(RawPrice.RequestOverheadTokens)],
+                entry[nameof(RawPrice.RequestUsd)],
+                entry[nameof(RawPrice.TokenBound)],
+                entry[nameof(RawPrice.Coverage)]);
+            var model = raw.Model?.Trim();
             if (string.IsNullOrEmpty(model))
             {
-                throw new Rejected(CostRejection.InvalidPrice, $"{entry.Path}:{nameof(Price.Model)}");
+                throw new Rejected(CostRejection.InvalidPrice, $"{entry.Path}:{nameof(RawPrice.Model)}");
             }
 
             if (!byModel.TryGetValue(model, out var list))
@@ -343,12 +352,16 @@ public static partial class CostProjection
                 byModel[model] = list = [];
             }
 
-            list.Add(new RawPrice(entry.Path, entry));
+            list.Add(raw);
         }
 
         return byModel;
     }
 
+    /// <summary>
+    /// Validates every declaration of <paramref name="model"/> and returns the price the projection uses: the highest
+    /// value of each field, together with the validated declarations themselves, which the hash records.
+    /// </summary>
     private static Price PriceOf(Dictionary<string, List<RawPrice>> prices, string model, bool chat)
     {
         if (!prices.TryGetValue(model, out var entries))
@@ -356,50 +369,101 @@ public static partial class CostProjection
             throw new Rejected(CostRejection.MissingPrice, PricesSection);
         }
 
-        decimal input = 0, output = 0, overhead = 0, request = 0;
-        foreach (var (path, entry) in entries)
+        var declarations = new List<PriceDeclaration>(entries.Count);
+        foreach (var entry in entries)
         {
-            input = Math.Max(input, Amount(entry, path, nameof(Price.InputUsdPerMillionTokens), required: true));
-            output = Math.Max(output, Amount(entry, path, nameof(Price.OutputUsdPerMillionTokens), required: chat));
-            overhead = Math.Max(overhead, Amount(entry, path, nameof(Price.RequestOverheadTokens), required: true));
-            request = Math.Max(request, Amount(entry, path, nameof(Price.RequestUsd), required: true));
-            var tokenBound = entry[nameof(Price.TokenBound)]?.Trim();
+            var declaration = new PriceDeclaration(
+                Amount(entry.InputUsdPerMillionTokens, entry.Path, nameof(RawPrice.InputUsdPerMillionTokens), required: true),
+                Amount(entry.OutputUsdPerMillionTokens, entry.Path, nameof(RawPrice.OutputUsdPerMillionTokens), required: chat),
+                Amount(entry.RequestOverheadTokens, entry.Path, nameof(RawPrice.RequestOverheadTokens), required: true),
+                Amount(entry.RequestUsd, entry.Path, nameof(RawPrice.RequestUsd), required: true));
+            var tokenBound = entry.TokenBound?.Trim();
             if (string.IsNullOrEmpty(tokenBound))
             {
-                throw new Rejected(CostRejection.InvalidPrice, $"{path}:{nameof(Price.TokenBound)}");
+                throw new Rejected(CostRejection.InvalidPrice, $"{entry.Path}:{nameof(RawPrice.TokenBound)}");
             }
 
             if (!string.Equals(tokenBound, Utf8BytesTokenBound, StringComparison.Ordinal))
             {
-                throw new Rejected(CostRejection.UnsupportedTokenBound, $"{path}:{nameof(Price.TokenBound)}");
+                throw new Rejected(CostRejection.UnsupportedTokenBound, $"{entry.Path}:{nameof(RawPrice.TokenBound)}");
             }
 
-            if (!string.Equals(entry[nameof(Price.Coverage)]?.Trim(), AllChargesCoverage, StringComparison.Ordinal))
+            if (!string.Equals(entry.Coverage?.Trim(), AllChargesCoverage, StringComparison.Ordinal))
             {
-                throw new Rejected(CostRejection.UncoveredCharge, $"{path}:{nameof(Price.Coverage)}");
+                throw new Rejected(CostRejection.UncoveredCharge, $"{entry.Path}:{nameof(RawPrice.Coverage)}");
             }
+
+            declarations.Add(declaration);
         }
 
-        return new Price(model, input, output, overhead, request, Utf8BytesTokenBound, AllChargesCoverage);
+        return new Price(
+            model,
+            declarations.Max(d => d.InputUsdPerMillionTokens ?? 0m),
+            declarations.Max(d => d.OutputUsdPerMillionTokens ?? 0m),
+            declarations.Max(d => d.RequestOverheadTokens ?? 0m),
+            declarations.Max(d => d.RequestUsd ?? 0m),
+            declarations);
     }
 
-    /// <summary>An invariant decimal of at least 0; an omitted field is invalid when required and 0 otherwise.</summary>
-    private static decimal Amount(IConfiguration entry, string path, string field, bool required)
+    /// <summary>
+    /// A finite invariant decimal of at least 0 that a <see cref="decimal"/> holds exactly: digits with an optional
+    /// fraction and exponent, and no sign other than <c>+</c>. A minus sign is refused outright, even on a value that
+    /// would round to zero (<c>-0</c>, <c>-1e-29</c>), and so are NaN, infinities and values that would be rounded
+    /// (more than 28 significant digits, a non-zero value below 1e-28) or overflow, so no declaration can turn into
+    /// another number than the one written. An omitted field is invalid when required and null otherwise.
+    /// </summary>
+    private static decimal? Amount(string? raw, string path, string field, bool required)
     {
-        var raw = entry[field];
         if (string.IsNullOrWhiteSpace(raw))
         {
-            return required ? throw new Rejected(CostRejection.InvalidPrice, $"{path}:{field}") : 0m;
+            return required ? throw new Rejected(CostRejection.InvalidPrice, $"{path}:{field}") : null;
         }
 
-        const NumberStyles Styles = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent;
-        if (!decimal.TryParse(raw.Trim(), Styles, CultureInfo.InvariantCulture, out var value) || value < 0)
-        {
-            throw new Rejected(CostRejection.InvalidPrice, $"{path}:{field}");
-        }
-
-        return value;
+        return ExactNonNegativeDecimal(raw.Trim()) ?? throw new Rejected(CostRejection.InvalidPrice, $"{path}:{field}");
     }
+
+    private const int MaxDecimalDigits = 28;
+
+    private static decimal? ExactNonNegativeDecimal(string text)
+    {
+        var match = DecimalLiteral().Match(text);
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        var integer = match.Groups["int"].Value;
+        var fraction = match.Groups["frac"].Value;
+        var exponent = match.Groups["exp"].Success
+            ? int.Parse(match.Groups["exp"].Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture)
+            : 0;
+        var digits = (integer + fraction).TrimStart('0');
+        if (digits.Length == 0)
+        {
+            return 0m;
+        }
+
+        // value = digits × 10^scaleExponent, with no trailing zeros in digits.
+        var scaleExponent = (long)exponent - fraction.Length;
+        var significant = digits.TrimEnd('0');
+        scaleExponent += digits.Length - significant.Length;
+        if (significant.Length > MaxDecimalDigits
+            || scaleExponent < -MaxDecimalDigits
+            || significant.Length + scaleExponent > MaxDecimalDigits)
+        {
+            return null;
+        }
+
+        var plain = scaleExponent >= 0
+            ? significant + new string('0', (int)scaleExponent)
+            : FractionText(significant, (int)-scaleExponent);
+        return decimal.Parse(plain, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture);
+    }
+
+    private static string FractionText(string significant, int scale) =>
+        significant.Length > scale
+            ? significant[..^scale] + "." + significant[^scale..]
+            : "0." + new string('0', scale - significant.Length) + significant;
 
     private static string Hash(
         string baseUrl,
@@ -407,8 +471,7 @@ public static partial class CostProjection
         Dictionary<string, int> limits,
         IEnumerable<(string Key, int Value)> attempts,
         IEnumerable<(string Key, long Value)> volumes,
-        IEnumerable<string> pricedModels,
-        Dictionary<string, List<RawPrice>> prices)
+        IEnumerable<Price> prices)
     {
         var lines = new List<string>
         {
@@ -422,38 +485,30 @@ public static partial class CostProjection
         lines.AddRange(limits.OrderBy(l => l.Key, StringComparer.Ordinal).Select(l => $"limit.{l.Key}={l.Value.ToString(CultureInfo.InvariantCulture)}"));
         lines.AddRange(attempts.Select(a => $"attempts.{a.Key}={a.Value.ToString(CultureInfo.InvariantCulture)}"));
         lines.AddRange(volumes.Select(v => $"volume.{v.Key}={v.Value.ToString(CultureInfo.InvariantCulture)}"));
-        // Every declaration of every priced model, not only the maxima the arithmetic uses, so a change to any of them
-        // (a lower duplicate entry included) gives another hash. Entries are canonicalized and sorted, so their order
-        // in configuration doesn't matter.
-        foreach (var model in pricedModels.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        // Every validated declaration of every priced model, the same values the projection took its maxima from (not
+        // only those maxima), so a change to any of them (a lower duplicate entry included) gives another hash. TokenBound
+        // and Coverage have one accepted value each, so they are recorded as those. Entries are canonicalized and sorted,
+        // so their order in configuration doesn't matter.
+        foreach (var price in prices.DistinctBy(p => p.Model, StringComparer.Ordinal).OrderBy(p => p.Model, StringComparer.Ordinal))
         {
-            var declarations = prices[model]
-                .Select(p => string.Join(
+            var declarations = price.Declarations
+                .Select(d => string.Join(
                     ';',
-                    $"input={Canonical(p.Entry, nameof(Price.InputUsdPerMillionTokens))}",
-                    $"output={Canonical(p.Entry, nameof(Price.OutputUsdPerMillionTokens))}",
-                    $"overhead={Canonical(p.Entry, nameof(Price.RequestOverheadTokens))}",
-                    $"request_usd={Canonical(p.Entry, nameof(Price.RequestUsd))}",
-                    $"token_bound={p.Entry[nameof(Price.TokenBound)]?.Trim()}",
-                    $"coverage={p.Entry[nameof(Price.Coverage)]?.Trim()}"))
+                    $"input={Canonical(d.InputUsdPerMillionTokens)}",
+                    $"output={Canonical(d.OutputUsdPerMillionTokens)}",
+                    $"overhead={Canonical(d.RequestOverheadTokens)}",
+                    $"request_usd={Canonical(d.RequestUsd)}",
+                    $"token_bound={Utf8BytesTokenBound}",
+                    $"coverage={AllChargesCoverage}"))
                 .Order(StringComparer.Ordinal);
-            lines.AddRange(declarations.Select(d => $"price.{model}={d}"));
+            lines.AddRange(declarations.Select(d => $"price.{price.Model}={d}"));
         }
 
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', lines))));
     }
 
     /// <summary>A validated price field as hashed: its normalized value, or <c>-</c> when omitted (only an optional output rate).</summary>
-    private static string Canonical(IConfiguration entry, string field)
-    {
-        var raw = entry[field];
-        return string.IsNullOrWhiteSpace(raw)
-            ? "-"
-            : Normalized(decimal.Parse(
-                raw.Trim(),
-                NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent,
-                CultureInfo.InvariantCulture));
-    }
+    private static string Canonical(decimal? value) => value is { } amount ? Normalized(amount) : "-";
 
     /// <summary>The value without trailing zeros, so 1.50 and 1.5 hash alike.</summary>
     private static string Normalized(decimal value) =>
@@ -462,16 +517,35 @@ public static partial class CostProjection
     [GeneratedRegex("^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$", RegexOptions.CultureInvariant)]
     private static partial Regex PinnedSlug();
 
-    private sealed record RawPrice(string Path, IConfiguration Entry);
+    [GeneratedRegex(@"^\+?(?<int>[0-9]+)(?:\.(?<frac>[0-9]+))?(?:[eE](?<exp>[+-]?[0-9]{1,4}))?$", RegexOptions.CultureInvariant)]
+    private static partial Regex DecimalLiteral();
 
+    /// <summary>One price entry's fields as read from configuration, once.</summary>
+    private sealed record RawPrice(
+        string Path,
+        string? Model,
+        string? InputUsdPerMillionTokens,
+        string? OutputUsdPerMillionTokens,
+        string? RequestOverheadTokens,
+        string? RequestUsd,
+        string? TokenBound,
+        string? Coverage);
+
+    /// <summary>One validated price entry; an omitted optional output rate is null.</summary>
+    private sealed record PriceDeclaration(
+        decimal? InputUsdPerMillionTokens,
+        decimal? OutputUsdPerMillionTokens,
+        decimal? RequestOverheadTokens,
+        decimal? RequestUsd);
+
+    /// <summary>A model's price: the highest value of each field over its validated declarations, which it keeps for the hash.</summary>
     private sealed record Price(
         string Model,
         decimal InputUsdPerMillionTokens,
         decimal OutputUsdPerMillionTokens,
         decimal RequestOverheadTokens,
         decimal RequestUsd,
-        string TokenBound,
-        string Coverage);
+        IReadOnlyList<PriceDeclaration> Declarations);
 
     private sealed class Rejected(string reason, string? setting) : Exception(reason)
     {

@@ -197,6 +197,15 @@ public sealed class CostProjectionTests
         { "CostProjection:Prices:1:InputUsdPerMillionTokens", "1,5", CostRejection.InvalidPrice },
         { "CostProjection:Prices:1:InputUsdPerMillionTokens", "-1", CostRejection.InvalidPrice },
         { "CostProjection:Prices:1:InputUsdPerMillionTokens", "NaN", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "Infinity", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "-Infinity", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "-1e-29", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "-0.0000000000000000000000000000001", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "-0", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:RequestUsd", "1e-40", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:RequestUsd", "0.12345678901234567890123456789012", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:OutputUsdPerMillionTokens", "1e30", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:RequestOverheadTokens", "-1e-29", CostRejection.InvalidPrice },
         { "CostProjection:Prices:2:RequestOverheadTokens", null, CostRejection.InvalidPrice },
         { "CostProjection:Prices:2:RequestOverheadTokens", "-5", CostRejection.InvalidPrice },
         { "CostProjection:Prices:2:RequestUsd", null, CostRejection.InvalidPrice },
@@ -249,6 +258,19 @@ public sealed class CostProjectionTests
         var result = Evaluate(With((key, "0")));
 
         Assert.True(result.Approved);
+    }
+
+    [Theory]
+    [InlineData("0.0")]
+    [InlineData("0e5")]
+    [InlineData("0.000")]
+    public void AnExplicitZeroWrittenAnotherWayIsStillAcceptedAsZero(string zero)
+    {
+        var result = Evaluate(With(("CostProjection:Prices:1:RequestUsd", zero)));
+
+        Assert.True(result.Approved, result.Reason);
+        // Ranking without its 0.0001 RequestUsd: each request 0.0222 → 930 × 0.0222 = 20.646.
+        Assert.Equal(20.646m, Step(result, "ranking").Usd);
     }
 
     [Theory]
@@ -374,6 +396,48 @@ public sealed class CostProjectionTests
         Assert.Equal(first.MonthlyUsd, second.MonthlyUsd);
         Assert.NotEqual(first.AssumptionsHash, second.AssumptionsHash);
         Assert.NotEqual(Evaluate(Baseline()).AssumptionsHash, first.AssumptionsHash);
+    }
+
+    [Fact]
+    public void APriceThatChangesWhileTheProjectionRunsIsReadOnceSoTheHashNamesThePricesTheTotalUsed()
+    {
+        // A configuration reload mid-evaluation: the first read of ranking's input rate sees 1, every later read 2.
+        var reloading = new ConfigurationBuilder()
+            .Add(new ChangingAfterFirstReadSource(Baseline(), "CostProjection:Prices:1:InputUsdPerMillionTokens", "2"))
+            .Build();
+        var atOne = Evaluate(Baseline());
+        var atTwo = Evaluate(With(("CostProjection:Prices:1:InputUsdPerMillionTokens", "2")));
+
+        var result = CostProjection.Evaluate(reloading);
+
+        Assert.True(result.Approved, result.Reason);
+        Assert.Equal(atOne.MonthlyUsd, result.MonthlyUsd);
+        Assert.Equal(atOne.AssumptionsHash, result.AssumptionsHash);
+        Assert.NotEqual(atTwo.AssumptionsHash, result.AssumptionsHash);
+    }
+
+    /// <summary>In-memory settings where one key answers its original value once and <c>later</c> from then on.</summary>
+    private sealed class ChangingAfterFirstReadSource(Dictionary<string, string?> settings, string key, string later) : IConfigurationSource
+    {
+        public IConfigurationProvider Build(IConfigurationBuilder builder) => new Provider(settings, key, later);
+
+        private sealed class Provider(Dictionary<string, string?> settings, string key, string later) : ConfigurationProvider
+        {
+            private int reads;
+
+            public override void Load() => Data = new Dictionary<string, string?>(settings, StringComparer.OrdinalIgnoreCase);
+
+            public override bool TryGet(string requested, out string? value)
+            {
+                var found = base.TryGet(requested, out value);
+                if (found && string.Equals(requested, key, StringComparison.OrdinalIgnoreCase) && Interlocked.Increment(ref reads) > 1)
+                {
+                    value = later;
+                }
+
+                return found;
+            }
+        }
     }
 
     [Fact]
