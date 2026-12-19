@@ -59,8 +59,10 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
         }
 
         // The host logs the failure at Error ("BackgroundService failed") and then at Critical (stopping the host).
-        var failure = Assert.Single(FailureLogs(otlp.Requests), l => l.SeverityNumber == Otlp.SeverityError);
-        Assert.Contains("InvalidOperationException", failure.Attributes["exception.type"].Text, StringComparison.Ordinal);
+        // The pipeline scheduler reads the same clock, so depending on timing it can fail too and add its own record.
+        var failures = FailureLogs(otlp.Requests).Where(l => l.SeverityNumber == Otlp.SeverityError).ToList();
+        Assert.NotEmpty(failures);
+        Assert.All(failures, failure => Assert.Equal("System.InvalidOperationException", failure.Attributes["exception.type"].Text));
         Assert.All(FailureLogs(otlp.Requests), l =>
         {
             Assert.False(l.Attributes.ContainsKey("exception.message"));
@@ -227,6 +229,183 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
         canary.AssertAbsentFrom(langfuse, otlp);
         canary.AssertAbsentFrom(output);
         AssertAbsent(StackFramePrefix, output, langfuse, otlp);
+    }
+
+    [Fact]
+    public async Task AnExceptionWithCallerTagsAndAPrebuiltExceptionEventKeepOnlyTheirType()
+    {
+        var canary = TelemetryCanary.Create();
+        await using var langfuse = new OtlpTestReceiver();
+        await using var otlp = new OtlpTestReceiver();
+        using var output = new CapturedConsole();
+        using (var host = BuildHost(langfuse, otlp, new FakeTimeProvider(), new CollectingLoggerProvider()))
+        {
+            await host.StartAsync();
+            using (var span = JobRadarActivitySources.ActivitySource.StartActivity("content-free caller exception events"))
+            {
+                Assert.NotNull(span);
+                span.AddException(
+                    new InvalidOperationException($"failed: {canary.Value}"),
+                    new TagList { { "exception.message", $"caller {canary.Value}" }, { "note", canary.Value } });
+                span.AddEvent(new ActivityEvent("exception", tags: new ActivityTagsCollection
+                {
+                    { "exception.type", "System.TimeoutException" },
+                    { "exception.message", $"prebuilt {canary.Value}" },
+                    { "exception.stacktrace", $"{StackFramePrefix}Prebuilt.Frame() {canary.Value}" },
+                }));
+                span.AddEvent(new ActivityEvent("checkpoint", tags: new ActivityTagsCollection { { "step", "kept" } }));
+            }
+
+            await host.StopAsync();
+        }
+
+        foreach (var receiver in new[] { langfuse, otlp })
+        {
+            Assert.True(
+                await receiver.WaitUntilAsync(r => Otlp.DetailedSpans(r.Where(x => x.Path == "/v1/traces")).Any(s => s.Name == "content-free caller exception events")),
+                "the span was not exported");
+            var span = Assert.Single(Otlp.DetailedSpans(receiver.On("/v1/traces")), s => s.Name == "content-free caller exception events");
+            var exceptionEvents = span.Events.Where(e => e.Name == "exception").ToList();
+            Assert.Equal(2, exceptionEvents.Count);
+            Assert.Equal(["System.InvalidOperationException", "System.TimeoutException"], exceptionEvents.Select(e => e.Attributes["exception.type"].Text));
+            Assert.All(exceptionEvents, e => Assert.Equal(["exception.type"], e.Attributes.Keys));
+            var checkpoint = Assert.Single(span.Events, e => e.Name == "checkpoint");
+            Assert.Equal("kept", checkpoint.Attributes["step"].Text);
+        }
+
+        canary.AssertAbsentFrom(langfuse, otlp);
+        canary.AssertAbsentFrom(output);
+        AssertAbsent(StackFramePrefix, output, langfuse, otlp);
+    }
+
+    [Fact]
+    public async Task AFrameworkRecordWithoutATemplateIsExportedWithAPlaceholderBody()
+    {
+        var canary = TelemetryCanary.Create();
+        await using var langfuse = new OtlpTestReceiver();
+        await using var otlp = new OtlpTestReceiver();
+        var logs = new CollectingLoggerProvider();
+        using var output = new CapturedConsole();
+        using (var host = BuildHost(langfuse, otlp, new FakeTimeProvider(), logs))
+        {
+            await host.StartAsync();
+            var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Microsoft.Test.Untemplated");
+            logger.Log(
+                LogLevel.Error,
+                default,
+                $"state {canary.Value}",
+                new InvalidOperationException($"failed: {canary.Value}"),
+                (state, exception) => $"{state} {exception}");
+            await host.StopAsync();
+        }
+
+        Assert.True(
+            await otlp.WaitUntilAsync(r => Otlp.DetailedLogs(r.Where(x => x.Path == "/v1/logs")).Any(l => l.ScopeName == "Microsoft.Test.Untemplated")),
+            "the untemplated framework record was not exported");
+        var record = Assert.Single(Otlp.DetailedLogs(otlp.On("/v1/logs")), l => l.ScopeName == "Microsoft.Test.Untemplated");
+        Assert.Equal(Placeholder, record.Body);
+        Assert.Equal(Otlp.SeverityError, record.SeverityNumber);
+        Assert.Equal("System.InvalidOperationException", record.Attributes["exception.type"].Text);
+
+        // Other providers still get the original record.
+        var original = Assert.Single(logs.Entries, e => e.Category == "Microsoft.Test.Untemplated");
+        Assert.IsType<InvalidOperationException>(original.Exception);
+        Assert.Contains(canary.Value, original.Message, StringComparison.Ordinal);
+
+        canary.AssertAbsentFrom(langfuse, otlp);
+        canary.AssertAbsentFrom(output);
+        AssertAbsent(StackFramePrefix, output, langfuse, otlp);
+    }
+
+    [Fact]
+    public async Task AnExceptionAwareFormatterInAJobRadarCategoryWritesOnlyTheTypeToStdout()
+    {
+        var canary = TelemetryCanary.Create();
+        await using var langfuse = new OtlpTestReceiver();
+        await using var otlp = new OtlpTestReceiver();
+        var logs = new CollectingLoggerProvider();
+        var value = $"clean value {Guid.NewGuid():N}";
+        using var output = new CapturedConsole();
+        using (var host = BuildHost(langfuse, otlp, new FakeTimeProvider(), logs))
+        {
+            await host.StartAsync();
+            var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("JobRadar.Worker.Tests.ExceptionAware");
+            var state = new List<KeyValuePair<string, object?>>
+            {
+                new("Detail", value),
+                new("{OriginalFormat}", "JobRadar failure {Detail}"),
+            };
+            logger.Log(
+                LogLevel.Error,
+                default,
+                state,
+                ThrowAndCatch(canary.Value),
+                (s, exception) => $"JobRadar failure {value}: {exception?.Message} {exception}");
+            await host.StopAsync();
+        }
+
+        // The exported record keeps the JobRadar value; the original exception still reaches other providers.
+        Assert.True(
+            await otlp.WaitUntilAsync(r => Otlp.DetailedLogs(r.Where(x => x.Path == "/v1/logs")).Any(l => l.Body == "JobRadar failure {Detail}")),
+            "the JobRadar record was not exported");
+        var record = Assert.Single(Otlp.DetailedLogs(otlp.On("/v1/logs")), l => l.Body == "JobRadar failure {Detail}");
+        Assert.Equal(value, record.Attributes["Detail"].Text);
+        var original = Assert.Single(logs.Entries, e => e.Category == "JobRadar.Worker.Tests.ExceptionAware");
+        Assert.Contains(canary.Value, original.Exception?.Message ?? string.Empty, StringComparison.Ordinal);
+
+        Assert.Contains(output.Lines, line => line.Contains(value, StringComparison.Ordinal));
+        Assert.Contains(output.Lines, line => line.Contains("System.InvalidOperationException", StringComparison.Ordinal));
+        canary.AssertAbsentFrom(langfuse, otlp);
+        canary.AssertAbsentFrom(output);
+        AssertAbsent(StackFramePrefix, output, langfuse, otlp);
+        AssertAbsent(nameof(ThrowAndCatch), output, langfuse, otlp);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ANpgsqlCommandParameterNeverReachesTheLogsWhileDriverLoggingIsOn()
+    {
+        var canary = TelemetryCanary.Create();
+        var database = await postgres.CreateMigratedDatabaseAsync();
+        await using var langfuse = new OtlpTestReceiver();
+        await using var otlp = new OtlpTestReceiver();
+        var logs = new CollectingLoggerProvider();
+        using var output = new CapturedConsole();
+        using (var host = BuildHost(langfuse, otlp, new FakeTimeProvider(), logs, database))
+        {
+            await host.StartAsync();
+            var connections = host.Services.GetRequiredService<JobRadar.Core.Database.IDbConnectionFactory>();
+            await using (var connection = await connections.OpenConnectionAsync(CancellationToken.None))
+            await using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT count(*) FROM offers WHERE title = @title";
+                var parameter = command.CreateParameter();
+                parameter.ParameterName = "title";
+                parameter.Value = canary.Value;
+                command.Parameters.Add(parameter);
+                Assert.Equal(0L, await command.ExecuteScalarAsync());
+            }
+
+            await host.StopAsync();
+        }
+
+        // The driver's own command log reached the unsanitized collecting provider, without the bound value.
+        Assert.Contains(logs.Entries, e => e.Category == "Npgsql.Command" && e.Message.Contains("SELECT count(*) FROM offers", StringComparison.Ordinal));
+        Assert.DoesNotContain(logs.Entries, e => e.AllText().Any(text => text.Contains(canary.Value, StringComparison.Ordinal)));
+        canary.AssertAbsentFrom(langfuse, otlp);
+        canary.AssertAbsentFrom(output);
+    }
+
+    private static InvalidOperationException ThrowAndCatch(string canary)
+    {
+        try
+        {
+            throw new InvalidOperationException($"failed: {canary}");
+        }
+        catch (InvalidOperationException exception)
+        {
+            return exception;
+        }
     }
 
     private static IEnumerable<Otlp.DetailedLog> FailureLogs(IEnumerable<OtlpRequest> requests) =>
