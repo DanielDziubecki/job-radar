@@ -37,14 +37,13 @@ internal static partial class RunPipelineCommand
 
     private const string LoggerCategory = "JobRadar.Worker." + nameof(RunPipelineCommand);
 
-    /// <summary>The command's options, parsed from its arguments; the rest go to the host's configuration.</summary>
-    internal sealed record Arguments(bool Rehearsal, bool Preview, string? Batch, string[] Rest, bool Valid);
+    /// <summary>The command's options, parsed from its arguments; any other argument makes them invalid.</summary>
+    internal sealed record Arguments(bool Rehearsal, bool Preview, string? Batch, bool Valid);
 
     public static Arguments Parse(string[] args)
     {
         bool rehearsal = false, preview = false, valid = true;
         string? batch = null;
-        var rest = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -62,13 +61,14 @@ internal static partial class RunPipelineCommand
                     batch = i + 1 < args.Length ? args[++i] : string.Empty;
                     break;
                 default:
-                    rest.Add(args[i]);
+                    // A misspelled flag must never turn a preview into a publishing run.
+                    valid = false;
                     break;
             }
         }
 
         valid &= !(rehearsal && batch is not null);
-        return new Arguments(rehearsal, preview, batch, rest.ToArray(), valid);
+        return new Arguments(rehearsal, preview, batch, valid);
     }
 
     public static async Task<int> RunAsync(IServiceProvider services, Arguments arguments, TextWriter stdout, CancellationToken cancellationToken)
@@ -84,23 +84,18 @@ internal static partial class RunPipelineCommand
         var runId = Guid.NewGuid();
         try
         {
-            if (arguments.Rehearsal || arguments.Batch is not null)
+            var batchMode = arguments.Rehearsal || arguments.Batch is not null;
+
+            // Before any query: a closed guard reads and writes nothing.
+            if (batchMode && !await GuardOpenAsync(services).ConfigureAwait(false))
             {
-                // Before any query: a closed guard reads and writes nothing.
-                if (!services.GetRequiredService<PrivateDataGuard>().Evaluate().IsOpen)
-                {
-                    LogRefused(logger, FixtureOfferSource.GuardClosedReason);
-                    await stdout.WriteLineAsync("refused=" + FixtureOfferSource.GuardClosedReason).ConfigureAwait(false);
-                    return Refused;
-                }
+                return await RefuseAsync(logger, stdout, FixtureOfferSource.GuardClosedReason).ConfigureAwait(false);
             }
 
             var directory = services.GetRequiredService<IConfiguration>()[FixtureDirectorySetting];
             if (arguments.Rehearsal && (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory)))
             {
-                LogRefused(logger, FixtureOfferSource.FolderMissingReason);
-                await stdout.WriteLineAsync("refused=" + FixtureOfferSource.FolderMissingReason).ConfigureAwait(false);
-                return Refused;
+                return await RefuseAsync(logger, stdout, FixtureOfferSource.FolderMissingReason).ConfigureAwait(false);
             }
 
             var gate = services.GetRequiredService<IPipelineRunGate>();
@@ -108,6 +103,12 @@ internal static partial class RunPipelineCommand
             var lease = await gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
             await using (lease.ConfigureAwait(false))
             {
+                // The wait for the lock has no limit: the guard may have closed meanwhile, so it is checked again.
+                if (batchMode && !await GuardOpenAsync(services).ConfigureAwait(false))
+                {
+                    return await RefuseAsync(logger, stdout, FixtureOfferSource.GuardClosedReason).ConfigureAwait(false);
+                }
+
                 var batch = arguments.Batch;
                 if (arguments.Rehearsal)
                 {
@@ -131,8 +132,11 @@ internal static partial class RunPipelineCommand
                 if (batch is not null)
                 {
                     await using var scope = services.CreateAsyncScope();
+                    var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
+                    // The counts read digest history: refused (a failed run) if the guard closed during the run.
+                    services.GetRequiredService<PrivateDataGuard>().EnsureOpenFor(context);
                     var counts = await RehearsalBatch.CountAsync(
-                        scope.ServiceProvider.GetRequiredService<OfferDbContext>(),
+                        context,
                         batch,
                         services.GetRequiredService<LlmOptions>().EmbeddingModel,
                         summary.DigestId,
@@ -164,6 +168,31 @@ internal static partial class RunPipelineCommand
             await stdout.WriteLineAsync("status=failed").ConfigureAwait(false);
             return Failed;
         }
+    }
+
+    /// <summary>
+    /// True when the guard is open for the database a resolved context would use (in local Development that database must
+    /// be local). Resolving the context runs no query.
+    /// </summary>
+    private static async Task<bool> GuardOpenAsync(IServiceProvider services)
+    {
+        await using var scope = services.CreateAsyncScope();
+        try
+        {
+            services.GetRequiredService<PrivateDataGuard>().EnsureOpenFor(scope.ServiceProvider.GetRequiredService<OfferDbContext>());
+            return true;
+        }
+        catch (PrivateDataLockedException)
+        {
+            return false;
+        }
+    }
+
+    private static async Task<int> RefuseAsync(ILogger logger, TextWriter stdout, string reason)
+    {
+        LogRefused(logger, reason);
+        await stdout.WriteLineAsync("refused=" + reason).ConfigureAwait(false);
+        return Refused;
     }
 
     /// <summary>Today's configured deadline in the pipeline's time zone, as a scheduled run on this date would get it.</summary>

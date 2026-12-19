@@ -108,7 +108,7 @@ public static class WorkerHost
         if (args.Length > 0 && args[0] == RunPipelineCommand.Name)
         {
             var arguments = RunPipelineCommand.Parse(args[1..]);
-            var builder = Host.CreateApplicationBuilder(arguments.Rest);
+            var builder = Host.CreateApplicationBuilder([]);
             AddPipelineServices(builder);
             LogToStandardError(builder);
             configure?.Invoke(builder);
