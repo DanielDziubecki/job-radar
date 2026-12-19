@@ -5,6 +5,7 @@ using JobRadar.Core.Digest;
 using JobRadar.Core.Health;
 using JobRadar.Core.Telemetry;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using OpenTelemetry;
 using OpenTelemetry.Metrics;
@@ -61,7 +62,11 @@ app.UseRouting();
 app.UseAuthentication();
 app.UseAuthorization();
 
-app.MapGet(OwnerAuthentication.SignInPath, static (string? returnUrl) => OwnerAuthentication.SignIn(returnUrl)).AllowAnonymous();
+app.MapGet(
+        OwnerAuthentication.SignInPath,
+        static (string? returnUrl, [FromQuery(Name = OwnerAuthentication.SelectAccountQuery)] string? selectAccount) =>
+            OwnerAuthentication.SignIn(returnUrl, selectAccount))
+    .AllowAnonymous();
 app.MapPost(OwnerAuthentication.SignOutPath, OwnerAuthentication.SignOutAsync);
 app.MapRazorPages();
 
