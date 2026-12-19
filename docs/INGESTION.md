@@ -82,7 +82,11 @@ fixtures live in `tests/JobRadar.Worker.Tests/Ingestion/Fixtures/`.
 `src/JobRadar.Worker/Pipeline/PipelineHostedService.cs` is the worker's only job scheduler. Once a day it runs
 `IDailyPipeline`: ingestion, extraction, deduplication, ranking (hard filter, then scoring), digest (compose and
 record) and delivery, in that order, one run at a time. The first stage that fails stops the run: the later stages
-don't run and nothing is delivered. Ingestion fails when any enabled source failed. A run is never started at worker
+don't run and nothing is delivered. Ingestion fails when any enabled source failed. After deduplication each run
+evaluates the private-data guard (docs/PROFILE.md): while it is closed, ranking, digest and delivery are `Skipped`,
+nothing private is read or written (no score, digest, rating or file, and profile.md is not read), and the run is not
+a failure: it logs the reason code at Information and tags `pipeline.run` with
+`jobradar.pipeline.private_data_locked` and no Error status. Ingestion, extraction and deduplication run either way. A run is never started at worker
 startup and a missed or overrunning run is not caught up.
 
 | Setting | Unit / format | Default | Rule |

@@ -35,7 +35,7 @@ lockfile.
 Every other variable on these services is owned by the file too, except the ones in `ignore`: the
 secrets `Llm__ApiKey` and `Digest__LinkSigningKey`, the api's Google sign-in settings `Auth__*` and
 its proxy networks `ForwardedHeaders__*` (see "Google sign-in" below), and the optional
-`Telemetry__*` and `Profile__Path`. Those live only in Railway. A variable added by hand in Railway and not ignored
+`Telemetry__*` and `Profile__Path`, and `PrivateData__*` (see "Private data" below). Those live only in Railway. A variable added by hand in Railway and not ignored
 shows up in the next plan as a removal.
 
 Not in the file, because Railway's IaC does not cover them yet: the environments themselves, the
@@ -84,6 +84,28 @@ settings set **before** the bootstrap runs:
 
 The worker's profile (`Profile__Path`, [PROFILE.md](PROFILE.md)) is a file outside this repository;
 until it is set in Railway, the worker runs without one, as it does outside Development.
+
+## Private data
+
+The worker and the API read and write private data (the profile, score reasons and gaps, digests, 👍/👎
+ratings) only while the private-data guard is open ([PROFILE.md](PROFILE.md), "The private-data guard").
+On Railway it opens only when Railway's own `RAILWAY_ENVIRONMENT_NAME` is `staging` **and**
+`PrivateData__Enabled=true` is set on the service. Production never opens it, whatever the flag says,
+until encryption of private data at rest ships.
+
+- `PrivateData__Enabled=true` is set **only in staging**, by hand in Railway, on `worker` and `api`
+  (both check the guard). It is **never** set in production. `PrivateData__*` is in the `ignore` list
+  of `.railway/railway.ts`, so the file neither sets nor removes it, and setting it is a manual
+  operator step, not part of `config apply`.
+- With the flag missing (or anything other than `true`), staging behaves like production: ingestion,
+  extraction and deduplication run; ranking, digest and delivery are skipped; `/digest/feedback`
+  answers 503.
+- **Accepted risk (Daniel's decision):** the guard trusts Railway's environment name, not the database
+  it is pointed at. A staging service whose `ConnectionStrings__JobRadar` were changed by hand to the
+  production database would open the guard there and read and write private data in production.
+  `railway.ts` builds the connection string from each environment's own `postgres` references, so
+  this takes a manual change in Railway. Daniel has accepted this risk. Check the staging variables (`railway config plan --environment staging`) after any manual
+  change there.
 
 ## Google sign-in (the api)
 

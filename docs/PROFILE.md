@@ -11,9 +11,10 @@ start.
 | --- | --- |
 | `src/JobRadar.Core/Profile/ProfileParser.cs` | Parses the text into `Profile` / `DealBreaker` |
 | `src/JobRadar.Core/Profile/ProfileOptions.cs` | Resolves `Profile:Path` |
-| `src/JobRadar.Core/Profile/ProfileFile.cs` | Reads the file once per process (text and SHA-256) |
-| `src/JobRadar.Core/Profile/ProfileServices.cs` | `IProfileProvider` and the raw-text redaction source |
-| `src/JobRadar.Core/Profile/ProfileServiceCollectionExtensions.cs` | `AddJobRadarProfile` and the startup load (`profile.load` span) |
+| `src/JobRadar.Core/PrivateData/PrivateDataGuard.cs` | The fail-closed private-data guard every private read and write checks |
+| `src/JobRadar.Core/Profile/ProfileFile.cs` | Reads the file lazily, at most once per process, through an open guard (text and SHA-256), and fills the redaction |
+| `src/JobRadar.Core/Profile/ProfileServices.cs` | `IProfileProvider`: the first load (`profile.load` span and log) |
+| `src/JobRadar.Core/Profile/ProfileServiceCollectionExtensions.cs` | `AddJobRadarProfile` |
 
 ## Format
 
@@ -101,17 +102,58 @@ A setting that is only whitespace counts as blank; any other value is used exact
 leading or trailing spaces included. A path that can't be resolved (for example, one holding a NUL)
 fails as `file could not be read`.
 
-Not configured: the worker starts and logs `Profile is not configured` once at Information. Asking
-for the profile (`IProfileProvider.GetProfile`) then throws `ProfileLoadException` saying
-`Profile:Path is not set`.
+Not configured: the first open use of the profile (`IProfileProvider.GetProfile`) logs `Profile is not
+configured` once at Information and throws `ProfileLoadException` saying `Profile:Path is not set`;
+the open run's Ranking stage fails with it.
 
 Where the file lives on the VPS and how it is backed up is decided before the first deploy
 (product plan, open question 5); only the configured path changes.
 
-## Startup failures
+## The private-data guard
 
-When a path is set explicitly, the worker loads the profile at startup and does not start if it
-can't. `ProfileLoadException` names `Profile:Path`, the resolved path and a fixed reason:
+The profile, the score reasons and gaps built from it, digests and 👍/👎 ratings are private data.
+`PrivateDataGuard` decides, every time it is asked, whether they may be read or written. It opens only
+on positive evidence:
+
+| Mode | When |
+| --- | --- |
+| Staging | The process variable `RAILWAY_ENVIRONMENT_NAME` is `staging` (case-insensitive), `PrivateData:Enabled` (env `PrivateData__Enabled`) is `true` (case-insensitive; `1`, `yes`, blank or anything else is not), and the host environment is not Development. |
+| LocalDevelopment | The host environment is Development, there is no `RAILWAY_*` variable in the process or in configuration, and every host of `ConnectionStrings:JobRadar` is `localhost`, `127.0.0.1`, `::1` or `postgres` (the docker-compose service). |
+
+Everything else keeps it closed, with a fixed reason code: `MissingMarkers` (no Railway variable
+outside Development), `ConflictingSignals` (Development with a Railway variable or a database host that
+is not local, missing or unparsable; or a `RAILWAY_*` key in configuration that the process environment
+doesn't hold with the same value: markers come only from the process), `StagingNotEnabled`,
+`Production` (Railway production never opens it, whatever the flag says) and
+`UnknownRailwayEnvironment` (another, blank or missing environment name). Evaluating it never throws.
+On Railway, only staging sets the flag (docs/RAILWAY.md, "Private data").
+
+The guard caches nothing: a change to configuration or the environment takes effect on the next
+run, call or request. Who checks it:
+
+- the daily pipeline, after deduplication: while it is closed, Ranking, Digest and Delivery are
+  `Skipped` and the run is not a failure (docs/INGESTION.md);
+- `RankingJob`, `DigestComposer` and `FileDigestSender`, before any profile, database or file access:
+  called directly while it is closed, they throw `PrivateDataLockedException`, which carries only the
+  reason code;
+- `IProfileProvider.GetProfile` and `ProfileFile` on every access, even once the file was read: while
+  the guard is closed they throw `PrivateDataLockedException`;
+- the API's `/digest/feedback` on every request (docs/DATABASE.md).
+
+## Loading: lazy, inside an open run
+
+Nothing reads `profile.md` at startup: a worker with a closed guard never reads it, and a missing or
+malformed file never stops the worker from starting. The first open run that needs the profile (its
+Ranking stage) reads it once; the text and hash stay cached for the process, so after an edit restart
+the worker. That first read fills the telemetry redaction with the file's raw text (a malformed file's
+too) before anything is parsed, logged or traced, so every later span and log is redacted. Once
+filled, the redaction stays on for the life of the process, even if the guard closes later.
+
+## Run-time failures
+
+When the profile can't be loaded, the open run's Ranking stage fails with `ProfileLoadException`
+(Digest and Delivery don't run) and later uses get the same cached error. The worker keeps running.
+`ProfileLoadException` names `Profile:Path`, the resolved path and a fixed reason:
 
 | Case | Reason |
 | --- | --- |
@@ -120,27 +162,28 @@ can't. `ProfileLoadException` names `Profile:Path`, the resolved path and a fixe
 | The file is larger than 256 KiB (`ProfileFile.MaxBytes`, 262144 bytes counting any BOM; a file of exactly that size loads) | `file could not be read` |
 | The file breaks the format | `file is malformed`, with the section label (or `unknown section heading`), the 1-based line number when exactly one line is at fault, and a fixed reason |
 
-The message never quotes the file. The `profile.load` span ends with status Error.
+The message never quotes the file. The `profile.load` span ends with status Error and the fixed
+reason as its description.
 
 ## What is logged and traced
 
-Only the path, whether the file is present, and the lowercase SHA-256 hex of the file bytes:
+Only the path, whether the file is present, and the lowercase SHA-256 hex of the file bytes, once,
+at the first load in an open run (never at startup, never while the guard is closed):
 
 - log (Information): `Profile loaded from {ProfilePath} sha256={ProfileSha256}`, or
   `Profile is not configured`;
-- span `profile.load` (source `JobRadar`) on every start, with tags `profile.path` (when a path
-  is resolved), `profile.present` and `profile.sha256` (when the file was read).
+- span `profile.load` (source `JobRadar`), with tags `profile.path` (when a path is resolved),
+  `profile.present` and `profile.sha256` (when the file was read).
 
 The profile's text never appears in a log or span. In addition, the raw file text (even a
-malformed one) feeds the telemetry redaction, so profile text that other code puts in a span
-or log is exported as a `[REDACTED profile ...]` marker. The file is read once per process; edit
-it and restart the worker to pick up changes.
+malformed one) feeds the telemetry redaction from the moment it is read, so profile text that other
+code puts in a span or log is exported as a `[REDACTED profile ...]` marker.
 
 ## Profile version and ranking
 
 The SHA-256 of the file bytes (the `profile.sha256` above) is the **profile version** of every
 score in `offer_scores` (docs/DATABASE.md). Any edit to the file, even whitespace, gives a new
-version: after a restart, every passing canonical offer is scored again by the ranking model, at
+version: after a restart, the next open run scores every passing canonical offer again with the ranking model, at
 LLM cost. Rows of the old version stay in the table.
 
 The ranking call sends the CV summary, must-haves and preferences (not the deal-breakers, which
