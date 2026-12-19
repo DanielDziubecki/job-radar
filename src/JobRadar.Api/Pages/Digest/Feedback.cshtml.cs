@@ -14,9 +14,13 @@ public sealed class FeedbackModel(IOptions<DigestOptions> options) : PageModel
     /// <summary>Which page to show.</summary>
     public FeedbackOutcome Outcome { get; private set; }
 
-    /// <summary>Verifies the token's signature only.</summary>
-    public void OnGet(string? token)
+    /// <summary>
+    /// Verifies the token's signature only. The token is read from the query here, not bound as a handler argument:
+    /// MVC logs handler arguments at Trace, and the token is a capability.
+    /// </summary>
+    public void OnGet()
     {
+        var token = Request.Query.TryGetValue("token", out var values) && values.Count == 1 ? values[0] : null;
         var key = options.Value.LinkSigningKey;
         Outcome = string.IsNullOrWhiteSpace(key) ? FeedbackOutcome.Unavailable
             : DigestLinkToken.Verify(token, key) is null ? FeedbackOutcome.Invalid
