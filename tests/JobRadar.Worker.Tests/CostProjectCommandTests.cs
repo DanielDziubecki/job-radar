@@ -9,7 +9,11 @@ using Microsoft.Extensions.Time.Testing;
 
 namespace JobRadar.Worker.Tests;
 
-/// <summary>The worker's <c>cost-project</c> command against a migrated Postgres database (M1-T11 AC7, AC9, AC11).</summary>
+/// <summary>
+/// The worker's <c>cost-project</c> command against a migrated Postgres database (M1-T11 AC7, AC9, AC11). One test
+/// redirects the process-wide console, so the class runs in the non-parallel console collection.
+/// </summary>
+[Collection(ConsoleCaptureGroup.Name)]
 public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
     private const string ExtractModel = "vendor-a/extract-1";
@@ -124,6 +128,8 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         { "CostProjection:Volumes:EmbeddedInputsPerDay", "lots", "invalid_volume" },
         { "Ranking:MaxAttempts", "6", "invalid_retries" },
         { "Extraction:MaxAttempts", "two", "invalid_retries" },
+        { "Ranking:MaxAttempts", string.Empty, "invalid_retries" },
+        { "Extraction:MaxAttempts", " ", "invalid_retries" },
         { "Llm:BaseUrl", "https://llm.example.test/v1", "unsupported_endpoint" },
         { "CostProjection:Volumes:RankedOffersPerDay", "20", "over_budget" },
     };
@@ -143,11 +149,31 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         Assert.Empty(await ApprovalsAsync(db));
         var entry = Assert.Single(run.Logs, e => e.Level >= LogLevel.Warning);
         Assert.Equal("JobRadar.Worker.CostProjectCommand", entry.Category);
+        Assert.Equal(["Reason", "Setting", "{OriginalFormat}"], entry.State.Select(p => p.Key).Order(StringComparer.Ordinal));
         Assert.Contains(entry.State, p => p.Key == "Reason" && Equals(p.Value, reason));
-        if (value.Length > 0 && reason != "over_budget")
+        Assert.DoesNotContain("USD", entry.Message, StringComparison.Ordinal);
+        if (value.Trim().Length > 0 && reason != "over_budget")
         {
             Assert.All(run.Logs, e => Assert.All(e.AllText(), text => Assert.DoesNotContain(value, text, StringComparison.Ordinal)));
         }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task StepTotalsThatFitButWhoseSumOverflowsExitTwoAsOverBudgetWithNoRow()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var settings = Approvable();
+        settings["CostProjection:Prices:0:RequestUsd"] = "5e25";
+        settings["CostProjection:Prices:1:RequestUsd"] = "5e25";
+        settings["CostProjection:Volumes:CvReplacementsPerMonth"] = "0";
+
+        var run = await RunAsync(db, settings);
+
+        Assert.Equal(2, run.ExitCode);
+        Assert.Empty(await ApprovalsAsync(db));
+        var entry = Assert.Single(run.Logs, e => e.Level >= LogLevel.Warning);
+        Assert.Contains(entry.State, p => p.Key == "Reason" && Equals(p.Value, "over_budget"));
     }
 
     [Fact]
@@ -162,6 +188,44 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         var error = Assert.Single(run.Logs, e => e.Level == LogLevel.Error && e.Category == "JobRadar.Worker.CostProjectCommand");
         Assert.Contains(error.State, p => p.Key == "ExceptionType" && Equals(p.Value, "DbUpdateException"));
         Assert.Null(error.Exception);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ADatabaseFailureWritesOnlyContentFreeLinesToTheRealConsole()
+    {
+        var db = await postgres.CreateEmptyDatabaseAsync();
+        int exitCode;
+        string stdout;
+        string stderr;
+        using (var output = new CapturedConsole())
+        {
+            exitCode = await WorkerHost.RunAsync(["cost-project"], builder =>
+            {
+                builder.Configuration.AddInMemoryCollection(Approvable());
+                builder.Configuration["ConnectionStrings:JobRadar"] = db;
+                builder.Configuration["RAILWAY_ENVIRONMENT_NAME"] = Environment;
+                builder.Configuration["Logging:LogLevel:Default"] = "Trace";
+                builder.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(T));
+            });
+            stdout = output.StandardOutput;
+            stderr = output.StandardError;
+        }
+
+        Assert.Equal(1, exitCode);
+        var console = stdout + stderr;
+
+        // The command's own line, with the exception type only.
+        Assert.Contains("Cost projection failed (DbUpdateException)", console, StringComparison.Ordinal);
+
+        // EF Core logged the failed command (a framework category): its SQL, the server's message and any stack never
+        // reach the console, only placeholders and exception type names.
+        Assert.Contains("Microsoft.EntityFrameworkCore", console, StringComparison.Ordinal);
+        Assert.DoesNotContain("cost_approvals", console, StringComparison.Ordinal);
+        Assert.DoesNotContain("INSERT INTO", console, StringComparison.Ordinal);
+        Assert.DoesNotContain("does not exist", console, StringComparison.Ordinal);
+        Assert.DoesNotContain("   at ", console, StringComparison.Ordinal);
+        Assert.DoesNotContain(new Npgsql.NpgsqlConnectionStringBuilder(db).Database!, console, StringComparison.Ordinal);
     }
 
     // ---- AC11: validity --------------------------------------------------------------------------------------------
@@ -183,7 +247,33 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         Assert.Null(await FindValidAsync(db, With(("Llm:Limits:Embeddings:MaxBatchSize", "9")), Environment, T));
         Assert.Null(await FindValidAsync(db, With(("CostProjection:Prices:2:RequestUsd", "0.002")), Environment, T));
         Assert.Null(await FindValidAsync(db, With(("Llm:BaseUrl", "https://llm.example.test/v1")), Environment, T));
+        Assert.Null(await FindValidAsync(db, With(LowerRankingDuplicate("0.5")), Environment, T));
     }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ChangingALowerDuplicatePriceDeclarationInvalidatesTheApprovalThoughTheProjectionIsUnchanged()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        Assert.Equal(0, (await RunAsync(db, With(LowerRankingDuplicate("0.5")))).ExitCode);
+        var row = Assert.Single(await ApprovalsAsync(db));
+
+        Assert.Equal(23.78973m, row.ProjectedMonthlyUsd);
+        Assert.Equal(row.Id, (await FindValidAsync(db, With(LowerRankingDuplicate("0.5")), Environment, T))?.Id);
+        Assert.Null(await FindValidAsync(db, With(LowerRankingDuplicate("0.6")), Environment, T));
+    }
+
+    /// <summary>A second price entry for the ranking model, lower than entry 1 in every field, with the given input rate.</summary>
+    private static (string Key, string Value)[] LowerRankingDuplicate(string input) =>
+    [
+        ("CostProjection:Prices:3:Model", RankModel),
+        ("CostProjection:Prices:3:InputUsdPerMillionTokens", input),
+        ("CostProjection:Prices:3:OutputUsdPerMillionTokens", "2"),
+        ("CostProjection:Prices:3:RequestOverheadTokens", "50"),
+        ("CostProjection:Prices:3:RequestUsd", "0"),
+        ("CostProjection:Prices:3:TokenBound", "utf8-bytes"),
+        ("CostProjection:Prices:3:Coverage", "all-charges"),
+    ];
 
     // ---- helpers ------------------------------------------------------------------------------------------------
 
