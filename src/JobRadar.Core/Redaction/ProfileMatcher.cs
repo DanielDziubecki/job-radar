@@ -19,8 +19,26 @@ public sealed class ProfileMatcher
     private readonly HashSet<string> _rawWindows = new(StringComparer.Ordinal);
 
     public ProfileMatcher(string? profileText)
+        : this([profileText])
     {
-        var raw = profileText ?? string.Empty;
+    }
+
+    /// <summary>
+    /// A matcher for several independent texts: a value matches when it matches any one of them by the rules above,
+    /// exactly as if each text had its own matcher. Texts are never joined, so adding one never turns a match of
+    /// another into a miss. Null or blank texts are ignored.
+    /// </summary>
+    public ProfileMatcher(IEnumerable<string?> texts)
+    {
+        ArgumentNullException.ThrowIfNull(texts);
+        foreach (var text in texts)
+        {
+            Add(text ?? string.Empty);
+        }
+    }
+
+    private void Add(string raw)
+    {
         var normalized = Normalize(raw);
         if (normalized.Length == 0)
         {
