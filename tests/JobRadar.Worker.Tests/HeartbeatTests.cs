@@ -107,13 +107,11 @@ public sealed class HeartbeatTests
         Assert.Contains(telemetryStatus, e => e.Message.StartsWith("OTLP export is disabled", StringComparison.Ordinal));
         // And exactly one LLM status line: no embedding model is configured (#11 AC8).
         Assert.Single(logs.Entries, IsLlmNotConfiguredStatus);
-        // And exactly one profile status line: no Profile:Path is set (#16).
-        Assert.Single(logs.Entries, IsProfileNotConfiguredStatus);
+        // No profile line: profile.md is read only by an open run that needs it, never at startup (#63).
         Assert.DoesNotContain(logs.Entries, e => e.Category.StartsWith("JobRadar", StringComparison.Ordinal)
             && e.Template != HeartbeatTemplate
             && !IsTelemetryDisabledStatus(e)
-            && !IsLlmNotConfiguredStatus(e)
-            && !IsProfileNotConfiguredStatus(e));
+            && !IsLlmNotConfiguredStatus(e));
     }
 
     private static bool IsTelemetryDisabledStatus(CapturedLogEntry entry) =>
@@ -125,11 +123,6 @@ public sealed class HeartbeatTests
         entry.Category.StartsWith("JobRadar", StringComparison.Ordinal)
         && entry.Level == LogLevel.Information
         && entry.Template == "LLM embedding model is not configured";
-
-    private static bool IsProfileNotConfiguredStatus(CapturedLogEntry entry) =>
-        entry.Category.StartsWith("JobRadar", StringComparison.Ordinal)
-        && entry.Level == LogLevel.Information
-        && entry.Template == "Profile is not configured";
 
     private static IHost BuildHost(string? configuredInterval, TimeProvider time, CollectingLoggerProvider logs)
     {

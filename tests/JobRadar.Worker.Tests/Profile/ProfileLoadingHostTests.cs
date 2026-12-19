@@ -1,7 +1,11 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Deduplication;
+using JobRadar.Core.Extraction;
 using JobRadar.Core.Ingestion;
+using JobRadar.Core.Pipeline;
+using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
 using JobRadar.Core.Redaction;
 using Microsoft.Extensions.Configuration;
@@ -9,13 +13,16 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 
 namespace JobRadar.Worker.Tests.Profile;
 
 /// <summary>
-/// Profile loading in the real worker host: Profile:Path resolution, the profile.load span and log, startup
-/// failures, and that nothing from the file reaches logs or spans. Hosts here run with redaction off (a
-/// null-returning sensitive-text source), so the captures show what the code itself emits.
+/// Profile loading in the real worker host: nothing is read at startup; the first use through an open private-data
+/// guard reads the file (Profile:Path resolution, the profile.load span and log), a file that can't be loaded fails
+/// the open run's Ranking stage, a closed guard reads nothing, and nothing from the file reaches logs or spans (the
+/// captures hold neither profile text nor a redaction marker, so the code itself emits none). Hosts run as deployed
+/// (non-Development) with substituted staging markers and the flag, unless a test says otherwise.
 /// </summary>
 [Collection(HostTestsGroup.Name)]
 public sealed class ProfileLoadingHostTests : IDisposable
@@ -56,7 +63,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
     }
 
     [Fact]
-    public async Task LoadingTheExampleProfileWithRedactionOffPutsNoneOfItsTextInLogsOrSpans()
+    public async Task LoadingTheExampleProfilePutsNoneOfItsTextAndNoRedactionMarkerInLogsOrSpans()
     {
         var path = CopyExample();
         var logs = new CollectingLoggerProvider();
@@ -74,7 +81,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
     [Theory]
     [InlineData(false, "file not found")]
     [InlineData(true, "file could not be read")]
-    public async Task AConfiguredPathThatIsMissingOrADirectoryStopsStartupNamingThePath(bool directory, string reason)
+    public async Task AConfiguredPathThatIsMissingOrADirectoryFailsTheOpenRunsRankingNamingThePath(bool directory, string reason)
     {
         var path = Path.Combine(_root, "absent-profile.md");
         if (directory)
@@ -85,7 +92,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
         var spans = new InMemorySpans();
         using var host = BuildHost(path, new CollectingLoggerProvider(), spans);
 
-        var error = await Assert.ThrowsAsync<ProfileLoadException>(() => host.StartAsync());
+        var error = await FailedOpenRunAsync(host);
 
         Assert.Contains("Profile:Path", error.Message, StringComparison.Ordinal);
         Assert.Contains(path, error.Message, StringComparison.Ordinal);
@@ -118,7 +125,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
 
     [Theory]
     [MemberData(nameof(MalformedProfiles))]
-    public async Task AMalformedProfileStopsStartupWithSectionAndLineButNoContentAnywhere(string text, string section, int? line, string reason)
+    public async Task AMalformedProfileFailsTheOpenRunsRankingWithSectionAndLineButNoContentAnywhere(string text, string section, int? line, string reason)
     {
         var path = Path.Combine(_root, "profile.md");
         File.WriteAllText(path, text);
@@ -126,7 +133,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
         var spans = new InMemorySpans();
         using var host = BuildHost(path, logs, spans);
 
-        var error = await Assert.ThrowsAsync<ProfileLoadException>(() => host.StartAsync());
+        var error = await FailedOpenRunAsync(host);
 
         Assert.Contains("Profile:Path", error.Message, StringComparison.Ordinal);
         Assert.Contains(path, error.Message, StringComparison.Ordinal);
@@ -149,7 +156,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
     }
 
     [Fact]
-    public async Task WithoutAProfilePathInProductionTheHostStartsAndAskingForTheProfileFails()
+    public async Task WithoutAProfilePathTheHostStartsAndAskingForTheProfileThroughAnOpenGuardFails()
     {
         var logs = new CollectingLoggerProvider();
         var spans = new InMemorySpans();
@@ -164,6 +171,93 @@ public sealed class ProfileLoadingHostTests : IDisposable
         Assert.Equal(LogLevel.Information, status.Level);
         var span = Assert.Single(spans.Spans, IsProfileLoad);
         Assert.Equal("False", span.Tag("profile.present"));
+    }
+
+    // ---- #63 AC6, AC7: a closed guard reads nothing, and a closed production worker starts and stays healthy ----
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WithTheGuardClosedTheHostStartsRunsAndStopsWithoutOneReadOfTheProfileFile(bool valid)
+    {
+        var path = Path.Combine(_root, "profile.md");
+        if (valid)
+        {
+            File.Copy(ExamplePath, path);
+        }
+        else
+        {
+            File.WriteAllText(path, "## CV summary\nOrrimbel quarry-lantern cartographer of Hesk.\n## Must-haves\nnot a bullet\n");
+        }
+
+        var reader = new CountingFileReader();
+        var spans = new InMemorySpans();
+        using var host = BuildHost(path, new CollectingLoggerProvider(), spans, railway: FixedEnvironmentVariables.Production(), reader: reader);
+
+        await host.StartAsync();
+        var summary = await host.Services.GetRequiredService<IDailyPipeline>().RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        await host.StopAsync();
+
+        Assert.Equal(0, reader.Reads);
+        Assert.Equal(
+            [PipelineStageStatus.Succeeded, PipelineStageStatus.Succeeded, PipelineStageStatus.Succeeded,
+             PipelineStageStatus.Skipped, PipelineStageStatus.Skipped, PipelineStageStatus.Skipped],
+            summary.Stages.Select(s => s.Status));
+        Assert.False(Redaction(host).Matcher.IsActive);
+        Assert.DoesNotContain(spans.Spans, IsProfileLoad);
+        var locked = Assert.Throws<PrivateDataLockedException>(() => host.Services.GetRequiredService<IProfileProvider>().GetProfile());
+        Assert.Equal(PrivateDataLockReason.Production, locked.Reason);
+        Assert.Equal(0, reader.Reads);
+    }
+
+    [Fact]
+    public async Task AProductionWorkerWithAProfileConfiguredStartsKeepsItsHeartbeatAndNeverLoadsTheProfile()
+    {
+        var path = CopyExample();
+        var reader = new CountingFileReader();
+        var logs = new CollectingLoggerProvider();
+        var spans = new InMemorySpans();
+        var time = new FakeTimeProvider();
+        using var host = BuildHost(path, logs, spans, railway: FixedEnvironmentVariables.Production(), reader: reader, time: time);
+
+        await host.StartAsync();
+        time.Advance(TimeSpan.FromMinutes(1));
+        await spans.WaitForAsync(s => s.Activity.OperationName == HeartbeatService.ActivityName);
+        time.Advance(TimeSpan.FromMinutes(1));
+        await WaitUntilAsync(() => logs.Entries.Count(e => e.Template == "Worker heartbeat at {Timestamp}") >= 2);
+        var lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
+        Assert.False(lifetime.ApplicationStopping.IsCancellationRequested);
+        await host.StopAsync();
+
+        Assert.Equal(PrivateDataLockReason.Production, host.Services.GetRequiredService<PrivateDataGuard>().Evaluate().Reason);
+        Assert.True(logs.Entries.Count(e => e.Template == "Worker heartbeat at {Timestamp}") >= 2);
+        Assert.Contains(spans.Spans, s => s.Activity.OperationName == HeartbeatService.ActivityName);
+        Assert.DoesNotContain(spans.Spans, IsProfileLoad);
+        Assert.DoesNotContain(logs.Entries, e => e.Level >= LogLevel.Error);
+        Assert.DoesNotContain(logs.Entries, e => e.Template is LoadedTemplate or NotConfiguredTemplate);
+        Assert.Equal(0, reader.Reads);
+    }
+
+    [Fact]
+    public async Task OnceReadTheProfileStaysLockedWhileTheGuardIsClosedAndTheRedactionStaysActive()
+    {
+        var path = CopyExample();
+        var reader = new CountingFileReader();
+        var railway = FixedEnvironmentVariables.Staging();
+        using var host = BuildHost(path, new CollectingLoggerProvider(), new InMemorySpans(), railway: railway, reader: reader);
+        await host.StartAsync();
+        var file = host.Services.GetRequiredService<ProfileFile>();
+        var provider = host.Services.GetRequiredService<IProfileProvider>();
+        provider.GetProfile();
+
+        railway.Set(PrivateDataGuard.EnvironmentNameVariable, "production");
+
+        Assert.Equal(PrivateDataLockReason.Production, Assert.Throws<PrivateDataLockedException>(() => provider.GetProfile()).Reason);
+        Assert.Throws<PrivateDataLockedException>(() => file.Text);
+        Assert.Throws<PrivateDataLockedException>(() => file.Sha256);
+        Assert.True(Redaction(host).Matcher.IsActive);
+        Assert.Equal(1, reader.Reads);
+        await host.StopAsync();
     }
 
     [Fact]
@@ -231,6 +325,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
         using var host = BuildHost(configured, new CollectingLoggerProvider(), spans, contentRoot);
 
         await host.StartAsync();
+        Load(host);
         await host.StopAsync();
 
         var span = Assert.Single(spans.Spans, IsProfileLoad);
@@ -242,7 +337,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
     public async Task ASameDrivePrefixFollowedByAnotherDriveNeverResolvesOffTheContentRoot()
     {
         // On Windows "C:D:x\profile.md" starts on the content root's drive, but what follows ("D:x\profile.md") is
-        // itself drive-relative on another drive: it must stop startup as unreadable, reported as configured.
+        // itself drive-relative on another drive: it must fail the open run as unreadable, reported as configured.
         // Elsewhere the same setting is an ordinary relative file name under the content root.
         var otherDrive = char.ToUpperInvariant(_root[0]) == 'Q' ? "R" : "Q";
         var configured = OperatingSystem.IsWindows()
@@ -251,7 +346,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
         var spans = new InMemorySpans();
         using var host = BuildHost(configured, new CollectingLoggerProvider(), spans);
 
-        var error = await Assert.ThrowsAsync<ProfileLoadException>(() => host.StartAsync());
+        var error = await FailedOpenRunAsync(host);
 
         var span = Assert.Single(spans.Spans, IsProfileLoad);
         Assert.Equal(ActivityStatusCode.Error, span.Activity.Status);
@@ -313,12 +408,14 @@ public sealed class ProfileLoadingHostTests : IDisposable
         var logs = new CollectingLoggerProvider();
         var spans = new InMemorySpans();
         var builder = WorkerHost.CreateBuilder(["--environment", "Production"]);
-        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated());
+        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(PrivateDataTestSettings.Open()));
+        builder.Services.AddSingleton<IEnvironmentVariableReader>(FixedEnvironmentVariables.Staging());
         builder.Logging.AddProvider(logs).SetMinimumLevel(LogLevel.Trace);
         spans.AttachTo(builder.Services);
         using var host = builder.Build();
 
         await host.StartAsync();
+        Load(host);
         await host.StopAsync();
 
         Assert.True(host.Services.GetRequiredService<IHostEnvironment>().IsProduction());
@@ -356,17 +453,17 @@ public sealed class ProfileLoadingHostTests : IDisposable
     }
 
     [Fact]
-    public async Task ARelativePathThatCannotBeResolvedStopsStartupAsUnreadable()
+    public async Task ARelativePathThatCannotBeResolvedFailsTheOpenRunAsUnreadable()
     {
         var invalid = "x\0/profile.md";
         var spans = new InMemorySpans();
         using var host = BuildHost(invalid, new CollectingLoggerProvider(), spans);
 
-        var error = await Assert.ThrowsAsync<ProfileLoadException>(() => host.StartAsync());
+        var error = await FailedOpenRunAsync(host);
 
         Assert.Contains("Profile:Path", error.Message, StringComparison.Ordinal);
         Assert.Contains("file could not be read", error.Message, StringComparison.Ordinal);
-        Assert.All(host.Services.GetServices<ISensitiveTextSource>(), source => Assert.Null(source.GetSensitiveText()));
+        Assert.False(Redaction(host).Matcher.IsActive);
         var span = Assert.Single(spans.Spans, IsProfileLoad);
         Assert.Equal(ActivityStatusCode.Error, span.Activity.Status);
         Assert.Equal("False", span.Tag("profile.present"));
@@ -376,7 +473,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
 
     [Theory]
     [MemberData(nameof(VolumeRelativeForms))]
-    public async Task AVolumeRelativePathThatCannotHonorTheContentRootStopsStartupAsUnreadable(string form)
+    public async Task AVolumeRelativePathThatCannotHonorTheContentRootFailsTheOpenRunAsUnreadable(string form)
     {
         Directory.CreateDirectory(Path.Combine(_root, "x"));
         File.Copy(ExamplePath, Path.Combine(_root, "x", "profile.md"));
@@ -392,14 +489,14 @@ public sealed class ProfileLoadingHostTests : IDisposable
         var spans = new InMemorySpans();
         using var host = BuildHost(configured, new CollectingLoggerProvider(), spans);
 
-        var error = await Assert.ThrowsAsync<ProfileLoadException>(() => host.StartAsync());
+        var error = await FailedOpenRunAsync(host);
 
         var span = Assert.Single(spans.Spans, IsProfileLoad);
         Assert.Contains("Profile:Path", error.Message, StringComparison.Ordinal);
         Assert.Equal(ActivityStatusCode.Error, span.Activity.Status);
         Assert.Equal("False", span.Tag("profile.present"));
         Assert.Null(span.Tag("profile.sha256"));
-        Assert.All(host.Services.GetServices<ISensitiveTextSource>(), source => Assert.Null(source.GetSensitiveText()));
+        Assert.False(Redaction(host).Matcher.IsActive);
         if (OperatingSystem.IsWindows())
         {
             // AC1, AC2: reported exactly as configured, never read from the volume root or the content root.
@@ -426,7 +523,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
     }
 
     [Fact]
-    public async Task AProfileFileOverTheSizeLimitStopsStartupAsUnreadable()
+    public async Task AProfileFileOverTheSizeLimitFailsTheOpenRunAsUnreadable()
     {
         const string line = "- Quillfeather marsh-lantern polishing at Drumvelt sluice\n";
         var path = Path.Combine(_root, "oversized.md");
@@ -442,7 +539,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
         var spans = new InMemorySpans();
         using var host = BuildHost(path, logs, spans);
 
-        var error = await Assert.ThrowsAsync<ProfileLoadException>(() => host.StartAsync());
+        var error = await FailedOpenRunAsync(host);
 
         Assert.Contains("Profile:Path", error.Message, StringComparison.Ordinal);
         Assert.Contains(path, error.Message, StringComparison.Ordinal);
@@ -454,7 +551,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
         Assert.Equal(ActivityStatusCode.Error, span.Activity.Status);
         Assert.Equal("False", span.Tag("profile.present"));
         Assert.Null(span.Tag("profile.sha256"));
-        Assert.All(host.Services.GetServices<ISensitiveTextSource>(), source => Assert.Null(source.GetSensitiveText()));
+        Assert.False(Redaction(host).Matcher.IsActive);
         AssertNoProfileText(distinct, logs, spans);
     }
 
@@ -471,6 +568,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
         using var host = BuildHost(path, new CollectingLoggerProvider(), spans);
 
         await host.StartAsync();
+        Load(host);
         await host.StopAsync();
 
         var span = Assert.Single(spans.Spans, IsProfileLoad);
@@ -514,19 +612,79 @@ public sealed class ProfileLoadingHostTests : IDisposable
         return path;
     }
 
-    private IHost BuildHost(string profilePath, CollectingLoggerProvider logs, InMemorySpans spans, string? contentRoot = null)
+    /// <summary>
+    /// The real worker host as deployed (Production), its guard opened by substituted staging markers and the flag
+    /// unless <paramref name="railway"/> says otherwise, with succeeding substitutes for the stages before Ranking and a
+    /// counting file reader.
+    /// </summary>
+    private IHost BuildHost(
+        string profilePath,
+        CollectingLoggerProvider logs,
+        InMemorySpans spans,
+        string? contentRoot = null,
+        FixedEnvironmentVariables? railway = null,
+        CountingFileReader? reader = null,
+        TimeProvider? time = null)
     {
         var builder = WorkerHost.CreateBuilder(["--environment", "Production", "--contentRoot", contentRoot ?? _root]);
-        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(new Dictionary<string, string?>
-        {
-            [TelemetryTestSettings.ProfilePath] = profilePath,
-        }));
+        var settings = PrivateDataTestSettings.Open();
+        settings[TelemetryTestSettings.ProfilePath] = profilePath;
+        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings));
         builder.Logging.AddProvider(logs).SetMinimumLevel(LogLevel.Trace);
         spans.AttachTo(builder.Services);
-        // Redaction off, so captures show exactly what the code emits.
-        builder.Services.AddSingleton<ISensitiveTextSource>(new NoSensitiveText());
+        builder.Services.AddSingleton<IEnvironmentVariableReader>(railway ?? FixedEnvironmentVariables.Staging());
+        builder.Services.AddSingleton<IProfileFileReader>(reader ?? new CountingFileReader());
+        if (time is not null)
+        {
+            builder.Services.AddSingleton(time);
+        }
+
         IsolateIngestion(builder.Services);
+        SucceedBeforeRanking(builder.Services);
         return builder.Build();
+    }
+
+    /// <summary>The first use of the profile through the host's provider; a load failure is swallowed (it is cached).</summary>
+    private static void Load(IHost host)
+    {
+        try
+        {
+            host.Services.GetRequiredService<IProfileProvider>().GetProfile();
+        }
+        catch (ProfileLoadException)
+        {
+            // The span and the cached error are what the tests look at.
+        }
+    }
+
+    /// <summary>
+    /// Starts the host, runs the pipeline once with the guard open, stops the host, and asserts that the run's Ranking
+    /// stage failed on the profile (Digest and Delivery not run). Returns the cached load error.
+    /// </summary>
+    private static async Task<ProfileLoadException> FailedOpenRunAsync(IHost host)
+    {
+        await host.StartAsync();
+        var summary = await host.Services.GetRequiredService<IDailyPipeline>().RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        await host.StopAsync();
+
+        Assert.Equal(PipelineStageStatus.Succeeded, summary[PipelineStage.Deduplication].Status);
+        Assert.Equal(PipelineStageStatus.Failed, summary[PipelineStage.Ranking].Status);
+        Assert.Equal(nameof(ProfileLoadException), summary[PipelineStage.Ranking].ErrorType);
+        Assert.Equal(PipelineStageStatus.NotRun, summary[PipelineStage.Digest].Status);
+        Assert.Equal(PipelineStageStatus.NotRun, summary[PipelineStage.Delivery].Status);
+        return Assert.Throws<ProfileLoadException>(() => host.Services.GetRequiredService<IProfileProvider>().GetProfile());
+    }
+
+    private static ProfileRedactionState Redaction(IHost host) => host.Services.GetRequiredService<ProfileRedactionState>();
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (!condition())
+        {
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(5), "condition not met in time");
+            await Task.Delay(TimeSpan.FromMilliseconds(10));
+        }
     }
 
     private async Task<CapturedSpan> StartDevelopmentHostAsync(
@@ -534,16 +692,20 @@ public sealed class ProfileLoadingHostTests : IDisposable
     {
         var spans = new InMemorySpans();
         var builder = WorkerHost.CreateBuilder(["--environment", "Development", "--contentRoot", _root]);
+        // Local Development opens the guard: no Railway marker and a local database host.
         builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(new Dictionary<string, string?>
         {
             [TelemetryTestSettings.ProfilePath] = profilePath,
+            ["ConnectionStrings:JobRadar"] = "Host=localhost;Database=jobradar_profile_tests",
         }));
         builder.Logging.AddProvider(logs ?? new CollectingLoggerProvider()).SetMinimumLevel(LogLevel.Trace);
         spans.AttachTo(builder.Services);
-        builder.Services.AddSingleton<ISensitiveTextSource>(new NoSensitiveText());
+        builder.Services.AddSingleton<IEnvironmentVariableReader>(new FixedEnvironmentVariables());
         IsolateIngestion(builder.Services);
         using var host = builder.Build();
         await host.StartAsync();
+        Assert.Equal(PrivateDataMode.LocalDevelopment, host.Services.GetRequiredService<PrivateDataGuard>().Evaluate().Mode);
+        Load(host);
         whileRunning?.Invoke(host);
         await host.StopAsync();
         return Assert.Single(spans.Spans, IsProfileLoad);
@@ -655,9 +817,37 @@ public sealed class ProfileLoadingHostTests : IDisposable
         }
     }
 
-    private sealed class NoSensitiveText : ISensitiveTextSource
+    /// <summary>Succeeding substitutes for the extraction and deduplication jobs, so a run reaches the guard.</summary>
+    private static void SucceedBeforeRanking(IServiceCollection services)
     {
-        public string? GetSensitiveText() => null;
+        services.AddSingleton<IExtractionJob>(new SucceedingExtractionJob());
+        services.AddSingleton<IDeduplicationJob>(new SucceedingDeduplicationJob());
+    }
+
+    private sealed class SucceedingExtractionJob : IExtractionJob
+    {
+        public Task<ExtractionRunSummary> RunAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(new ExtractionRunSummary(0, 0, 0, 0, 0, 0m, 0, null));
+    }
+
+    private sealed class SucceedingDeduplicationJob : IDeduplicationJob
+    {
+        public Task<DeduplicationRunSummary> RunAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(new DeduplicationRunSummary(0, 0, 0, 0));
+    }
+
+    /// <summary>The file-read seam of <see cref="ProfileFile"/>: counts every read of the profile file.</summary>
+    private sealed class CountingFileReader : IProfileFileReader
+    {
+        private int _reads;
+
+        public int Reads => Volatile.Read(ref _reads);
+
+        public byte[] ReadBounded(string path)
+        {
+            Interlocked.Increment(ref _reads);
+            return new ProfileFileReader().ReadBounded(path);
+        }
     }
 
     private sealed class NoOpIngestionJob : IIngestionJob
