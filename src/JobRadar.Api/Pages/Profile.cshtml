@@ -1,0 +1,165 @@
+@page "/profile"
+@model ProfileModel
+@using System.Globalization
+@{
+    ViewData["Title"] = "Profile";
+    var culture = CultureInfo.InvariantCulture;
+    string Stamp(DateTimeOffset at) => at.UtcDateTime.ToString("d MMM yyyy, HH:mm", culture) + " UTC";
+}
+@if (Model.State == ProfilePageState.Locked)
+{
+  <div>
+    <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Profile · Locked</p>
+    <h1>@ProfileModel.LockedHeadline</h1>
+    <p class="lead">Private data is read and written only in local Development or in opted-in staging. Here, nothing stored is shown and nothing can be saved.</p>
+
+    <section class="panel" aria-labelledby="locked-title">
+      <div class="lock-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" focusable="false"><rect x="5" y="10.5" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="15.5" r="1.25" fill="currentColor"/></svg>
+      </div>
+      <span class="panel-label">What I'm looking for</span>
+      <h2 id="locked-title">Not shown here.</h2>
+      <p>The page did not read your preferences, so it cannot show them, and a save from here is refused. Open the profile where private data is enabled to read or change it.</p>
+      <div class="locked-box">Preferences hidden · saving refused</div>
+    </section>
+
+    <div class="actions">
+      <a class="btn btn-quiet" href="/">Back to home</a>
+    </div>
+  </div>
+
+  <aside class="usage" aria-labelledby="usage-title">
+    <div class="usage-head">
+      <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+        <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+        <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
+        <circle cx="24" cy="24" r="2.5" fill="currentColor"/>
+      </svg>
+      <span class="panel-label" id="usage-title">Why it's locked</span>
+    </div>
+    <dl class="facts">
+      <div>
+        <dt>Where it opens</dt>
+        <dd>Local Development, and staging when it is opted in.</dd>
+      </div>
+      <div>
+        <dt>Production</dt>
+        <dd>Stays locked until private data is encrypted at rest.</dd>
+      </div>
+    </dl>
+  </aside>
+}
+else
+{
+  var rejected = Model.State == ProfilePageState.Rejected;
+  var tooLong = rejected && Model.Length > JobRadar.Core.Storage.OwnerProfile.MaxPreferencesLength;
+  <div>
+    @switch (Model.State)
+    {
+      case ProfilePageState.Saved:
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Profile · Saved</p>
+        break;
+      case ProfilePageState.Rejected:
+        <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>Profile · Not saved</p>
+        break;
+      default:
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Profile · Not set yet</p>
+        break;
+    }
+    <h1>Tell the radar <em>what you're after.</em></h1>
+    <p class="lead">Write it the way you'd brief a friend who reads job boards for you. The next run ranks every new offer against it.</p>
+
+    @if (Model.JustSaved)
+    {
+      <div class="notice" role="status">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <p><strong>Saved.</strong> The next run ranks with this text. A run already in progress keeps the version it started with.</p>
+      </div>
+    }
+    @if (rejected)
+    {
+      <div class="notice notice-stop" role="alert">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.5l9.5 16.5h-19z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M12 10v4.5M12 17.2v.1" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+        @if (Model.SavedAt is not null)
+        {
+          <p><strong>Nothing was saved.</strong> Your earlier preferences are still the ones the ranking uses. @(tooLong ? "Shorten the text below and save again." : "Write your preferences below and save again.")</p>
+        }
+        else
+        {
+          <p><strong>Nothing was saved.</strong> @(tooLong ? "Shorten the text below and save again." : "Write your preferences below and save again.")</p>
+        }
+      </div>
+    }
+
+    <form class="editor" method="post" action="/profile" asp-antiforgery="true">
+      <div class="panel">
+        <label class="field-label" for="preferences">What I'm looking for</label>
+        <p class="field-hint" id="preferences-hint">
+          <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 7v4.5M8 4.6v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <span>This text goes to the ranking model, which weighs every offer against it. It filters out no offer: nothing is hidden because of what you write here.</span>
+        </p>
+        @if (rejected)
+        {
+          <textarea class="field" id="preferences" name="Preferences" rows="10" required aria-invalid="true" aria-describedby="preferences-error preferences-hint preferences-limit">@Model.Preferences</textarea>
+          <p class="field-error" id="preferences-error">
+            <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 4.5V9M8 11.4v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            <span>@Model.Error</span>
+          </p>
+        }
+        else if (Model.State == ProfilePageState.Saved)
+        {
+          <textarea class="field" id="preferences" name="Preferences" rows="14" maxlength="8000" required aria-describedby="preferences-hint preferences-limit">@Model.Preferences</textarea>
+        }
+        else
+        {
+          <textarea class="field" id="preferences" name="Preferences" rows="12" maxlength="8000" required aria-describedby="preferences-hint preferences-limit" placeholder="For example: the kind of role, the stack you want to grow into, work mode, rate, what makes an offer a great fit or a poor one."></textarea>
+        }
+        <div class="editor-foot">
+          @if (Model.State == ProfilePageState.Empty)
+          {
+            <span class="count" id="preferences-limit">Up to <strong>8,000</strong> characters</span>
+          }
+          else
+          {
+            <span class="@(tooLong ? "count count-over" : "count")" id="preferences-limit"><strong>@Model.Length.ToString("N0", culture)</strong> of 8,000 characters</span>
+          }
+          <button class="btn btn-primary" type="submit">Save preferences</button>
+        </div>
+      </div>
+      @if (Model.SavedAt is { } savedAt)
+      {
+        <p class="stamp">Last saved <span class="mono">@Stamp(savedAt)</span>@(rejected ? " · unchanged" : string.Empty)</p>
+      }
+    </form>
+  </div>
+
+  <aside class="usage" aria-labelledby="usage-title">
+    <div class="usage-head">
+      <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+        <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+        <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
+        <line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/>
+        <circle class="blip" cx="24" cy="24" r="2.5"/>
+      </svg>
+      <span class="panel-label" id="usage-title">Where this text goes</span>
+    </div>
+    <dl class="facts">
+      <div>
+        <dt>Ranking</dt>
+        <dd>Read by the ranking model with <strong>every offer</strong>, on every run.</dd>
+      </div>
+      <div>
+        <dt>Filters</dt>
+        <dd><strong>None.</strong> Every offer is still scored. Hard filters come in a later step.</dd>
+      </div>
+      <div>
+        <dt>Versions</dt>
+        <dd>Each save is a new version. A run that already started keeps the version it began with.</dd>
+      </div>
+      <div>
+        <dt>Privacy</dt>
+        <dd>Stored in your database only. Never written to logs or traces.</dd>
+      </div>
+    </dl>
+  </aside>
+}
