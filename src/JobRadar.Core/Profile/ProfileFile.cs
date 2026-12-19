@@ -54,7 +54,7 @@ public sealed class ProfileFile
     /// <summary>The largest profile file, in raw bytes (BOM included), that is read; a larger one is unreadable.</summary>
     public const int MaxBytes = 262144;
 
-    private readonly Lazy<Snapshot> _snapshot;
+    private readonly Lazy<ProfileFileSnapshot> _snapshot;
     private readonly PrivateDataGuard _guard;
 
     /// <summary>Reads <paramref name="options"/>' path lazily, through <paramref name="guard"/>.</summary>
@@ -65,7 +65,7 @@ public sealed class ProfileFile
         Options = options;
         _guard = guard;
         var fileReader = reader ?? new ProfileFileReader();
-        _snapshot = new Lazy<Snapshot>(
+        _snapshot = new Lazy<ProfileFileSnapshot>(
             () =>
             {
                 var snapshot = Read(options, fileReader);
@@ -87,10 +87,13 @@ public sealed class ProfileFile
     /// <summary>The lowercase SHA-256 hex of the file bytes, or null unless read.</summary>
     public string? Sha256 => Current.Sha256;
 
-    /// <summary>Throws <see cref="PrivateDataLockedException"/> while the guard is closed.</summary>
-    internal void EnsureOpen() => _guard.EnsureOpen();
+    /// <summary>
+    /// Checks the guard once and returns everything the read found, as one consistent value: throws
+    /// <see cref="PrivateDataLockedException"/> while the guard is closed.
+    /// </summary>
+    public ProfileFileSnapshot Read() => Current;
 
-    private Snapshot Current
+    private ProfileFileSnapshot Current
     {
         get
         {
@@ -99,16 +102,16 @@ public sealed class ProfileFile
         }
     }
 
-    private static Snapshot Read(ProfileOptions options, IProfileFileReader fileReader)
+    private static ProfileFileSnapshot Read(ProfileOptions options, IProfileFileReader fileReader)
     {
         if (options.Path is not { } path)
         {
-            return new Snapshot(ProfileFileState.NotConfigured, null, null);
+            return new ProfileFileSnapshot(ProfileFileState.NotConfigured, null, null);
         }
 
         if (options.IsRejected || Directory.Exists(path))
         {
-            return new Snapshot(ProfileFileState.Unreadable, null, null);
+            return new ProfileFileSnapshot(ProfileFileState.Unreadable, null, null);
         }
 
         byte[] bytes;
@@ -118,22 +121,22 @@ public sealed class ProfileFile
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
-            return new Snapshot(options.IsExplicit ? ProfileFileState.NotFound : ProfileFileState.NotConfigured, null, null);
+            return new ProfileFileSnapshot(options.IsExplicit ? ProfileFileState.NotFound : ProfileFileState.NotConfigured, null, null);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
         {
-            return new Snapshot(ProfileFileState.Unreadable, null, null);
+            return new ProfileFileSnapshot(ProfileFileState.Unreadable, null, null);
         }
 
         if (bytes.Length > MaxBytes)
         {
-            return new Snapshot(ProfileFileState.Unreadable, null, null);
+            return new ProfileFileSnapshot(ProfileFileState.Unreadable, null, null);
         }
 
         using var reader = new StreamReader(new MemoryStream(bytes), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
         var text = reader.ReadToEnd();
         var hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-        return new Snapshot(ProfileFileState.Read, text, hash);
+        return new ProfileFileSnapshot(ProfileFileState.Read, text, hash);
     }
 
     /// <summary>
@@ -154,6 +157,7 @@ public sealed class ProfileFile
 
         return buffer[..total];
     }
-
-    private sealed record Snapshot(ProfileFileState State, string? Text, string? Sha256);
 }
+
+/// <summary>What one read of the profile file found: the state, and the text and SHA-256 hex when it was read.</summary>
+public sealed record ProfileFileSnapshot(ProfileFileState State, string? Text, string? Sha256);
