@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CV · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="cv.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, home">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="12" cy="12" r="1.75" fill="currentColor"/>
+        </svg>
+        Job Radar
+      </a>
+      <div class="session">
+        <span class="who" title="Signed in as">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Sign out</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>CV · Upload refused</p>
+        <h1>The CV the radar <em>reads you by.</em></h1>
+        <p class="lead">One CV at a time. Upload a new one to replace it; if the new file can't be read, this one stays.</p>
+
+        <div class="notice notice-stop" role="alert">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 7v6.5M12 16.6v.1" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+          <p><strong>Not stored: this file has no readable text.</strong> It looks like a scan or an image. Export your CV as a text PDF or DOCX and try again. Your current CV is unchanged.</p>
+        </div>
+
+        <section class="panel" aria-labelledby="doc-name">
+          <span class="kept"><span class="dot dot-on" aria-hidden="true"></span>Still in use</span>
+          <div class="doc">
+            <div class="doc-mark" aria-hidden="true"><span>PDF</span></div>
+            <div>
+              <h2 class="doc-name" id="doc-name">cv-alex-demo-2026.pdf</h2>
+              <dl class="doc-meta">
+                <div><dt>Type</dt><dd>PDF</dd></div>
+                <div><dt>Size</dt><dd>312 KB</dd></div>
+                <div><dt>Uploaded</dt><dd><time datetime="2026-12-12T18:03:00Z">12 Dec 2026, 18:03 UTC</time></dd></div>
+              </dl>
+            </div>
+          </div>
+        </section>
+
+        <form class="upload" method="post" action="/profile/cv" enctype="multipart/form-data">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <div class="panel">
+            <label class="upload-title" for="cv-file">Replace the CV</label>
+            <p class="upload-hint" id="cv-hint">The new file takes this one's place only if its text can be read.</p>
+            <div class="well well-invalid">
+              <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path d="M9 4h10l6 6v18H9z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M19 4v6h6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M17 23v-8m-3.5 3.5L17 15l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <input class="file" id="cv-file" name="file" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required aria-invalid="true" aria-describedby="cv-error cv-hint cv-limits">
+            </div>
+            <p class="field-error" id="cv-error">
+              <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 4.5V9M8 11.4v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+              <span>scanned-cv.pdf: no readable text found.</span>
+            </p>
+            <div class="upload-foot">
+              <p class="limits" id="cv-limits"><strong>PDF or DOCX</strong> · up to 5 MB · text, not scans</p>
+              <button class="btn btn-primary" type="submit">Upload CV</button>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+            <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
+            <line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/>
+            <circle class="blip" cx="24" cy="24" r="2.5"/>
+          </svg>
+          <span class="panel-label" id="usage-title">Why a file is refused</span>
+        </div>
+        <dl class="facts">
+          <div>
+            <dt>Not PDF or DOCX</dt>
+            <dd>Only PDF and DOCX are read, and the file's content must match its extension.</dd>
+          </div>
+          <div>
+            <dt>Over 5 MB</dt>
+            <dd>The file is too large. Export it without embedded images.</dd>
+          </div>
+          <div>
+            <dt>Can't be opened</dt>
+            <dd>The file is damaged or incomplete. Save it again and retry.</dd>
+          </div>
+          <div>
+            <dt>No text</dt>
+            <dd>A scan or an image-only file. Export it as text.</dd>
+          </div>
+          <div>
+            <dt>Took too long</dt>
+            <dd>Reading stopped after 10 seconds. Try a simpler export.</dd>
+          </div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · private, single owner</div>
+  </footer>
+</body>
+</html>
