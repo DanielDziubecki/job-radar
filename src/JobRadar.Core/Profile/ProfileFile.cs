@@ -93,6 +93,9 @@ public sealed class ProfileFile
     /// </summary>
     public ProfileFileSnapshot Read() => Current;
 
+    /// <summary>Checks the guard only, without reading: throws <see cref="PrivateDataLockedException"/> while it is closed.</summary>
+    internal void EnsureAllowed() => _guard.EnsureOpen();
+
     private ProfileFileSnapshot Current
     {
         get
