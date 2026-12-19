@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Text.Json.Nodes;
@@ -834,11 +835,14 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
     {
         // Offers are scored in id order (001, 002, 003): 001 is answered and 003 throws, so a call for 002 would have
         // been made in between had the hard filter not dropped it.
+        ThrowingForMarkerChatClient? thrower = null;
         var run = await ArrangeAsync(
             profileFile: ProfileFileKind.None,
             savedPreferences: "Fictional preferences.",
             hardFilters: new HardFilterInput(WorkMode: "on-site"),
-            wrapRanking: (_, inner) => new ThrowingForMarkerChatClient(inner, "synthetic-003"));
+            wrapRanking: (_, inner) => thrower = new ThrowingForMarkerChatClient(inner, "synthetic-003"));
+        Assert.NotNull(thrower);
+        Assert.Empty(thrower.FailedCalls);
 
         var summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
 
@@ -852,6 +856,7 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
 
         Assert.Empty(run.Ranking.CallsFor("synthetic-002"));
         Assert.Single(run.Ranking.CallsFor("synthetic-001"));
+        Assert.Contains("synthetic-003", Assert.Single(thrower.FailedCalls), StringComparison.Ordinal);
         Assert.Equal(PipelineStageStatus.Failed, summary[PipelineStage.Ranking].Status);
         Assert.Equal(nameof(InvalidOperationException), summary[PipelineStage.Ranking].ErrorType);
         Assert.Equal(PipelineStageStatus.NotRun, summary[PipelineStage.Digest].Status);
@@ -861,15 +866,28 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         Assert.Empty(summary.HardFilterRejections.OfferIds);
     }
 
-    /// <summary>Passes calls to the scripted client, but throws for a call whose user message holds <paramref name="marker"/>.</summary>
+    /// <summary>
+    /// Passes calls to the scripted client, but throws for a call whose user message holds <paramref name="marker"/>.
+    /// Each refused call's user message is recorded in <see cref="FailedCalls"/> before the throw.
+    /// </summary>
     private sealed class ThrowingForMarkerChatClient(IChatClient inner, string marker) : DelegatingChatClient(inner)
     {
+        private readonly ConcurrentQueue<string> failedCalls = new();
+
+        /// <summary>The user messages of the calls this client refused, in order; empty until it throws.</summary>
+        public IReadOnlyCollection<string> FailedCalls => failedCalls.ToArray();
+
         public override Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
         {
             var received = messages.ToList();
-            return received.Any(m => m.Role == ChatRole.User && m.Text.Contains(marker, StringComparison.Ordinal))
-                ? throw new InvalidOperationException("synthetic ranking failure")
-                : base.GetResponseAsync(received, options, cancellationToken);
+            var userText = string.Join("\n", received.Where(m => m.Role == ChatRole.User).Select(m => m.Text));
+            if (!userText.Contains(marker, StringComparison.Ordinal))
+            {
+                return base.GetResponseAsync(received, options, cancellationToken);
+            }
+
+            failedCalls.Enqueue(userText);
+            throw new InvalidOperationException("synthetic ranking failure");
         }
     }
 
