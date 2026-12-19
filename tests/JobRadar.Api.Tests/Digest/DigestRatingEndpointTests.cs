@@ -28,6 +28,9 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
     private static readonly DateTimeOffset T1 = new(2026, 12, 18, 6, 30, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset T2 = T1.AddMinutes(9).AddTicks(4321 * TimeSpan.TicksPerMicrosecond);
 
+    // Synthetic signing material, built at run time from parts; never a real one.
+    private static readonly string Signer = string.Concat(Enumerable.Repeat("synthetic-rating-signing-", 2)) + Guid.NewGuid().ToString("N");
+
     // ---- AC1: an unrated item shows both buttons in a rating form, neither current ----------------------------
 
     [Fact]
@@ -48,8 +51,9 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
 
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var form = RatingForm(page, item);
-            Assert.Matches("<button[^>]*name=\"vote\" value=\"up\"", form);
-            Assert.Matches("<button[^>]*name=\"vote\" value=\"down\"", form);
+            Assert.Matches("<button[^>]*type=\"submit\"[^>]*name=\"vote\" value=\"up\"", form);
+            Assert.Matches("<button[^>]*type=\"submit\"[^>]*name=\"vote\" value=\"down\"", form);
+            Assert.Equal(2, Regex.Count(form, "<button"));
             Assert.Single(AntiforgeryField().Matches(form));
             Assert.DoesNotContain("aria-pressed=\"true\"", form, StringComparison.Ordinal);
         }
@@ -226,7 +230,7 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task EachRatingPostLogsOneInformationEventWithOnlyTheItemIdAndTheVoteAndNoTitleOrReason()
+    public async Task EachRatingPostLogsOneInformationEventWithOnlyTheItemIdAndTheVoteAndNoTitleReasonTokenOrKey()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         var canary = TelemetryCanary.Create();
@@ -260,7 +264,7 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
             [$"{item} Up", $"{item} Down"],
             events.Select(e => $"{Value(e, "DigestItemId")} {Value(e, "Vote")}"));
         Assert.All(events, e => Assert.Equal(["DigestItemId", "Vote", "{OriginalFormat}"], e.State.Select(p => p.Key).Order(StringComparer.Ordinal)));
-        string[] forbidden = [canary.Value, token];
+        string[] forbidden = [canary.Value, token, Signer];
         foreach (var text in logs.Entries.SelectMany(e => e.AllText()))
         {
             Assert.All(forbidden, value => Assert.DoesNotContain(value, text, StringComparison.Ordinal));
@@ -331,6 +335,7 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
             builder.UseSetting("ConnectionStrings:JobRadar", connectionString);
             var settings = PrivateDataTestSettings.Open();
             settings["ConnectionStrings:JobRadar"] = connectionString;
+            settings["Digest:LinkSigningKey"] = Signer;
             builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings)));
             builder.ConfigureLogging(logging => logging.AddProvider(logs ?? new CollectingLoggerProvider()).SetMinimumLevel(LogLevel.Trace));
             builder.ConfigureTestServices(services =>
