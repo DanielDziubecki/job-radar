@@ -135,7 +135,12 @@ failed) or 2 (refused, or bad arguments):
   the batch with no member outside it and in no earlier digest). `--preview` ranks and selects but writes no digest
   and delivers nothing; it adds `preview_offer_ids=` (the would-be digest, in order). Both batch modes refuse with
   `refused=guard_closed` while the private-data guard is closed, before any query; `--rehearsal` refuses with
-  `refused=folder_missing` without the folder. It ignores the scheduler's paused flag.
+  `refused=folder_missing` without the folder. The guard is checked again once the run lock is held, so a guard that
+  closed during the wait still refuses. Any other argument (a misspelled `--preview`, say) refuses with
+  `refused=bad_arguments` and runs nothing. In a batch run, an offer whose extraction or ranking request failed
+  (deferred) fails the run (`status=failed`, exit 1) before anything is previewed or published, so a preview never lists
+  a partial ranking that a later publication would change: run the same `--batch <id> [--preview]` again. It ignores
+  the scheduler's paused flag.
 - `dotnet JobRadar.Worker.dll scheduler pause` sets `pipeline_scheduler.paused`, then waits (no time limit) for a run
   in progress to end; once it prints `scheduler=paused`, no run is in progress and every due scheduled run is skipped
   (logged at Information) until `scheduler resume`.
@@ -165,7 +170,8 @@ The runbook, in the staging `worker` service (Railway shell or a one-off command
 8. **Resume**: `scheduler resume`.
 
 For production, list the worker's variable names in Railway (never their values) and check that no
-`Ingestion__Sources__fixture__*`, `PrivateData__*` or `Llm__Steps__*` setting exists, and that `/health` answers 200.
+`Ingestion__Sources__fixture__*`, `PrivateData__*`, `Llm__Steps__*` or `Llm__Embeddings__*` setting exists, and that
+`/health` answers 200.
 
 ## Google sign-in (the api)
 
