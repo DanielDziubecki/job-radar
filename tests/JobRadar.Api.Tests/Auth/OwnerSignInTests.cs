@@ -30,6 +30,7 @@ public sealed partial class OwnerSignInTests
     [InlineData("/", "/signin?ReturnUrl=%2F")]
     [InlineData("/no-such-route", "/signin?ReturnUrl=%2Fno-such-route")]
     [InlineData("/digest", "/signin?ReturnUrl=%2Fdigest")]
+    [InlineData("/digest/feedback/no-such-route", "/signin?ReturnUrl=%2Fdigest%2Ffeedback%2Fno-such-route")]
     public async Task ASignedOutRequestToAPageRedirectsToSignInWithALocalReturnUrlAndContactsNoOidcEndpoint(string path, string expected)
     {
         await using var google = new FakeGoogle();
@@ -330,22 +331,30 @@ public sealed partial class OwnerSignInTests
     // ---- AC10: X-Forwarded-Proto and -For only from known networks, one hop -----------------------------
 
     [Theory]
-    [InlineData("198.51.100.9", "203.0.113.7", "http", "198.51.100.9")]
-    [InlineData("10.1.2.3", "203.0.113.7", "https", "203.0.113.7")]
-    [InlineData("10.1.2.3", "198.51.100.1, 203.0.113.7", "https", "203.0.113.7")]
+    // An untrusted peer: nothing is applied.
+    [InlineData("10.0.0.0/8", "198.51.100.9", "203.0.113.7", "https", "http", "198.51.100.9")]
+    // A trusted peer: Proto and For are applied.
+    [InlineData("10.0.0.0/8", "10.1.2.3", "203.0.113.7", "https", "https", "203.0.113.7")]
+    // A trusted peer whose last hop is trusted too: only that last hop is applied (ForwardLimit 1).
+    [InlineData("10.0.0.0/8", "10.1.2.3", "203.0.113.7, 10.9.9.9", "http, https", "https", "10.9.9.9")]
+    // An explicit list replaces the loopback default: a loopback peer outside it is ignored.
+    [InlineData("10.0.0.0/8", "127.0.0.1", "203.0.113.7", "https", "http", "127.0.0.1")]
+    // An empty list trusts only loopback.
+    [InlineData("", "127.0.0.1", "203.0.113.7", "https", "https", "203.0.113.7")]
+    [InlineData("", "10.1.2.3", "203.0.113.7", "https", "http", "10.1.2.3")]
     public async Task ForwardedHeadersAreAppliedOnlyFromKnownNetworksAndOnlyForTheLastHop(
-        string peer, string forwardedFor, string expectedScheme, string expectedRemoteIp)
+        string knownNetworks, string peer, string forwardedFor, string forwardedProto, string expectedScheme, string expectedRemoteIp)
     {
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(
             google,
-            new Dictionary<string, string?> { [SyntheticAuth.KnownNetworksSetting] = "10.0.0.0/8" },
+            new Dictionary<string, string?> { [SyntheticAuth.KnownNetworksSetting] = knownNetworks },
             peer: IPAddress.Parse(peer));
         var browser = new TestBrowser(CreateClient(factory, new Uri("http://localhost")));
 
         using var response = await browser.GetAsync("/signin", new Dictionary<string, string>
         {
-            ["X-Forwarded-Proto"] = "https",
+            ["X-Forwarded-Proto"] = forwardedProto,
             ["X-Forwarded-For"] = forwardedFor,
         });
 

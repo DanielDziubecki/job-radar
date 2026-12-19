@@ -1,3 +1,4 @@
+using JobRadar.Api.Auth;
 using JobRadar.Core.Digest;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.Extensions.Options;
@@ -9,6 +10,7 @@ namespace JobRadar.Api.Pages.Digest;
 /// valid token answers 200, a tampered or missing one 400, and a blank signing key 503. Nothing is looked up or
 /// written, and the token is never shown or logged.
 /// </summary>
+[UnauthorizedWithoutRedirect]
 public sealed class FeedbackModel(IOptions<DigestOptions> options) : PageModel
 {
     /// <summary>Which page to show.</summary>
