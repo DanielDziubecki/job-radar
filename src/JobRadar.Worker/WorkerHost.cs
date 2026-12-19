@@ -63,6 +63,8 @@ public static class WorkerHost
         ArgumentNullException.ThrowIfNull(args);
         if (args.Length > 0 && args[0] == MigrateCommand.Name)
         {
+            // MigrateCommand resolves only OfferDbContext (EF Core's UseNpgsql) and never IDbConnectionFactory, so this
+            // host needs no WithDriverLogging override: the factory AddJobRadarDatabase registers is unused here.
             var builder = Host.CreateApplicationBuilder(args[1..]);
             builder.Services.AddJobRadarDatabase();
             configure?.Invoke(builder);
