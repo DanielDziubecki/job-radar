@@ -576,7 +576,74 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         Assert.Equal(before, await ScoreRowsAsync(db));
     }
 
+    // ---- #63 review: local Development is bound to the database each private operation actually uses ----
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task InLocalDevelopmentAConnectionReloadedToANonLocalDatabaseDuringScoringGetsNoPrivateCommand()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var offer = await SeedReadyAsync(db, "reload");
+        var before = await ScoreRowsAsync(db);
+        // A remote target (TEST-NET, never reachable) the configuration switches to while the model answers.
+        var remote = new NpgsqlConnectionStringBuilder(db) { Host = "192.0.2.10", Timeout = 1 }.ConnectionString;
+        var settings = PrivateDataTestSettings.Open();
+        settings["ConnectionStrings:JobRadar"] = db;
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+        var opened = new CountingConnectionInterceptor();
+        var fake = new ReloadingChatClient(
+            new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(77, "Private reason.", "Private gap"))),
+            () => configuration["ConnectionStrings:JobRadar"] = remote);
+        var services = new ServiceCollection();
+        services.AddLogging(logging => logging.ClearProviders());
+        // As the app registers it: each resolved context reads the connection string again.
+        services.AddDbContext<OfferDbContext>((provider, options) => options
+            .UseNpgsql(provider.GetRequiredService<IConfiguration>()["ConnectionStrings:JobRadar"])
+            .AddInterceptors(opened));
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddSingleton<IHostEnvironment>(new NamedHostEnvironment(Environments.Development));
+        services.AddSingleton<IEnvironmentVariableReader>(new FixedEnvironmentVariables());
+        services.AddSingleton(provider => new ProfileFile(new ProfileOptions(profile.Path, IsExplicit: true), provider.GetRequiredService<PrivateDataGuard>()));
+        services.AddSingleton<IProfileProvider>(provider => new FileProfileProvider(provider.GetRequiredService<ProfileFile>()));
+        services.AddJobRadarRanking(configuration);
+        services.AddKeyedSingleton<IChatClient>(LlmSteps.Ranking, fake);
+        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        Assert.Equal(PrivateDataMode.LocalDevelopment, provider.GetRequiredService<PrivateDataGuard>().Evaluate().Mode);
+
+        var error = await Assert.ThrowsAsync<PrivateDataLockedException>(() => provider.GetRequiredService<IRankingJob>().RunAsync(CancellationToken.None));
+
+        Assert.Equal(PrivateDataLockReason.ConflictingSignals, error.Reason);
+        Assert.Equal(1, fake.Calls);
+        Assert.Equal(0, opened.OpeningsTo("192.0.2.10"));
+        Assert.Equal(before, await ScoreRowsAsync(db));
+    }
+
     // ---- helpers ----------------------------------------------------------------------------------------
+
+    /// <summary>A ranking model whose answer arrives after the deployment's connection string was changed.</summary>
+    private sealed class ReloadingChatClient(ScriptedChatClient inner, Action reload) : IChatClient
+    {
+        private int _calls;
+
+        public int Calls => Volatile.Read(ref _calls);
+
+        public async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _calls);
+            var response = await inner.GetResponseAsync(messages, options, cancellationToken);
+            reload();
+            return response;
+        }
+
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+        public void Dispose() => inner.Dispose();
+    }
 
     /// <summary>A guard opened by substituted staging markers and the flag, for profile files built outside a container.</summary>
     private static PrivateDataGuard OpenGuard() => new(

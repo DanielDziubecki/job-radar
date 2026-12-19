@@ -140,6 +140,7 @@ public sealed partial class RankingJob(
         await using (scope.ConfigureAwait(false))
         {
             var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
+            guard.EnsureOpenFor(context);
 
             // Both queries read one snapshot; it ends before any model call.
             var snapshot = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
@@ -308,6 +309,9 @@ public sealed partial class RankingJob(
         await using (scope.ConfigureAwait(false))
         {
             var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
+
+            // The context reads the connection string again; the guard checks the target this write actually uses.
+            guard.EnsureOpenFor(context);
             var row = await context.OfferScores
                 .SingleOrDefaultAsync(s => s.OfferId == offerId && s.ProfileVersion == profileVersion, cancellationToken).ConfigureAwait(false);
             if (row is null)

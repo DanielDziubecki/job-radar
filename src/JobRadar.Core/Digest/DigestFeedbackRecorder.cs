@@ -1,3 +1,4 @@
+using JobRadar.Core.PrivateData;
 using JobRadar.Core.Storage;
 using Microsoft.EntityFrameworkCore;
 
@@ -26,14 +27,17 @@ public interface IDigestFeedbackRecorder
 /// <summary>
 /// Keeps one <c>digest_feedback</c> row per digest item with one upsert statement, so concurrent clicks never fail
 /// on the key. A different vote replaces the stored one and its <c>recorded_at</c>; the same vote changes nothing.
-/// The time comes from <see cref="TimeProvider"/>, cut to Postgres' microseconds. Logs nothing.
+/// The time comes from <see cref="TimeProvider"/>, cut to Postgres' microseconds. Logs nothing. Before its first
+/// command it checks the private-data guard against the database its context actually targets, and throws
+/// <see cref="PrivateDataLockedException"/> while the guard is closed or that target is not approved.
 /// </summary>
-public sealed class DigestFeedbackRecorder(OfferDbContext context, TimeProvider timeProvider) : IDigestFeedbackRecorder
+public sealed class DigestFeedbackRecorder(OfferDbContext context, TimeProvider timeProvider, PrivateDataGuard guard) : IDigestFeedbackRecorder
 {
     /// <inheritdoc />
     public async Task<DigestFeedbackResult> RecordAsync(DigestLinkClaims claims, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(claims);
+        guard.EnsureOpenFor(context);
         var now = timeProvider.GetUtcNow().ToUniversalTime();
         var recordedAt = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
         var vote = claims.Vote.ToString();
