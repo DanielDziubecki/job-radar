@@ -914,10 +914,11 @@ public sealed class OpenRouterClientTests
         Assert.Equal([4, 4, 2], requests.Select(r => Body(r).GetProperty("input").GetArrayLength()));
         Assert.Equal(
             inputs,
-            requests.SelectMany(r => Body(r).GetProperty("input").EnumerateArray().Select(e => e.GetString()!)));
+            requests.SelectMany(r => Body(r).GetProperty("input").EnumerateArray().Select(e => e.GetString())));
         Assert.Equal(Enumerable.Range(0, 10).Select(i => (float)i), result.Select(e => e.Vector.Span[0]));
         Assert.NotNull(result.AdditionalProperties);
-        Assert.Equal(0.004 + 0.004 + 0.002, (double)result.AdditionalProperties[LlmUsage.CostKey]!, 12);
+        var cost = Assert.IsType<double>(result.AdditionalProperties[LlmUsage.CostKey]);
+        Assert.Equal(0.004 + 0.004 + 0.002, cost, 12);
     }
 
     [Fact]
