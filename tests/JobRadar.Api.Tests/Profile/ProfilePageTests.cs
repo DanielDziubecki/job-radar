@@ -43,7 +43,7 @@ public sealed partial class ProfilePageTests(PostgresContainerFixture postgres) 
         await using var factory = CreateFactory(db, google, sql);
         var browser = new TestBrowser(CreateClient(factory));
         await GoogleSignIn.SignInOwnerAsync(browser, google);
-        var token = await AntiforgeryTokenAsync(browser, "/");
+        var token = await AntiforgeryTokenAsync(browser, "/digests/latest");
 
         using var get = await browser.GetAsync("/profile");
         using var post = await browser.PostFormAsync("/profile", [new("__RequestVerificationToken", token), new("Preferences", "Fictional preferences.")]);
@@ -173,7 +173,7 @@ public sealed partial class ProfilePageTests(PostgresContainerFixture postgres) 
         await using var factory = CreateFactory(db, google, sql, railway: FixedEnvironmentVariables.Production());
         var browser = new TestBrowser(CreateClient(factory));
         await GoogleSignIn.SignInOwnerAsync(browser, google);
-        var token = await AntiforgeryTokenAsync(browser, "/");
+        var token = await AntiforgeryTokenAsync(browser, "/digests/latest");
 
         using var get = await browser.GetAsync("/profile");
         var page = await get.Content.ReadAsStringAsync();

@@ -3,6 +3,7 @@ using JobRadar.Api.Logging;
 using JobRadar.Core.Database;
 using JobRadar.Core.Digest;
 using JobRadar.Core.Health;
+using JobRadar.Core.Pipeline;
 using JobRadar.Core.PrivateData;
 using JobRadar.Core.Telemetry;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
@@ -17,6 +18,9 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddJobRadarDatabase();
 builder.Services.AddJobRadarSchemaReadiness();
 builder.Services.AddJobRadarDigestFeedback(builder.Configuration);
+// The owner's digest pages: the guarded reader, and Pipeline:TimeZone, the zone their dates are shown in.
+builder.Services.AddJobRadarDigestReader();
+builder.Services.AddJobRadarPipelineOptions(builder.Configuration);
 // /profile: the guard every private read and write checks, and the clock a save is stamped with.
 builder.Services.AddJobRadarPrivateDataGuard();
 builder.Services.TryAddSingleton(TimeProvider.System);
