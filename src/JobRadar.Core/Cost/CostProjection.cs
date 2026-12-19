@@ -385,8 +385,9 @@ public static partial class CostProjection
     /// <summary>
     /// Every price entry by model, each field read from configuration exactly once into an immutable snapshot and
     /// validated, so the projection and the hash use the same declarations even if configuration reloads meanwhile, and
-    /// an invalid entry gives no approval even for a model no step uses. An entry without a Model is incomplete and gives
-    /// invalid_price: dropping it could leave a lower declaration in force.
+    /// an invalid entry gives no approval even for a model no step uses. An entry whose trimmed Model is blank or not a
+    /// plain pinned <c>vendor/model</c> slug (a preset <c>@…</c>, a <c>:variant</c>, an <c>openrouter/…</c> router or any
+    /// other malformed slug) gives invalid_price: grouping it apart could leave a lower declaration in force.
     /// </summary>
     private static Dictionary<string, List<PriceDeclaration>> Prices(IConfiguration configuration)
     {
@@ -403,7 +404,11 @@ public static partial class CostProjection
                 entry[nameof(RawPrice.TokenBound)],
                 entry[nameof(RawPrice.Coverage)]);
             var model = raw.Model?.Trim();
-            if (string.IsNullOrEmpty(model))
+            if (string.IsNullOrEmpty(model)
+                || model.StartsWith('@')
+                || model.Contains(':', StringComparison.Ordinal)
+                || model.StartsWith("openrouter/", StringComparison.Ordinal)
+                || !PinnedSlug().IsMatch(model))
             {
                 throw new Rejected(CostRejection.InvalidPrice, $"{entry.Path}:{nameof(RawPrice.Model)}");
             }
@@ -477,9 +482,9 @@ public static partial class CostProjection
     /// <summary>
     /// A finite invariant decimal of at least 0 that a <see cref="decimal"/> holds exactly: digits with an optional
     /// fraction and exponent, and no sign other than <c>+</c>. A minus sign is refused outright, even on a value that
-    /// would round to zero (<c>-0</c>, <c>-1e-29</c>), and so are NaN, infinities and values that would be rounded
-    /// (more than 28 significant digits, a non-zero value below 1e-28) or overflow, so no declaration can turn into
-    /// another number than the one written. A <paramref name="positive"/> field (a token rate) refuses zero too. An
+    /// would round to zero (<c>-0</c>, <c>-1e-29</c>), and so are NaN, infinities and values a decimal can't hold
+    /// exactly: more than 28 decimal places once trailing zeros are dropped, or digits scaled to those places above
+    /// 79228162514264337593543950335 (2^96 - 1), so no declaration can turn into another number than the one written. A <paramref name="positive"/> field (a token rate) refuses zero too. An
     /// omitted field (absent from configuration) is invalid when required and null otherwise; a configured blank value
     /// is malformed, never read as omitted.
     /// </summary>
@@ -496,6 +501,12 @@ public static partial class CostProjection
     }
 
     private const int MaxDecimalDigits = 28;
+
+    /// <summary>The digits of <see cref="MaxMantissa"/>.</summary>
+    private const int MaxMantissaDigits = 29;
+
+    /// <summary>The largest mantissa a <see cref="decimal"/> holds: 2^96 - 1 = 79228162514264337593543950335.</summary>
+    private static readonly BigInteger MaxMantissa = (BigInteger.One << 96) - 1;
 
     private static decimal? ExactNonNegativeDecimal(string text)
     {
@@ -520,9 +531,18 @@ public static partial class CostProjection
         var scaleExponent = (long)exponent - fraction.Length;
         var significant = digits.TrimEnd('0');
         scaleExponent += digits.Length - significant.Length;
-        if (significant.Length > MaxDecimalDigits
-            || scaleExponent < -MaxDecimalDigits
-            || significant.Length + scaleExponent > MaxDecimalDigits)
+        // A decimal holds the value exactly when its scale is at most 28 and the digits scaled to it fit in 96 bits.
+        // Both are checked here, because decimal.Parse would round a value such as 8.0000000000000000000000000001.
+        // The length check keeps the BigInteger small: more than 29 digits before the scale is applied can't fit.
+        var scale = Math.Max(0L, -scaleExponent);
+        if (scale > MaxDecimalDigits || significant.Length + scaleExponent + scale > MaxMantissaDigits)
+        {
+            return null;
+        }
+
+        var scaledMantissa = BigInteger.Parse(significant, NumberStyles.None, CultureInfo.InvariantCulture)
+            * BigInteger.Pow(10, (int)(scaleExponent + scale));
+        if (scaledMantissa > MaxMantissa)
         {
             return null;
         }
