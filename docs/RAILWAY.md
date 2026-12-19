@@ -44,39 +44,43 @@ the first two; the third is one click per service.
 
 ## Setting it up (once)
 
-On a machine with the Railway CLI 5.42.1+ (`npm i -g @railway/cli`), Node 22+, git and openssl:
+On a machine with the Railway CLI 5.42.1+ (`npm i -g @railway/cli`), Node 22+, git and openssl.
+The api refuses to start without its Google sign-in settings, and the bootstrap deploys the api as
+soon as it has named the domains, so on a fresh project the services are created and the api's
+settings set **before** the bootstrap runs:
 
 1. Sign up at railway.com with GitHub and take the Hobby plan. When Railway asks to install its
    GitHub app, give it only this repository.
 2. `railway login`
-3. `bash scripts/railway-bootstrap.sh` from this repository. It creates the project, applies the
-   file to `production`, duplicates it to `staging` and applies it there, asks for the OpenRouter
-   key in a hidden prompt, generates the link-signing key, names the domains
-   `job-radar.up.railway.app` and `job-radar-staging.up.railway.app` (when free), and deploys
-   `origin/main` once in each environment. It asks before each apply and is safe to run again.
-4. In Railway, for `worker` and `api` in both environments: Settings → Source → automatic deploys
+3. Create the Google OAuth client ("Google sign-in" below). Its callback URIs only need the domain
+   names the bootstrap will give the api, `job-radar.up.railway.app` and
+   `job-radar-staging.up.railway.app`; nothing has to be deployed for that.
+4. Create the services without deploying, from this repository:
+   ```bash
+   npm ci --prefix .railway --ignore-scripts    # the pinned SDK railway.ts imports
+   railway init --name job-radar
+   railway config apply --environment production
+   railway environment new staging --duplicate production --json | cat
+   railway config apply --environment staging
+   ```
+   These are the bootstrap's first steps; it skips them when it finds the project and
+   environments already there.
+5. Set `Auth__OwnerEmail`, `Auth__Google__ClientId`, `Auth__Google__ClientSecret` and
+   `ForwardedHeaders__KnownNetworks` on `api` in both environments, each with `--skip-deploys`
+   ("Google sign-in" below).
+6. `bash scripts/railway-bootstrap.sh` from this repository. It finds the project and environments,
+   shows the plan and asks before each apply, asks for the OpenRouter key in a hidden prompt,
+   generates the link-signing key, names the domains `job-radar.up.railway.app` and
+   `job-radar-staging.up.railway.app` (when free), and deploys `origin/main` once in each
+   environment, now with every api setting in place. It is safe to run again. If it could not name
+   a domain as planned, add the domain it printed to the Google client's redirect URIs before
+   signing in.
+7. In Railway, for `worker` and `api` in both environments: Settings → Source → automatic deploys
    → Disable. Railway's IaC creates a GitHub service with a deploy trigger on `main`; left on,
    every merge would reach production before staging and the smoke tests.
-5. The tokens for the ai-factory: Project → Settings → Tokens, one project token for `staging` and
+8. The tokens for the ai-factory: Project → Settings → Tokens, one project token for `staging` and
    one for `production`, typed into the ai-factory's `scripts/setup-railway.sh` on the VPS (ai-factory
    `docs/SETUP.md`, "Railway").
-
-The bootstrap does not set the api's Google sign-in settings, and the api refuses to start without
-them. On a fresh project, set them **before** the bootstrap's first api deploy:
-
-1. Create the Google OAuth client first ("Google sign-in" below). The callback URIs only need the
-   domain names the bootstrap will give the api, `job-radar.up.railway.app` and
-   `job-radar-staging.up.railway.app`; nothing has to be deployed for that.
-2. Create the services without deploying: `railway init --name job-radar`, then
-   `railway config apply --environment production`,
-   `railway environment new staging --duplicate production --json | cat`, and
-   `railway config apply --environment staging` (the bootstrap's first steps).
-3. Set `Auth__OwnerEmail`, `Auth__Google__ClientId`, `Auth__Google__ClientSecret` and
-   `ForwardedHeaders__KnownNetworks` on `api` in both environments, each with `--skip-deploys`.
-4. Run `bash scripts/railway-bootstrap.sh` (step 3 above). It finds the project and environments
-   already there, sets the remaining secrets, names the domains and deploys with every api setting
-   in place. If it could not name a domain as planned, add the domain it printed to the Google
-   client's redirect URIs before signing in.
 
 The worker's profile (`Profile__Path`, [PROFILE.md](PROFILE.md)) is a file outside this repository;
 until it is set in Railway, the worker runs without one, as it does outside Development.
