@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Ingestion;
+using JobRadar.Core.PrivateData;
 using JobRadar.Core.Storage;
 using JobRadar.Worker.Ingestion;
 using Microsoft.Extensions.Configuration;
@@ -115,14 +117,29 @@ public sealed class TempDirectory : IDisposable
 
 public static class IngestionServices
 {
+    /// <summary>A private-data guard opened explicitly, as in Railway staging with <c>PrivateData:Enabled=true</c>.</summary>
+    public static PrivateDataGuard OpenGuard() => Guard("staging", PrivateDataTestSettings.Open());
+
+    /// <summary>A private-data guard closed as in Railway production.</summary>
+    public static PrivateDataGuard ClosedGuard() => Guard("production", PrivateDataTestSettings.Open());
+
+    private static PrivateDataGuard Guard(string railwayName, Dictionary<string, string?> settings)
+    {
+        var railway = new FixedEnvironmentVariables();
+        railway.Set(PrivateDataGuard.EnvironmentNameVariable, railwayName);
+        return new PrivateDataGuard(railway, new ConfigurationBuilder().AddInMemoryCollection(settings).Build(), new NamedHostEnvironment("Production"));
+    }
+
     /// <summary>
     /// The worker's ingestion registration over in-memory configuration under <c>Ingestion</c>, with the
-    /// given store, extra source factories and logger provider.
+    /// given store, extra source factories and logger provider. The private-data guard is open unless the test
+    /// passes another one: fixture sources read only while it is open.
     /// </summary>
     public static ServiceProvider Build(
         IDictionary<string, string?> ingestionSettings,
         IRawOfferStore store,
         CollectingLoggerProvider? logs = null,
+        PrivateDataGuard? guard = null,
         params IOfferSourceFactory[] factories)
     {
         var configuration = new ConfigurationBuilder()
@@ -137,6 +154,7 @@ public static class IngestionServices
                 logging.AddProvider(logs);
             }
         });
+        services.AddSingleton(guard ?? OpenGuard());
         services.AddJobRadarIngestion(configuration);
         services.AddSingleton(store);
         foreach (var factory in factories)

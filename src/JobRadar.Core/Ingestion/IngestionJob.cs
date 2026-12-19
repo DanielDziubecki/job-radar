@@ -13,14 +13,30 @@ public interface IIngestionJob
     Task<IngestionRunSummary> RunAsync(CancellationToken cancellationToken);
 }
 
-/// <summary>The outcome of one run: one entry per enabled source.</summary>
-public sealed record IngestionRunSummary(IReadOnlyList<SourceRunSummary> Sources);
+/// <summary>
+/// The outcome of one run: one entry per enabled source, and <see cref="Fixture"/>, the content-free outcome of the
+/// Fixture sources: <see cref="FixtureOff"/> when none is enabled, a skip reason
+/// (<see cref="FixtureOfferSource.GuardClosedReason"/>, <see cref="FixtureOfferSource.FolderMissingReason"/>) when the
+/// first enabled one was skipped, otherwise <see cref="FixtureIngested"/>.
+/// </summary>
+public sealed record IngestionRunSummary(IReadOnlyList<SourceRunSummary> Sources)
+{
+    /// <summary>No Fixture source is enabled.</summary>
+    public const string FixtureOff = "off";
+
+    /// <summary>A Fixture source was read.</summary>
+    public const string FixtureIngested = "ingested";
+
+    /// <summary>The Fixture outcome of the run.</summary>
+    public string Fixture { get; init; } = FixtureOff;
+}
 
 /// <summary>
 /// The outcome for one source. <see cref="SourceFailed"/> is true when the source threw; the counts then
-/// hold what was processed before it did (all zero when it threw before yielding anything).
+/// hold what was processed before it did (all zero when it threw before yielding anything). <see cref="SkipReason"/>
+/// is the reason code of a source that read nothing on purpose (all counts zero; not a failure), else null.
 /// </summary>
-public sealed record SourceRunSummary(string Source, int New, int Updated, int Unchanged, int Failed, bool SourceFailed);
+public sealed record SourceRunSummary(string Source, int New, int Updated, int Unchanged, int Failed, bool SourceFailed, string? SkipReason = null);
 
 /// <summary>
 /// Pulls every enabled source from the <see cref="OfferSourceRegistry"/> and saves each offer through the
@@ -38,12 +54,18 @@ public sealed partial class IngestionJob(
     public async Task<IngestionRunSummary> RunAsync(CancellationToken cancellationToken)
     {
         var summaries = new List<SourceRunSummary>();
+        string? fixture = null;
         foreach (var source in registry.GetEnabledSources())
         {
-            summaries.Add(await RunSourceAsync(source, cancellationToken).ConfigureAwait(false));
+            var summary = await RunSourceAsync(source, cancellationToken).ConfigureAwait(false);
+            summaries.Add(summary);
+            if (fixture is null && string.Equals(source.Settings?.Kind, FixtureOfferSource.KindName, StringComparison.OrdinalIgnoreCase))
+            {
+                fixture = summary.SkipReason ?? IngestionRunSummary.FixtureIngested;
+            }
         }
 
-        return new IngestionRunSummary(summaries);
+        return new IngestionRunSummary(summaries) { Fixture = fixture ?? IngestionRunSummary.FixtureOff };
     }
 
     private async Task<SourceRunSummary> RunSourceAsync(ConfiguredSource configured, CancellationToken cancellationToken)
@@ -54,6 +76,12 @@ public sealed partial class IngestionJob(
         {
             // Created inside the failure boundary: a source that can't be built fails alone.
             var source = configured.Create();
+            if (source.SkipReason() is { } skipReason)
+            {
+                LogSourceSkipped(logger, name, skipReason);
+                return new SourceRunSummary(name, 0, 0, 0, 0, SourceFailed: false, skipReason);
+            }
+
             var scope = scopes.CreateAsyncScope();
             await using var scopeLifetime = scope.ConfigureAwait(false);
             var store = scope.ServiceProvider.GetRequiredService<IRawOfferStore>();
@@ -99,6 +127,9 @@ public sealed partial class IngestionJob(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Ingestion source {Source} skipped entry {Entry}: {Reason}")]
     private static partial void LogEntrySkipped(ILogger logger, string source, string entry, string reason);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Ingestion source {Source} skipped: {SkipReason}")]
+    private static partial void LogSourceSkipped(ILogger logger, string source, string skipReason);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Ingestion source {Source} failed ({ExceptionType})")]
     private static partial void LogSourceFailed(ILogger logger, string source, string exceptionType);
