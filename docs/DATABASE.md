@@ -1,10 +1,11 @@
 # Database: offer storage and migrations
 
-JobRadar stores offers, digests, ratings and cost approvals in Postgres in ten tables, created by seven EF Core
+JobRadar stores offers, digests, ratings, cost approvals and the owner's profile in Postgres in eleven tables, created by eight EF Core
 migrations in `src/JobRadar.Core/Storage/Migrations`: `InitialOfferStorage` creates the first three,
 `AddOfferExtractions` adds `offer_extractions`, `AddOfferEmbeddings` adds `offer_embeddings`,
 `AddOfferScores` adds `offer_scores`, `AddDigests` adds `digests` and `digest_items`,
-`AddDigestFeedback` adds `digest_feedback`, and `AddCostApprovals` (the latest) adds `cost_approvals`:
+`AddDigestFeedback` adds `digest_feedback`, `AddCostApprovals` adds `cost_approvals`, and `AddOwnerProfile` (the
+latest) adds `owner_profile`:
 
 | Table | Holds |
 | --- | --- |
@@ -13,11 +14,12 @@ migrations in `src/JobRadar.Core/Storage/Migrations`: `InitialOfferStorage` crea
 | `offer_salary_ranges` | The salary ranges of an offer, in order: contract type, min, optional max, ISO 4217 currency, period (`Hour`, `Day`, `Month`, `Year`). |
 | `offer_extractions` | The extraction state, one row per extracted raw offer (`raw_offer_id` is the key): the content hash it was extracted from, status (`Succeeded` or `Failed`), attempts, a failure reason code, the reported cost in USD (`cost_usd`, null when none was reported) and `extracted_at`. A raw offer with no row here, or with a row for another content hash, is extracted (at LLM cost) on the next extraction run. |
 | `offer_embeddings` | The deduplication embedding, one row per embedded offer (`offer_id` is the key; deleted with its offer): the embedding `model` id that made it, `text_hash` (lowercase SHA-256 hex of the embedded text), the `vector` (`real[]`) and `embedded_at`. A row is used only while its model is the pinned `Llm:Embeddings:Model` and its hash matches the offer's current text; otherwise the offer is embedded again (at LLM cost) on the next deduplication run. |
-| `offer_scores` | The ranking outcome, one row per scored offer and profile version (key `(offer_id, profile_version)`; deleted with its offer): `profile_version` (the lowercase SHA-256 hex of the profile file), the raw offer's `content_hash` it was scored from, status (`Succeeded` or `Failed`), `score` (0–100), `reason` (one paragraph), `gaps` (`text[]`, the missing skills in answer order), attempts, a failure reason code, `cost_usd` (null when none was reported) and `scored_at`. Score, reason and gaps are null on a `Failed` row. See "When an offer is scored" below. |
+| `offer_scores` | The ranking outcome, one row per scored offer and profile version (key `(offer_id, profile_version)`; deleted with its offer): `profile_version` (the run's profile version: `owner_profile.version`, or the lowercase SHA-256 hex of the profile file when there is no row), the raw offer's `content_hash` it was scored from, status (`Succeeded` or `Failed`), `score` (0–100), `reason` (one paragraph), `gaps` (`text[]`, the missing skills in answer order), attempts, a failure reason code, `cost_usd` (null when none was reported) and `scored_at`. Score, reason and gaps are null on a `Failed` row. See "When an offer is scored" below. |
 | `digests` | One row per composed digest, empty ones included: identity `id`, `composed_at` (UTC), `profile_version` (the profile version whose scores it used) and `offer_count`. |
 | `digest_items` | One row per offer a digest listed: identity `id` (the 👍/👎 link tokens carry it), `digest_id` (deleted with its digest), `offer_id` (an offer listed in a digest cannot be deleted), `position` from 1 (unique per digest) and the `score` it was listed with. See "Which offers a digest lists" below. |
 | `digest_feedback` | The 👍/👎 rating of a digest item, one row per item (`digest_item_id` is the key; deleted with its item): `vote` (`Up` or `Down`) and `recorded_at` (UTC), when the current vote was recorded. Personal data: never logged. See "Ratings: `digest_feedback`" below. |
 | `cost_approvals` | One row per approval the worker's `cost-project` command recorded: identity `id`, `environment`, `assumptions_hash` (lowercase SHA-256 hex of every assumption), `projected_monthly_usd`, `warning` (above 80% of the $30 budget), `breakdown` (`jsonb`: per step, its requests and USD a month), `created_at` (the clock truncated to whole microseconds, the column's precision) and `expires_at` (exactly 30 days later). No foreign keys; nothing private. See "Cost approvals: `cost_approvals`" below. |
+| `owner_profile` | The owner's profile, **at most one row** (`id` = 1, enforced by the check `CK_owner_profile_single_row`): `preferences` (the "What I'm looking for" text, at most 8,000 characters, LF line endings), `hard_filters` (`jsonb`, default `[]`; nothing writes it until M1-T9), `version` (`character(64)`, see below) and `updated_at` (UTC). Personal data: never logged. See "The owner's profile: `owner_profile`" below. |
 
 EF Core records applied migrations in `__EFMigrationsHistory`.
 
@@ -73,6 +75,27 @@ rows. The data-only load in "Restoring the data" and the revert of `AddCostAppro
 `FindValidAsync` runs the projection again first, so the row counts only while the current settings still pass
 validation, the environment and `assumptions_hash` match, and `expires_at` is still in the future. If `cost-project`
 rejects the current settings, correct them and run `cost-project` again.
+
+## The owner's profile: `owner_profile`
+
+The `/profile` page (docs/PROFILE.md) writes the one row; the worker reads it once per run as the run's profile
+snapshot. `version` is the lowercase SHA-256 hex of the UTF-8 canonical JSON
+`{"preferences":<text>,"hardFilters":<hard_filters>}` (no whitespace, preferences after CRLF→LF): saving the same
+text keeps the version (only `updated_at` changes), any other text gives a new one, and the next run then scores
+every passing offer again at LLM cost. Old-version `offer_scores` rows stay.
+
+The row is private and is read and written only through an open private-data guard. It can't be recreated from
+anything else, so **back it up before any rollback past `AddOwnerProfile`** (its `Down` drops the table and the saved
+text with it):
+
+```bash
+install -d -m 700 "$HOME/jobradar-backups"
+(umask 077 && pg_dump --format=custom --no-owner --table=owner_profile --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" --file="$HOME/jobradar-backups/owner-profile-before-revert.dump")
+```
+
+Once `AddOwnerProfile` is applied again, restore it with
+`pg_restore --data-only --table=owner_profile --exit-on-error --dbname=… "$HOME/jobradar-backups/owner-profile-before-revert.dump"`,
+check `SELECT count(*), version FROM owner_profile GROUP BY version;` against the source, and delete the dump.
 
 ## Ratings: `digest_feedback`
 
@@ -231,9 +254,9 @@ this; a contracting change needs its own plan across two deploys.
 
 ## Reverting all offer migrations
 
-Reverting to before `InitialOfferStorage` runs the `Down` of `AddCostApprovals`, then of `AddDigestFeedback`, then of
+Reverting to before `InitialOfferStorage` runs the `Down` of `AddOwnerProfile`, then of `AddCostApprovals`, then of `AddDigestFeedback`, then of
 `AddDigests`, then of `AddOfferScores`, then of `AddOfferEmbeddings`, then of `AddOfferExtractions`
-and then of `InitialOfferStorage`, and **drops `cost_approvals`, `digest_feedback`, `digest_items`, `digests`,
+and then of `InitialOfferStorage`, and **drops `owner_profile`, `cost_approvals`, `digest_feedback`, `digest_items`, `digests`,
 `offer_scores`, `offer_embeddings`, `offer_extractions`, `raw_offers`, `offers` and
 `offer_salary_ranges` with all their data**. `migrate` cannot revert. Reverting is a manual
 operator step with the EF Core tools, for example:
@@ -242,16 +265,19 @@ operator step with the EF Core tools, for example:
 dotnet ef database update 0 --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
 ```
 
-or the same in plain SQL, which is what the seven migrations' `Down` do. `cost_approvals` references nothing. The dump
+or the same in plain SQL, which is what the eight migrations' `Down` do. Back up `owner_profile` first ("The owner's
+profile" above). `cost_approvals` references nothing. The dump
 below, taken at the latest schema, holds its rows, but the data-only load in "Restoring the data" leaves it out, so
 after that load the table is empty: run `cost-project` again in each environment that needs an approval. Only the
 whole-database restore at the end of that section brings its rows back. `digest_feedback` references
 `digest_items`, `digest_items` references `digests` and `offers`, `offer_scores` and
 `offer_embeddings` reference `offers` and `offer_extractions` references `raw_offers`, so they are
-dropped first, and all seven history entries go in the same transaction:
+dropped first, and all eight history entries go in the same transaction:
 
 ```sql
 BEGIN;
+DROP TABLE owner_profile;
+DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOwnerProfile';
 DROP TABLE cost_approvals;
 DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddCostApprovals';
 DROP TABLE digest_feedback;
