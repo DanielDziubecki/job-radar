@@ -284,6 +284,32 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
 
     [Fact]
     [Trait("Category", "Integration")]
+    public async Task ACreationClockWithSubMicrosecondTicksIsRecordedAtDatabasePrecisionAndHoldsUntilOneTickBeforeItsExpiry()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var clock = T.AddTicks(17);
+        var recorded = T.AddTicks(10);
+
+        Assert.Equal(0, (await RunAsync(db, Approvable(), clock)).ExitCode);
+
+        var row = Assert.Single(await ApprovalsAsync(db));
+        Assert.Equal(recorded, row.CreatedAt);
+        Assert.Equal(recorded.AddDays(30), row.ExpiresAt);
+        Assert.Equal(row.Id, (await FindValidAsync(db, Approvable(), Environment, row.ExpiresAt.AddTicks(-1)))?.Id);
+        Assert.Null(await FindValidAsync(db, Approvable(), Environment, row.ExpiresAt));
+    }
+
+    [Fact]
+    public void AnApprovalBuiltAtASubMicrosecondInstantKeepsTheSameCreationAndExpiryTheDatabaseStores()
+    {
+        var approval = new CostApproval(Environment, new string('a', 64), 1m, false, "[]", T.AddTicks(9));
+
+        Assert.Equal(T, approval.CreatedAt);
+        Assert.Equal(T.AddDays(30), approval.ExpiresAt);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
     public async Task ChangingALowerDuplicatePriceDeclarationInvalidatesTheApprovalThoughTheProjectionIsUnchanged()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
@@ -322,7 +348,7 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
 
     private sealed record CommandRun(int ExitCode, IReadOnlyCollection<CapturedLogEntry> Logs);
 
-    private static async Task<CommandRun> RunAsync(string connectionString, Dictionary<string, string?> settings)
+    private static async Task<CommandRun> RunAsync(string connectionString, Dictionary<string, string?> settings, DateTimeOffset? clock = null)
     {
         var logs = new CollectingLoggerProvider();
         var exitCode = await WorkerHost.RunAsync(["cost-project"], builder =>
@@ -330,7 +356,7 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
             builder.Configuration.AddInMemoryCollection(settings);
             builder.Configuration["ConnectionStrings:JobRadar"] = connectionString;
             builder.Configuration["RAILWAY_ENVIRONMENT_NAME"] = Environment;
-            builder.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(T));
+            builder.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(clock ?? T));
             builder.Logging.ClearProviders().AddProvider(logs).SetMinimumLevel(LogLevel.Information);
         });
         return new CommandRun(exitCode, logs.Entries);
