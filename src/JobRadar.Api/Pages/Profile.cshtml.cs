@@ -64,9 +64,6 @@ public sealed partial class ProfileModel(
     /// <summary>When the saved row was last saved, or null when there is none.</summary>
     public DateTimeOffset? SavedAt { get; private set; }
 
-    /// <summary>True right after a successful save.</summary>
-    public bool JustSaved { get; private set; }
-
     /// <summary>Shows the editor with the saved text, the empty editor, or the locked page.</summary>
     public async Task<IActionResult> OnGetAsync(CancellationToken cancellationToken)
     {
@@ -108,7 +105,6 @@ public sealed partial class ProfileModel(
         var row = await OwnerProfileStore.SaveAsync(context, submitted, timeProvider.GetUtcNow(), cancellationToken);
         LogSaved(logger, row.Version);
         Show(row);
-        JustSaved = true;
         return Page();
     }
 
