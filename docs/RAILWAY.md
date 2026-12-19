@@ -142,7 +142,9 @@ with `https://` and ends in `/signin-oidc`. An invalid CIDR stops the api at sta
    neither may remove an `Auth__*` or `ForwardedHeaders__*` variable (both are in `ignore`).
 3. After the factory deploys staging: sign in at `https://<staging domain>/` as the owner (the home
    page shows your email), and once with another Google account (it lands on "This account is not
-   allowed in", with no session). After promotion, production's `/health` answers 200.
+   allowed in", with no session). If the OAuth app is in Testing, that other account must be a test
+   user too. On that page press "Try another account": Google must show its account chooser; pick the
+   owner and the home page loads. After promotion, production's `/health` answers 200.
 
 Sessions last 8 hours (sliding). The api's Data Protection keys are not persisted, so every redeploy
 signs the owner out and old forms expire; sign in again.

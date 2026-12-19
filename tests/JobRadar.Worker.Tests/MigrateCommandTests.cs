@@ -68,11 +68,18 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
     {
         var connectionString = await postgres.CreateEmptyDatabaseAsync();
 
+        var password = new NpgsqlConnectionStringBuilder(connectionString).Password;
+        Assert.False(string.IsNullOrEmpty(password), "the fixture's connection string carries no password to look for");
+
         var run = await RunMigrateAsync(connectionString);
 
         Assert.Equal(0, run.ExitCode);
         Assert.Equal(AppTables, await AppTablesAsync(connectionString));
         Assert.Equal(6, (await HistoryAsync(connectionString)).Count);
+        var migrated = Assert.Single(run.Logs, e => e.Level == LogLevel.Information && e.Category.EndsWith("MigrateCommand", StringComparison.Ordinal));
+        Assert.StartsWith("Database migrated", migrated.Message, StringComparison.Ordinal);
+        Assert.Contains("6 migration(s) applied", migrated.Message, StringComparison.Ordinal);
+        AssertNoPassword(run, password);
     }
 
     [Fact]
@@ -80,7 +87,11 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
     public async Task MigrateOnAnAlreadyMigratedDatabaseExitsZeroAndChangesNothing()
     {
         var connectionString = await postgres.CreateEmptyDatabaseAsync();
-        Assert.Equal(0, (await RunMigrateAsync(connectionString)).ExitCode);
+        var password = new NpgsqlConnectionStringBuilder(connectionString).Password;
+        Assert.False(string.IsNullOrEmpty(password), "the fixture's connection string carries no password to look for");
+        var first = await RunMigrateAsync(connectionString);
+        Assert.Equal(0, first.ExitCode);
+        AssertNoPassword(first, password);
         var before = await SchemaSnapshotAsync(connectionString);
         var historyBefore = await HistoryRowsAsync(connectionString);
 
@@ -93,6 +104,7 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
         Assert.Contains(before, line => line.StartsWith("column digest_items.", StringComparison.Ordinal));
         Assert.Contains(before, line => line.StartsWith("column digest_feedback.", StringComparison.Ordinal));
         Assert.Equal(historyBefore, await HistoryRowsAsync(connectionString));
+        AssertNoPassword(run, password);
     }
 
     [Fact]
