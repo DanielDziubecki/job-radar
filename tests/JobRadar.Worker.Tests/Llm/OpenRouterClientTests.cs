@@ -931,7 +931,7 @@ public sealed class OpenRouterClientTests
 
         var spans = host.JobRadarSpans().Where(s => s.Tag("gen_ai.operation.name") == "embeddings").ToList();
         Assert.Equal(3, spans.Count);
-        Assert.Equal([0.004, 0.004, 0.002], spans.Select(s => (double)s.Activity.GetTagItem("gen_ai.usage.cost")!).Order().Reverse());
+        Assert.Equal([0.004, 0.004, 0.002], spans.Select(s => Assert.IsType<double>(s.Activity.GetTagItem("gen_ai.usage.cost"))).Order().Reverse());
     }
 
     // ---- M1-T11 AC6: an oversized embedding input is refused --------------------------------------------
@@ -966,7 +966,7 @@ public sealed class OpenRouterClientTests
     /// <summary>Answers an embeddings request with one vector per input, [n] for an input ending in n, and a cost of 0.001 per input.</summary>
     private static HttpResponseMessage EmbeddingPerInput(RecordedLlmRequest request)
     {
-        var inputs = Body(request).GetProperty("input").EnumerateArray().Select(e => e.GetString()!).ToList();
+        var inputs = Body(request).GetProperty("input").EnumerateArray().Select(e => e.GetString() ?? string.Empty).ToList();
         var data = string.Join(',', inputs.Select((input, i) =>
         {
             var digits = new string(input.Reverse().TakeWhile(char.IsAsciiDigit).Reverse().ToArray());

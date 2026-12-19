@@ -418,7 +418,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync();
         await using var command = new NpgsqlCommand("SELECT count(*) FROM cost_approvals", connection);
-        return (long)(await command.ExecuteScalarAsync())!;
+        return Assert.IsType<long>(await command.ExecuteScalarAsync());
     }
 
     /// <summary>Every column of every digest_feedback row (item, vote and recorded_at), so any rewrite shows.</summary>
