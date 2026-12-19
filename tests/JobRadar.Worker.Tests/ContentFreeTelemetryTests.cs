@@ -478,6 +478,73 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
         }
     }
 
+    // ---- M1-T9 AC8: a canary company hard filter that rejects an offer never reaches telemetry or the console -----
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ACanaryCompanyHardFilterThatRejectsAnOfferIsReportedByIdAndNeverReachesTelemetryOrStdout()
+    {
+        var canary = TelemetryCanary.Create();
+        var database = await postgres.CreateMigratedDatabaseAsync();
+        await using (var context = PostgresContainerFixture.NewContext(database))
+        {
+            await OwnerProfileStore.SaveAsync(context, "Fictional preferences: retrieval teams.", DateTimeOffset.UtcNow, CancellationToken.None);
+            var guard = new PrivateDataGuard(
+                FixedEnvironmentVariables.Staging(),
+                new ConfigurationBuilder().AddInMemoryCollection(PrivateDataTestSettings.Open()).Build(),
+                new NamedHostEnvironment(Environments.Production));
+            var filters = Assert.IsType<HardFilters>(HardFilters.Validate(new HardFilterInput(Company: canary.Value)).Filters);
+            Assert.NotNull(await OwnerProfileStore.SaveHardFiltersAsync(guard, context, filters, DateTimeOffset.UtcNow, CancellationToken.None));
+        }
+
+        var root = Directory.CreateTempSubdirectory("job-radar-canary-filter-").FullName;
+        await using var langfuse = new OtlpTestReceiver();
+        await using var otlp = new OtlpTestReceiver();
+        var extraction = new ScriptedChatClient()
+            .On("synthetic-001", ScriptedAnswer.Reply(ExtractionAnswer("001")))
+            .On("synthetic-002", ScriptedAnswer.Reply(ExtractionAnswer("002", company: canary.Value)));
+        var ranking = new ScriptedChatClient().On("synthetic-001", ScriptedAnswer.Reply(RankingAnswer(80, "Fits.", [])));
+        try
+        {
+            using var output = new CapturedConsole();
+            JobRadar.Core.Pipeline.PipelineRunSummary summary;
+            using (var host = BuildPipelineHost(langfuse, otlp, database, root, ranking, extraction))
+            {
+                await host.StartAsync();
+                summary = await host.Services.GetRequiredService<JobRadar.Core.Pipeline.IDailyPipeline>()
+                    .RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+                await host.StopAsync();
+            }
+
+            long rejected;
+            await using (var context = PostgresContainerFixture.NewContext(database))
+            {
+                rejected = await context.Offers.AsNoTracking().Where(o => o.Company == canary.Value).Select(o => o.Id).SingleAsync();
+            }
+
+            // Positive proof first: the canary offer was rejected and reported by id, and the run's telemetry arrived.
+            Assert.All(summary.Stages, s => Assert.Equal(JobRadar.Core.Pipeline.PipelineStageStatus.Succeeded, s.Status));
+            Assert.Empty(ranking.CallsFor("synthetic-002"));
+            Assert.Equal(new JobRadar.Core.Pipeline.HardFilterRejectionReport(1, [rejected]), summary.HardFilterRejections);
+            Assert.True(
+                await otlp.WaitUntilAsync(r => Otlp.Spans(r.Where(x => x.Path == "/v1/traces")).Any(span => span.Name == JobRadar.Core.Pipeline.DailyPipeline.RunSpanName)),
+                "the pipeline run span never reached OTLP");
+            Assert.True(
+                await langfuse.WaitUntilAsync(r => Otlp.Spans(r).Any(span => span.Name == JobRadar.Core.Pipeline.DailyPipeline.RunSpanName)),
+                "the pipeline run span never reached Langfuse");
+            Assert.True(
+                await otlp.WaitUntilAsync(r => Otlp.DetailedLogs(r.Where(x => x.Path == "/v1/logs")).Any(l => l.ScopeName == typeof(JobRadar.Core.Ranking.RankingJob).FullName)),
+                "no ranking log reached OTLP");
+
+            canary.AssertAbsentFrom(langfuse, otlp);
+            canary.AssertAbsentFrom(output);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static string RankingAnswer(int score, string reason, string[] gaps) => new System.Text.Json.Nodes.JsonObject
     {
         ["score"] = score,
@@ -485,10 +552,10 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
         ["gaps"] = new System.Text.Json.Nodes.JsonArray(gaps.Select(g => (System.Text.Json.Nodes.JsonNode?)System.Text.Json.Nodes.JsonValue.Create(g)).ToArray()),
     }.ToJsonString();
 
-    private static string ExtractionAnswer(string fixture) => new System.Text.Json.Nodes.JsonObject
+    private static string ExtractionAnswer(string fixture, string? company = null) => new System.Text.Json.Nodes.JsonObject
     {
         ["title"] = $"Synthetic Engineer {fixture}",
-        ["company"] = $"Fictional Company {fixture}",
+        ["company"] = company ?? $"Fictional Company {fixture}",
         ["seniority"] = "senior",
         ["contractTypes"] = new System.Text.Json.Nodes.JsonArray("B2B"),
         ["salaryRanges"] = new System.Text.Json.Nodes.JsonArray(),
@@ -504,7 +571,8 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
     /// A guard-open worker host (staging markers and the flag) exporting to Langfuse and OTLP, over two fixture offers,
     /// scripted extraction and embeddings, <paramref name="ranking"/>, the legacy digest settings and no profile.md.
     /// </summary>
-    private static IHost BuildPipelineHost(OtlpTestReceiver langfuse, OtlpTestReceiver otlp, string database, string root, ScriptedChatClient ranking)
+    private static IHost BuildPipelineHost(
+        OtlpTestReceiver langfuse, OtlpTestReceiver otlp, string database, string root, ScriptedChatClient ranking, ScriptedChatClient? extraction = null)
     {
         var fixtures = Directory.CreateDirectory(Path.Combine(root, "fixtures")).FullName;
         foreach (var fixture in new[] { "001", "002" })
@@ -531,7 +599,7 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
         var builder = WorkerHost.CreateBuilder(["--contentRoot", contentRoot, "--environment", "Production"]);
         builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings));
         builder.Services.AddSingleton<IEnvironmentVariableReader>(FixedEnvironmentVariables.Staging());
-        builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Extraction, new ScriptedChatClient()
+        builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Extraction, extraction ?? new ScriptedChatClient()
             .On("synthetic-001", ScriptedAnswer.Reply(ExtractionAnswer("001")))
             .On("synthetic-002", ScriptedAnswer.Reply(ExtractionAnswer("002"))));
         builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Ranking, ranking);

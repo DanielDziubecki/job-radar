@@ -73,6 +73,23 @@ public sealed record PipelineStageOutcome(PipelineStage Stage, PipelineStageStat
 }
 
 /// <summary>
+/// The offers the hard filters rejected before scoring in a run's completed Ranking stage: how many and their ids,
+/// ascending. Content-free: no offer or filter text. Empty when Ranking was skipped, did not run or failed.
+/// </summary>
+public sealed record HardFilterRejectionReport(int Count, IReadOnlyList<long> OfferIds)
+{
+    /// <summary>No rejection.</summary>
+    public static HardFilterRejectionReport Empty { get; } = new(0, []);
+
+    /// <summary>Equal when the counts and the ids (in order) are equal.</summary>
+    public bool Equals(HardFilterRejectionReport? other) =>
+        other is not null && Count == other.Count && OfferIds.SequenceEqual(other.OfferIds);
+
+    /// <inheritdoc />
+    public override int GetHashCode() => HashCode.Combine(Count, OfferIds.Count);
+}
+
+/// <summary>
 /// The outcome of one run: every stage (in order), the run's total cost (extraction + deduplication + ranking), the
 /// composed digest's id and the delivered path when it got that far, whether it was delivered, and whether it was
 /// delivered by the deadline (false when it was not delivered). When a cost-bearing stage threw before reporting its
@@ -93,6 +110,11 @@ public sealed record PipelineRunSummary(
     /// may have spent money <see cref="TotalCostUsd"/> does not include.
     /// </summary>
     public bool CostComplete { get; init; } = true;
+
+    /// <summary>
+    /// The offers the hard filters rejected before scoring, from a Ranking stage that completed; empty otherwise.
+    /// </summary>
+    public HardFilterRejectionReport HardFilterRejections { get; init; } = HardFilterRejectionReport.Empty;
 
     /// <summary>The outcome of <paramref name="stage"/>.</summary>
     public PipelineStageOutcome this[PipelineStage stage] => Stages.Single(s => s.Stage == stage);
@@ -176,6 +198,7 @@ public sealed partial class DailyPipeline(
         string? path = null;
         ComposedDigest? digest = null;
         DateTimeOffset? deliveredAt = null;
+        var rejections = HardFilterRejectionReport.Empty;
 
         var ok = await StageAsync(PipelineStage.Ingestion, outcomes, async () =>
         {
@@ -235,7 +258,9 @@ public sealed partial class DailyPipeline(
                     return StageResult.Skip(NoProfileReason);
                 }
 
-                return StageResult.Ok((await ranking.RunAsync(profile, cancellationToken).ConfigureAwait(false)).TotalCostUsd);
+                var ranked = await ranking.RunAsync(profile, cancellationToken).ConfigureAwait(false);
+                rejections = new HardFilterRejectionReport(ranked.RejectedOfferIds.Count, ranked.RejectedOfferIds);
+                return StageResult.Ok(ranked.TotalCostUsd);
             }, cancellationToken).ConfigureAwait(false);
             if (noProfile)
             {
@@ -310,7 +335,7 @@ public sealed partial class DailyPipeline(
         }
 
         run?.SetTag(OnTimeTag, onTime);
-        return new PipelineRunSummary(outcomes, total, digestId, path, ok && !skipped, onTime, deadline) { CostComplete = costComplete };
+        return new PipelineRunSummary(outcomes, total, digestId, path, ok && !skipped, onTime, deadline) { CostComplete = costComplete, HardFilterRejections = rejections };
     }
 
     /// <summary>Runs one stage in its span, records its outcome and returns whether it succeeded.</summary>
