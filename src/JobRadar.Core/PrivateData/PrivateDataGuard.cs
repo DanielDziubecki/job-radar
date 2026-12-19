@@ -1,4 +1,5 @@
 using System.Collections;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -138,19 +139,47 @@ public sealed class PrivateDataGuard(IEnvironmentVariableReader environment, ICo
         return decision.IsOpen ? decision : throw new PrivateDataLockedException(decision.Reason);
     }
 
+    /// <summary>
+    /// Like <see cref="EnsureOpen"/>, and also binds the decision to the database a private operation is about to
+    /// use: in local Development, every host of <paramref name="connectionString"/> (the one the resolved context or
+    /// connection actually holds, not the one the guard read) must be local, or the operation is refused with
+    /// ConflictingSignals. In staging the target is not checked (see docs/RAILWAY.md, accepted risk).
+    /// </summary>
+    public PrivateDataDecision EnsureOpenForDatabase(string? connectionString)
+    {
+        var decision = EnsureOpen();
+        if (decision.Mode == PrivateDataMode.LocalDevelopment && !IsLocalDatabase(connectionString))
+        {
+            throw new PrivateDataLockedException(PrivateDataLockReason.ConflictingSignals);
+        }
+
+        return decision;
+    }
+
+    /// <summary>
+    /// <see cref="EnsureOpenForDatabase"/> for the connection string <paramref name="context"/> holds: call it after
+    /// resolving a context and before its first private query or write, so a configuration reload between the guard's
+    /// evaluation and the operation can never send private data to a database the local mode did not approve.
+    /// </summary>
+    public PrivateDataDecision EnsureOpenFor(DbContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return EnsureOpenForDatabase(context.Database.GetConnectionString());
+    }
+
     internal static bool IsRailwayName(string name) => name.StartsWith(RailwayPrefix, StringComparison.OrdinalIgnoreCase);
 
     private PrivateDataDecision Decide()
     {
         var process = environment.Read();
-        if (ConfigurationDisagrees(process))
+        if (CaseVariantsDisagree(process) || ConfigurationDisagrees(process))
         {
             return PrivateDataDecision.Closed(PrivateDataLockReason.ConflictingSignals);
         }
 
         if (host.IsDevelopment())
         {
-            return process.Count == 0 && DatabaseIsLocal()
+            return process.Count == 0 && IsLocalDatabase(configuration[ConnectionStringKey])
                 ? PrivateDataDecision.Open(PrivateDataMode.LocalDevelopment)
                 : PrivateDataDecision.Closed(PrivateDataLockReason.ConflictingSignals);
         }
@@ -175,6 +204,15 @@ public sealed class PrivateDataGuard(IEnvironmentVariableReader environment, ICo
             ? PrivateDataDecision.Open(PrivateDataMode.Staging)
             : PrivateDataDecision.Closed(PrivateDataLockReason.StagingNotEnabled);
     }
+
+    /// <summary>
+    /// True when the process holds case variants of one Railway name (a case-sensitive environment allows them) whose
+    /// values differ: which one is "the" marker would depend on lookup order, so neither is trusted.
+    /// </summary>
+    private static bool CaseVariantsDisagree(IReadOnlyDictionary<string, string> process) =>
+        process
+            .GroupBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
+            .Any(group => group.Select(p => p.Value).Distinct(StringComparer.Ordinal).Skip(1).Any());
 
     /// <summary>
     /// True when configuration holds a <c>RAILWAY_*</c> setting that the process does not hold with the same value.
@@ -235,9 +273,8 @@ public sealed class PrivateDataGuard(IEnvironmentVariableReader environment, ICo
         return [effective];
     }
 
-    private bool DatabaseIsLocal()
+    private static bool IsLocalDatabase(string? connectionString)
     {
-        var connectionString = configuration[ConnectionStringKey];
         if (string.IsNullOrWhiteSpace(connectionString))
         {
             return false;

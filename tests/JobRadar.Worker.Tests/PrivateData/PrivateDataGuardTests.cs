@@ -169,6 +169,87 @@ public sealed class PrivateDataGuardTests
         Assert.Equal(testCase.Reason, locked.Reason);
     }
 
+    /// <summary>
+    /// A case-sensitive process environment can hold case variants of one Railway name. When their values disagree
+    /// the guard is closed as ConflictingSignals, whichever variant the reader lists first and whatever configuration
+    /// echoes, even when the exact uppercase variant and configuration both say staging.
+    /// </summary>
+    [Theory]
+    [InlineData("RAILWAY_ENVIRONMENT_NAME", "staging", "railway_environment_name", "production", "staging")]
+    [InlineData("railway_environment_name", "production", "RAILWAY_ENVIRONMENT_NAME", "staging", "staging")]
+    [InlineData("RAILWAY_ENVIRONMENT_NAME", "staging", "Railway_Environment_Name", "production", null)]
+    [InlineData("Railway_Environment_Name", "production", "RAILWAY_ENVIRONMENT_NAME", "staging", "production")]
+    [InlineData("RAILWAY_ENVIRONMENT_NAME", "staging", "RAILWAY_environment_name", "STAGING-2", "staging")]
+    public void ConflictingCaseVariantsOfAProcessRailwayMarkerKeepTheGuardClosed(string firstName, string firstValue, string secondName, string secondValue, string? configured)
+    {
+        var process = new OrderedEnvironmentVariables((firstName, firstValue), (secondName, secondValue));
+        var settings = Settings("true");
+        if (configured is not null)
+        {
+            settings["RAILWAY_ENVIRONMENT_NAME"] = configured;
+        }
+
+        var guard = new PrivateDataGuard(process, new ConfigurationBuilder().AddInMemoryCollection(settings).Build(), new NamedHostEnvironment("Production"));
+
+        var decision = guard.Evaluate();
+
+        Assert.False(decision.IsOpen, $"opened as {decision.Mode}");
+        Assert.Equal(PrivateDataLockReason.ConflictingSignals, decision.Reason);
+    }
+
+    [Fact]
+    public void CaseVariantsOfAProcessRailwayMarkerWithTheSameValueStillOpenOptedInStaging()
+    {
+        var process = new OrderedEnvironmentVariables(("RAILWAY_ENVIRONMENT_NAME", "staging"), ("railway_environment_name", "staging"));
+        var guard = new PrivateDataGuard(process, new ConfigurationBuilder().AddInMemoryCollection(Settings("true")).Build(), new NamedHostEnvironment("Production"));
+
+        var decision = guard.Evaluate();
+
+        Assert.True(decision.IsOpen);
+        Assert.Equal(PrivateDataMode.Staging, decision.Mode);
+    }
+
+    /// <summary>
+    /// Local Development is bound to the database a private operation actually uses: the connection string a
+    /// resolved context holds is checked again, so a target that changed after the guard was evaluated is refused.
+    /// </summary>
+    [Theory]
+    [InlineData("Host=db.example.test;Database=jobradar")]
+    [InlineData("Host=localhost,db.example.test;Database=jobradar")]
+    [InlineData("Database=jobradar")]
+    [InlineData("")]
+    [InlineData(null)]
+    public void InLocalDevelopmentADatabaseOperationOnANonLocalTargetIsRefused(string? target)
+    {
+        var guard = new PrivateDataGuard(new FixedEnvironmentVariables(), new ConfigurationBuilder().AddInMemoryCollection(Settings(null, LocalDatabase)).Build(), new NamedHostEnvironment("Development"));
+
+        var locked = Assert.Throws<PrivateDataLockedException>(() => guard.EnsureOpenForDatabase(target));
+
+        Assert.Equal(PrivateDataLockReason.ConflictingSignals, locked.Reason);
+    }
+
+    [Theory]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=other")]
+    [InlineData("Host=postgres:5433;Database=jobradar")]
+    public void InLocalDevelopmentADatabaseOperationOnALocalTargetIsAllowed(string target)
+    {
+        var guard = new PrivateDataGuard(new FixedEnvironmentVariables(), new ConfigurationBuilder().AddInMemoryCollection(Settings(null, LocalDatabase)).Build(), new NamedHostEnvironment("Development"));
+
+        var decision = guard.EnsureOpenForDatabase(target);
+
+        Assert.Equal(PrivateDataMode.LocalDevelopment, decision.Mode);
+    }
+
+    [Fact]
+    public void ADatabaseOperationWhileTheGuardIsClosedIsRefusedWithTheGuardsReason()
+    {
+        var guard = new PrivateDataGuard(FixedEnvironmentVariables.Production(), new ConfigurationBuilder().AddInMemoryCollection(Settings("true", LocalDatabase)).Build(), new NamedHostEnvironment("Production"));
+
+        var locked = Assert.Throws<PrivateDataLockedException>(() => guard.EnsureOpenForDatabase(LocalDatabase));
+
+        Assert.Equal(PrivateDataLockReason.Production, locked.Reason);
+    }
+
     [Fact]
     public void AnAppSettingsMarkerHiddenBehindAMatchingLaterProviderStillKeepsTheGuardClosed()
     {
@@ -233,6 +314,21 @@ public sealed class PrivateDataGuardTests
         new FixedEnvironmentVariables(testCase.Process),
         new ConfigurationBuilder().AddInMemoryCollection(testCase.Configuration).Build(),
         new NamedHostEnvironment(testCase.HostEnvironment));
+
+    /// <summary>A case-sensitive process environment listing its variables in a fixed order.</summary>
+    private sealed class OrderedEnvironmentVariables(params (string Name, string Value)[] variables) : IEnvironmentVariableReader
+    {
+        public IReadOnlyDictionary<string, string> Read()
+        {
+            var result = new OrderedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (var (name, value) in variables)
+            {
+                result.Add(name, value);
+            }
+
+            return result;
+        }
+    }
 
     private sealed class ThrowingReader : IEnvironmentVariableReader
     {

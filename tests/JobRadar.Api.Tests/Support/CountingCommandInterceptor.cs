@@ -61,3 +61,23 @@ public sealed class CountingProfileProvider(IProfileProvider inner) : IProfilePr
         return inner.GetProfile();
     }
 }
+
+/// <summary>Counts every connection an <c>OfferDbContext</c> is about to open, by the host it targets.</summary>
+public sealed class CountingConnectionInterceptor : DbConnectionInterceptor
+{
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> _hosts = new();
+
+    public int OpeningsTo(string host) => _hosts.Count(h => string.Equals(h, host, StringComparison.OrdinalIgnoreCase));
+
+    public override InterceptionResult ConnectionOpening(DbConnection connection, ConnectionEventData eventData, InterceptionResult result)
+    {
+        _hosts.Enqueue(connection.DataSource);
+        return result;
+    }
+
+    public override ValueTask<InterceptionResult> ConnectionOpeningAsync(DbConnection connection, ConnectionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+    {
+        _hosts.Enqueue(connection.DataSource);
+        return ValueTask.FromResult(result);
+    }
+}

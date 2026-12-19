@@ -428,6 +428,47 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         Assert.Empty(await DigestItemRowsAsync(db));
     }
 
+    // ---- #63 review: local Development is bound to the database the composer's context actually uses ----
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task InLocalDevelopmentAComposerContextOnANonLocalDatabaseIsRefusedBeforeAnyCommand()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var offer = await SeedAsync(db, "ready");
+        await ScoreAsync(db, offer, profile.Version, 80);
+        // The guard reads a local target, while the context the composer resolves targets a remote one (TEST-NET).
+        var remote = new NpgsqlConnectionStringBuilder(db) { Host = "192.0.2.10", Timeout = 1 }.ConnectionString;
+        var settings = new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:JobRadar"] = "Host=localhost;Database=jobradar",
+            ["Digest:LinkSigningKey"] = Signer,
+            ["Digest:FeedbackBaseUrl"] = BaseUrl,
+        };
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+        var opened = new CountingConnectionInterceptor();
+        var services = new ServiceCollection();
+        services.AddLogging(logging => logging.ClearProviders());
+        services.AddDbContext<OfferDbContext>(options => options.UseNpgsql(remote).AddInterceptors(opened));
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddSingleton<IHostEnvironment>(new NamedHostEnvironment(Environments.Development));
+        services.AddSingleton<IEnvironmentVariableReader>(new FixedEnvironmentVariables());
+        services.AddSingleton(provider => new ProfileFile(new ProfileOptions(profile.Path, IsExplicit: true), provider.GetRequiredService<PrivateDataGuard>()));
+        services.AddSingleton<IProfileProvider>(provider => new FileProfileProvider(provider.GetRequiredService<ProfileFile>()));
+        services.AddJobRadarDigest(configuration);
+        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        Assert.Equal(PrivateDataMode.LocalDevelopment, provider.GetRequiredService<PrivateDataGuard>().Evaluate().Mode);
+
+        var error = await Assert.ThrowsAsync<PrivateDataLockedException>(
+            () => provider.GetRequiredService<IDigestComposer>().ComposeAsync(CancellationToken.None));
+
+        Assert.Equal(PrivateDataLockReason.ConflictingSignals, error.Reason);
+        Assert.Equal(0, opened.OpeningsTo("192.0.2.10"));
+        Assert.Empty(await DigestRowsAsync(db));
+    }
+
     // ---- AC12: logs carry only ids and counts ---------------------------------------------------------
 
     [Fact]
