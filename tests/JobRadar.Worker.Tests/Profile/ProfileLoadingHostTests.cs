@@ -63,6 +63,23 @@ public sealed class ProfileLoadingHostTests : IDisposable
     }
 
     [Fact]
+    public async Task TheFirstReadOfTheProfileFileHappensInsideTheProfileLoadSpan()
+    {
+        var path = CopyExample();
+        var reader = new CountingFileReader();
+        var spans = new InMemorySpans();
+        using var host = BuildHost(path, new CollectingLoggerProvider(), spans, reader: reader);
+
+        await host.StartAsync();
+        host.Services.GetRequiredService<IProfileProvider>().GetProfile();
+        await host.StopAsync();
+
+        var span = Assert.Single(spans.Spans, IsProfileLoad);
+        Assert.Equal(1, reader.Reads);
+        Assert.Equal([span.Activity.SpanId], reader.ReadInside);
+    }
+
+    [Fact]
     public async Task LoadingTheExampleProfilePutsNoneOfItsTextAndNoRedactionMarkerInLogsOrSpans()
     {
         var path = CopyExample();
@@ -864,11 +881,17 @@ public sealed class ProfileLoadingHostTests : IDisposable
     {
         private int _reads;
 
+        private readonly System.Collections.Concurrent.ConcurrentQueue<ActivitySpanId> _inside = new();
+
         public int Reads => Volatile.Read(ref _reads);
+
+        /// <summary>For each read, the span it ran in (default when none).</summary>
+        public IReadOnlyList<ActivitySpanId> ReadInside => _inside.ToArray();
 
         public byte[] ReadBounded(string path)
         {
             Interlocked.Increment(ref _reads);
+            _inside.Enqueue(Activity.Current?.SpanId ?? default);
             return new ProfileFileReader().ReadBounded(path);
         }
     }

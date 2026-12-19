@@ -18,8 +18,8 @@ public interface IProfileProvider
 
 /// <summary>
 /// The <see cref="IProfileProvider"/> over <see cref="ProfileFile"/>. Every call checks the private-data guard first,
-/// even once the result is cached, through one guarded snapshot of the file. The first call through an open guard
-/// parses that snapshot inside a <c>profile.load</c> span and logs the outcome; the parsed profile (or the load
+/// even once the result is cached. The first call through an open guard reads the file and parses it inside a
+/// <c>profile.load</c> span and logs the outcome; the parsed profile (or the load
 /// failure) is cached for the process. A lock denial is never cached: once the guard reopens, the next call loads.
 /// </summary>
 public sealed partial class FileProfileProvider : IProfileProvider
@@ -52,30 +52,49 @@ public sealed partial class FileProfileProvider : IProfileProvider
     /// <inheritdoc />
     public Profile GetProfile()
     {
-        // The only guard check: a closed guard throws here, before anything is cached.
-        var snapshot = _file.Read();
         var result = Volatile.Read(ref _result);
         if (result is null)
         {
             lock (_gate)
             {
-                result = _result ??= Load(_file.Options, snapshot, _logger);
+                result = _result ??= Load(_file, _logger);
             }
+        }
+        else
+        {
+            // Cached, and still never returned through a closed guard.
+            _file.EnsureAllowed();
         }
 
         return result.Profile ?? throw result.Error ?? new ProfileLoadException(null, NotConfiguredReason);
     }
 
     /// <summary>
-    /// Reads and parses the file inside the <c>profile.load</c> span. Only the path, presence and the file hash are
-    /// recorded; a failure sets the span's status to Error with the fixed reason.
+    /// Checks the guard (a closed guard throws before any span or read, and nothing is cached), then reads and parses
+    /// the file inside the <c>profile.load</c> span: the first read, which fills the redaction matcher, runs inside it.
+    /// Only the path, presence and the file hash are recorded; a failure sets the span's status to Error with the
+    /// fixed reason.
     /// </summary>
-    private static Result Load(ProfileOptions options, ProfileFileSnapshot file, ILogger logger)
+    private static Result Load(ProfileFile profileFile, ILogger logger)
     {
+        profileFile.EnsureAllowed();
+        var options = profileFile.Options;
         using var span = JobRadarActivitySources.ActivitySource.StartActivity(ProfileServiceCollectionExtensions.LoadSpanName);
         if (options.Path is { } resolved)
         {
             span?.SetTag("profile.path", resolved);
+        }
+
+        ProfileFileSnapshot file;
+        try
+        {
+            file = profileFile.Read();
+        }
+        catch (PrivateDataLockedException)
+        {
+            // The guard closed since the check above: nothing was read, and nothing is cached.
+            span?.SetStatus(ActivityStatusCode.Error, nameof(PrivateDataLockedException));
+            throw;
         }
 
         span?.SetTag("profile.present", file.State == ProfileFileState.Read);
