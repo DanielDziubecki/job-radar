@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Home · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, home">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="12" cy="12" r="1.75" fill="currentColor"/>
+        </svg>
+        Job Radar
+      </a>
+      <div class="session">
+        <span class="who" title="Signed in as">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Sign out</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Signed in · Owner</p>
+        <h1>Good morning. <em>The radar is yours.</em></h1>
+        <p class="lead">You are signed in with Google as <code>owner.demo@example.test</code>, the only account allowed in.</p>
+
+        <section class="panel" aria-labelledby="empty-title">
+          <span class="panel-label">Nothing here yet</span>
+          <h2 id="empty-title">Your digest, profile and CV will live here.</h2>
+          <p>These pages arrive in the next steps of this milestone. Until then this is the quiet front door.</p>
+          <ul class="soon">
+            <li><span>Daily digest with reasons and gaps</span><span class="mono">soon</span></li>
+            <li><span>Profile preferences and hard filters</span><span class="mono">soon</span></li>
+            <li><span>CV upload, PDF or DOCX</span><span class="mono">soon</span></li>
+          </ul>
+        </section>
+
+        <dl class="facts">
+          <div>
+            <dt>Session</dt>
+            <dd>Lasts 8 hours and renews while you use it.</dd>
+          </div>
+          <div>
+            <dt>Deploys</dt>
+            <dd>Each new deploy signs you out; sign in with Google again.</dd>
+          </div>
+          <div>
+            <dt>Rating links</dt>
+            <dd>Links in older digests no longer record ratings. Earlier ratings are kept.</dd>
+          </div>
+        </dl>
+      </div>
+
+      <div class="radar" aria-hidden="true">
+        <svg viewBox="0 0 400 400" focusable="false">
+          <circle class="ring-faint" cx="200" cy="200" r="196"/>
+          <circle class="ring" cx="200" cy="200" r="150"/>
+          <circle class="ring-faint" cx="200" cy="200" r="104"/>
+          <circle class="ring" cx="200" cy="200" r="58"/>
+          <line class="ring-faint" x1="4" y1="200" x2="396" y2="200"/>
+          <line class="ring-faint" x1="200" y1="4" x2="200" y2="396"/>
+          <path class="sweep" d="M200 200 L338 59 A196 196 0 0 1 393 165 Z"/>
+          <line class="beam" x1="200" y1="200" x2="338" y2="59"/>
+          <circle class="blip" cx="300" cy="130" r="5"/>
+          <circle class="blip-dim" cx="120" cy="268" r="3"/>
+          <circle class="blip-dim" cx="250" cy="310" r="3"/>
+          <circle class="blip" cx="200" cy="200" r="4"/>
+        </svg>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · private, single owner</div>
+  </footer>
+</body>
+</html>

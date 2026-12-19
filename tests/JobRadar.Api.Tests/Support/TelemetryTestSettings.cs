@@ -2,7 +2,8 @@ namespace JobRadar.Api.Tests.Support;
 
 /// <summary>
 /// The telemetry settings a test host runs with. Added as the last configuration layer, it blanks all four
-/// telemetry settings, the LLM base URL and model settings and Profile:Path, so nothing from appsettings, environment variables or user secrets on the machine
+/// telemetry settings, the LLM base URL and model settings and Profile:Path, sets synthetic Auth settings and clears
+/// ForwardedHeaders:KnownNetworks, so nothing from appsettings, environment variables or user secrets on the machine
 /// (a live collector, a real Langfuse key) reaches a test, and then applies the test's own overrides.
 /// </summary>
 public static class TelemetryTestSettings
@@ -31,6 +32,11 @@ public static class TelemetryTestSettings
             [LlmRankingModel] = string.Empty,
             [LlmEmbeddingModel] = string.Empty,
             [ProfilePath] = string.Empty,
+            // Synthetic sign-in settings, so every host starts; tests that need others override them.
+            [SyntheticAuth.OwnerEmailSetting] = SyntheticAuth.OwnerEmail,
+            [SyntheticAuth.ClientIdSetting] = SyntheticAuth.ClientId,
+            [SyntheticAuth.ClientSecretSetting] = SyntheticAuth.ClientCredential,
+            [SyntheticAuth.KnownNetworksSetting] = string.Empty,
         };
         foreach (var (key, value) in overrides ?? new Dictionary<string, string?>())
         {

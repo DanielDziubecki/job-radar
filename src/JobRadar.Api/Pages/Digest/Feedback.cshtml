@@ -1,0 +1,39 @@
+@page "/digest/feedback"
+@model JobRadar.Api.Pages.Digest.FeedbackModel
+@{
+    ViewData["Title"] = "Rating links";
+    var (eyebrow, headline, lead) = Model.Outcome switch
+    {
+        FeedbackOutcome.Invalid => ("Rating link · Not valid", "This rating link is not valid.", "The link was changed or cut short on the way. Nothing was recorded, and any rating you gave earlier is kept as it was."),
+        FeedbackOutcome.Unavailable => ("Rating link · Unavailable", "Rating links are not available right now.", "This environment can't check rating links yet. Nothing was recorded, and any rating you gave earlier is kept as it was."),
+        _ => ("Rating link · Nothing recorded", "Rating links no longer record ratings.", "You opened a 👍 or 👎 link from an older digest. Opening it changed nothing, and any rating you gave earlier is kept as it was."),
+    };
+}
+<div>
+  <p class="eyebrow"><span class="dot" aria-hidden="true"></span>@eyebrow</p>
+  <h1>@headline</h1>
+  <p class="lead">@lead</p>
+
+  <section class="panel" aria-labelledby="why-title">
+    <span class="panel-label">Why the change</span>
+    <h2 id="why-title">A link should only ever show, never write.</h2>
+    <p>Mail scanners and link previews open links on their own, so a link that recorded a rating could rate offers you never saw. Rating moves into the app, behind your sign-in, in a later step.</p>
+  </section>
+
+  <div class="actions">
+    <a class="btn btn-quiet" href="/">Back to home</a>
+  </div>
+</div>
+
+<div class="radar" aria-hidden="true">
+  <svg viewBox="0 0 400 400" focusable="false">
+    <circle class="ring-faint" cx="200" cy="200" r="196"/>
+    <circle class="ring" cx="200" cy="200" r="150"/>
+    <circle class="ring-faint" cx="200" cy="200" r="104"/>
+    <circle class="ring" cx="200" cy="200" r="58"/>
+    <line class="ring-faint" x1="4" y1="200" x2="396" y2="200"/>
+    <line class="ring-faint" x1="200" y1="4" x2="200" y2="396"/>
+    <circle class="blip-dim" cx="200" cy="200" r="4"/>
+    <circle class="blip-dim" cx="282" cy="150" r="3"/>
+  </svg>
+</div>
