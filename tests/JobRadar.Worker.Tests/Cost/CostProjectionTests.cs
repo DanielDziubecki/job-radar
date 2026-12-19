@@ -222,6 +222,8 @@ public sealed class CostProjectionTests
         { "CostProjection:Prices:1:OutputUsdPerMillionTokens", "0e5", CostRejection.InvalidPrice },
         { "CostProjection:Prices:2:InputUsdPerMillionTokens", "0", CostRejection.InvalidPrice },
         { "CostProjection:Prices:2:OutputUsdPerMillionTokens", "0", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:OutputUsdPerMillionTokens", "", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:OutputUsdPerMillionTokens", "  ", CostRejection.InvalidPrice },
         { "CostProjection:Prices:2:TokenBound", null, CostRejection.InvalidPrice },
         { "CostProjection:Prices:2:TokenBound", "tokenizer", CostRejection.UnsupportedTokenBound },
         { "CostProjection:Prices:2:Coverage", null, CostRejection.UncoveredCharge },
@@ -438,6 +440,43 @@ public sealed class CostProjectionTests
         Assert.True(result.Warning);
     }
 
+    /// <summary>
+    /// <see cref="RoundTotal"/> with the same exact total, part of it in fractional overhead charges: extraction's input
+    /// rate 0.5 with overhead 1e-28 tokens and RequestUsd 0.0079995 (each request 0.0139995 + 5e-35 USD, 31 of them
+    /// 0.4339845 + 1.55e-33); embeddings' input rate 0.5 with overhead 0.333… (28 threes) tokens (each snapshot attempt
+    /// 0.002 + 1/6e-6 - 1/6e-34 USD, 93 of them 0.1860155 - 1.55e-33). Together 0.62, exactly as in RoundTotal.
+    /// </summary>
+    private static Dictionary<string, string?> FractionalOverheadTotal(int rescored)
+    {
+        var settings = RoundTotal(rescored);
+        settings["CostProjection:Prices:0:InputUsdPerMillionTokens"] = "0.5";
+        settings["CostProjection:Prices:0:RequestOverheadTokens"] = "1e-28";
+        settings["CostProjection:Prices:0:RequestUsd"] = "0.0079995";
+        settings["CostProjection:Prices:2:InputUsdPerMillionTokens"] = "0.5";
+        settings["CostProjection:Prices:2:RequestOverheadTokens"] = "0.3333333333333333333333333333";
+        return settings;
+    }
+
+    [Fact]
+    public void AnExactThirtyDollarTotalWithFractionalOverheadChargesIsApprovedNotRoundedOverTheBudget()
+    {
+        var result = Evaluate(FractionalOverheadTotal(2907));
+
+        Assert.True(result.Approved, result.Reason);
+        Assert.Equal(30m, result.MonthlyUsd);
+        Assert.True(result.Warning);
+    }
+
+    [Fact]
+    public void AnExactTwentyFourDollarTotalWithFractionalOverheadChargesHasNoWarning()
+    {
+        var result = Evaluate(FractionalOverheadTotal(2307));
+
+        Assert.True(result.Approved, result.Reason);
+        Assert.Equal(24m, result.MonthlyUsd);
+        Assert.False(result.Warning);
+    }
+
     // ---- AC11: the hash covers every assumption ----------------------------------------------------------------------
 
     public static TheoryData<string, string?> HashInputs() => new()
@@ -546,6 +585,18 @@ public sealed class CostProjectionTests
                 return found;
             }
         }
+    }
+
+    [Fact]
+    public void ChangingAValidPriceOfAModelNoStepUsesChangesTheHashButNotTheProjection()
+    {
+        var first = Evaluate(WithUnusedModelEntry());
+        var second = Evaluate(WithUnusedModelEntry("InputUsdPerMillionTokens", "0.4"));
+
+        Assert.True(second.Approved, second.Reason);
+        Assert.Equal(first.MonthlyUsd, second.MonthlyUsd);
+        Assert.NotEqual(first.AssumptionsHash, second.AssumptionsHash);
+        Assert.NotEqual(Evaluate(Baseline()).AssumptionsHash, first.AssumptionsHash);
     }
 
     [Fact]
