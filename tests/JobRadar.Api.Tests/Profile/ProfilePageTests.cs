@@ -162,7 +162,7 @@ public sealed partial class ProfilePageTests(PostgresContainerFixture postgres) 
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task WithTheGuardClosedTheOwnerSeesTheLockedPageWithoutTheStoredTextAndASaveIsRefusedWith403()
+    public async Task WithTheGuardClosedTheOwnerSeesTheLockedPageWith503WithoutTheStoredTextAndASaveIsRefusedWith403()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         var canary = TelemetryCanary.Create();
@@ -180,7 +180,8 @@ public sealed partial class ProfilePageTests(PostgresContainerFixture postgres) 
         using var post = await browser.PostFormAsync("/profile", [new("__RequestVerificationToken", token), new("Preferences", "Fictional replacement.")]);
         var refused = await post.Content.ReadAsStringAsync();
 
-        Assert.Equal(HttpStatusCode.OK, get.StatusCode);
+        // M1-T9: the locked page answers 503, as the hard-filters save does.
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, get.StatusCode);
         Assert.Contains(LockedHeadline, page, StringComparison.Ordinal);
         Assert.DoesNotContain(canary.Value, page, StringComparison.Ordinal);
         Assert.DoesNotContain("<textarea", page, StringComparison.Ordinal);
