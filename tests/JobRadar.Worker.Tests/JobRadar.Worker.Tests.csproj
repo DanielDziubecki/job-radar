@@ -35,6 +35,8 @@
     <Compile Include="../JobRadar.Api.Tests/Support/ExtractionRuleCases.cs" Link="Support/ExtractionRuleCases.cs" />
     <!-- The substituted process environment and host environment for the private-data guard. -->
     <Compile Include="../JobRadar.Api.Tests/Support/PrivateDataTestSupport.cs" Link="Support/PrivateDataTestSupport.cs" />
+    <!-- The synthetic PDF and DOCX builders, shared with the CV upload endpoint tests. -->
+    <Compile Include="../JobRadar.Api.Tests/Support/CvFixtures.cs" Link="Support/CvFixtures.cs" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Ingestion/Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
