@@ -1,5 +1,9 @@
 using System.Text;
+using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Digest;
+using JobRadar.Core.PrivateData;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 
 namespace JobRadar.Worker.Tests.Digest;
@@ -110,6 +114,7 @@ public sealed class FileDigestSenderTests : IDisposable
         byte[]? seenAtPublish = null;
         var sender = new FileDigestSender(
             Options.Create(new DigestDeliveryOptions { Directory = _directory }),
+            Guard(open: true),
             (temporary, _) =>
             {
                 // An exclusive open succeeds only once the writer has closed the file.
@@ -180,8 +185,32 @@ public sealed class FileDigestSenderTests : IDisposable
         Assert.Contains("Digest:Delivery:Directory", error.Message, StringComparison.Ordinal);
     }
 
+    // ---- #63 AC5: a closed private-data guard writes no file ------------------------------------------------
+
+    [Fact]
+    public async Task WithTheGuardClosedSendThrowsTheLockWithItsReasonAndWritesNoFile()
+    {
+        var published = false;
+        var sender = new FileDigestSender(
+            Options.Create(new DigestDeliveryOptions { Directory = _directory }),
+            Guard(open: false),
+            (_, _) => published = true);
+
+        var error = await Assert.ThrowsAsync<PrivateDataLockedException>(() => sender.SendAsync(Digest(12, "<html>twelve</html>"), CancellationToken.None));
+
+        Assert.Equal(PrivateDataLockReason.Production, error.Reason);
+        Assert.False(published);
+        Assert.Empty(Directory.GetFiles(_directory, "*", SearchOption.AllDirectories));
+    }
+
+    /// <summary>A guard over substituted markers: staging with the flag (open) or production (closed).</summary>
+    private static PrivateDataGuard Guard(bool open) => new(
+        open ? FixedEnvironmentVariables.Staging() : FixedEnvironmentVariables.Production(),
+        new ConfigurationBuilder().AddInMemoryCollection(PrivateDataTestSettings.Open()).Build(),
+        new NamedHostEnvironment(Environments.Production));
+
     private static FileDigestSender Sender(string? directory) =>
-        new(Options.Create(new DigestDeliveryOptions { Directory = directory }));
+        new(Options.Create(new DigestDeliveryOptions { Directory = directory }), Guard(open: true));
 
     /// <summary>
     /// A sender whose publish waits until every sender on <paramref name="barrier"/> has written its temporary file,
@@ -189,7 +218,7 @@ public sealed class FileDigestSenderTests : IDisposable
     /// of hanging it.
     /// </summary>
     private static FileDigestSender SenderAlignedOn(Barrier barrier, string directory) =>
-        new(Options.Create(new DigestDeliveryOptions { Directory = directory }), (temporary, target) =>
+        new(Options.Create(new DigestDeliveryOptions { Directory = directory }), Guard(open: true), (temporary, target) =>
         {
             if (!barrier.SignalAndWait(TimeSpan.FromSeconds(10)))
             {

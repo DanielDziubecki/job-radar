@@ -4,6 +4,7 @@ using JobRadar.Core.Digest;
 using JobRadar.Core.Extraction;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Pipeline;
+using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
 using JobRadar.Core.Ranking;
 using JobRadar.Core.Telemetry;
@@ -34,6 +35,8 @@ public static class WorkerHost
             .Bind(builder.Configuration.GetSection(WorkerOptions.SectionName))
             .ValidateOnStart();
         builder.Services.AddJobRadarTelemetry(TelemetryServiceCollectionExtensions.WorkerServiceName);
+        // Evaluated per run and per call; profile.md is read only by an open run that needs it, never at startup.
+        builder.Services.AddJobRadarPrivateDataGuard();
         builder.Services.AddJobRadarProfile(builder.Configuration);
         builder.Services.AddHostedService<HeartbeatService>();
         builder.Services.AddJobRadarDatabase();
@@ -64,6 +67,8 @@ public static class WorkerHost
         ArgumentNullException.ThrowIfNull(args);
         if (args.Length > 0 && args[0] == MigrateCommand.Name)
         {
+            // MigrateCommand resolves only OfferDbContext (EF Core's UseNpgsql) and never IDbConnectionFactory, so this
+            // host needs no WithDriverLogging override: the factory AddJobRadarDatabase registers is unused here.
             var builder = Host.CreateApplicationBuilder(args[1..]);
             builder.Services.AddJobRadarDatabase();
             configure?.Invoke(builder);

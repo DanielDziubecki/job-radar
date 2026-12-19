@@ -35,7 +35,7 @@ lockfile.
 Every other variable on these services is owned by the file too, except the ones in `ignore`: the
 secrets `Llm__ApiKey` and `Digest__LinkSigningKey`, the api's Google sign-in settings `Auth__*` and
 its proxy networks `ForwardedHeaders__*` (see "Google sign-in" below), the optional
-`Telemetry__*` and `Profile__Path`, and the worker's LLM and cost settings `Llm__Steps__*`,
+`Telemetry__*` and `Profile__Path`, `PrivateData__*` (see "Private data" below), and the worker's LLM and cost settings `Llm__Steps__*`,
 `Llm__Embeddings__*`, `Llm__Limits__*` and `CostProjection__*` ("Cost approval" below). Those live only in Railway. A variable added by hand in Railway and not ignored
 shows up in the next plan as a removal.
 
@@ -46,9 +46,10 @@ the first two; the third is one click per service.
 ## Setting it up (once)
 
 On a machine with the Railway CLI 5.42.1+ (`npm i -g @railway/cli`), Node 22+, git and openssl.
-The api refuses to start without its Google sign-in settings, and the bootstrap deploys the api as
-soon as it has named the domains, so on a fresh project the services are created and the api's
-settings set **before** the bootstrap runs:
+The api refuses to start without its Google sign-in settings, and the bootstrap deploys the api
+right after it has named the domains, so on a fresh project the services are created and the api's
+settings set **before** the bootstrap runs. The bootstrap checks for them before it deploys each
+environment and stops there if any is missing (step 6):
 
 1. Sign up at railway.com with GitHub and take the Hobby plan. When Railway asks to install its
    GitHub app, give it only this repository.
@@ -73,7 +74,12 @@ settings set **before** the bootstrap runs:
    shows the plan and asks before each apply, asks for the OpenRouter key in a hidden prompt,
    generates the link-signing key, names the domains `job-radar.up.railway.app` and
    `job-radar-staging.up.railway.app` (when free), and deploys `origin/main` once in each
-   environment, now with every api setting in place. It is safe to run again. If it could not name
+   environment, now with every api setting in place. Before deploying in each environment
+   (production, then staging) it checks that `api` has `Auth__OwnerEmail`, `Auth__Google__ClientId`,
+   `Auth__Google__ClientSecret` and `ForwardedHeaders__KnownNetworks`; if any is missing it stops
+   without deploying that environment, naming the missing variables (never values). It only checks
+   that they exist, not that they are right. A stop in staging does not undo production's deploy, and
+   running the script again after step 5 deploys production once more. It is safe to run again. If it could not name
    a domain as planned, add the domain it printed to the Google client's redirect URIs before
    signing in.
 7. In Railway, for `worker` and `api` in both environments: Settings → Source → automatic deploys
@@ -85,6 +91,28 @@ settings set **before** the bootstrap runs:
 
 The worker's profile (`Profile__Path`, [PROFILE.md](PROFILE.md)) is a file outside this repository;
 until it is set in Railway, the worker runs without one, as it does outside Development.
+
+## Private data
+
+The worker and the API read and write private data (the profile, score reasons and gaps, digests, 👍/👎
+ratings) only while the private-data guard is open ([PROFILE.md](PROFILE.md), "The private-data guard").
+On Railway it opens only when Railway's own `RAILWAY_ENVIRONMENT_NAME` is `staging` **and**
+`PrivateData__Enabled=true` is set on the service. Production never opens it, whatever the flag says,
+until encryption of private data at rest ships.
+
+- `PrivateData__Enabled=true` is set **only in staging**, by hand in Railway, on `worker` and `api`
+  (both check the guard). It is **never** set in production. `PrivateData__*` is in the `ignore` list
+  of `.railway/railway.ts`, so the file neither sets nor removes it, and setting it is a manual
+  operator step, not part of `config apply`.
+- With the flag missing (or anything other than `true`), staging behaves like production: ingestion,
+  extraction and deduplication run; ranking, digest and delivery are skipped; `/digest/feedback`
+  answers 503.
+- **Accepted risk (Daniel's decision):** the guard trusts Railway's environment name, not the database
+  it is pointed at. A staging service whose `ConnectionStrings__JobRadar` were changed by hand to the
+  production database would open the guard there and read and write private data in production.
+  `railway.ts` builds the connection string from each environment's own `postgres` references, so
+  this takes a manual change in Railway. Daniel has accepted this risk. Check the staging variables (`railway config plan --environment staging`) after any manual
+  change there.
 
 ## Google sign-in (the api)
 
@@ -137,7 +165,9 @@ with `https://` and ends in `/signin-oidc`. An invalid CIDR stops the api at sta
    neither may remove an `Auth__*` or `ForwardedHeaders__*` variable (both are in `ignore`).
 3. After the factory deploys staging: sign in at `https://<staging domain>/` as the owner (the home
    page shows your email), and once with another Google account (it lands on "This account is not
-   allowed in", with no session). After promotion, production's `/health` answers 200.
+   allowed in", with no session). If the OAuth app is in Testing, that other account must be a test
+   user too. On that page press "Try another account": Google must show its account chooser; pick the
+   owner and the home page loads. After promotion, production's `/health` answers 200.
 
 Sessions last 8 hours (sliding). The api's Data Protection keys are not persisted, so every redeploy
 signs the owner out and old forms expire; sign in again.

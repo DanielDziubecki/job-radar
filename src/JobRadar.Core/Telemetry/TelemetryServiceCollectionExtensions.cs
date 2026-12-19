@@ -44,9 +44,14 @@ public static class TelemetryServiceCollectionExtensions
         services.AddSingleton(provider => TelemetryOptions.FromConfiguration(provider.GetRequiredService<IConfiguration>()).Resolve());
         services.AddHostedService<TelemetryStatusLogger>();
         services.TryAddSingleton<TelemetryHostResolver>();
-        // The profile is read once, from the optional source; without one, or with blank text, nothing is redacted.
-        services.TryAddSingleton(provider => new TelemetryRedaction(
-            new ProfileMatcher(provider.GetService<ISensitiveTextSource>()?.GetSensitiveText())));
+        // Starts with the optional source's text (none, or blank, redacts nothing); the profile file adds its text
+        // when a run first reads it, so the processors are always registered and consult the state per item.
+        services.TryAddSingleton(provider =>
+        {
+            var state = new ProfileRedactionState();
+            state.Add(provider.GetService<ISensitiveTextSource>()?.GetSensitiveText());
+            return state;
+        });
 
         // Content-free console: stdout writes exception types only, no framework values and no scopes. Other logger
         // providers are untouched.
@@ -55,10 +60,7 @@ public static class TelemetryServiceCollectionExtensions
         services.ConfigureOpenTelemetryTracerProvider((provider, tracing) =>
         {
             // First, so its OnEnd rewrites (or withholds) a span before any export processor sees it.
-            if (provider.GetRequiredService<TelemetryRedaction>().Matcher is { IsActive: true } matcher)
-            {
-                tracing.AddProcessor(new ProfileRedactingActivityProcessor(matcher));
-            }
+            tracing.AddProcessor(new ProfileRedactingActivityProcessor(provider.GetRequiredService<ProfileRedactionState>()));
 
             // After the profile redaction, before export: exception events keep only their type.
             tracing.AddProcessor(new ContentFreeActivityProcessor());
@@ -86,10 +88,7 @@ public static class TelemetryServiceCollectionExtensions
         services.ConfigureOpenTelemetryLoggerProvider((provider, logging) =>
         {
             // First, so its OnEnd rewrites a log record before the export processor sees it.
-            if (provider.GetRequiredService<TelemetryRedaction>().Matcher is { IsActive: true } matcher)
-            {
-                logging.AddProcessor(new ProfileRedactingLogProcessor(matcher));
-            }
+            logging.AddProcessor(new ProfileRedactingLogProcessor(provider.GetRequiredService<ProfileRedactionState>()));
 
             // After the profile redaction, before export: exception type only, no framework values.
             logging.AddProcessor(new ContentFreeLogProcessor());
@@ -199,9 +198,6 @@ public static class TelemetryServiceCollectionExtensions
 
         throw new HttpRequestException("No loopback address of the endpoint host accepted the connection.", last);
     }
-
-    /// <summary>The one matcher both providers share, built from the optional <see cref="ISensitiveTextSource"/>.</summary>
-    private sealed record TelemetryRedaction(ProfileMatcher Matcher);
 
     /// <summary>Logs at startup which exporters are on, through <see cref="ResolvedTelemetry.LogStatus"/>.</summary>
     private sealed class TelemetryStatusLogger(ResolvedTelemetry resolved, ILogger<ResolvedTelemetry> logger) : IHostedService

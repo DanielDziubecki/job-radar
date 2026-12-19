@@ -33,6 +33,8 @@ test("GET /health is healthy, with the database check, and leaks no details", as
 test("a digest feedback link signed out is 401, never redirected and never cached", async ({ request }) => {
   const response = await request.get("/digest/feedback?token=not-a-valid-token", { maxRedirects: 0 });
 
+  // signed out, the sign-in wall answers first; signed in, a closed private-data guard (production, staging without
+  // PrivateData__Enabled) or a missing signing key answers 503
   expect(response.status()).toBe(401);
   expect(response.headers()["location"]).toBeUndefined();
   expect(response.headers()["cache-control"]).toBe("no-store");

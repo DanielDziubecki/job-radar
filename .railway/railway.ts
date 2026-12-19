@@ -74,6 +74,8 @@ export default defineRailway(() => {
         "worker/CostProjection__*",
         "worker/Extraction__MaxAttempts",
         "worker/Ranking__MaxAttempts",
+        // set by hand in staging only, never in production (docs/RAILWAY.md, "Private data")
+        "PrivateData__*",
       ],
     },
     resources: [db, worker, api],

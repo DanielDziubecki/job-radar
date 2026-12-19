@@ -10,11 +10,12 @@ namespace JobRadar.Core.Database;
 /// first use, so a missing or invalid connection string fails the caller (e.g. the health check),
 /// not the host's startup.
 /// <para>
-/// The public constructor builds the health checks' own data source, with no logger factory: Npgsql's connection
-/// and command logs name the host, port, database and SQL, and a health probe logs nothing through the driver.
-/// <see cref="WithDriverLogging"/> builds one that logs through the host's logger factory, for hosts that serve no
-/// health endpoint. Parameter logging is explicitly off in both: a bound value can be profile or CV text, and must
-/// never reach any log provider.
+/// The public constructor builds the API's data source, used by its <c>/health</c> checks, with no logger factory:
+/// Npgsql's connection and command logs name the host, port, database and SQL, and a health probe logs nothing
+/// through the driver. <see cref="WithDriverLogging"/> builds one that logs through the host's logger factory; the
+/// scheduled worker (which serves no health endpoint) uses it. The worker's <c>migrate</c> host doesn't use this
+/// factory at all: it migrates through EF Core's <c>OfferDbContext</c>. Parameter logging is explicitly off in both:
+/// a bound value can be profile or CV text, and must never reach any log provider.
 /// </para>
 /// </summary>
 public sealed class NpgsqlConnectionFactory : IDbConnectionFactory, IAsyncDisposable
