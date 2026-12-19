@@ -33,8 +33,9 @@ lockfile.
   password is in the file) and `Digest__FeedbackBaseUrl` (the api's own public domain).
 
 Every other variable on these services is owned by the file too, except the ones in `ignore`: the
-secrets `Llm__ApiKey` and `Digest__LinkSigningKey`, and the optional `Telemetry__*` and
-`Profile__Path`. Those live only in Railway. A variable added by hand in Railway and not ignored
+secrets `Llm__ApiKey` and `Digest__LinkSigningKey`, the api's Google sign-in settings `Auth__*` and
+its proxy networks `ForwardedHeaders__*` (see "Google sign-in" below), and the optional
+`Telemetry__*` and `Profile__Path`. Those live only in Railway. A variable added by hand in Railway and not ignored
 shows up in the next plan as a removal.
 
 Not in the file, because Railway's IaC does not cover them yet: the environments themselves, the
@@ -43,25 +44,102 @@ the first two; the third is one click per service.
 
 ## Setting it up (once)
 
-On a machine with the Railway CLI 5.42.1+ (`npm i -g @railway/cli`), Node 22+, git and openssl:
+On a machine with the Railway CLI 5.42.1+ (`npm i -g @railway/cli`), Node 22+, git and openssl.
+The api refuses to start without its Google sign-in settings, and the bootstrap deploys the api as
+soon as it has named the domains, so on a fresh project the services are created and the api's
+settings set **before** the bootstrap runs:
 
 1. Sign up at railway.com with GitHub and take the Hobby plan. When Railway asks to install its
    GitHub app, give it only this repository.
 2. `railway login`
-3. `bash scripts/railway-bootstrap.sh` from this repository. It creates the project, applies the
-   file to `production`, duplicates it to `staging` and applies it there, asks for the OpenRouter
-   key in a hidden prompt, generates the link-signing key, names the domains
-   `job-radar.up.railway.app` and `job-radar-staging.up.railway.app` (when free), and deploys
-   `origin/main` once in each environment. It asks before each apply and is safe to run again.
-4. In Railway, for `worker` and `api` in both environments: Settings → Source → automatic deploys
+3. Create the Google OAuth client ("Google sign-in" below). Its callback URIs only need the domain
+   names the bootstrap will give the api, `job-radar.up.railway.app` and
+   `job-radar-staging.up.railway.app`; nothing has to be deployed for that.
+4. Create the services without deploying, from this repository:
+   ```bash
+   npm ci --prefix .railway --ignore-scripts    # the pinned SDK railway.ts imports
+   railway init --name job-radar
+   railway config apply --environment production
+   railway environment new staging --duplicate production --json | cat
+   railway config apply --environment staging
+   ```
+   These are the bootstrap's first steps; it skips them when it finds the project and
+   environments already there.
+5. Set `Auth__OwnerEmail`, `Auth__Google__ClientId`, `Auth__Google__ClientSecret` and
+   `ForwardedHeaders__KnownNetworks` on `api` in both environments, each with `--skip-deploys`
+   ("Google sign-in" below).
+6. `bash scripts/railway-bootstrap.sh` from this repository. It finds the project and environments,
+   shows the plan and asks before each apply, asks for the OpenRouter key in a hidden prompt,
+   generates the link-signing key, names the domains `job-radar.up.railway.app` and
+   `job-radar-staging.up.railway.app` (when free), and deploys `origin/main` once in each
+   environment, now with every api setting in place. It is safe to run again. If it could not name
+   a domain as planned, add the domain it printed to the Google client's redirect URIs before
+   signing in.
+7. In Railway, for `worker` and `api` in both environments: Settings → Source → automatic deploys
    → Disable. Railway's IaC creates a GitHub service with a deploy trigger on `main`; left on,
    every merge would reach production before staging and the smoke tests.
-5. The tokens for the ai-factory: Project → Settings → Tokens, one project token for `staging` and
+8. The tokens for the ai-factory: Project → Settings → Tokens, one project token for `staging` and
    one for `production`, typed into the ai-factory's `scripts/setup-railway.sh` on the VPS (ai-factory
    `docs/SETUP.md`, "Railway").
 
 The worker's profile (`Profile__Path`, [PROFILE.md](PROFILE.md)) is a file outside this repository;
 until it is set in Railway, the worker runs without one, as it does outside Development.
+
+## Google sign-in (the api)
+
+The api has a single owner, who signs in with Google (OpenID Connect, authorization code with PKCE).
+Every route except `/health`, `/signin`, the callback `/signin-oidc` and `/denied` needs that owner's
+session. The api **refuses to start** unless all three `Auth` settings are set, and the start error
+names the missing setting, so a missing one keeps `/health` from ever answering 200 and the previous
+deployment keeps serving.
+
+| Variable (api, both environments) | Value |
+| --- | --- |
+| `Auth__OwnerEmail` | The one Google account allowed in. Google must report it as verified. |
+| `Auth__Google__ClientId` | The OAuth client id below. |
+| `Auth__Google__ClientSecret` | The OAuth client secret below. A secret: typed into Railway only. |
+| `ForwardedHeaders__KnownNetworks` | The network Railway's proxy connects from, as CIDR (comma-separated for several). |
+
+### The Google OAuth client (once)
+
+1. Google Cloud console → APIs & Services → OAuth consent screen: an External app in Testing (or
+   published), with the owner's account as a test user. Scopes: `openid` and `email` only.
+2. Credentials → Create credentials → OAuth client ID → Web application. Authorized redirect URIs,
+   exactly:
+   - `https://job-radar-staging.up.railway.app/signin-oidc`
+   - `https://job-radar.up.railway.app/signin-oidc`
+
+   (or the api's actual domain in each environment; Google compares the whole URI). No JavaScript
+   origins are needed.
+3. Copy the client id and secret into the variables above, in `staging` and `production`, e.g.
+   `printf '%s' "$secret" | railway variable set Auth__Google__ClientSecret --stdin --skip-deploys --service api --environment staging`.
+
+### Proxy settings
+
+Railway terminates TLS at its edge and forwards plain HTTP to the api with `X-Forwarded-Proto` and
+`X-Forwarded-For`. The api trusts those headers (one hop only) **only** from the networks in
+`ForwardedHeaders__KnownNetworks`; empty trusts loopback only. Without the right network the api
+believes it runs on `http`, sends Google an `http://…/signin-oidc` callback, and Google refuses it as a
+redirect URI mismatch. Set it to the private range Railway's proxy connects from in your project
+(see Railway's networking docs; check it on staging). The staging smoke suite (`make e2e` with
+`E2E_BASE_URL`) proves it: its `/signin` test requires a Google redirect whose `redirect_uri` starts
+with `https://` and ends in `/signin-oidc`. An invalid CIDR stops the api at startup, naming
+`ForwardedHeaders:KnownNetworks`.
+
+### Before merging the sign-in change (#62), and before any promotion after it
+
+1. Create the OAuth client and set the four variables above in **both** `staging` and `production`
+   (with `--skip-deploys`). Production must have them before the factory promotes: otherwise the
+   new api never passes `/health` there.
+2. From the PR branch, `npm ci --prefix .railway --ignore-scripts`, then
+   `railway config plan --environment staging` and `railway config plan --environment production`:
+   neither may remove an `Auth__*` or `ForwardedHeaders__*` variable (both are in `ignore`).
+3. After the factory deploys staging: sign in at `https://<staging domain>/` as the owner (the home
+   page shows your email), and once with another Google account (it lands on "This account is not
+   allowed in", with no session). After promotion, production's `/health` answers 200.
+
+Sessions last 8 hours (sliding). The api's Data Protection keys are not persisted, so every redeploy
+signs the owner out and old forms expire; sign in again.
 
 ## Changing it
 

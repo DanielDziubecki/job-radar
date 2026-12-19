@@ -58,26 +58,28 @@ random nonce. Tokens are not stored. The key is a secret, set only on the VPS
 
 ## Ratings: `digest_feedback`
 
-The API's `GET /digest/feedback?token=…` receives these links, so `Digest:FeedbackBaseUrl` points
+The API's `GET /digest/feedback?token=…` answers these links, so `Digest:FeedbackBaseUrl` points
 at that route of the API (for example `https://<api host>/digest/feedback`), and the API and the
 worker must run with the **same** `Digest:LinkSigningKey`. The API needs no profile.
 
-- A valid token stores its vote as the item's one rating (`200`, a short HTML page naming the vote
-  and the offer's title). A later different vote replaces it and its `recorded_at`; the same vote
-  again changes nothing. One upsert statement does this, so concurrent clicks never fail; the item
-  row stays locked until it commits, so a digest deleted meanwhile gives `404`, not an error.
-- A missing, malformed or tampered token gets `400`; a validly signed token for a `digest_items`
-  id that has no row gets `404`; a blank `Digest:LinkSigningKey` in the API gets `503`. None of
-  them stores anything, and no page echoes the token. A non-blank key shorter than 32 bytes stops
-  the API at startup.
-- The token is a capability and the vote personal data: the API never logs the token, the key or
-  an item id with its vote. The request URL is kept out of the hosting logs: the API's logger
-  factory caps `Microsoft.AspNetCore.Hosting.Diagnostics` at warnings, so no logging setting
-  (not even a provider-specific one) brings it back. Spans keep
+Since #62 the route is **owner-only and read-only**: opening a link never writes a rating (a mail
+scanner or link preview could otherwise rate offers). Rating moves into the app in #67.
+
+- Signed out: `401`, with no redirect to sign-in and no `Location` header.
+- Signed in as the owner: a valid token gets `200`, a short HTML page saying links no longer record
+  ratings; nothing is looked up (an unknown item also gets `200`) and nothing is written. A missing,
+  malformed or tampered token gets `400`; a blank `Digest:LinkSigningKey` in the API gets `503`. No
+  page echoes the token. A non-blank key shorter than 32 bytes stops the API at startup.
+- Every response is `Cache-Control: no-store`.
+- The token is a capability: the API never logs the token or the key. The request URL is kept out of
+  the hosting logs: the API's logger factory caps `Microsoft.AspNetCore.Hosting.Diagnostics` at
+  warnings, so no logging setting (not even a provider-specific one) brings it back, and the page
+  reads the token from the query itself rather than as a handler argument MVC would log. Spans keep
   ASP.NET Core's default `url.query` redaction.
 
-The API is the only writer of `digest_feedback`: every rollback below counts it as a writer that
-stays stopped until the ratings are restored.
+No current code writes `digest_feedback`. Earlier deployments of the API did (a `GET` stored the
+vote), and a rollback can bring one back, so every rollback below still counts the API as a writer
+that stays stopped until the ratings are restored.
 
 ## Deduplication groups: `offers.dedup_group_id`
 
@@ -405,7 +407,7 @@ The ratings are never given up: after `migrate` applies `AddDigestFeedback` agai
 **must** be restored from the dump (below) before any writer restarts. Left empty, every rating
 (the labels M2 ranking and evals need) would be lost.
 
-Stop the worker and the API first (every instance): the API is the only writer of
+Stop the worker and the API first (every instance): an API deployed before #62 writes
 `digest_feedback`, and a click handled during the revert would be lost. Take and verify the dump
 (steps 1–3 of "Reverting all offer migrations"), then, with the EF Core tools:
 

@@ -13,7 +13,8 @@ public sealed record CapturedLogEntry(
     string Message,
     IReadOnlyList<KeyValuePair<string, object?>> State,
     Exception? Exception,
-    IReadOnlyList<string>? Scopes = null)
+    IReadOnlyList<string>? Scopes = null,
+    EventId EventId = default)
 {
     /// <summary>Every piece of text the entry carries: message, state values, active scopes and the full exception chain.</summary>
     public IEnumerable<string> AllText()
@@ -82,7 +83,8 @@ public sealed class CollectingLoggerProvider : ILoggerProvider, ISupportExternal
                 formatter(state, exception),
                 pairs?.ToList() ?? [],
                 exception,
-                ScopeTexts()));
+                ScopeTexts(),
+                eventId));
         }
 
         private List<string> ScopeTexts()

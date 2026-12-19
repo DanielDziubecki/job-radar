@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 
 namespace JobRadar.Api.Tests.Scripts;
 
@@ -6,7 +7,7 @@ namespace JobRadar.Api.Tests.Scripts;
 /// The local smoke scripts (scripts/compose-smoke.sh, scripts/e2e.sh) run copies of themselves in a temporary repo
 /// layout against stub docker, dotnet, curl, npm and npx executables that record their argv and cwd. No Docker needed.
 /// </summary>
-public sealed class SmokeScriptsTests
+public sealed partial class SmokeScriptsTests
 {
     [BashFact]
     public void ComposeSmokeMigratesAfterComposeUpAndBeforeStartingTheApi()
@@ -64,6 +65,36 @@ public sealed class SmokeScriptsTests
         Assert.EndsWith($"cwd={layout.Root}/e2e", calls[npm], StringComparison.Ordinal);
         Assert.EndsWith($"cwd={layout.Root}/e2e", calls[npx], StringComparison.Ordinal);
     }
+
+    [BashTheory]
+    [InlineData("compose-smoke.sh")]
+    [InlineData("e2e.sh")]
+    public void LocalSmokeStartsTheApiWithNonEmptyAuthSettingsAfterMigrating(string script)
+    {
+        using var layout = new ScriptLayout();
+
+        var run = layout.Run(script, migrateExit: 0);
+
+        Assert.Equal(0, run.ExitCode);
+        var migrate = IndexOf(run.Calls, "JobRadar.Worker.dll migrate");
+        var api = IndexOf(run.Calls, "JobRadar.Api.dll");
+        Assert.True(migrate >= 0 && migrate < api, Describe(run));
+        Assert.Contains("auth=Auth__OwnerEmail:set,Auth__Google__ClientId:set,Auth__Google__ClientSecret:set", run.Calls[api], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheRailwayIaCLeavesAuthAndForwardedHeadersVariablesToEachEnvironment()
+    {
+        var railway = File.ReadAllText(Path.Combine(ScriptLayout.FindRepoRoot(), ".railway", "railway.ts"));
+        var ignore = IgnoreList().Match(railway);
+
+        Assert.True(ignore.Success, "no ignore list in .railway/railway.ts");
+        Assert.Contains("\"Auth__*\"", ignore.Value, StringComparison.Ordinal);
+        Assert.Contains("\"ForwardedHeaders__*\"", ignore.Value, StringComparison.Ordinal);
+    }
+
+    [GeneratedRegex(@"ignore:\s*\[[^\]]*\]", RegexOptions.Singleline)]
+    private static partial Regex IgnoreList();
 
     [BashFact]
     public void E2eOnTheLocalStackStopsWithoutApiOrPlaywrightWhenMigrateFails()
@@ -248,11 +279,22 @@ public sealed class SmokeScriptsTests
                 """);
             Stub("npm", Record);
             Stub("npx", Record);
-            // migrate exits with STUB_MIGRATE_EXIT; the API records its start, then runs until killed.
-            Stub("dotnet", Record + """
+            // migrate exits with STUB_MIGRATE_EXIT; the API records its start and whether each Auth setting it needs is
+            // non-empty (never the values), then runs until killed.
+            Stub("dotnet", """
+                case "$*" in
+                  *JobRadar.Api.dll*)
+                    auth=""
+                    for name in Auth__OwnerEmail Auth__Google__ClientId Auth__Google__ClientSecret; do
+                      if [[ -n "${!name:-}" ]]; then state=set; else state=empty; fi
+                      auth="${auth:+$auth,}$name:$state"
+                    done
+                    echo "$(basename "$0") $* auth=$auth | cwd=$PWD" >> "$STUB_LOG"
+                    exec sleep 30 ;;
+                esac
+                """ + "\n" + Record + """
                 case "$*" in
                   *" migrate") exit "${STUB_MIGRATE_EXIT:-0}" ;;
-                  *JobRadar.Api.dll*) exec sleep 30 ;;
                 esac
                 """);
             // Ready only once the API stub has recorded its start, so cleanup never races it.
@@ -288,6 +330,10 @@ public sealed class SmokeScriptsTests
             start.Environment.Remove("E2E_BASE_URL");
             start.Environment.Remove("DOCKER_HOST");
             start.Environment.Remove("DOCKER_CONTEXT");
+            // The scripts must supply the Auth settings themselves: nothing from the caller's shell may stand in for them.
+            start.Environment.Remove("Auth__OwnerEmail");
+            start.Environment.Remove("Auth__Google__ClientId");
+            start.Environment.Remove("Auth__Google__ClientSecret");
             SetIfGiven(start, "DOCKER_HOST", dockerHost);
             SetIfGiven(start, "STUB_PUBLISHED", publishedPostgres);
             SetIfGiven(start, "STUB_CONTEXT_ENDPOINT", dockerContextEndpoint);
@@ -346,7 +392,7 @@ public sealed class SmokeScriptsTests
             File.WriteAllText(path, string.Empty);
         }
 
-        private static string FindRepoRoot()
+        public static string FindRepoRoot()
         {
             for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
             {

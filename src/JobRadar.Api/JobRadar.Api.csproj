@@ -1,6 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The design tokens and the shared stylesheet, inlined into the layout (no static-file route to allow anonymously). -->
+    <EmbeddedResource Include="Styles/*.css" LogicalName="JobRadar.Api.Styles.%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../JobRadar.Core/JobRadar.Core.csproj" />
