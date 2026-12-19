@@ -22,6 +22,9 @@ internal static class OwnerAuthentication
     /// <summary>The anonymous page a refused or failed sign-in lands on.</summary>
     public const string DeniedPath = "/denied";
 
+    /// <summary>The <see cref="SignInPath"/> query flag that asks Google for its account chooser.</summary>
+    public const string SelectAccountQuery = "selectAccount";
+
     /// <summary>The POST route that ends the session.</summary>
     public const string SignOutPath = "/signout";
 
@@ -133,11 +136,19 @@ internal static class OwnerAuthentication
         return Results.Redirect("/");
     }
 
-    /// <summary>Starts a Google sign-in; only a local ReturnUrl is kept, anything else returns home.</summary>
-    public static IResult SignIn(string? returnUrl) =>
-        Results.Challenge(
-            new AuthenticationProperties { RedirectUri = IsLocalUrl(returnUrl) ? returnUrl : "/" },
-            [OpenIdConnectDefaults.AuthenticationScheme]);
+    /// <summary>
+    /// Starts a Google sign-in; only a local ReturnUrl is kept, anything else returns home. When
+    /// <paramref name="selectAccount"/> is exactly "true" (any case) Google is asked for its account chooser
+    /// (<c>prompt=select_account</c>); no other prompt is ever taken from the request.
+    /// </summary>
+    public static IResult SignIn(string? returnUrl, string? selectAccount = null)
+    {
+        var redirectUri = IsLocalUrl(returnUrl) ? returnUrl : "/";
+        AuthenticationProperties properties = string.Equals(selectAccount, "true", StringComparison.OrdinalIgnoreCase)
+            ? new OpenIdConnectChallengeProperties { RedirectUri = redirectUri, Prompt = OpenIdConnectPrompt.SelectAccount }
+            : new AuthenticationProperties { RedirectUri = redirectUri };
+        return Results.Challenge(properties, [OpenIdConnectDefaults.AuthenticationScheme]);
+    }
 
     private static void ConfigureCookie(CookieAuthenticationOptions options)
     {

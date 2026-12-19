@@ -6,13 +6,15 @@ namespace JobRadar.Core.Redaction;
 /// <summary>
 /// Runs before the log export processor. Replaces a log record's body, formatted message and string
 /// attribute values (<c>{OriginalFormat}</c> included) that carry profile text with <see cref="RedactionMarker"/>.
+/// The matcher is read from <paramref name="state"/> for every record, so text added later is redacted from then on.
 /// </summary>
-public sealed class ProfileRedactingLogProcessor(ProfileMatcher matcher) : BaseProcessor<LogRecord>
+public sealed class ProfileRedactingLogProcessor(ProfileRedactionState state) : BaseProcessor<LogRecord>
 {
     /// <inheritdoc />
     public override void OnEnd(LogRecord data)
     {
         ArgumentNullException.ThrowIfNull(data);
+        var matcher = state.Matcher;
         if (!matcher.IsActive)
         {
             return;

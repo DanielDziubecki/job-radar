@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Digest;
+using JobRadar.Core.PrivateData;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -201,6 +202,67 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
         Assert.DoesNotContain(shortKey, error.Message, StringComparison.Ordinal);
     }
 
+    // ---- #63 AC11: the private-data guard is checked on every request ----------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task OnOneHostAValidLinkAnswersWhileTheGuardIsOpen503WhileItIsClosedAndAnswersAgainOnceReopened()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var item = await SeedItemAsync(db, HostileTitle);
+        await SeedVoteAsync(db, item, "Up", T1);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var configuration = factory.Services.GetRequiredService<IConfiguration>();
+        var down = DigestLinkToken.Create(Signer, item, DigestVote.Down);
+
+        using (var open = await browser.GetAsync(FeedbackPath(down)))
+        {
+            Assert.Equal(HttpStatusCode.OK, open.StatusCode);
+            Assert.Contains("Rating links no longer record ratings.", await open.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        }
+
+        configuration[PrivateDataGuard.EnabledSetting] = "false";
+        using (var closed = await browser.GetAsync(FeedbackPath(down)))
+        {
+            var body = await closed.Content.ReadAsStringAsync();
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, closed.StatusCode);
+            Assert.Equal("text/html; charset=utf-8", closed.Content.Headers.ContentType?.ToString());
+            Assert.True(closed.Headers.CacheControl?.NoStore, "Cache-Control: no-store is missing");
+            Assert.Contains("Rating links are not available right now.", body, StringComparison.Ordinal);
+            Assert.DoesNotContain(down, body, StringComparison.Ordinal);
+        }
+
+        configuration[PrivateDataGuard.EnabledSetting] = "true";
+        using (var reopened = await browser.GetAsync(FeedbackPath(down)))
+        {
+            Assert.Equal(HttpStatusCode.OK, reopened.StatusCode);
+        }
+
+        Assert.Equal([Row(item, "Up", T1)], await FeedbackRowsAsync(db));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WhileTheGuardIsClosedATamperedLinkAlsoGets503BecauseTheGuardIsCheckedBeforeTheToken()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var item = await SeedItemAsync(db, HostileTitle);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, railway: FixedEnvironmentVariables.Production());
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var tampered = Tamper(DigestLinkToken.Create(Signer, item, DigestVote.Down), item, "flipped") ?? string.Empty;
+
+        using var response = await browser.GetAsync(FeedbackPath(tampered));
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Contains("Rating links are not available right now.", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Empty(await FeedbackRowsAsync(db));
+    }
+
     // ---- no token or key in logs or spans ------------------------------------------------------------------
 
     [Fact]
@@ -283,17 +345,18 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
         string? signer = null,
         CollectingLoggerProvider? logs = null,
         InMemorySpans? spans = null,
-        bool providerTrace = false) =>
+        bool providerTrace = false,
+        FixedEnvironmentVariables? railway = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
-            builder.UseEnvironment("Development");
+            // A deployed (non-Development) API whose substituted process environment marks Railway staging, with the
+            // flag on: the private-data guard is open unless a test closes it.
+            builder.UseEnvironment("Production");
             builder.UseSetting("ConnectionStrings:JobRadar", connectionString);
-            var settings = new Dictionary<string, string?>
-            {
-                ["ConnectionStrings:JobRadar"] = connectionString,
-                ["Digest:LinkSigningKey"] = signer ?? Signer,
-                ["Digest:FeedbackBaseUrl"] = string.Empty,
-            };
+            var settings = PrivateDataTestSettings.Open();
+            settings["ConnectionStrings:JobRadar"] = connectionString;
+            settings["Digest:LinkSigningKey"] = signer ?? Signer;
+            settings["Digest:FeedbackBaseUrl"] = string.Empty;
             if (providerTrace)
             {
                 var provider = typeof(CollectingLoggerProvider).FullName;
@@ -315,6 +378,7 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
             builder.ConfigureTestServices(services =>
             {
                 google.AttachTo(services);
+                services.AddSingleton<IEnvironmentVariableReader>(railway ?? FixedEnvironmentVariables.Staging());
                 spans?.AttachTo(services);
             });
         });

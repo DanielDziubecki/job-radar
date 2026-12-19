@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
+using JobRadar.Core.PrivateData;
 using Microsoft.Extensions.Options;
 
 namespace JobRadar.Core.Digest;
@@ -29,23 +30,27 @@ public sealed class DigestDeliveryOptions
 /// throws an <see cref="IOException"/> instead), even when several senders publish the same digest at once. The
 /// temporary file is removed on every outcome. On Unix both files are owner-only (<see cref="FileMode"/>) from
 /// creation; the pickup directory itself must be private to the worker's user and not writable by untrusted users,
-/// and its filesystem must support hard links.
+/// and its filesystem must support hard links. While the private-data guard is closed it throws
+/// <see cref="PrivateDataLockedException"/> and writes nothing.
 /// </summary>
 public sealed partial class FileDigestSender : IDigestSender
 {
     private readonly IOptions<DigestDeliveryOptions> _options;
+    private readonly PrivateDataGuard _guard;
     private readonly Action<string, string> _publish;
 
     /// <summary>A sender that publishes with <see cref="Publish"/>.</summary>
-    public FileDigestSender(IOptions<DigestDeliveryOptions> options)
-        : this(options, Publish)
+    public FileDigestSender(IOptions<DigestDeliveryOptions> options, PrivateDataGuard guard)
+        : this(options, guard, Publish)
     {
     }
 
     /// <summary>A sender with its own publish step (temporary path, target path), for tests.</summary>
-    internal FileDigestSender(IOptions<DigestDeliveryOptions> options, Action<string, string> publish)
+    internal FileDigestSender(IOptions<DigestDeliveryOptions> options, PrivateDataGuard guard, Action<string, string> publish)
     {
+        ArgumentNullException.ThrowIfNull(guard);
         _options = options;
+        _guard = guard;
         _publish = publish;
     }
 
@@ -59,6 +64,7 @@ public sealed partial class FileDigestSender : IDigestSender
     public async Task<string> SendAsync(ComposedDigest digest, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(digest);
+        _guard.EnsureOpen();
         var directory = _options.Value.Directory;
         if (string.IsNullOrWhiteSpace(directory))
         {

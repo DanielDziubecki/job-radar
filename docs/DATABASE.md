@@ -80,6 +80,10 @@ scanner or link preview could otherwise rate offers). Rating moves into the app 
   ratings; nothing is looked up (an unknown item also gets `200`) and nothing is written. A missing,
   malformed or tampered token gets `400`; a blank `Digest:LinkSigningKey` in the API gets `503`. No
   page echoes the token. A non-blank key shorter than 32 bytes stops the API at startup.
+- While the private-data guard is closed (docs/PROFILE.md, "The private-data guard"; on Railway:
+  everywhere but opted-in staging), the owner's request with a non-blank key gets `503` with the
+  "not available right now" page, before the token is checked. The guard is evaluated on every
+  request, so turning `PrivateData:Enabled` on or off needs no restart.
 - Every response is `Cache-Control: no-store`.
 - The token is a capability: the API never logs the token or the key. The request URL is kept out of
   the hosting logs: the API's logger factory caps `Microsoft.AspNetCore.Hosting.Diagnostics` at
