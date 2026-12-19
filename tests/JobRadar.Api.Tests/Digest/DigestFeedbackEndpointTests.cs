@@ -117,6 +117,7 @@ public sealed partial class DigestFeedbackEndpointTests(PostgresContainerFixture
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         var item = await SeedItemAsync(db, HostileTitle);
+        var digest = await DigestOfItemAsync(db, item);
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google);
         var browser = new TestBrowser(CreateClient(factory));
@@ -134,7 +135,7 @@ public sealed partial class DigestFeedbackEndpointTests(PostgresContainerFixture
             $"/digests/items/{item}/rating", [new("__RequestVerificationToken", AntiforgeryToken(latestPage)), new("vote", "up")]);
 
         Assert.Equal(HttpStatusCode.SeeOther, confirm.StatusCode);
-        Assert.Matches($"^/digests/\\d+#o1$", confirm.Headers.Location?.OriginalString ?? string.Empty);
+        Assert.Equal($"/digests/{digest}#o1", confirm.Headers.Location?.OriginalString);
         Assert.Equal([$"{item} Up"], afterLink);
         Assert.Equal(HttpStatusCode.SeeOther, click.StatusCode);
         Assert.Equal(afterLink, await FeedbackVotesAsync(db));
@@ -329,10 +330,12 @@ public sealed partial class DigestFeedbackEndpointTests(PostgresContainerFixture
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task LogsScopesAndSpansOfSignedInValidAndTamperedLinksCarryNoTokenAndNoKey()
+    public async Task LogsScopesAndSpansOfSignedInValidAndTamperedLinksAndTheirConfirmationCarryNoTokenKeyTitleOrReason()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
-        var item = await SeedItemAsync(db, HostileTitle);
+        var canary = TelemetryCanary.Create();
+        var reason = $"Synthetic reason {canary}";
+        var item = await SeedItemAsync(db, HostileTitle, snapshotReason: reason);
         var logs = new CollectingLoggerProvider();
         var spans = new InMemorySpans();
         await using var google = new FakeGoogle();
@@ -368,7 +371,7 @@ public sealed partial class DigestFeedbackEndpointTests(PostgresContainerFixture
             [$"DigestItemId={item}", "Vote=Up"],
             rated.State.Where(p => p.Key != "{OriginalFormat}").Select(p => $"{p.Key}={p.Value}").Order(StringComparer.Ordinal));
         Assert.Contains(logs.Entries, entry => entry.Scopes?.Any(scope => scope.Contains("/digest/feedback", StringComparison.Ordinal)) == true);
-        string[] forbidden = [up, down, tampered, Signer, HostileTitle];
+        string[] forbidden = [up, down, tampered, Signer, HostileTitle, canary.Value];
         foreach (var text in logs.Entries.SelectMany(e => e.AllText()))
         {
             Assert.All(forbidden, value => Assert.DoesNotContain(value, text, StringComparison.Ordinal));
@@ -475,8 +478,11 @@ public sealed partial class DigestFeedbackEndpointTests(PostgresContainerFixture
             });
         });
 
-    /// <summary>Seeds a raw offer, its offer titled <paramref name="title"/>, a digest and one item; returns the item id.</summary>
-    private static async Task<long> SeedItemAsync(string connectionString, string title, long? id = null)
+    /// <summary>
+    /// Seeds a raw offer, its offer titled <paramref name="title"/>, a digest and one item; returns the item id. With
+    /// <paramref name="snapshotReason"/> the item gets a full snapshot (that title and reason), otherwise none.
+    /// </summary>
+    private static async Task<long> SeedItemAsync(string connectionString, string title, long? id = null, string? snapshotReason = null)
     {
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync();
@@ -491,12 +497,20 @@ public sealed partial class DigestFeedbackEndpointTests(PostgresContainerFixture
                 SELECT id, @title, 'https://example.test/' || @external, '{B2B}', '{}', '{C#}', '{}' FROM raw RETURNING id),
             digest AS (
                 INSERT INTO digests (composed_at, profile_version, offer_count) VALUES (now(), repeat('c', 64), 1) RETURNING id)
-            INSERT INTO digest_items (id, digest_id, offer_id, position, score)
-            SELECT coalesce(@id, nextval(pg_get_serial_sequence('digest_items', 'id'))), digest.id, offer.id, 1, 80 FROM digest, offer RETURNING id;
+            INSERT INTO digest_items (id, digest_id, offer_id, position, score, title, company, url, salary_ranges, reason, gaps)
+            SELECT coalesce(@id, nextval(pg_get_serial_sequence('digest_items', 'id'))), digest.id, offer.id, 1, 80,
+                   CASE WHEN @reason IS NULL THEN NULL ELSE @title END,
+                   CASE WHEN @reason IS NULL THEN NULL ELSE 'Acme Synthetic' END,
+                   CASE WHEN @reason IS NULL THEN NULL ELSE 'https://example.test/' || @external END,
+                   CASE WHEN @reason IS NULL THEN NULL ELSE '[]'::jsonb END,
+                   @reason,
+                   CASE WHEN @reason IS NULL THEN NULL ELSE '{}'::text[] END
+              FROM digest, offer RETURNING id;
             """,
             connection);
         command.Parameters.AddWithValue("external", externalId);
         command.Parameters.AddWithValue("title", title);
+        command.Parameters.Add(new NpgsqlParameter("reason", NpgsqlTypes.NpgsqlDbType.Text) { Value = snapshotReason is { } r ? r : DBNull.Value });
         command.Parameters.Add(new NpgsqlParameter("id", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = id is { } value ? value : DBNull.Value });
         return Convert.ToInt64(await command.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
     }
@@ -511,6 +525,15 @@ public sealed partial class DigestFeedbackEndpointTests(PostgresContainerFixture
         command.Parameters.AddWithValue("vote", vote);
         command.Parameters.AddWithValue("at", at);
         await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task<long> DigestOfItemAsync(string connectionString, long item)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT digest_id FROM digest_items WHERE id = @item", connection);
+        command.Parameters.AddWithValue("item", item);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
     }
 
     private static async Task<List<string>> FeedbackVotesAsync(string connectionString) =>
