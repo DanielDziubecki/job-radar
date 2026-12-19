@@ -17,11 +17,14 @@ NS = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
 
 REQUIRED_PROJECTS = ["JobRadar.Api.Tests", "JobRadar.Worker.Tests"]
 
-# The integration cases CI must prove ran and passed: AC2, AC3a and AC3b.
+# The integration cases CI must prove ran and passed: the healthy case, the unreachable database and the
+# schema-readiness cases (an unmigrated database, a pending migration).
 REQUIRED_TESTS = [
     "JobRadar.Api.Tests.HealthEndpointTests.HealthReturns200WhenDatabaseReachable",
     "JobRadar.Api.Tests.HealthEndpointTests.HealthReturns503WhenDatabasePortClosed",
     "JobRadar.Api.Tests.HealthEndpointTests.HealthReturns503Within10sWhenDatabaseStalls",
+    "JobRadar.Api.Tests.HealthEndpointTests.HealthReturns503WhenSchemaNotMigrated",
+    "JobRadar.Api.Tests.HealthEndpointTests.HealthReturns503WhenLatestMigrationPending",
 ]
 
 
