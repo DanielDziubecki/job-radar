@@ -261,6 +261,29 @@ public sealed class ProfileLoadingHostTests : IDisposable
     }
 
     [Fact]
+    public async Task AGuardThatClosesDuringTheFirstReadCachesNoLockSoTheProfileLoadsOnceReopenedWithoutARestart()
+    {
+        var path = CopyExample();
+        var railway = FixedEnvironmentVariables.Staging();
+        var reader = new ClosingFileReader(railway);
+        using var host = BuildHost(path, new CollectingLoggerProvider(), new InMemorySpans(), railway: railway, reader: reader);
+        await host.StartAsync();
+        var provider = host.Services.GetRequiredService<IProfileProvider>();
+
+        // The call that passed the open guard finishes with the one snapshot it read, while the guard closes under it.
+        Exception? first = Record.Exception(() => provider.GetProfile());
+        var whileClosed = Assert.Throws<PrivateDataLockedException>(() => provider.GetProfile());
+        railway.Set(PrivateDataGuard.EnvironmentNameVariable, "staging");
+        var reopened = provider.GetProfile();
+        await host.StopAsync();
+
+        Assert.Null(first);
+        Assert.Equal(PrivateDataLockReason.Production, whileClosed.Reason);
+        Assert.NotNull(reopened);
+        Assert.Equal(1, reader.Reads);
+    }
+
+    [Fact]
     public async Task InDevelopmentABlankPathReadsPrivateProfileUnderTheContentRoot()
     {
         Directory.CreateDirectory(Path.Combine(_root, "private"));
@@ -623,7 +646,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
         InMemorySpans spans,
         string? contentRoot = null,
         FixedEnvironmentVariables? railway = null,
-        CountingFileReader? reader = null,
+        IProfileFileReader? reader = null,
         TimeProvider? time = null)
     {
         var builder = WorkerHost.CreateBuilder(["--environment", "Production", "--contentRoot", contentRoot ?? _root]);
@@ -847,6 +870,22 @@ public sealed class ProfileLoadingHostTests : IDisposable
         {
             Interlocked.Increment(ref _reads);
             return new ProfileFileReader().ReadBounded(path);
+        }
+    }
+
+    /// <summary>A file read during which the deployment turns into production: the guard closes mid-load.</summary>
+    private sealed class ClosingFileReader(FixedEnvironmentVariables railway) : IProfileFileReader
+    {
+        private int _reads;
+
+        public int Reads => Volatile.Read(ref _reads);
+
+        public byte[] ReadBounded(string path)
+        {
+            Interlocked.Increment(ref _reads);
+            var bytes = new ProfileFileReader().ReadBounded(path);
+            railway.Set(PrivateDataGuard.EnvironmentNameVariable, "production");
+            return bytes;
         }
     }
 

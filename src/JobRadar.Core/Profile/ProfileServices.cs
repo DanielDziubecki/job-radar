@@ -18,8 +18,9 @@ public interface IProfileProvider
 
 /// <summary>
 /// The <see cref="IProfileProvider"/> over <see cref="ProfileFile"/>. Every call checks the private-data guard first,
-/// even once the result is cached. The first call through an open guard reads the file inside a <c>profile.load</c>
-/// span and logs the outcome; the result (or failure) is cached for the process.
+/// even once the result is cached, through one guarded snapshot of the file. The first call through an open guard
+/// parses that snapshot inside a <c>profile.load</c> span and logs the outcome; the parsed profile (or the load
+/// failure) is cached for the process. A lock denial is never cached: once the guard reopens, the next call loads.
 /// </summary>
 public sealed partial class FileProfileProvider : IProfileProvider
 {
@@ -36,22 +37,32 @@ public sealed partial class FileProfileProvider : IProfileProvider
     public const string NotConfiguredReason = "not configured";
 
     private readonly ProfileFile _file;
-    private readonly Lazy<Result> _result;
+    private readonly ILogger _logger;
+    private readonly Lock _gate = new();
+    private Result? _result;
 
     /// <summary>Loads from <paramref name="file"/> on first use, logging to <paramref name="logger"/>.</summary>
     public FileProfileProvider(ProfileFile file, ILogger<FileProfileProvider>? logger = null)
     {
         ArgumentNullException.ThrowIfNull(file);
         _file = file;
-        var log = (ILogger?)logger ?? NullLogger.Instance;
-        _result = new Lazy<Result>(() => Load(file, log), LazyThreadSafetyMode.ExecutionAndPublication);
+        _logger = (ILogger?)logger ?? NullLogger.Instance;
     }
 
     /// <inheritdoc />
     public Profile GetProfile()
     {
-        _file.EnsureOpen();
-        var result = _result.Value;
+        // The only guard check: a closed guard throws here, before anything is cached.
+        var snapshot = _file.Read();
+        var result = Volatile.Read(ref _result);
+        if (result is null)
+        {
+            lock (_gate)
+            {
+                result = _result ??= Load(_file.Options, snapshot, _logger);
+            }
+        }
+
         return result.Profile ?? throw result.Error ?? new ProfileLoadException(null, NotConfiguredReason);
     }
 
@@ -59,10 +70,10 @@ public sealed partial class FileProfileProvider : IProfileProvider
     /// Reads and parses the file inside the <c>profile.load</c> span. Only the path, presence and the file hash are
     /// recorded; a failure sets the span's status to Error with the fixed reason.
     /// </summary>
-    private static Result Load(ProfileFile file, ILogger logger)
+    private static Result Load(ProfileOptions options, ProfileFileSnapshot file, ILogger logger)
     {
         using var span = JobRadarActivitySources.ActivitySource.StartActivity(ProfileServiceCollectionExtensions.LoadSpanName);
-        if (file.Options.Path is { } resolved)
+        if (options.Path is { } resolved)
         {
             span?.SetTag("profile.path", resolved);
         }
@@ -79,22 +90,21 @@ public sealed partial class FileProfileProvider : IProfileProvider
             return new Result(null, new ProfileLoadException(null, NotConfiguredReason));
         }
 
-        var result = Parse(file);
+        var result = Parse(options.Path, file);
         if (result.Error is { } error)
         {
             span?.SetStatus(ActivityStatusCode.Error, error.Reason);
         }
         else
         {
-            LogLoaded(logger, file.Options.Path ?? string.Empty, file.Sha256 ?? string.Empty);
+            LogLoaded(logger, options.Path ?? string.Empty, file.Sha256 ?? string.Empty);
         }
 
         return result;
     }
 
-    private static Result Parse(ProfileFile file)
+    private static Result Parse(string? path, ProfileFileSnapshot file)
     {
-        var path = file.Options.Path;
         switch (file.State)
         {
             case ProfileFileState.NotFound:
