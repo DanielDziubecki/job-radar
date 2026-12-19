@@ -90,10 +90,35 @@ public sealed class SmokeScriptsTests
         var npm = IndexOf(calls, "npm ci");
         var npx = IndexOf(calls, "npx --no-install playwright test");
         Assert.True(npm >= 0 && npm < npx, Describe(run));
+        Assert.EndsWith($"cwd={layout.Root}/e2e", calls[npm], StringComparison.Ordinal);
         Assert.EndsWith($"cwd={layout.Root}/e2e", calls[npx], StringComparison.Ordinal);
         Assert.True(IndexOf(calls, "docker") < 0, Describe(run));
         Assert.True(IndexOf(calls, "migrate") < 0, Describe(run));
         Assert.True(IndexOf(calls, "JobRadar.Api.dll") < 0, Describe(run));
+    }
+
+    [BashTheory]
+    [InlineData("compose-smoke.sh", "Host=db.example.invalid;Port=5432;Username=jobradar;Password=PW;Database=jobradar")]
+    [InlineData("compose-smoke.sh", "Host=127.0.0.1;Port=6543;Username=jobradar;Password=PW;Database=jobradar")]
+    [InlineData("compose-smoke.sh", "Host=127.0.0.1;Port=5432;Username=jobradar;Password=PW;Database=production")]
+    [InlineData("e2e.sh", "Host=db.example.invalid;Port=5432;Username=jobradar;Password=PW;Database=jobradar")]
+    [InlineData("e2e.sh", "Host=127.0.0.1;Port=6543;Username=jobradar;Password=PW;Database=jobradar")]
+    [InlineData("e2e.sh", "Host=127.0.0.1;Port=5432;Username=other;Password=PW;Database=jobradar")]
+    public void LocalSmokeNeverMigratesADatabaseOtherThanTheComposePostgres(string script, string target)
+    {
+        var password = $"pw-{Guid.NewGuid():N}";
+        using var layout = new ScriptLayout(connectionString: target.Replace("PW", password, StringComparison.Ordinal));
+
+        var run = layout.Run(script, migrateExit: 0);
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.True(IndexOf(run.Calls, "docker compose up -d --wait") >= 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "migrate") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "JobRadar.Api.dll") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "npx ") < 0, Describe(run));
+        Assert.Contains("does not point at the Compose Postgres", run.StandardError, StringComparison.Ordinal);
+        Assert.All([password, "db.example.invalid", "6543", "production"], text =>
+            Assert.DoesNotContain(text, run.StandardError, StringComparison.Ordinal));
     }
 
     private static int IndexOf(IReadOnlyList<string> calls, string fragment)
@@ -123,18 +148,26 @@ public sealed class SmokeScriptsTests
         private readonly string _bin;
         private readonly string _log;
 
-        public ScriptLayout(bool withWorkerDll = true)
+        public ScriptLayout(bool withWorkerDll = true, string? connectionString = null)
         {
             Root = Path.Combine(Path.GetTempPath(), $"smoke-scripts-{Guid.NewGuid():N}");
             var repo = FindRepoRoot();
             Directory.CreateDirectory(Path.Combine(Root, "scripts"));
             Directory.CreateDirectory(Path.Combine(Root, "e2e"));
-            foreach (var script in new[] { "compose-smoke.sh", "e2e.sh" })
+            foreach (var script in new[] { "compose-smoke.sh", "e2e.sh", "compose-target.sh" })
             {
                 File.Copy(Path.Combine(repo, "scripts", script), Path.Combine(Root, "scripts", script));
             }
 
-            File.Copy(Path.Combine(repo, ".env.example"), Path.Combine(Root, ".env"));
+            var env = File.ReadAllLines(Path.Combine(repo, ".env.example"));
+            if (connectionString is not null)
+            {
+                env = [.. env.Select(line => line.StartsWith("ConnectionStrings__JobRadar=", StringComparison.Ordinal)
+                    ? $"ConnectionStrings__JobRadar={connectionString}"
+                    : line)];
+            }
+
+            File.WriteAllLines(Path.Combine(Root, ".env"), env);
             Touch(Path.Combine(Root, "src/JobRadar.Api/bin/Debug/net10.0/JobRadar.Api.dll"));
             if (withWorkerDll)
             {
@@ -145,7 +178,10 @@ public sealed class SmokeScriptsTests
             _log = Path.Combine(Root, ".stub-calls.log");
             Directory.CreateDirectory(_bin);
             File.WriteAllText(_log, string.Empty);
-            Stub("docker", Record);
+            // `docker compose port postgres 5432` answers with the port .env.example publishes, like Compose would.
+            Stub("docker", Record + """
+                if [[ "$*" == "compose port postgres 5432" ]]; then echo "127.0.0.1:5432"; fi
+                """);
             Stub("npm", Record);
             Stub("npx", Record);
             // migrate exits with STUB_MIGRATE_EXIT; the API records its start, then runs until killed.
@@ -244,16 +280,17 @@ public sealed class SmokeScriptsTests
     /// <summary>A fact that is skipped only where bash isn't installed (the scripts are bash).</summary>
     private sealed class BashFactAttribute : FactAttribute
     {
-        public BashFactAttribute()
-        {
-            if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
-            {
-                Skip = "bash scripts run on Linux and macOS only";
-            }
-            else if (!File.Exists("/bin/bash") && !File.Exists("/usr/bin/bash"))
-            {
-                Skip = "bash is not installed";
-            }
-        }
+        public BashFactAttribute() => Skip = BashSkipReason();
     }
+
+    /// <summary>A theory that is skipped only where bash isn't installed (the scripts are bash).</summary>
+    private sealed class BashTheoryAttribute : TheoryAttribute
+    {
+        public BashTheoryAttribute() => Skip = BashSkipReason();
+    }
+
+    private static string? BashSkipReason() =>
+        !OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS() ? "bash scripts run on Linux and macOS only"
+        : !File.Exists("/bin/bash") && !File.Exists("/usr/bin/bash") ? "bash is not installed"
+        : null;
 }

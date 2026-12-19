@@ -4,6 +4,8 @@
 # Needs a built solution (make build) and a .env (cp .env.example .env). Always tears the stack down.
 set -euo pipefail
 
+source "$(dirname "${BASH_SOURCE[0]}")/compose-target.sh"
+
 worker_dll=src/JobRadar.Worker/bin/Debug/net10.0/JobRadar.Worker.dll
 [[ -f "$worker_dll" ]] || { echo "compose-smoke: no $worker_dll; run make build first" >&2; exit 1; }
 
@@ -16,6 +18,7 @@ trap cleanup EXIT
 docker compose up -d --wait
 
 connection_string=$(grep '^ConnectionStrings__JobRadar=' .env | cut -d= -f2-)
+require_compose_target "$connection_string" compose-smoke || exit 1
 ConnectionStrings__JobRadar="$connection_string" dotnet "$worker_dll" migrate \
   || { echo "compose-smoke: the worker's migrate failed" >&2; exit 1; }
 ConnectionStrings__JobRadar="$connection_string" ASPNETCORE_URLS="http://127.0.0.1:5080" \
