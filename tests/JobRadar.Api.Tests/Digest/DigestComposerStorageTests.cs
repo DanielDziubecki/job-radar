@@ -5,11 +5,13 @@ using System.Text;
 using System.Text.RegularExpressions;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Digest;
+using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
 using JobRadar.Core.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 
@@ -401,6 +403,31 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         Assert.Empty(await DigestItemRowsAsync(db));
     }
 
+    // ---- #63 AC5: a closed private-data guard stops a direct call before any profile or database access ----
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithTheGuardClosedADirectComposeThrowsTheLockWithItsReasonAndTouchesNoProfileOrDatabase()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var offer = await SeedAsync(db, "ready");
+        await ScoreAsync(db, offer, profile.Version, 80);
+        var commands = new CountingCommandInterceptor();
+        CountingProfileProvider? counting = null;
+        await using var services = BuildServices(db, profile, open: false, interceptor: commands, wrapProvider: inner => counting = new CountingProfileProvider(inner));
+
+        var error = await Assert.ThrowsAsync<PrivateDataLockedException>(
+            () => services.GetRequiredService<IDigestComposer>().ComposeAsync(CancellationToken.None));
+
+        Assert.Equal(PrivateDataLockReason.Production, error.Reason);
+        Assert.Equal(0, commands.Count);
+        Assert.NotNull(counting);
+        Assert.Equal(0, counting.Calls);
+        Assert.Empty(await DigestRowsAsync(db));
+        Assert.Empty(await DigestItemRowsAsync(db));
+    }
+
     // ---- AC12: logs carry only ids and counts ---------------------------------------------------------
 
     [Fact]
@@ -574,26 +601,41 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         int? maxOffers = null,
         string? signer = null,
         string? baseUrl = null,
-        CollectingLoggerProvider? logs = null)
+        CollectingLoggerProvider? logs = null,
+        bool open = true,
+        CountingCommandInterceptor? interceptor = null,
+        Func<IProfileProvider, IProfileProvider>? wrapProvider = null)
     {
-        var settings = new Dictionary<string, string?>
-        {
-            ["Digest:LinkSigningKey"] = signer ?? Signer,
-            ["Digest:FeedbackBaseUrl"] = baseUrl ?? BaseUrl,
-        };
+        var settings = PrivateDataTestSettings.Open();
+        settings["Digest:LinkSigningKey"] = signer ?? Signer;
+        settings["Digest:FeedbackBaseUrl"] = baseUrl ?? BaseUrl;
         if (maxOffers is { } max)
         {
             settings["Digest:MaxOffers"] = max.ToString(CultureInfo.InvariantCulture);
         }
 
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
-        var file = new ProfileFile(new ProfileOptions(profile.Path, IsExplicit: true));
         var services = new ServiceCollection();
         services.AddLogging(logging => logging.ClearProviders().AddProvider(logs ?? new CollectingLoggerProvider()).SetMinimumLevel(LogLevel.Trace));
-        services.AddDbContext<OfferDbContext>(options => options.UseNpgsql(connectionString));
+        services.AddDbContext<OfferDbContext>(options =>
+        {
+            options.UseNpgsql(connectionString);
+            if (interceptor is not null)
+            {
+                options.AddInterceptors(interceptor);
+            }
+        });
         services.AddSingleton(TimeProvider.System);
-        services.AddSingleton(file);
-        services.AddSingleton<IProfileProvider>(new FileProfileProvider(file));
+        // What a host supplies, and the substituted process environment: staging opens the guard, production keeps it closed.
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddSingleton<IHostEnvironment>(new NamedHostEnvironment(Environments.Production));
+        services.AddSingleton<IEnvironmentVariableReader>(open ? FixedEnvironmentVariables.Staging() : FixedEnvironmentVariables.Production());
+        services.AddSingleton(provider => new ProfileFile(new ProfileOptions(profile.Path, IsExplicit: true), provider.GetRequiredService<PrivateDataGuard>()));
+        services.AddSingleton<IProfileProvider>(provider =>
+        {
+            IProfileProvider inner = new FileProfileProvider(provider.GetRequiredService<ProfileFile>());
+            return wrapProvider is null ? inner : wrapProvider(inner);
+        });
         services.AddJobRadarDigest(configuration);
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
     }

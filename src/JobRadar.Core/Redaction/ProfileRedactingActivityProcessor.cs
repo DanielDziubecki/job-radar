@@ -8,20 +8,22 @@ namespace JobRadar.Core.Redaction;
 /// (and matched elements of string-array tags) that carry profile text with <see cref="RedactionMarker"/>.
 /// A span whose event or link attributes carry profile text is withheld: those attributes can't be
 /// rewritten, so the processor clears <see cref="ActivityTraceFlags.Recorded"/> and the export processors
-/// after it skip the span.
+/// after it skip the span. The matcher is read from <paramref name="state"/> for every span, so text added after the
+/// tracer was built (the profile, read lazily by a run) is redacted from then on.
 /// </summary>
-public sealed class ProfileRedactingActivityProcessor(ProfileMatcher matcher) : BaseProcessor<Activity>
+public sealed class ProfileRedactingActivityProcessor(ProfileRedactionState state) : BaseProcessor<Activity>
 {
     /// <inheritdoc />
     public override void OnEnd(Activity data)
     {
         ArgumentNullException.ThrowIfNull(data);
+        var matcher = state.Matcher;
         if (!matcher.IsActive)
         {
             return;
         }
 
-        if (EventsOrLinksMatch(data))
+        if (EventsOrLinksMatch(matcher, data))
         {
             data.ActivityTraceFlags &= ~ActivityTraceFlags.Recorded;
             return;
@@ -37,7 +39,7 @@ public sealed class ProfileRedactingActivityProcessor(ProfileMatcher matcher) : 
             data.SetStatus(data.Status, RedactionMarker.For(description));
         }
 
-        RedactTags(data);
+        RedactTags(matcher, data);
     }
 
     /// <summary>
@@ -45,7 +47,7 @@ public sealed class ProfileRedactingActivityProcessor(ProfileMatcher matcher) : 
     /// any tag matches, every tag is removed and added back in its original order, with each matching
     /// occurrence replaced by its own redacted value and every clean occurrence kept as it was.
     /// </summary>
-    private void RedactTags(Activity activity)
+    private static void RedactTags(ProfileMatcher matcher, Activity activity)
     {
         var tags = activity.TagObjects.ToList();
         var anyMatched = false;
@@ -78,7 +80,7 @@ public sealed class ProfileRedactingActivityProcessor(ProfileMatcher matcher) : 
         }
     }
 
-    private bool EventsOrLinksMatch(Activity activity)
+    private static bool EventsOrLinksMatch(ProfileMatcher matcher, Activity activity)
     {
         foreach (var activityEvent in activity.Events)
         {
