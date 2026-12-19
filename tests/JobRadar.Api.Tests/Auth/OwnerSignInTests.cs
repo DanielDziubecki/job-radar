@@ -84,6 +84,67 @@ public sealed partial class OwnerSignInTests
     }
 
     [Theory]
+    [InlineData("/signin?selectAccount=true")]
+    [InlineData("/signin?selectAccount=True")]
+    [InlineData("/signin?selectAccount=TRUE&ReturnUrl=/digest")]
+    public async Task SignInWithSelectAccountAsksGoogleForTheAccountChooserInTheSameCodeFlowWithPkce(string path)
+    {
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(google);
+        var browser = new TestBrowser(CreateClient(factory));
+
+        using var response = await browser.GetAsync(path);
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        var location = response.Headers.Location!;
+        Assert.Equal(FakeGoogle.AuthorizationEndpoint, location.GetLeftPart(UriPartial.Path));
+        var query = QueryHelpers.ParseQuery(location.Query);
+        Assert.Equal("select_account", query["prompt"].ToString());
+        Assert.Equal("code", query["response_type"].ToString());
+        Assert.Equal("S256", query["code_challenge_method"].ToString());
+        Assert.False(string.IsNullOrEmpty(query["code_challenge"].ToString()));
+        Assert.False(string.IsNullOrEmpty(query["state"].ToString()));
+        Assert.EndsWith("/signin-oidc", query["redirect_uri"].ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("/signin")]
+    [InlineData("/signin?ReturnUrl=/digest")]
+    [InlineData("/signin?selectAccount=false")]
+    [InlineData("/signin?selectAccount=nonsense")]
+    [InlineData("/signin?selectAccount=")]
+    [InlineData("/signin?prompt=none")]
+    [InlineData("/signin?prompt=consent&selectAccount=no")]
+    public async Task AnOrdinarySignInSendsNoPromptToGoogleAndNeverFails(string path)
+    {
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(google);
+        var browser = new TestBrowser(CreateClient(factory));
+
+        using var response = await browser.GetAsync(path);
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        var location = response.Headers.Location!;
+        Assert.Equal(FakeGoogle.AuthorizationEndpoint, location.GetLeftPart(UriPartial.Path));
+        Assert.False(QueryHelpers.ParseQuery(location.Query).ContainsKey("prompt"), $"{path} sent a prompt: {location.Query}");
+    }
+
+    [Fact]
+    public async Task AnOwnerSignInStartedWithALocalReturnUrlLandsThereAfterTheCallback()
+    {
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(google);
+        var browser = new TestBrowser(CreateClient(factory));
+
+        var run = await GoogleSignIn.RunAsync(browser, google, SyntheticAuth.OwnerEmail, returnUrl: "/digest");
+        using var callback = run.Callback;
+
+        Assert.Equal(HttpStatusCode.Redirect, callback.StatusCode);
+        Assert.Equal("/digest", callback.Headers.Location?.OriginalString);
+        Assert.True(browser.Cookies.ContainsKey(AuthCookie));
+    }
+
+    [Theory]
     [InlineData("https://evil.example/")]
     [InlineData("//evil.example/")]
     [InlineData("/\\evil.example/")]
@@ -197,6 +258,36 @@ public sealed partial class OwnerSignInTests
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         Assert.Contains("not allowed", page, StringComparison.Ordinal);
         Assert.DoesNotContain("/signout", page, StringComparison.Ordinal);
+        Assert.Contains("href=\"/signin?selectAccount=true\"", page, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TryAnotherAccountFromTheDeniedPageShowsGooglesChooserAndLetsTheOwnerIn()
+    {
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(google);
+        var browser = new TestBrowser(CreateClient(factory));
+        var refused = await GoogleSignIn.RunAsync(browser, google, "someone.else@example.test");
+        using (var refusedCallback = refused.Callback)
+        {
+            AssertDenied(refusedCallback, browser);
+        }
+
+        using var denied = await browser.GetAsync("/denied");
+        var retryHref = TryAnotherAccountHref(await denied.Content.ReadAsStringAsync());
+        using var challenge = await browser.GetAsync(retryHref);
+        var authorization = challenge.Headers.Location!;
+        var state = QueryHelpers.ParseQuery(authorization.Query)["state"].ToString();
+        var code = google.Authorize(authorization, SyntheticAuth.OwnerEmail, true);
+        using var callback = await browser.GetAsync($"/signin-oidc?code={Uri.EscapeDataString(code)}&state={Uri.EscapeDataString(state)}");
+        using var home = await browser.GetAsync("/");
+
+        Assert.Equal(HttpStatusCode.Redirect, challenge.StatusCode);
+        Assert.Equal("select_account", QueryHelpers.ParseQuery(authorization.Query)["prompt"].ToString());
+        Assert.Equal(HttpStatusCode.Redirect, callback.StatusCode);
+        Assert.Equal("/", callback.Headers.Location?.OriginalString);
+        Assert.True(browser.Cookies.ContainsKey(AuthCookie));
+        Assert.Equal(HttpStatusCode.OK, home.StatusCode);
     }
 
     // ---- AC6: a reloaded OwnerEmail refuses the old cookie -----------------------------------------------
@@ -410,6 +501,14 @@ public sealed partial class OwnerSignInTests
 
     private static string AntiforgeryToken(string page) =>
         AntiforgeryField().Match(page) is { Success: true } match ? WebUtility.HtmlDecode(match.Groups["value"].Value) : string.Empty;
+
+    private static string TryAnotherAccountHref(string page) =>
+        TryAnotherAccountLink().Match(page) is { Success: true } match
+            ? WebUtility.HtmlDecode(match.Groups["href"].Value)
+            : throw new InvalidOperationException("The denied page has no \"Try another account\" link.");
+
+    [GeneratedRegex("<a [^>]*href=\"(?<href>[^\"]+)\"[^>]*>Try another account</a>")]
+    private static partial Regex TryAnotherAccountLink();
 
     [GeneratedRegex("name=\"__RequestVerificationToken\" type=\"hidden\" value=\"(?<value>[^\"]+)\"")]
     private static partial Regex AntiforgeryField();
