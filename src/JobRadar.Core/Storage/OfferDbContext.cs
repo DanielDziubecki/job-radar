@@ -5,7 +5,7 @@ namespace JobRadar.Core.Storage;
 
 /// <summary>
 /// The offer tables (raw_offers, offers, offer_salary_ranges, offer_extractions, offer_embeddings and offer_scores),
-/// the digest tables (digests, digest_items and digest_feedback), cost_approvals and owner_profile.
+/// the digest tables (digests, digest_items and digest_feedback), cost_approvals, owner_profile and owner_cv.
 /// </summary>
 public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : DbContext(options)
 {
@@ -41,6 +41,9 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
 
     /// <summary>The owner's profile: at most one row.</summary>
     public DbSet<OwnerProfile> OwnerProfiles => Set<OwnerProfile>();
+
+    /// <summary>The owner's current CV: at most one row.</summary>
+    public DbSet<OwnerCv> OwnerCvs => Set<OwnerCv>();
 
     /// <inheritdoc />
     public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
@@ -198,6 +201,19 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             profile.Property(p => p.HardFilters).HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb");
             profile.Property(p => p.Version).HasMaxLength(64).IsFixedLength();
             profile.Property(p => p.UpdatedAt).HasColumnType("timestamp with time zone");
+        });
+
+        modelBuilder.Entity<OwnerCv>(cv =>
+        {
+            cv.ToTable("owner_cv", table => table.HasCheckConstraint("CK_owner_cv_single_row", "id = 1"));
+            cv.HasKey(c => c.Id);
+            cv.Property(c => c.Id).ValueGeneratedNever();
+            cv.Property(c => c.Content).HasColumnType("bytea");
+            cv.Property(c => c.FileName).HasColumnType("text");
+            cv.Property(c => c.ExtractedText).HasColumnType("text");
+            cv.Property(c => c.ContentType).HasConversion<string>().HasMaxLength(10);
+            cv.Property(c => c.Sha256).HasMaxLength(64).IsFixedLength();
+            cv.Property(c => c.UploadedAt).HasColumnType("timestamp with time zone");
         });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())
