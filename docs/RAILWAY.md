@@ -215,14 +215,19 @@ What it needs, all as worker variables in Railway:
   Railway.
 - **One price entry per model**, `CostProjection__Prices__<n>__…` with `<n>` = 0, 1, 2…, every field required
   (an omitted field is never read as zero). Every entry is validated, also one for a model no step uses:
-  - `Model`: the slug.
+  - `Model`: the slug, a plain lowercase `vendor/model` slug like the step models (surrounding spaces are trimmed).
+    It is checked on every entry, also one for a model no step uses: a preset (`@…`), an `openrouter/…` router, a
+    `:variant` or any other malformed slug (`Vendor-B/Rank-2`, `vendor-b`) gives `invalid_price`, so a typo can never
+    hide a higher price behind a model no step uses.
   - `InputUsdPerMillionTokens`, and for chat models `OutputUsdPerMillionTokens`: the **highest** rates of any
     provider OpenRouter may route the slug to, as invariant decimals (`0.15`, `1.5e-1`), each greater than zero (a
     zero token rate gives `invalid_price`; the output rate may be left out only for an embedding model, by deleting
     the variable: a blank value is malformed and gives `invalid_price`). A minus sign (even on `-0`
-    or a value that would round to zero), `NaN`, infinities, a value that would be rounded (more than 28 significant
-    digits, or non-zero below 1e-28) and one too large for a decimal give `invalid_price`; these rules hold for every
-    numeric price field.
+    or a value that would round to zero), `NaN` and infinities give `invalid_price`. A value must be exactly
+    representable as a decimal: once trailing zeros are dropped it has at most 28 decimal places, and its digits
+    scaled to those places must not exceed 79228162514264337593543950335 (so `1.0000000000000000000000000001` and
+    `79228162514264337593543950335` are accepted, but `8.0000000000000000000000000001`, `1e-29` and `8e28` give
+    `invalid_price`). These rules hold for every numeric price field.
   - `RequestOverheadTokens`: extra input tokens a request may count beyond its bytes (message framing); `0` allowed.
   - `RequestUsd`: any flat per-request charge; `0` allowed.
   - `TokenBound` = `utf8-bytes`: your statement that the model counts at most one input token per UTF-8 byte (plus
@@ -233,7 +238,8 @@ What it needs, all as worker variables in Railway:
   entry is part of the approval's hash, so changing any of them (a lower one included) invalidates the approval.
   The command reads each entry once and uses those same validated values for the projection and the hash, so an
   approval always names the prices it was computed from.
-  An entry with any field set but a missing or blank `Model` gives `invalid_price`: it is never silently dropped.
+  An entry with any field set but a missing, blank or malformed `Model` gives `invalid_price`: it is never silently
+  dropped.
 - **Volumes**, upper bounds on paid work with backlog and retries included: `CostProjection__Volumes__ExtractedOffersPerDay`,
   `__RankedOffersPerDay` and `__EmbeddedInputsPerDay` (each at least 1), `__CvReplacementsPerMonth` and
   `__OffersRescoredPerCvReplacement` (each 0 or more).

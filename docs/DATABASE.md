@@ -64,7 +64,15 @@ cost of the deployed settings is at most $30. `CostApprovals.FindValidAsync` ret
 environment whose `assumptions_hash` equals the hash of the current settings and whose `expires_at` is still in the
 future; changing a model, a limit, a retry count, a price declaration, a volume or `Llm:BaseUrl` makes it invalid.
 Rows are never updated or deleted by the app. They hold no personal data and can always be recreated by running
-`cost-project` again, so no rollback restores them.
+`cost-project` again.
+
+Whether a rollback brings rows back depends on the restore path. A whole-database `pg_restore` of a dump taken at the
+latest schema ("To restore the whole database instead" in "Restoring the data") brings back `cost_approvals` with its
+rows. The data-only load in "Restoring the data" and the revert of `AddCostApprovals` leave the table empty: run
+`cost-project` again in each environment that needs an approval. A restored row is not trusted as it is:
+`FindValidAsync` runs the projection again first, so the row counts only while the current settings still pass
+validation, the environment and `assumptions_hash` match, and `expires_at` is still in the future. If `cost-project`
+rejects the current settings, correct them and run `cost-project` again.
 
 ## Ratings: `digest_feedback`
 
@@ -234,8 +242,10 @@ operator step with the EF Core tools, for example:
 dotnet ef database update 0 --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
 ```
 
-or the same in plain SQL, which is what the seven migrations' `Down` do. `cost_approvals` references nothing and is not
-dumped or restored (run `cost-project` again afterwards). `digest_feedback` references
+or the same in plain SQL, which is what the seven migrations' `Down` do. `cost_approvals` references nothing. The dump
+below, taken at the latest schema, holds its rows, but the data-only load in "Restoring the data" leaves it out, so
+after that load the table is empty: run `cost-project` again in each environment that needs an approval. Only the
+whole-database restore at the end of that section brings its rows back. `digest_feedback` references
 `digest_items`, `digest_items` references `digests` and `offers`, `offer_scores` and
 `offer_embeddings` reference `offers` and `offer_extractions` references `raw_offers`, so they are
 dropped first, and all seven history entries go in the same transaction:
@@ -384,6 +394,12 @@ createdb --host=127.0.0.1 --username=jobradar jobradar
 pg_restore --no-owner --exit-on-error --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" "$HOME/jobradar-backups/jobradar-before-revert.dump"
 ```
 
+This whole-database restore of a dump taken at the latest schema brings back `cost_approvals` with its rows too. A
+restored approval counts only while the current settings still pass validation, the environment and hash match, and
+`expires_at` is in the future ("Cost approvals: `cost_approvals`" above); if `cost-project` rejects the current
+settings, correct them and run `cost-project` again. The data-only load above restores no approvals: `cost_approvals`
+stays empty, so run `cost-project` again in each environment that needs one.
+
 Pass passwords through `PGPASSWORD` or a `~/.pgpass` file, never on the command line.
 
 ## One dump for every rollback
@@ -422,8 +438,12 @@ Tables whose rows survived a revert are never reloaded.
 
 This is the latest migration, and the first prerequisite revert of every older rollback below. Its `Down` **drops
 `cost_approvals` and every recorded approval**; the nine other tables and their rows are kept. Approvals are not
-restored: once the migration is applied again, run `cost-project` again in each environment that needs one. No writer
-has to stop for this revert: only `cost-project` writes the table. With the EF Core tools:
+restored: once the migration is applied again the table is empty, so run `cost-project` again in each environment that
+needs one (and if it rejects the current settings, correct them and run it again). No writer has to stop for this
+revert: only `cost-project` writes the table. When it is the first prerequisite revert of a combined rollback, take and
+verify the one dump (steps 1–3 of "Reverting all offer migrations") before running it: that dump then holds the
+`cost_approvals` rows, which only a whole-database restore brings back; the selective restores skip them on purpose.
+With the EF Core tools:
 
 ```bash
 dotnet ef database update AddDigestFeedback --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
