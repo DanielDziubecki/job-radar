@@ -1,0 +1,455 @@
+using System.Text.Json;
+using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Storage;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
+
+namespace JobRadar.Worker.Tests;
+
+/// <summary>
+/// The worker's <c>cost-project</c> command against a migrated Postgres database (M1-T11 AC7, AC9, AC11). One test
+/// redirects the process-wide console, so the class runs in the non-parallel console collection.
+/// </summary>
+[Collection(ConsoleCaptureGroup.Name)]
+public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
+{
+    private const string ExtractModel = "vendor-a/extract-1";
+    private const string RankModel = "vendor-b/rank-2";
+    private const string EmbedModel = "vendor-c/embed-3";
+    private const string Environment = "staging";
+    private static readonly DateTimeOffset T = new(2026, 12, 19, 9, 30, 0, TimeSpan.Zero);
+
+    /// <summary>
+    /// Pinned slugs, Llm:BaseUrl blank, all six limits, complete prices (a positive RequestUsd on every model) and
+    /// volumes. Worked out by hand: extraction 1240 requests of (10000 + 100) × 0.1/1e6 + 1000 × 0.4/1e6 + 0.0001
+    /// = 0.00151 each, 1.8724; ranking 930 requests 20.739, rescoring 30 requests 0.669, embeddings 465 requests 0.63333;
+    /// 23.91373 USD a month in all.
+    /// </summary>
+    private static Dictionary<string, string?> Approvable() => new()
+    {
+        ["Llm:BaseUrl"] = string.Empty,
+        ["Llm:Steps:Extraction:Model"] = ExtractModel,
+        ["Llm:Steps:Ranking:Model"] = RankModel,
+        ["Llm:Embeddings:Model"] = EmbedModel,
+        ["Llm:Limits:Extraction:MaxInputTokens"] = "10000",
+        ["Llm:Limits:Extraction:MaxOutputTokens"] = "1000",
+        ["Llm:Limits:Ranking:MaxInputTokens"] = "20000",
+        ["Llm:Limits:Ranking:MaxOutputTokens"] = "500",
+        ["Llm:Limits:Embeddings:MaxInputTokens"] = "2000",
+        ["Llm:Limits:Embeddings:MaxBatchSize"] = "10",
+        ["Extraction:MaxAttempts"] = "2",
+        ["Ranking:MaxAttempts"] = "3",
+        ["CostProjection:Volumes:ExtractedOffersPerDay"] = "20",
+        ["CostProjection:Volumes:RankedOffersPerDay"] = "10",
+        ["CostProjection:Volumes:EmbeddedInputsPerDay"] = "45",
+        ["CostProjection:Volumes:CvReplacementsPerMonth"] = "2",
+        ["CostProjection:Volumes:OffersRescoredPerCvReplacement"] = "5",
+        ["CostProjection:Prices:0:Model"] = ExtractModel,
+        ["CostProjection:Prices:0:InputUsdPerMillionTokens"] = "0.1",
+        ["CostProjection:Prices:0:OutputUsdPerMillionTokens"] = "0.4",
+        ["CostProjection:Prices:0:RequestOverheadTokens"] = "100",
+        ["CostProjection:Prices:0:RequestUsd"] = "0.0001",
+        ["CostProjection:Prices:0:TokenBound"] = "utf8-bytes",
+        ["CostProjection:Prices:0:Coverage"] = "all-charges",
+        ["CostProjection:Prices:1:Model"] = RankModel,
+        ["CostProjection:Prices:1:InputUsdPerMillionTokens"] = "1",
+        ["CostProjection:Prices:1:OutputUsdPerMillionTokens"] = "4",
+        ["CostProjection:Prices:1:RequestOverheadTokens"] = "200",
+        ["CostProjection:Prices:1:RequestUsd"] = "0.0001",
+        ["CostProjection:Prices:1:TokenBound"] = "utf8-bytes",
+        ["CostProjection:Prices:1:Coverage"] = "all-charges",
+        ["CostProjection:Prices:2:Model"] = EmbedModel,
+        ["CostProjection:Prices:2:InputUsdPerMillionTokens"] = "0.02",
+        ["CostProjection:Prices:2:RequestOverheadTokens"] = "100",
+        ["CostProjection:Prices:2:RequestUsd"] = "0.001",
+        ["CostProjection:Prices:2:TokenBound"] = "utf8-bytes",
+        ["CostProjection:Prices:2:Coverage"] = "all-charges",
+    };
+
+    // ---- AC7: an approval with its breakdown -------------------------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task PinnedPricedSettingsExitZeroAndRecordOneApprovalWithTheHandComputedBreakdown()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+
+        var run = await RunAsync(db, Approvable());
+
+        Assert.Equal(0, run.ExitCode);
+        var row = Assert.Single(await ApprovalsAsync(db));
+        Assert.Equal(Environment, row.Environment);
+        Assert.Matches("^[0-9a-f]{64}$", row.AssumptionsHash);
+        Assert.Equal(23.91373m, row.ProjectedMonthlyUsd);
+        Assert.False(row.Warning);
+        Assert.Equal(T, row.CreatedAt);
+        Assert.Equal(T.AddDays(30), row.ExpiresAt);
+        using var breakdown = JsonDocument.Parse(row.Breakdown);
+        Assert.Equal(
+            [("extraction", 1240L, 1.8724m), ("ranking", 930L, 20.739m), ("rescoring", 30L, 0.669m), ("embeddings", 465L, 0.63333m)],
+            breakdown.RootElement.EnumerateArray().Select(e =>
+                (e.GetProperty("step").GetString(), e.GetProperty("requests").GetInt64(), e.GetProperty("usd").GetDecimal())));
+        Assert.Equal(row.Id, (await FindValidAsync(db, Approvable(), Environment, T))?.Id);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AProjectionAboveEightyPercentIsRecordedWithAWarningNamingTheShareOfTheBudget()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var settings = Approvable();
+        settings["CostProjection:Volumes:RankedOffersPerDay"] = "11";
+
+        var run = await RunAsync(db, settings);
+
+        // Ranking 11 × 31 × 3 = 1023 requests at 0.0223 = 22.8129; total 25.98763 (86.6% of 30).
+        Assert.Equal(0, run.ExitCode);
+        var row = Assert.Single(await ApprovalsAsync(db));
+        Assert.Equal(25.98763m, row.ProjectedMonthlyUsd);
+        Assert.True(row.Warning);
+        var warning = Assert.Single(run.Logs, e => e.Level == LogLevel.Warning);
+        Assert.Contains("86.6", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnExplicitZeroRequestUsdIsAcceptedAndPricedAsZero()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+
+        var run = await RunAsync(db, With(("CostProjection:Prices:0:RequestUsd", "0")));
+
+        // Extraction without its 0.0001 flat fee: 1240 × 0.00141 = 1.7484; total 23.78973.
+        Assert.Equal(0, run.ExitCode);
+        var row = Assert.Single(await ApprovalsAsync(db));
+        Assert.Equal(23.78973m, row.ProjectedMonthlyUsd);
+    }
+
+    // ---- AC9: no approval -------------------------------------------------------------------------------------
+
+    public static TheoryData<string, string, string> Refusals() => new()
+    {
+        { "Llm:Steps:Ranking:Model", "@preset/ranking", "unpinned_model" },
+        { "Llm:Steps:Ranking:Model", "vendor-b/rank-2:online", "unsupported_route" },
+        { "CostProjection:Prices:2:Coverage", string.Empty, "uncovered_charge" },
+        { "Llm:Limits:Ranking:MaxInputTokens", string.Empty, "invalid_limit" },
+        { "Llm:Limits:Embeddings:MaxBatchSize", "ten", "invalid_limit" },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", string.Empty, "invalid_price" },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "1,5", "invalid_price" },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "-1", "invalid_price" },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "-1e-29", "invalid_price" },
+        { "CostProjection:Prices:2:RequestUsd", "-0.0000000000000000000000000000001", "invalid_price" },
+        { "CostProjection:Prices:1:OutputUsdPerMillionTokens", "Infinity", "invalid_price" },
+        { "CostProjection:Prices:1:OutputUsdPerMillionTokens", "NaN", "invalid_price" },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "0", "invalid_price" },
+        { "CostProjection:Prices:0:OutputUsdPerMillionTokens", "0.0", "invalid_price" },
+        { "CostProjection:Prices:2:InputUsdPerMillionTokens", "0e0", "invalid_price" },
+        { "CostProjection:Volumes:EmbeddedInputsPerDay", "lots", "invalid_volume" },
+        { "Ranking:MaxAttempts", "6", "invalid_retries" },
+        { "Extraction:MaxAttempts", "two", "invalid_retries" },
+        { "Ranking:MaxAttempts", string.Empty, "invalid_retries" },
+        { "Extraction:MaxAttempts", " ", "invalid_retries" },
+        { "CostProjection:Prices:2:OutputUsdPerMillionTokens", string.Empty, "invalid_price" },
+        { "CostProjection:Prices:2:OutputUsdPerMillionTokens", "  ", "invalid_price" },
+        { "Llm:BaseUrl", "https://llm.example.test/v1", "unsupported_endpoint" },
+        { "CostProjection:Volumes:RankedOffersPerDay", "20", "over_budget" },
+    };
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [MemberData(nameof(Refusals))]
+    public async Task AnUnapprovableSettingExitsTwoWritesNoRowAndLogsOneReasonCode(string key, string value, string reason)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var settings = Approvable();
+        settings[key] = value;
+
+        var run = await RunAsync(db, settings);
+
+        Assert.Equal(2, run.ExitCode);
+        Assert.Empty(await ApprovalsAsync(db));
+        var entry = Assert.Single(run.Logs, e => e.Level >= LogLevel.Warning);
+        Assert.Equal("JobRadar.Worker.CostProjectCommand", entry.Category);
+        Assert.Equal(["Reason", "Setting", "{OriginalFormat}"], entry.State.Select(p => p.Key).Order(StringComparer.Ordinal));
+        Assert.Contains(entry.State, p => p.Key == "Reason" && Equals(p.Value, reason));
+        Assert.DoesNotContain("USD", entry.Message, StringComparison.Ordinal);
+        if (value.Trim().Length > 0 && reason != "over_budget")
+        {
+            Assert.All(run.Logs, e => Assert.All(e.AllText(), text => Assert.DoesNotContain(value, text, StringComparison.Ordinal)));
+        }
+    }
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public async Task AHigherPricedEntryWithoutItsModelNextToValidPricesExitsTwoAsInvalidPriceWithNoRow(string? model)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var settings = Approvable();
+        if (model is not null)
+        {
+            settings["CostProjection:Prices:3:Model"] = model;
+        }
+
+        settings["CostProjection:Prices:3:InputUsdPerMillionTokens"] = "900";
+        settings["CostProjection:Prices:3:OutputUsdPerMillionTokens"] = "900";
+        settings["CostProjection:Prices:3:RequestOverheadTokens"] = "200";
+        settings["CostProjection:Prices:3:RequestUsd"] = "0.5";
+        settings["CostProjection:Prices:3:TokenBound"] = "utf8-bytes";
+        settings["CostProjection:Prices:3:Coverage"] = "all-charges";
+
+        var run = await RunAsync(db, settings);
+
+        Assert.Equal(2, run.ExitCode);
+        Assert.Empty(await ApprovalsAsync(db));
+        var entry = Assert.Single(run.Logs, e => e.Level >= LogLevel.Warning);
+        Assert.Equal(["Reason", "Setting", "{OriginalFormat}"], entry.State.Select(p => p.Key).Order(StringComparer.Ordinal));
+        Assert.Contains(entry.State, p => p.Key == "Reason" && Equals(p.Value, "invalid_price"));
+        Assert.Contains(entry.State, p => p.Key == "Setting" && Equals(p.Value, "CostProjection:Prices:3:Model"));
+        Assert.All(run.Logs, e => Assert.All(e.AllText(), text => Assert.DoesNotContain("900", text, StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData("InputUsdPerMillionTokens", "-1", "invalid_price")]
+    [InlineData("OutputUsdPerMillionTokens", "0", "invalid_price")]
+    [InlineData("Coverage", "tokens-only", "uncovered_charge")]
+    public async Task AnInvalidPriceEntryForAModelNoStepUsesExitsTwoWithNoRow(string field, string value, string reason)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var settings = Approvable();
+        settings["CostProjection:Prices:3:Model"] = "vendor-z/unused-9";
+        settings["CostProjection:Prices:3:InputUsdPerMillionTokens"] = "0.3";
+        settings["CostProjection:Prices:3:OutputUsdPerMillionTokens"] = "0.6";
+        settings["CostProjection:Prices:3:RequestOverheadTokens"] = "10";
+        settings["CostProjection:Prices:3:RequestUsd"] = "0";
+        settings["CostProjection:Prices:3:TokenBound"] = "utf8-bytes";
+        settings["CostProjection:Prices:3:Coverage"] = "all-charges";
+        settings[$"CostProjection:Prices:3:{field}"] = value;
+
+        var run = await RunAsync(db, settings);
+
+        Assert.Equal(2, run.ExitCode);
+        Assert.Empty(await ApprovalsAsync(db));
+        var entry = Assert.Single(run.Logs, e => e.Level >= LogLevel.Warning);
+        Assert.Contains(entry.State, p => p.Key == "Reason" && Equals(p.Value, reason));
+        Assert.Contains(entry.State, p => p.Key == "Setting" && Equals(p.Value, $"CostProjection:Prices:3:{field}"));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task StepTotalsThatFitButWhoseSumOverflowsExitTwoAsOverBudgetWithNoRow()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var settings = Approvable();
+        settings["CostProjection:Prices:0:RequestUsd"] = "5e25";
+        settings["CostProjection:Prices:1:RequestUsd"] = "5e25";
+        settings["CostProjection:Volumes:CvReplacementsPerMonth"] = "0";
+
+        var run = await RunAsync(db, settings);
+
+        Assert.Equal(2, run.ExitCode);
+        Assert.Empty(await ApprovalsAsync(db));
+        var entry = Assert.Single(run.Logs, e => e.Level >= LogLevel.Warning);
+        Assert.Contains(entry.State, p => p.Key == "Reason" && Equals(p.Value, "over_budget"));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnUnmigratedDatabaseIsAnOperationalFailureLoggedWithTheExceptionTypeOnly()
+    {
+        var db = await postgres.CreateEmptyDatabaseAsync();
+
+        var run = await RunAsync(db, Approvable());
+
+        Assert.Equal(1, run.ExitCode);
+        var error = Assert.Single(run.Logs, e => e.Level == LogLevel.Error && e.Category == "JobRadar.Worker.CostProjectCommand");
+        Assert.Contains(error.State, p => p.Key == "ExceptionType" && Equals(p.Value, "DbUpdateException"));
+        Assert.Null(error.Exception);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ADatabaseFailureWritesOnlyContentFreeLinesToTheRealConsole()
+    {
+        var db = await postgres.CreateEmptyDatabaseAsync();
+        int exitCode;
+        string stdout;
+        string stderr;
+        using (var output = new CapturedConsole())
+        {
+            exitCode = await WorkerHost.RunAsync(["cost-project"], builder =>
+            {
+                builder.Configuration.AddInMemoryCollection(Approvable());
+                builder.Configuration["ConnectionStrings:JobRadar"] = db;
+                builder.Configuration["RAILWAY_ENVIRONMENT_NAME"] = Environment;
+                builder.Configuration["Logging:LogLevel:Default"] = "Trace";
+                builder.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(T));
+            });
+            stdout = output.StandardOutput;
+            stderr = output.StandardError;
+        }
+
+        Assert.Equal(1, exitCode);
+        var console = stdout + stderr;
+
+        // The command's own line, with the exception type only.
+        Assert.Contains("Cost projection failed (DbUpdateException)", console, StringComparison.Ordinal);
+
+        // EF Core logged the failed command (a framework category): its SQL, the server's message and any stack never
+        // reach the console, only placeholders and exception type names.
+        Assert.Contains("Microsoft.EntityFrameworkCore", console, StringComparison.Ordinal);
+        Assert.DoesNotContain("cost_approvals", console, StringComparison.Ordinal);
+        Assert.DoesNotContain("INSERT INTO", console, StringComparison.Ordinal);
+        Assert.DoesNotContain("does not exist", console, StringComparison.Ordinal);
+        Assert.DoesNotContain("   at ", console, StringComparison.Ordinal);
+        var databaseName = Assert.IsType<string>(new Npgsql.NpgsqlConnectionStringBuilder(db).Database);
+        Assert.DoesNotContain(databaseName, console, StringComparison.Ordinal);
+    }
+
+    // ---- AC11: validity --------------------------------------------------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheApprovalHoldsUntilOneTickBeforeThirtyDaysForTheSameSettingsAndEnvironmentOnly()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        Assert.Equal(0, (await RunAsync(db, Approvable())).ExitCode);
+        var row = Assert.Single(await ApprovalsAsync(db));
+        var expiry = T.AddDays(30);
+
+        Assert.Equal(row.Id, (await FindValidAsync(db, Approvable(), Environment, expiry.AddTicks(-1)))?.Id);
+        Assert.Null(await FindValidAsync(db, Approvable(), Environment, expiry));
+        Assert.Null(await FindValidAsync(db, Approvable(), "production", T));
+        Assert.Null(await FindValidAsync(db, With(("Ranking:MaxAttempts", "2")), Environment, T));
+        Assert.Null(await FindValidAsync(db, With(("Llm:Steps:Ranking:Model", ExtractModel)), Environment, T));
+        Assert.Null(await FindValidAsync(db, With(("Llm:Limits:Embeddings:MaxBatchSize", "9")), Environment, T));
+        Assert.Null(await FindValidAsync(db, With(("CostProjection:Prices:2:RequestUsd", "0.002")), Environment, T));
+        Assert.Null(await FindValidAsync(db, With(("Llm:BaseUrl", "https://llm.example.test/v1")), Environment, T));
+        Assert.Null(await FindValidAsync(db, With(LowerRankingDuplicate("0.5")), Environment, T));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ACreationClockWithSubMicrosecondTicksIsRecordedAtDatabasePrecisionAndHoldsUntilOneTickBeforeItsExpiry()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var clock = T.AddTicks(17);
+        var recorded = T.AddTicks(10);
+
+        Assert.Equal(0, (await RunAsync(db, Approvable(), clock)).ExitCode);
+
+        var row = Assert.Single(await ApprovalsAsync(db));
+        Assert.Equal(recorded, row.CreatedAt);
+        Assert.Equal(recorded.AddDays(30), row.ExpiresAt);
+        Assert.Equal(row.Id, (await FindValidAsync(db, Approvable(), Environment, row.ExpiresAt.AddTicks(-1)))?.Id);
+        Assert.Null(await FindValidAsync(db, Approvable(), Environment, row.ExpiresAt));
+    }
+
+    [Fact]
+    public void AnApprovalBuiltAtASubMicrosecondInstantKeepsTheSameCreationAndExpiryTheDatabaseStores()
+    {
+        var approval = new CostApproval(Environment, new string('a', 64), 1m, false, "[]", T.AddTicks(9));
+
+        Assert.Equal(T, approval.CreatedAt);
+        Assert.Equal(T.AddDays(30), approval.ExpiresAt);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ChangingALowerDuplicatePriceDeclarationInvalidatesTheApprovalThoughTheProjectionIsUnchanged()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        Assert.Equal(0, (await RunAsync(db, With(LowerRankingDuplicate("0.5")))).ExitCode);
+        var row = Assert.Single(await ApprovalsAsync(db));
+
+        Assert.Equal(23.91373m, row.ProjectedMonthlyUsd);
+        Assert.Equal(row.Id, (await FindValidAsync(db, With(LowerRankingDuplicate("0.5")), Environment, T))?.Id);
+        Assert.Null(await FindValidAsync(db, With(LowerRankingDuplicate("0.6")), Environment, T));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ChangingAValidPriceOfAModelNoStepUsesInvalidatesTheApprovalThoughTheProjectionIsUnchanged()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        Assert.Equal(0, (await RunAsync(db, With(UnusedModelEntry("0.3")))).ExitCode);
+        var row = Assert.Single(await ApprovalsAsync(db));
+
+        Assert.Equal(23.91373m, row.ProjectedMonthlyUsd);
+        Assert.Equal(row.Id, (await FindValidAsync(db, With(UnusedModelEntry("0.3")), Environment, T))?.Id);
+        Assert.Null(await FindValidAsync(db, With(UnusedModelEntry("0.4")), Environment, T));
+    }
+
+    /// <summary>A valid price entry for a model no step uses, with the given input rate.</summary>
+    private static (string Key, string Value)[] UnusedModelEntry(string input) =>
+    [
+        ("CostProjection:Prices:3:Model", "vendor-z/unused-9"),
+        ("CostProjection:Prices:3:InputUsdPerMillionTokens", input),
+        ("CostProjection:Prices:3:OutputUsdPerMillionTokens", "0.6"),
+        ("CostProjection:Prices:3:RequestOverheadTokens", "10"),
+        ("CostProjection:Prices:3:RequestUsd", "0"),
+        ("CostProjection:Prices:3:TokenBound", "utf8-bytes"),
+        ("CostProjection:Prices:3:Coverage", "all-charges"),
+    ];
+
+    /// <summary>A second price entry for the ranking model, lower than entry 1 in every field, with the given input rate.</summary>
+    private static (string Key, string Value)[] LowerRankingDuplicate(string input) =>
+    [
+        ("CostProjection:Prices:3:Model", RankModel),
+        ("CostProjection:Prices:3:InputUsdPerMillionTokens", input),
+        ("CostProjection:Prices:3:OutputUsdPerMillionTokens", "2"),
+        ("CostProjection:Prices:3:RequestOverheadTokens", "50"),
+        ("CostProjection:Prices:3:RequestUsd", "0"),
+        ("CostProjection:Prices:3:TokenBound", "utf8-bytes"),
+        ("CostProjection:Prices:3:Coverage", "all-charges"),
+    ];
+
+    // ---- helpers ------------------------------------------------------------------------------------------------
+
+    private static Dictionary<string, string?> With(params (string Key, string Value)[] changes)
+    {
+        var settings = Approvable();
+        foreach (var (key, value) in changes)
+        {
+            settings[key] = value;
+        }
+
+        return settings;
+    }
+
+    private sealed record CommandRun(int ExitCode, IReadOnlyCollection<CapturedLogEntry> Logs);
+
+    private static async Task<CommandRun> RunAsync(string connectionString, Dictionary<string, string?> settings, DateTimeOffset? clock = null)
+    {
+        var logs = new CollectingLoggerProvider();
+        var exitCode = await WorkerHost.RunAsync(["cost-project"], builder =>
+        {
+            builder.Configuration.AddInMemoryCollection(settings);
+            builder.Configuration["ConnectionStrings:JobRadar"] = connectionString;
+            builder.Configuration["RAILWAY_ENVIRONMENT_NAME"] = Environment;
+            builder.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(clock ?? T));
+            builder.Logging.ClearProviders().AddProvider(logs).SetMinimumLevel(LogLevel.Information);
+        });
+        return new CommandRun(exitCode, logs.Entries);
+    }
+
+    private static async Task<List<CostApproval>> ApprovalsAsync(string connectionString)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        return await context.CostApprovals.AsNoTracking().OrderBy(a => a.Id).ToListAsync();
+    }
+
+    private static async Task<CostApproval?> FindValidAsync(string connectionString, Dictionary<string, string?> settings, string environment, DateTimeOffset now)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+        var clock = new FakeTimeProvider(now);
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        return await CostApprovals.FindValidAsync(context, configuration, environment, clock.GetUtcNow(), CancellationToken.None);
+    }
+}

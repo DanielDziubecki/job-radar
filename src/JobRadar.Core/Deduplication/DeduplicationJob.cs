@@ -43,6 +43,13 @@ public sealed record DeduplicationRunSummary(int OffersAssigned, int GroupsCreat
 {
     /// <summary>The summed reported embedding cost of the run, in USD; 0 when nothing was embedded or reported.</summary>
     public decimal TotalCostUsd { get; init; }
+
+    /// <summary>
+    /// The representatives whose canonical text is over <c>Llm:Limits:Embeddings:MaxInputTokens</c> UTF-8 bytes in the
+    /// attempt that wrote: never embedded and left out of similarity (a cached vector is kept but not used); they are
+    /// still grouped by exact keys.
+    /// </summary>
+    public int OffersTooLargeToEmbed { get; init; }
 }
 
 /// <summary>
@@ -60,7 +67,10 @@ public sealed record DeduplicationRunSummary(int OffersAssigned, int GroupsCreat
 /// representative without a current embedding (an offer changed or arrived while the run was embedding), the attempt
 /// writes nothing and the run reads, embeds and plans again, up to <see cref="MaxSnapshotAttempts"/> attempts; the
 /// reported cost and embedded count cover every attempt, the other counts the attempt that wrote. Logs and spans
-/// carry counts only, never offer text.
+/// carry counts only, never offer text. Embedding calls hold at most <c>Llm:Limits:Embeddings:MaxBatchSize</c> inputs. A
+/// representative whose canonical text is over <c>Llm:Limits:Embeddings:MaxInputTokens</c> UTF-8 bytes is never sent
+/// (nothing is truncated) and takes no part in pass 2, even with a cached vector, which is kept; it does not count as
+/// lacking a current embedding, and is counted in <see cref="DeduplicationRunSummary.OffersTooLargeToEmbed"/>.
 /// </summary>
 public sealed partial class DeduplicationJob(
     IServiceScopeFactory scopes,
@@ -72,9 +82,6 @@ public sealed partial class DeduplicationJob(
 {
     /// <summary>The name of the run's span.</summary>
     public const string SpanName = "deduplication.run";
-
-    /// <summary>The most inputs sent in one embedding call; each batch's rows are committed on their own.</summary>
-    public const int EmbeddingBatchSize = 16;
 
     /// <summary>
     /// How many times one run reads, embeds and plans (the first attempt included) before it gives up because a
@@ -91,10 +98,12 @@ public sealed partial class DeduplicationJob(
         using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
         var similarity = options.Value.Similarity;
         var model = llmOptions.EmbeddingModel;
+        var limits = llmOptions.EmbeddingLimits();
         DeduplicationRunSummary? summary = null;
         var embeddedCount = 0;
         var costUsd = 0m;
         var stale = 0;
+        var tooLarge = 0;
         var scope = scopes.CreateAsyncScope();
         await using (scope.ConfigureAwait(false))
         {
@@ -102,14 +111,14 @@ public sealed partial class DeduplicationJob(
             for (var attempt = 1; attempt <= MaxSnapshotAttempts && summary is null; attempt++)
             {
                 // Phase 1: read, and find the representatives without a current embedding.
-                var snapshot = await LoadAsync(context, cancellationToken).ConfigureAwait(false);
+                var snapshot = await LoadAsync(context, limits.MaxInputTokens, cancellationToken).ConfigureAwait(false);
                 var due = Representatives(snapshot.Offers)
                     .Select(i => snapshot.Offers[i])
-                    .Where(o => !IsCurrent(snapshot.Embeddings, o, model))
+                    .Where(o => !o.TooLarge && !IsCurrent(snapshot.Embeddings, o, model))
                     .ToList();
 
                 // Phase 2: embed them in batches, committing each batch's rows on its own.
-                var embedded = await EmbedAsync(context, due, model, cancellationToken).ConfigureAwait(false);
+                var embedded = await EmbedAsync(context, due, model, limits.MaxBatchSize, cancellationToken).ConfigureAwait(false);
                 embeddedCount += embedded.Count;
                 costUsd += embedded.CostUsd;
 
@@ -119,8 +128,10 @@ public sealed partial class DeduplicationJob(
                 var transaction = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
                 await using (transaction.ConfigureAwait(false))
                 {
-                    var current = await LoadAsync(context, cancellationToken).ConfigureAwait(false);
-                    stale = Representatives(current.Offers).Count(i => !IsCurrent(current.Embeddings, current.Offers[i], model));
+                    var current = await LoadAsync(context, limits.MaxInputTokens, cancellationToken).ConfigureAwait(false);
+                    var representatives = Representatives(current.Offers);
+                    tooLarge = representatives.Count(i => current.Offers[i].TooLarge);
+                    stale = representatives.Count(i => !current.Offers[i].TooLarge && !IsCurrent(current.Embeddings, current.Offers[i], model));
                     if (stale > 0)
                     {
                         await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
@@ -149,12 +160,13 @@ public sealed partial class DeduplicationJob(
                 + $"({embeddedCount} offers embedded); offers changed while the run was embedding.");
         }
 
-        summary = summary with { TotalCostUsd = costUsd };
+        summary = summary with { TotalCostUsd = costUsd, OffersTooLargeToEmbed = tooLarge };
+        activity?.SetTag("jobradar.deduplication.offers_too_large_to_embed", tooLarge);
         activity?.SetTag("jobradar.deduplication.offers_assigned", summary.OffersAssigned);
         activity?.SetTag("jobradar.deduplication.groups_created", summary.GroupsCreated);
         activity?.SetTag("jobradar.deduplication.groups_merged", summary.GroupsMerged);
         activity?.SetTag("jobradar.deduplication.groups_split", summary.GroupsSplit);
-        LogRunSummary(logger, summary.OffersAssigned, summary.GroupsCreated, summary.GroupsMerged, summary.GroupsSplit, embeddedCount, summary.TotalCostUsd);
+        LogRunSummary(logger, summary.OffersAssigned, summary.GroupsCreated, summary.GroupsMerged, summary.GroupsSplit, embeddedCount, tooLarge, summary.TotalCostUsd);
         return summary;
     }
 
@@ -224,8 +236,11 @@ public sealed partial class DeduplicationJob(
         && row.Model == model
         && row.TextHash == offer.TextHash;
 
-    /// <summary>Reads every offer (ascending id) with its raw offer's fetch time and text hash, and every stored embedding.</summary>
-    private static async Task<Snapshot> LoadAsync(OfferDbContext context, CancellationToken cancellationToken)
+    /// <summary>
+    /// Reads every offer (ascending id) with its raw offer's fetch time, text hash and whether its text is over
+    /// <paramref name="maxInputBytes"/> UTF-8 bytes, and every stored embedding.
+    /// </summary>
+    private static async Task<Snapshot> LoadAsync(OfferDbContext context, int maxInputBytes, CancellationToken cancellationToken)
     {
         var rows = await (
                 from o in context.Offers.AsNoTracking()
@@ -236,7 +251,8 @@ public sealed partial class DeduplicationJob(
         var offers = rows.Select(r =>
             {
                 var text = CanonicalText(r.Title, r.Company, r.RequiredSkills, r.Payload);
-                return new OfferRow(r.Id, r.Url, r.Company, r.Title, r.Locations, r.DedupGroupId, r.FetchedAt, text, Hash(text));
+                return new OfferRow(
+                    r.Id, r.Url, r.Company, r.Title, r.Locations, r.DedupGroupId, r.FetchedAt, text, Hash(text), Encoding.UTF8.GetByteCount(text) > maxInputBytes);
             })
             .ToList();
         var stored = await context.OfferEmbeddings.AsNoTracking()
@@ -245,8 +261,11 @@ public sealed partial class DeduplicationJob(
         return new Snapshot(offers, stored);
     }
 
-    /// <summary>Embeds <paramref name="due"/> (ascending id) in batches; returns how many offers were embedded and the reported cost.</summary>
-    private async Task<Embedded> EmbedAsync(OfferDbContext context, List<OfferRow> due, string? model, CancellationToken cancellationToken)
+    /// <summary>
+    /// Embeds <paramref name="due"/> (ascending id) in batches of at most <paramref name="batchSize"/>; returns how many
+    /// offers were embedded and the reported cost.
+    /// </summary>
+    private async Task<Embedded> EmbedAsync(OfferDbContext context, List<OfferRow> due, string? model, int batchSize, CancellationToken cancellationToken)
     {
         if (due.Count == 0)
         {
@@ -260,7 +279,7 @@ public sealed partial class DeduplicationJob(
 
         var embedded = 0;
         var cost = 0m;
-        foreach (var batch in due.Chunk(EmbeddingBatchSize))
+        foreach (var batch in due.Chunk(batchSize))
         {
             // Offer text is public board data, so the call does not carry the profile-data (ZDR) marker.
             var vectors = await embeddings.GenerateAsync(batch.Select(o => o.Text), null, cancellationToken).ConfigureAwait(false);
@@ -373,7 +392,7 @@ public sealed partial class DeduplicationJob(
         // the anchor rules below still work in ascending id order.
         var window = TimeSpan.FromDays(similarity.WindowDays);
         var representatives = Enumerable.Range(0, offers.Count)
-            .Where(i => Find(parent, i) == i && IsCurrent(snapshot.Embeddings, offers[i], model))
+            .Where(i => Find(parent, i) == i && !offers[i].TooLarge && IsCurrent(snapshot.Embeddings, offers[i], model))
             .OrderBy(i => offers[i].FetchedAt)
             .ThenBy(i => i)
             .ToList();
@@ -507,7 +526,16 @@ public sealed partial class DeduplicationJob(
     }
 
     private sealed record OfferRow(
-        long Id, string Url, string? Company, string Title, IList<string> Locations, Guid? GroupId, DateTimeOffset FetchedAt, string Text, string TextHash);
+        long Id,
+        string Url,
+        string? Company,
+        string Title,
+        IList<string> Locations,
+        Guid? GroupId,
+        DateTimeOffset FetchedAt,
+        string Text,
+        string TextHash,
+        bool TooLarge);
 
     private sealed record StoredEmbedding(long OfferId, string Model, string TextHash, IList<float> Vector);
 
@@ -517,8 +545,8 @@ public sealed partial class DeduplicationJob(
 
     private sealed record RunPlan(Dictionary<Guid, List<long>> Writes, DeduplicationRunSummary Summary);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Deduplication run: {OffersAssigned} offers assigned, {GroupsCreated} groups created, {GroupsMerged} merged, {GroupsSplit} split, {OffersEmbedded} offers embedded; total cost {TotalCostUsd} USD")]
-    private static partial void LogRunSummary(ILogger logger, int offersAssigned, int groupsCreated, int groupsMerged, int groupsSplit, int offersEmbedded, decimal totalCostUsd);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Deduplication run: {OffersAssigned} offers assigned, {GroupsCreated} groups created, {GroupsMerged} merged, {GroupsSplit} split, {OffersEmbedded} offers embedded, {OffersTooLargeToEmbed} too large to embed; total cost {TotalCostUsd} USD")]
+    private static partial void LogRunSummary(ILogger logger, int offersAssigned, int groupsCreated, int groupsMerged, int groupsSplit, int offersEmbedded, int offersTooLargeToEmbed, decimal totalCostUsd);
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex Whitespace();

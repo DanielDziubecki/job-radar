@@ -1,0 +1,629 @@
+using System.Globalization;
+using System.Numerics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using JobRadar.Core.Deduplication;
+using JobRadar.Core.Extraction;
+using JobRadar.Core.Llm;
+using JobRadar.Core.Ranking;
+using Microsoft.Extensions.Configuration;
+
+namespace JobRadar.Core.Cost;
+
+/// <summary>The reason codes <see cref="CostProjection.Evaluate"/> gives when it can't approve.</summary>
+public static class CostRejection
+{
+    /// <summary>A model is blank, a preset (<c>@…</c>), an <c>openrouter/…</c> router, or not a plain vendor/model slug.</summary>
+    public const string UnpinnedModel = "unpinned_model";
+
+    /// <summary>A model slug carries a <c>:variant</c>, which routes differently from the plain slug.</summary>
+    public const string UnsupportedRoute = "unsupported_route";
+
+    /// <summary>A model has no price entry.</summary>
+    public const string MissingPrice = "missing_price";
+
+    /// <summary>A price field is omitted, malformed or negative, or a token rate is zero.</summary>
+    public const string InvalidPrice = "invalid_price";
+
+    /// <summary>A price entry's TokenBound is not <c>utf8-bytes</c>.</summary>
+    public const string UnsupportedTokenBound = "unsupported_token_bound";
+
+    /// <summary>A price entry's Coverage is missing or not <c>all-charges</c>.</summary>
+    public const string UncoveredCharge = "uncovered_charge";
+
+    /// <summary>One of the six <c>Llm:Limits</c> settings is unset, malformed or below 1.</summary>
+    public const string InvalidLimit = "invalid_limit";
+
+    /// <summary>A volume is missing, malformed or out of range.</summary>
+    public const string InvalidVolume = "invalid_volume";
+
+    /// <summary>Extraction or Ranking MaxAttempts is malformed or outside 1..5.</summary>
+    public const string InvalidRetries = "invalid_retries";
+
+    /// <summary><c>Llm:BaseUrl</c> is not the OpenRouter default.</summary>
+    public const string UnsupportedEndpoint = "unsupported_endpoint";
+
+    /// <summary>The projected monthly cost is above the budget.</summary>
+    public const string OverBudget = "over_budget";
+}
+
+/// <summary>The projected worst case of one step: its requests a month and their cost in USD.</summary>
+public sealed record CostStepProjection(string Step, long Requests, decimal Usd);
+
+/// <summary>
+/// The outcome of <see cref="CostProjection.Evaluate"/>. When <see cref="Reason"/> is null the settings are
+/// approvable: <see cref="AssumptionsHash"/> identifies them and <see cref="MonthlyUsd"/> is at most the budget. Otherwise
+/// <see cref="Reason"/> is one <see cref="CostRejection"/> code and <see cref="Setting"/> names at most the setting.
+/// </summary>
+public sealed record CostProjectionResult(
+    string? Reason,
+    string? Setting,
+    IReadOnlyList<CostStepProjection> Steps,
+    decimal MonthlyUsd,
+    string? AssumptionsHash)
+{
+    /// <summary>Whether the settings can be approved.</summary>
+    public bool Approved => Reason is null;
+
+    /// <summary>Whether the projection is above <see cref="CostProjection.WarningShare"/> of the budget.</summary>
+    public bool Warning => MonthlyUsd > CostProjection.MonthlyBudgetUsd * CostProjection.WarningShare;
+
+    /// <summary>The projection's share of the monthly budget (1 = the whole budget).</summary>
+    public decimal BudgetShare => MonthlyUsd / CostProjection.MonthlyBudgetUsd;
+
+    internal static CostProjectionResult Reject(string reason, string? setting) => new(reason, setting, [], 0m, null);
+}
+
+/// <summary>
+/// The worst-case monthly LLM bill of the deployed settings, with no live lookup (D5, Daniel's decisions on #70). Only
+/// pinned <c>vendor/model</c> slugs on the OpenRouter default endpoint are accepted. Each step is priced at its model's
+/// declared highest rates (<c>CostProjection:Prices</c>), which must state <c>TokenBound = utf8-bytes</c> (at most one
+/// input token per byte plus <c>RequestOverheadTokens</c> per request, at most <c>max_tokens</c> output) and
+/// <c>Coverage = all-charges</c> (the rates and <c>RequestUsd</c> cover every charge on every route, failed attempts
+/// included). Each chat attempt is priced at the enforced <c>Llm:Limits</c> in full, × MaxAttempts; rescoring after CV
+/// replacements likewise; embeddings at <c>ceil(inputs / MaxBatchSize)</c> requests per snapshot attempt, each with
+/// overhead and RequestUsd, × <see cref="DeduplicationJob.MaxSnapshotAttempts"/>. A month is 31 days.
+/// </summary>
+public static partial class CostProjection
+{
+    /// <summary>The monthly LLM budget in USD (D5).</summary>
+    public const decimal MonthlyBudgetUsd = 30m;
+
+    /// <summary>The share of the budget above which an approval carries a warning.</summary>
+    public const decimal WarningShare = 0.8m;
+
+    /// <summary>The days a projected month has.</summary>
+    public const int DaysPerMonth = 31;
+
+    /// <summary>The largest accepted volume value.</summary>
+    public const long MaxVolume = 10_000_000;
+
+    /// <summary>The configuration section.</summary>
+    public const string SectionName = "CostProjection";
+
+    /// <summary>The section of the price entries.</summary>
+    public const string PricesSection = "CostProjection:Prices";
+
+    /// <summary>The only accepted TokenBound.</summary>
+    public const string Utf8BytesTokenBound = "utf8-bytes";
+
+    /// <summary>The only accepted Coverage.</summary>
+    public const string AllChargesCoverage = "all-charges";
+
+    /// <summary>The step name of extraction in the breakdown.</summary>
+    public const string ExtractionStep = "extraction";
+
+    /// <summary>The step name of ranking in the breakdown.</summary>
+    public const string RankingStep = "ranking";
+
+    /// <summary>The step name of rescoring after CV replacements in the breakdown.</summary>
+    public const string RescoringStep = "rescoring";
+
+    /// <summary>The step name of embeddings in the breakdown.</summary>
+    public const string EmbeddingsStep = "embeddings";
+
+    /// <summary>The volume settings, each an upper bound on paid work with backlog and retries included.</summary>
+    public static class Volumes
+    {
+        /// <summary>Raw offers sent to extraction per day (at least 1).</summary>
+        public const string ExtractedOffersPerDay = "CostProjection:Volumes:ExtractedOffersPerDay";
+
+        /// <summary>Canonical offers sent to ranking per day (at least 1).</summary>
+        public const string RankedOffersPerDay = "CostProjection:Volumes:RankedOffersPerDay";
+
+        /// <summary>Representatives embedded per snapshot attempt per day (at least 1).</summary>
+        public const string EmbeddedInputsPerDay = "CostProjection:Volumes:EmbeddedInputsPerDay";
+
+        /// <summary>CV replacements per month (0 or more).</summary>
+        public const string CvReplacementsPerMonth = "CostProjection:Volumes:CvReplacementsPerMonth";
+
+        /// <summary>Offers scored again after each CV replacement (0 or more).</summary>
+        public const string OffersRescoredPerCvReplacement = "CostProjection:Volumes:OffersRescoredPerCvReplacement";
+    }
+
+    private const string ExtractionAttemptsSetting = ExtractionOptions.SectionName + ":" + nameof(ExtractionOptions.MaxAttempts);
+    private const string RankingAttemptsSetting = RankingOptions.SectionName + ":" + nameof(RankingOptions.MaxAttempts);
+
+    /// <summary>Validates the deployed settings in <paramref name="configuration"/> and projects their worst-case monthly cost.</summary>
+    public static CostProjectionResult Evaluate(IConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        try
+        {
+            return EvaluateOrThrow(configuration);
+        }
+        catch (Rejected rejected)
+        {
+            return CostProjectionResult.Reject(rejected.Reason, rejected.Setting);
+        }
+    }
+
+    private static CostProjectionResult EvaluateOrThrow(IConfiguration configuration)
+    {
+        var extractionModel = PinnedModel(configuration, LlmOptions.StepModelSetting(LlmSteps.Extraction));
+        var rankingModel = PinnedModel(configuration, LlmOptions.StepModelSetting(LlmSteps.Ranking));
+        var embeddingModel = PinnedModel(configuration, LlmOptions.EmbeddingModelSetting);
+
+        var baseUrl = configuration[LlmOptions.BaseUrlSetting];
+        if (new LlmOptions { BaseUrl = baseUrl }.ValidateBaseUrl(out var baseUri) is not null
+            || baseUri is null
+            || !string.Equals(baseUri.AbsoluteUri.TrimEnd('/'), LlmOptions.DefaultBaseUrl, StringComparison.Ordinal))
+        {
+            throw new Rejected(CostRejection.UnsupportedEndpoint, LlmOptions.BaseUrlSetting);
+        }
+
+        var limits = LlmLimits.AllSettings.ToDictionary(s => s, s => RequiredLimit(configuration, s), StringComparer.Ordinal);
+        var extraction = new LlmChatLimits(
+            limits[LlmLimits.MaxInputTokensSetting(LlmSteps.Extraction)], limits[LlmLimits.MaxOutputTokensSetting(LlmSteps.Extraction)]);
+        var ranking = new LlmChatLimits(
+            limits[LlmLimits.MaxInputTokensSetting(LlmSteps.Ranking)], limits[LlmLimits.MaxOutputTokensSetting(LlmSteps.Ranking)]);
+        var embeddings = new LlmEmbeddingLimits(
+            limits[LlmLimits.EmbeddingMaxInputTokensSetting], limits[LlmLimits.EmbeddingMaxBatchSizeSetting]);
+
+        var extractionAttempts = Attempts(configuration, ExtractionAttemptsSetting, new ExtractionOptions().MaxAttempts, a =>
+            new ExtractionOptionsValidator().Validate(null, new ExtractionOptions { MaxAttempts = a }).Succeeded);
+        var rankingAttempts = Attempts(configuration, RankingAttemptsSetting, new RankingOptions().MaxAttempts, a =>
+            new RankingOptionsValidator().Validate(null, new RankingOptions { MaxAttempts = a }).Succeeded);
+
+        var extractedPerDay = Volume(configuration, Volumes.ExtractedOffersPerDay, minimum: 1);
+        var rankedPerDay = Volume(configuration, Volumes.RankedOffersPerDay, minimum: 1);
+        var embeddedPerDay = Volume(configuration, Volumes.EmbeddedInputsPerDay, minimum: 1);
+        var cvReplacements = Volume(configuration, Volumes.CvReplacementsPerMonth, minimum: 0);
+        var rescoredPerReplacement = Volume(configuration, Volumes.OffersRescoredPerCvReplacement, minimum: 0);
+
+        var prices = Prices(configuration);
+        var extractionPrice = PriceOf(prices, extractionModel, chat: true);
+        var rankingPrice = PriceOf(prices, rankingModel, chat: true);
+        var embeddingPrice = PriceOf(prices, embeddingModel, chat: false);
+
+        // Every amount is summed exactly, in units of 1e-62 USD (a token count has at most 28 decimal places, a rate 28
+        // more and is per million tokens), so no charge is rounded, up or down, before the budget comparison.
+        var extractionRequests = extractedPerDay * DaysPerMonth * extractionAttempts;
+        var rankingRequests = rankedPerDay * DaysPerMonth * rankingAttempts;
+        var rescoringRequests = cvReplacements * rescoredPerReplacement * rankingAttempts;
+        var embeddingRequestsPerAttempt = (embeddedPerDay + embeddings.MaxBatchSize - 1) / embeddings.MaxBatchSize;
+        var embeddingAttempts = (long)DeduplicationJob.MaxSnapshotAttempts * DaysPerMonth;
+        var embeddingUsdPerAttempt =
+            TokenUsd(
+                (embeddedPerDay * (BigInteger)embeddings.MaxInputTokens * OneToken) + (embeddingRequestsPerAttempt * Tokens(embeddingPrice.RequestOverheadTokens)),
+                embeddingPrice.InputUsdPerMillionTokens)
+            + (embeddingRequestsPerAttempt * Exact(embeddingPrice.RequestUsd));
+        var exactSteps = new (string Step, long Requests, BigInteger Units)[]
+        {
+            (ExtractionStep, extractionRequests, extractionRequests * ChatRequestUnits(extraction, extractionPrice)),
+            (RankingStep, rankingRequests, rankingRequests * ChatRequestUnits(ranking, rankingPrice)),
+            (RescoringStep, rescoringRequests, rescoringRequests * ChatRequestUnits(ranking, rankingPrice)),
+            (EmbeddingsStep, embeddingRequestsPerAttempt * embeddingAttempts, embeddingUsdPerAttempt * embeddingAttempts),
+        };
+        var totalUnits = exactSteps.Aggregate(BigInteger.Zero, (sum, step) => sum + step.Units);
+
+        List<CostStepProjection> steps;
+        decimal total;
+        try
+        {
+            steps = exactSteps.Select(s => new CostStepProjection(s.Step, s.Requests, RoundedUp(s.Units))).ToList();
+            total = RoundedUp(totalUnits);
+        }
+        catch (OverflowException)
+        {
+            throw new Rejected(CostRejection.OverBudget, null);
+        }
+
+        if (totalUnits > Exact(MonthlyBudgetUsd))
+        {
+            return new CostProjectionResult(CostRejection.OverBudget, null, steps, total, null);
+        }
+
+        var hash = Hash(
+            LlmOptions.DefaultBaseUrl,
+            [(LlmSteps.Extraction, extractionModel), (LlmSteps.Ranking, rankingModel), (EmbeddingsStep, embeddingModel)],
+            limits,
+            [(ExtractionAttemptsSetting, extractionAttempts), (RankingAttemptsSetting, rankingAttempts)],
+            [
+                (Volumes.ExtractedOffersPerDay, extractedPerDay),
+                (Volumes.RankedOffersPerDay, rankedPerDay),
+                (Volumes.EmbeddedInputsPerDay, embeddedPerDay),
+                (Volumes.CvReplacementsPerMonth, cvReplacements),
+                (Volumes.OffersRescoredPerCvReplacement, rescoredPerReplacement),
+            ],
+            prices);
+        return new CostProjectionResult(null, null, steps, total, hash);
+    }
+
+    /// <summary>
+    /// The decimal places of the exact USD unit: a token count with up to 28 decimal places (a fractional overhead) times
+    /// a rate with up to 28, per million (6 more). Every product of the projection is a whole number of these units.
+    /// </summary>
+    private const int UnitScale = (2 * MaxDecimalDigits) + 6;
+
+    /// <summary>One token in exact token units of 1e-28.</summary>
+    private static readonly BigInteger OneToken = BigInteger.Pow(10, MaxDecimalDigits);
+
+    /// <summary>One chat attempt at its full limits, in exact units.</summary>
+    private static BigInteger ChatRequestUnits(LlmChatLimits limits, Price price) =>
+        TokenUsd((limits.MaxInputTokens * OneToken) + Tokens(price.RequestOverheadTokens), price.InputUsdPerMillionTokens)
+        + TokenUsd(limits.MaxOutputTokens * OneToken, price.OutputUsdPerMillionTokens)
+        + Exact(price.RequestUsd);
+
+    /// <summary>
+    /// A token count in exact token units (so a declared fractional overhead counts in full) at
+    /// <paramref name="usdPerMillion"/>, in exact USD units: token units of 1e-28 times rate units of 1e-28 USD per
+    /// million tokens are units of 1e-62 USD, with no division and so no rounding.
+    /// </summary>
+    private static BigInteger TokenUsd(BigInteger tokenUnits, decimal usdPerMillion) => tokenUnits * Scaled(usdPerMillion, MaxDecimalDigits);
+
+    /// <summary>A USD amount in exact units of 1e-62.</summary>
+    private static BigInteger Exact(decimal value) => Scaled(value, UnitScale);
+
+    /// <summary>A token count in exact units of 1e-28.</summary>
+    private static BigInteger Tokens(decimal value) => Scaled(value, MaxDecimalDigits);
+
+    /// <summary>A decimal as a whole number of units of 10^-<paramref name="unitScale"/> (at least 28, so exact).</summary>
+    private static BigInteger Scaled(decimal value, int unitScale)
+    {
+        var bits = decimal.GetBits(value);
+        var mantissa = (new BigInteger((uint)bits[2]) << 64) | (new BigInteger((uint)bits[1]) << 32) | new BigInteger((uint)bits[0]);
+        var scale = (bits[3] >> 16) & 0xFF;
+        var units = mantissa * BigInteger.Pow(10, unitScale - scale);
+        return value < 0 ? -units : units;
+    }
+
+    /// <summary>
+    /// Exact units as the nearest decimal at or above them: exact when a decimal can hold the value, otherwise rounded up
+    /// at the finest scale that fits, so a reported amount is never below the charge and compares with any whole-cent
+    /// threshold as the exact value does. Throws <see cref="OverflowException"/> beyond the decimal range.
+    /// </summary>
+    private static decimal RoundedUp(BigInteger units)
+    {
+        var maxMantissa = (BigInteger.One << 96) - 1;
+        for (var scale = MaxDecimalDigits; scale >= 0; scale--)
+        {
+            var divisor = BigInteger.Pow(10, UnitScale - scale);
+            var mantissa = BigInteger.DivRem(units, divisor, out var remainder);
+            if (!remainder.IsZero)
+            {
+                mantissa += 1;
+            }
+
+            if (mantissa <= maxMantissa)
+            {
+                var bytes = mantissa.ToByteArray(isUnsigned: true, isBigEndian: false);
+                Array.Resize(ref bytes, 12);
+                return new decimal(BitConverter.ToInt32(bytes, 0), BitConverter.ToInt32(bytes, 4), BitConverter.ToInt32(bytes, 8), false, (byte)scale);
+            }
+        }
+
+        throw new OverflowException();
+    }
+
+    private static string PinnedModel(IConfiguration configuration, string setting)
+    {
+        var model = configuration[setting]?.Trim();
+        if (string.IsNullOrEmpty(model) || model.StartsWith('@'))
+        {
+            throw new Rejected(CostRejection.UnpinnedModel, setting);
+        }
+
+        if (model.Contains(':', StringComparison.Ordinal))
+        {
+            throw new Rejected(CostRejection.UnsupportedRoute, setting);
+        }
+
+        if (!PinnedSlug().IsMatch(model) || model.StartsWith("openrouter/", StringComparison.Ordinal))
+        {
+            throw new Rejected(CostRejection.UnpinnedModel, setting);
+        }
+
+        return model;
+    }
+
+    private static int RequiredLimit(IConfiguration configuration, string setting)
+    {
+        try
+        {
+            return LlmOptions.ParseLimit(configuration[setting], setting) ?? throw new Rejected(CostRejection.InvalidLimit, setting);
+        }
+        catch (LlmNotConfiguredException)
+        {
+            throw new Rejected(CostRejection.InvalidLimit, setting);
+        }
+    }
+
+    private static int Attempts(IConfiguration configuration, string setting, int fallback, Func<int, bool> valid)
+    {
+        // Only an absent setting takes the default; a blank one is a value the worker's binder can't use.
+        var raw = configuration[setting];
+        if (raw is null)
+        {
+            return fallback;
+        }
+
+        if (string.IsNullOrWhiteSpace(raw)
+            || !int.TryParse(raw.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var attempts) || !valid(attempts))
+        {
+            throw new Rejected(CostRejection.InvalidRetries, setting);
+        }
+
+        return attempts;
+    }
+
+    private static long Volume(IConfiguration configuration, string setting, long minimum)
+    {
+        var raw = configuration[setting];
+        if (string.IsNullOrWhiteSpace(raw)
+            || !long.TryParse(raw.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value)
+            || value < minimum
+            || value > MaxVolume)
+        {
+            throw new Rejected(CostRejection.InvalidVolume, setting);
+        }
+
+        return value;
+    }
+
+    /// <summary>
+    /// Every price entry by model, each field read from configuration exactly once into an immutable snapshot and
+    /// validated, so the projection and the hash use the same declarations even if configuration reloads meanwhile, and
+    /// an invalid entry gives no approval even for a model no step uses. An entry without a Model is incomplete and gives
+    /// invalid_price: dropping it could leave a lower declaration in force.
+    /// </summary>
+    private static Dictionary<string, List<PriceDeclaration>> Prices(IConfiguration configuration)
+    {
+        var byModel = new Dictionary<string, List<PriceDeclaration>>(StringComparer.Ordinal);
+        foreach (var entry in configuration.GetSection(PricesSection).GetChildren())
+        {
+            var raw = new RawPrice(
+                entry.Path,
+                entry[nameof(RawPrice.Model)],
+                entry[nameof(RawPrice.InputUsdPerMillionTokens)],
+                entry[nameof(RawPrice.OutputUsdPerMillionTokens)],
+                entry[nameof(RawPrice.RequestOverheadTokens)],
+                entry[nameof(RawPrice.RequestUsd)],
+                entry[nameof(RawPrice.TokenBound)],
+                entry[nameof(RawPrice.Coverage)]);
+            var model = raw.Model?.Trim();
+            if (string.IsNullOrEmpty(model))
+            {
+                throw new Rejected(CostRejection.InvalidPrice, $"{entry.Path}:{nameof(RawPrice.Model)}");
+            }
+
+            if (!byModel.TryGetValue(model, out var list))
+            {
+                byModel[model] = list = [];
+            }
+
+            list.Add(Validated(raw));
+        }
+
+        return byModel;
+    }
+
+    /// <summary>
+    /// One entry's fields checked: token rates positive (the output rate optional here, required for a chat model by
+    /// <see cref="PriceOf"/>), overhead and RequestUsd at least 0, TokenBound utf8-bytes and Coverage all-charges.
+    /// </summary>
+    private static PriceDeclaration Validated(RawPrice entry)
+    {
+        var declaration = new PriceDeclaration(
+            entry.Path,
+            Amount(entry.InputUsdPerMillionTokens, entry.Path, nameof(RawPrice.InputUsdPerMillionTokens), required: true, positive: true),
+            Amount(entry.OutputUsdPerMillionTokens, entry.Path, nameof(RawPrice.OutputUsdPerMillionTokens), required: false, positive: true),
+            Amount(entry.RequestOverheadTokens, entry.Path, nameof(RawPrice.RequestOverheadTokens), required: true, positive: false),
+            Amount(entry.RequestUsd, entry.Path, nameof(RawPrice.RequestUsd), required: true, positive: false));
+        var tokenBound = entry.TokenBound?.Trim();
+        if (string.IsNullOrEmpty(tokenBound))
+        {
+            throw new Rejected(CostRejection.InvalidPrice, $"{entry.Path}:{nameof(RawPrice.TokenBound)}");
+        }
+
+        if (!string.Equals(tokenBound, Utf8BytesTokenBound, StringComparison.Ordinal))
+        {
+            throw new Rejected(CostRejection.UnsupportedTokenBound, $"{entry.Path}:{nameof(RawPrice.TokenBound)}");
+        }
+
+        if (!string.Equals(entry.Coverage?.Trim(), AllChargesCoverage, StringComparison.Ordinal))
+        {
+            throw new Rejected(CostRejection.UncoveredCharge, $"{entry.Path}:{nameof(RawPrice.Coverage)}");
+        }
+
+        return declaration;
+    }
+
+    /// <summary>
+    /// The price the projection uses for <paramref name="model"/>: the highest value of each field over its validated
+    /// declarations. A chat model needs an output rate in every declaration.
+    /// </summary>
+    private static Price PriceOf(Dictionary<string, List<PriceDeclaration>> prices, string model, bool chat)
+    {
+        if (!prices.TryGetValue(model, out var declarations))
+        {
+            throw new Rejected(CostRejection.MissingPrice, PricesSection);
+        }
+
+        if (chat && declarations.FirstOrDefault(d => d.OutputUsdPerMillionTokens is null) is { } withoutOutput)
+        {
+            throw new Rejected(CostRejection.InvalidPrice, $"{withoutOutput.Path}:{nameof(RawPrice.OutputUsdPerMillionTokens)}");
+        }
+
+        return new Price(
+            model,
+            declarations.Max(d => d.InputUsdPerMillionTokens ?? 0m),
+            declarations.Max(d => d.OutputUsdPerMillionTokens ?? 0m),
+            declarations.Max(d => d.RequestOverheadTokens ?? 0m),
+            declarations.Max(d => d.RequestUsd ?? 0m));
+    }
+
+    /// <summary>
+    /// A finite invariant decimal of at least 0 that a <see cref="decimal"/> holds exactly: digits with an optional
+    /// fraction and exponent, and no sign other than <c>+</c>. A minus sign is refused outright, even on a value that
+    /// would round to zero (<c>-0</c>, <c>-1e-29</c>), and so are NaN, infinities and values that would be rounded
+    /// (more than 28 significant digits, a non-zero value below 1e-28) or overflow, so no declaration can turn into
+    /// another number than the one written. A <paramref name="positive"/> field (a token rate) refuses zero too. An
+    /// omitted field (absent from configuration) is invalid when required and null otherwise; a configured blank value
+    /// is malformed, never read as omitted.
+    /// </summary>
+    private static decimal? Amount(string? raw, string path, string field, bool required, bool positive)
+    {
+        if (raw is null)
+        {
+            return required ? throw new Rejected(CostRejection.InvalidPrice, $"{path}:{field}") : null;
+        }
+
+        return ExactNonNegativeDecimal(raw.Trim()) is { } value && (!positive || value > 0m)
+            ? value
+            : throw new Rejected(CostRejection.InvalidPrice, $"{path}:{field}");
+    }
+
+    private const int MaxDecimalDigits = 28;
+
+    private static decimal? ExactNonNegativeDecimal(string text)
+    {
+        var match = DecimalLiteral().Match(text);
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        var integer = match.Groups["int"].Value;
+        var fraction = match.Groups["frac"].Value;
+        var exponent = match.Groups["exp"].Success
+            ? int.Parse(match.Groups["exp"].Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture)
+            : 0;
+        var digits = (integer + fraction).TrimStart('0');
+        if (digits.Length == 0)
+        {
+            return 0m;
+        }
+
+        // value = digits × 10^scaleExponent, with no trailing zeros in digits.
+        var scaleExponent = (long)exponent - fraction.Length;
+        var significant = digits.TrimEnd('0');
+        scaleExponent += digits.Length - significant.Length;
+        if (significant.Length > MaxDecimalDigits
+            || scaleExponent < -MaxDecimalDigits
+            || significant.Length + scaleExponent > MaxDecimalDigits)
+        {
+            return null;
+        }
+
+        var plain = scaleExponent >= 0
+            ? significant + new string('0', (int)scaleExponent)
+            : FractionText(significant, (int)-scaleExponent);
+        return decimal.Parse(plain, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture);
+    }
+
+    private static string FractionText(string significant, int scale) =>
+        significant.Length > scale
+            ? significant[..^scale] + "." + significant[^scale..]
+            : "0." + new string('0', scale - significant.Length) + significant;
+
+    private static string Hash(
+        string baseUrl,
+        IEnumerable<(string Key, string Model)> models,
+        Dictionary<string, int> limits,
+        IEnumerable<(string Key, int Value)> attempts,
+        IEnumerable<(string Key, long Value)> volumes,
+        Dictionary<string, List<PriceDeclaration>> prices)
+    {
+        var lines = new List<string>
+        {
+            "format=3",
+            $"base_url={baseUrl}",
+            $"constant.budget_usd={Normalized(MonthlyBudgetUsd)}",
+            $"constant.days_per_month={DaysPerMonth.ToString(CultureInfo.InvariantCulture)}",
+            $"constant.max_snapshot_attempts={DeduplicationJob.MaxSnapshotAttempts.ToString(CultureInfo.InvariantCulture)}",
+        };
+        lines.AddRange(models.Select(m => $"model.{m.Key}={m.Model}"));
+        lines.AddRange(limits.OrderBy(l => l.Key, StringComparer.Ordinal).Select(l => $"limit.{l.Key}={l.Value.ToString(CultureInfo.InvariantCulture)}"));
+        lines.AddRange(attempts.Select(a => $"attempts.{a.Key}={a.Value.ToString(CultureInfo.InvariantCulture)}"));
+        lines.AddRange(volumes.Select(v => $"volume.{v.Key}={v.Value.ToString(CultureInfo.InvariantCulture)}"));
+        // Every validated declaration of every model, priced or not: the same captured values the projection took its
+        // maxima from, so a change to any entry (a lower duplicate or one for a model no step uses included) gives another
+        // hash. TokenBound and Coverage have one accepted value each, so they are recorded as those. Entries are
+        // canonicalized and sorted, so their order in configuration doesn't matter.
+        foreach (var (model, modelDeclarations) in prices.OrderBy(p => p.Key, StringComparer.Ordinal))
+        {
+            var declarations = modelDeclarations
+                .Select(d => string.Join(
+                    ';',
+                    $"input={Canonical(d.InputUsdPerMillionTokens)}",
+                    $"output={Canonical(d.OutputUsdPerMillionTokens)}",
+                    $"overhead={Canonical(d.RequestOverheadTokens)}",
+                    $"request_usd={Canonical(d.RequestUsd)}",
+                    $"token_bound={Utf8BytesTokenBound}",
+                    $"coverage={AllChargesCoverage}"))
+                .Order(StringComparer.Ordinal);
+            lines.AddRange(declarations.Select(d => $"price.{model}={d}"));
+        }
+
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', lines))));
+    }
+
+    /// <summary>A validated price field as hashed: its normalized value, or <c>-</c> when omitted (only an optional output rate).</summary>
+    private static string Canonical(decimal? value) => value is { } amount ? Normalized(amount) : "-";
+
+    /// <summary>The value without trailing zeros, so 1.50 and 1.5 hash alike.</summary>
+    private static string Normalized(decimal value) =>
+        (value / 1.000000000000000000000000000000000m).ToString(CultureInfo.InvariantCulture);
+
+    [GeneratedRegex("^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$", RegexOptions.CultureInvariant)]
+    private static partial Regex PinnedSlug();
+
+    [GeneratedRegex(@"^\+?(?<int>[0-9]+)(?:\.(?<frac>[0-9]+))?(?:[eE](?<exp>[+-]?[0-9]{1,4}))?$", RegexOptions.CultureInvariant)]
+    private static partial Regex DecimalLiteral();
+
+    /// <summary>One price entry's fields as read from configuration, once.</summary>
+    private sealed record RawPrice(
+        string Path,
+        string? Model,
+        string? InputUsdPerMillionTokens,
+        string? OutputUsdPerMillionTokens,
+        string? RequestOverheadTokens,
+        string? RequestUsd,
+        string? TokenBound,
+        string? Coverage);
+
+    /// <summary>One validated price entry; an omitted optional output rate is null.</summary>
+    private sealed record PriceDeclaration(
+        string Path,
+        decimal? InputUsdPerMillionTokens,
+        decimal? OutputUsdPerMillionTokens,
+        decimal? RequestOverheadTokens,
+        decimal? RequestUsd);
+
+    /// <summary>A model's price: the highest value of each field over its validated declarations (all of them are hashed).</summary>
+    private sealed record Price(
+        string Model,
+        decimal InputUsdPerMillionTokens,
+        decimal OutputUsdPerMillionTokens,
+        decimal RequestOverheadTokens,
+        decimal RequestUsd);
+
+    private sealed class Rejected(string reason, string? setting) : Exception(reason)
+    {
+        public string Reason { get; } = reason;
+
+        public string? Setting { get; } = setting;
+    }
+}

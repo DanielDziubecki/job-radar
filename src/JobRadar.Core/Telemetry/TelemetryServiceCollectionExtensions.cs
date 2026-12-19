@@ -107,6 +107,18 @@ public static class TelemetryServiceCollectionExtensions
     }
 
     /// <summary>
+    /// Makes the console logger registered so far content-free (exception types only, no framework values, no scopes),
+    /// without adding OpenTelemetry or any exporter: for one-shot worker commands that build a host of their own.
+    /// Call it after the host's default logging is registered.
+    /// </summary>
+    public static IServiceCollection AddJobRadarContentFreeConsole(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ContentFreeTelemetryRegistration.WrapConsoleLogging(services);
+        return services;
+    }
+
+    /// <summary>
     /// Exporter options for one signal URL, built here rather than bound from <c>OTEL_EXPORTER_OTLP_*</c>
     /// environment variables, so no header or endpoint from elsewhere reaches an exporter by accident.
     /// Each exporter gets its own HTTP transport that never follows redirects, and a loopback endpoint is

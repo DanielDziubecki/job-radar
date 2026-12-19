@@ -4,8 +4,8 @@ using Microsoft.EntityFrameworkCore;
 namespace JobRadar.Core.Storage;
 
 /// <summary>
-/// The offer tables (raw_offers, offers, offer_salary_ranges, offer_extractions, offer_embeddings and offer_scores)
-/// and the digest tables (digests, digest_items and digest_feedback).
+/// The offer tables (raw_offers, offers, offer_salary_ranges, offer_extractions, offer_embeddings and offer_scores),
+/// the digest tables (digests, digest_items and digest_feedback) and cost_approvals.
 /// </summary>
 public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : DbContext(options)
 {
@@ -35,6 +35,9 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
 
     /// <summary>The 👍/👎 rating per digest item.</summary>
     public DbSet<DigestFeedback> DigestFeedback => Set<DigestFeedback>();
+
+    /// <summary>The recorded cost approvals.</summary>
+    public DbSet<CostApproval> CostApprovals => Set<CostApproval>();
 
     /// <inheritdoc />
     public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
@@ -162,6 +165,19 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             feedback.Property(f => f.Vote).HasConversion<string>().HasMaxLength(4);
             feedback.Property(f => f.RecordedAt).HasColumnType("timestamp with time zone");
             feedback.HasOne<DigestItem>().WithOne().HasForeignKey<DigestFeedback>(f => f.DigestItemId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<CostApproval>(approval =>
+        {
+            approval.ToTable("cost_approvals");
+            approval.HasKey(a => a.Id);
+            approval.Property(a => a.Environment).HasMaxLength(100);
+            approval.Property(a => a.AssumptionsHash).HasMaxLength(64).IsFixedLength();
+            approval.Property(a => a.ProjectedMonthlyUsd).HasColumnType("numeric");
+            approval.Property(a => a.Breakdown).HasColumnType("jsonb");
+            approval.Property(a => a.CreatedAt).HasColumnType("timestamp with time zone");
+            approval.Property(a => a.ExpiresAt).HasColumnType("timestamp with time zone");
+            approval.HasIndex(a => new { a.Environment, a.AssumptionsHash });
         });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())

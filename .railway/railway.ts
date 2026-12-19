@@ -67,6 +67,13 @@ export default defineRailway(() => {
         // optional, set in Railway when wanted (.env.example)
         "Telemetry__*",
         "worker/Profile__Path",
+        // LLM models, limits and the cost-project declarations (docs/RAILWAY.md, "Cost approval")
+        "worker/Llm__Steps__*",
+        "worker/Llm__Embeddings__*",
+        "worker/Llm__Limits__*",
+        "worker/CostProjection__*",
+        "worker/Extraction__MaxAttempts",
+        "worker/Ranking__MaxAttempts",
         // set by hand in staging only, never in production (docs/RAILWAY.md, "Private data")
         "PrivateData__*",
       ],

@@ -1,0 +1,621 @@
+using JobRadar.Core.Cost;
+using Microsoft.Extensions.Configuration;
+
+namespace JobRadar.Worker.Tests.Cost;
+
+/// <summary>The worst-case monthly projection of the deployed settings (M1-T11 AC8 to AC11), without a database.</summary>
+public sealed class CostProjectionTests
+{
+    private const string ExtractModel = "vendor-a/extract-1";
+    private const string RankModel = "vendor-b/rank-2";
+    private const string EmbedModel = "vendor-c/embed-3";
+
+    /// <summary>
+    /// Settings whose projection is worked out by hand in <see cref="TheBaselineProjectionMatchesTheHandComputedBreakdown"/>.
+    /// Prices are $ per million tokens; all three models are distinct, every limit and volume set.
+    /// </summary>
+    private static Dictionary<string, string?> Baseline() => new()
+    {
+        ["Llm:Steps:Extraction:Model"] = ExtractModel,
+        ["Llm:Steps:Ranking:Model"] = RankModel,
+        ["Llm:Embeddings:Model"] = EmbedModel,
+        ["Llm:Limits:Extraction:MaxInputTokens"] = "10000",
+        ["Llm:Limits:Extraction:MaxOutputTokens"] = "1000",
+        ["Llm:Limits:Ranking:MaxInputTokens"] = "20000",
+        ["Llm:Limits:Ranking:MaxOutputTokens"] = "500",
+        ["Llm:Limits:Embeddings:MaxInputTokens"] = "2000",
+        ["Llm:Limits:Embeddings:MaxBatchSize"] = "10",
+        ["Extraction:MaxAttempts"] = "2",
+        ["Ranking:MaxAttempts"] = "3",
+        ["CostProjection:Volumes:ExtractedOffersPerDay"] = "20",
+        ["CostProjection:Volumes:RankedOffersPerDay"] = "10",
+        ["CostProjection:Volumes:EmbeddedInputsPerDay"] = "45",
+        ["CostProjection:Volumes:CvReplacementsPerMonth"] = "2",
+        ["CostProjection:Volumes:OffersRescoredPerCvReplacement"] = "5",
+        ["CostProjection:Prices:0:Model"] = ExtractModel,
+        ["CostProjection:Prices:0:InputUsdPerMillionTokens"] = "0.1",
+        ["CostProjection:Prices:0:OutputUsdPerMillionTokens"] = "0.4",
+        ["CostProjection:Prices:0:RequestOverheadTokens"] = "100",
+        ["CostProjection:Prices:0:RequestUsd"] = "0",
+        ["CostProjection:Prices:0:TokenBound"] = "utf8-bytes",
+        ["CostProjection:Prices:0:Coverage"] = "all-charges",
+        ["CostProjection:Prices:1:Model"] = RankModel,
+        ["CostProjection:Prices:1:InputUsdPerMillionTokens"] = "1",
+        ["CostProjection:Prices:1:OutputUsdPerMillionTokens"] = "4",
+        ["CostProjection:Prices:1:RequestOverheadTokens"] = "200",
+        ["CostProjection:Prices:1:RequestUsd"] = "0.0001",
+        ["CostProjection:Prices:1:TokenBound"] = "utf8-bytes",
+        ["CostProjection:Prices:1:Coverage"] = "all-charges",
+        ["CostProjection:Prices:2:Model"] = EmbedModel,
+        ["CostProjection:Prices:2:InputUsdPerMillionTokens"] = "0.02",
+        ["CostProjection:Prices:2:RequestOverheadTokens"] = "100",
+        ["CostProjection:Prices:2:RequestUsd"] = "0.001",
+        ["CostProjection:Prices:2:TokenBound"] = "utf8-bytes",
+        ["CostProjection:Prices:2:Coverage"] = "all-charges",
+    };
+
+    private static CostProjectionResult Evaluate(Dictionary<string, string?> settings) =>
+        CostProjection.Evaluate(new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
+
+    private static Dictionary<string, string?> With(params (string Key, string? Value)[] changes)
+    {
+        var settings = Baseline();
+        foreach (var (key, value) in changes)
+        {
+            if (value is null)
+            {
+                settings.Remove(key);
+            }
+            else
+            {
+                settings[key] = value;
+            }
+        }
+
+        return settings;
+    }
+
+    private static Dictionary<string, string?> Changed(Dictionary<string, string?> settings, string key, string value)
+    {
+        settings[key] = value;
+        return settings;
+    }
+
+    private static CostStepProjection Step(CostProjectionResult result, string step) => Assert.Single(result.Steps, s => s.Step == step);
+
+    // ---- AC7, AC8: exact request counts and USD -------------------------------------------------------------------
+
+    [Fact]
+    public void TheBaselineProjectionMatchesTheHandComputedBreakdown()
+    {
+        var result = Evaluate(Baseline());
+
+        Assert.True(result.Approved);
+        // Extraction: 20/day × 31 × 2 attempts = 1240 requests;
+        //   each (10000 + 100) × 0.1/1e6 + 1000 × 0.4/1e6 + 0 = 0.00101 + 0.0004 = 0.00141 → 1.7484.
+        Assert.Equal(new CostStepProjection("extraction", 1240, 1.7484m), Step(result, "extraction"));
+        // Ranking: 10/day × 31 × 3 = 930; each (20000 + 200) × 1/1e6 + 500 × 4/1e6 + 0.0001 = 0.0202 + 0.002 + 0.0001 = 0.0223 → 20.739.
+        Assert.Equal(new CostStepProjection("ranking", 930, 20.739m), Step(result, "ranking"));
+        // Rescoring: 2 × 5 × 3 = 30 requests at 0.0223 = 0.669.
+        Assert.Equal(new CostStepProjection("rescoring", 30, 0.669m), Step(result, "rescoring"));
+        // Embeddings: ceil(45/10) = 5 requests per snapshot attempt; (45 × 2000 + 5 × 100) × 0.02/1e6 + 5 × 0.001
+        //   = 0.00181 + 0.005 = 0.00681 per attempt; × 3 attempts × 31 days = 93 attempts → 465 requests, 0.63333.
+        Assert.Equal(new CostStepProjection("embeddings", 465, 0.63333m), Step(result, "embeddings"));
+        Assert.Equal(23.78973m, result.MonthlyUsd);
+        Assert.False(result.Warning);
+        Assert.Matches("^[0-9a-f]{64}$", result.AssumptionsHash);
+    }
+
+    [Fact]
+    public void TheEmbeddingStepCountsEverySplitRequestWithOverheadNotOneUnsplitRequestOfNewOffersInOneAttempt()
+    {
+        var result = Evaluate(Baseline());
+
+        var embeddings = Step(result, "embeddings");
+        // Undercounts a correct projection must exceed (each worked out from the same baseline prices):
+        var unsplitOneRequest = ((45m * 2000 + 100) * 0.02m / 1_000_000m + 0.001m) * 93;         // 0.25077
+        var newOffersOnly = ((20m * 2000 + 2 * 100) * 0.02m / 1_000_000m + 2 * 0.001m) * 93;     // 0.260772
+        var oneAttempt = ((45m * 2000 + 5 * 100) * 0.02m / 1_000_000m + 5 * 0.001m) * 31;        // 0.21111
+        Assert.Equal(5 * 93, embeddings.Requests);
+        Assert.True(embeddings.Usd > unsplitOneRequest);
+        Assert.True(embeddings.Usd > newOffersOnly);
+        Assert.True(embeddings.Usd > oneAttempt);
+    }
+
+    /// <summary>
+    /// The baseline with the embedding input rate at 0.5 USD per million tokens and the given embedding overhead; the
+    /// flat fees (RequestUsd 0.001 on each of the 5 split requests) and the request counts stay as they are.
+    /// </summary>
+    private static Dictionary<string, string?> EmbeddingOverhead(string overheadTokens) => With(
+        ("CostProjection:Prices:2:InputUsdPerMillionTokens", "0.5"),
+        ("CostProjection:Prices:2:RequestOverheadTokens", overheadTokens));
+
+    [Fact]
+    public void SettingsWithinBudgetWithoutPerRequestEmbeddingOverheadAreApproved()
+    {
+        // Chat steps 1.7484 + 20.739 + 0.669 = 23.1564. Embeddings: (45 × 2000 + 5 × 0) × 0.5/1e6 + 5 × 0.001 = 0.05
+        // per attempt × 93 = 4.65. Total 27.8064.
+        var result = Evaluate(EmbeddingOverhead("0"));
+
+        Assert.True(result.Approved);
+        Assert.Equal(27.8064m, result.MonthlyUsd);
+    }
+
+    [Fact]
+    public void TheSameSettingsAreOverBudgetOnlyBecauseEverySplitRequestCarriesItsOverheadTokens()
+    {
+        // Overhead 20000 tokens on each of the 5 split requests: (90000 + 5 × 20000) × 0.5/1e6 + 0.005 = 0.1 per attempt
+        // × 93 = 9.3, total 32.4564. With the overhead on one request only it would be (90000 + 20000) × 0.5/1e6 + 0.005
+        // = 0.06 × 93 = 5.58, total 28.7364: within budget. Flat fees and request counts are the same in both.
+        var result = Evaluate(EmbeddingOverhead("20000"));
+
+        Assert.Equal(CostRejection.OverBudget, result.Reason);
+        Assert.Equal(32.4564m, result.MonthlyUsd);
+        Assert.Equal(new CostStepProjection("embeddings", 465, 9.3m), Step(result, "embeddings"));
+        Assert.Null(result.AssumptionsHash);
+    }
+
+    [Fact]
+    public void StepTotalsThatFitButWhoseSumOverflowsAreOverBudgetNotAFailure()
+    {
+        // Extraction 1240 requests × 5e25 = 6.2e28 and ranking 930 × 5e25 = 4.65e28 each fit in a decimal (max ≈ 7.9e28);
+        // their sum does not.
+        var result = Evaluate(With(
+            ("CostProjection:Prices:0:RequestUsd", "5e25"),
+            ("CostProjection:Prices:1:RequestUsd", "5e25"),
+            ("CostProjection:Volumes:CvReplacementsPerMonth", "0")));
+
+        Assert.Equal(CostRejection.OverBudget, result.Reason);
+        Assert.Null(result.AssumptionsHash);
+    }
+
+    [Fact]
+    public void TheHighestValueOfEachFieldAcrossDuplicateEntriesForOneModelIsUsed()
+    {
+        var settings = With(
+            ("CostProjection:Prices:3:Model", RankModel),
+            ("CostProjection:Prices:3:InputUsdPerMillionTokens", "0.5"),
+            ("CostProjection:Prices:3:OutputUsdPerMillionTokens", "8"),
+            ("CostProjection:Prices:3:RequestOverheadTokens", "100"),
+            ("CostProjection:Prices:3:RequestUsd", "0"),
+            ("CostProjection:Prices:3:TokenBound", "utf8-bytes"),
+            ("CostProjection:Prices:3:Coverage", "all-charges"));
+
+        var result = Evaluate(settings);
+
+        // Input 1 (entry 1), output 8 (entry 3), overhead 200 (entry 1), RequestUsd 0.0001 (entry 1):
+        // (20200 × 1 + 500 × 8)/1e6 + 0.0001 = 0.0243 per request → 930 × 0.0243 = 22.599.
+        Assert.Equal(22.599m, Step(result, "ranking").Usd);
+    }
+
+    // ---- AC9: rejections -------------------------------------------------------------------------------------------
+
+    public static TheoryData<string, string?, string> Rejections() => new()
+    {
+        { "Llm:Steps:Ranking:Model", "@preset/ranking", CostRejection.UnpinnedModel },
+        { "Llm:Steps:Ranking:Model", "openrouter/auto", CostRejection.UnpinnedModel },
+        { "Llm:Steps:Extraction:Model", "Vendor/Model", CostRejection.UnpinnedModel },
+        { "Llm:Embeddings:Model", null, CostRejection.UnpinnedModel },
+        { "Llm:Steps:Ranking:Model", "vendor-b/rank-2:online", CostRejection.UnsupportedRoute },
+        { "Llm:Steps:Extraction:Model", "vendor-x/unpriced", CostRejection.MissingPrice },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", null, CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:OutputUsdPerMillionTokens", null, CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "1,5", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "-1", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "NaN", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "Infinity", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "-Infinity", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "-1e-29", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "-0.0000000000000000000000000000001", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "-0", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:RequestUsd", "1e-40", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:RequestUsd", "0.12345678901234567890123456789012", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:OutputUsdPerMillionTokens", "1e30", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:RequestOverheadTokens", "-1e-29", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:RequestOverheadTokens", null, CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:RequestOverheadTokens", "-5", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:RequestUsd", null, CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:RequestUsd", "abc", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "0", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "0.0", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:0:OutputUsdPerMillionTokens", "0.00", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:1:OutputUsdPerMillionTokens", "0e5", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:InputUsdPerMillionTokens", "0", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:OutputUsdPerMillionTokens", "0", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:OutputUsdPerMillionTokens", "", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:OutputUsdPerMillionTokens", "  ", CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:TokenBound", null, CostRejection.InvalidPrice },
+        { "CostProjection:Prices:2:TokenBound", "tokenizer", CostRejection.UnsupportedTokenBound },
+        { "CostProjection:Prices:2:Coverage", null, CostRejection.UncoveredCharge },
+        { "CostProjection:Prices:1:Coverage", "tokens-only", CostRejection.UncoveredCharge },
+        { "Llm:Limits:Extraction:MaxInputTokens", null, CostRejection.InvalidLimit },
+        { "Llm:Limits:Ranking:MaxOutputTokens", "0", CostRejection.InvalidLimit },
+        { "Llm:Limits:Embeddings:MaxBatchSize", "ten", CostRejection.InvalidLimit },
+        { "Llm:Limits:Embeddings:MaxInputTokens", "99999999999", CostRejection.InvalidLimit },
+        { "CostProjection:Volumes:ExtractedOffersPerDay", null, CostRejection.InvalidVolume },
+        { "CostProjection:Volumes:RankedOffersPerDay", "0", CostRejection.InvalidVolume },
+        { "CostProjection:Volumes:EmbeddedInputsPerDay", "many", CostRejection.InvalidVolume },
+        { "CostProjection:Volumes:CvReplacementsPerMonth", "-1", CostRejection.InvalidVolume },
+        { "CostProjection:Volumes:OffersRescoredPerCvReplacement", null, CostRejection.InvalidVolume },
+        { "Extraction:MaxAttempts", "0", CostRejection.InvalidRetries },
+        { "Ranking:MaxAttempts", "6", CostRejection.InvalidRetries },
+        { "Ranking:MaxAttempts", "two", CostRejection.InvalidRetries },
+        { "Ranking:MaxAttempts", string.Empty, CostRejection.InvalidRetries },
+        { "Extraction:MaxAttempts", "  ", CostRejection.InvalidRetries },
+        { "Llm:BaseUrl", "https://llm.example.test/v1", CostRejection.UnsupportedEndpoint },
+        { "Llm:BaseUrl", "http://openrouter.ai/api/v1", CostRejection.UnsupportedEndpoint },
+        { "CostProjection:Volumes:RankedOffersPerDay", "20", CostRejection.OverBudget },
+    };
+
+    [Theory]
+    [MemberData(nameof(Rejections))]
+    public void EachInvalidOrUnpricedSettingGivesItsReasonAndNoApproval(string key, string? value, string reason)
+    {
+        var result = Evaluate(With((key, value)));
+
+        Assert.Equal(reason, result.Reason);
+        Assert.False(result.Approved);
+        Assert.Null(result.AssumptionsHash);
+        if (!string.IsNullOrWhiteSpace(value) && reason != CostRejection.OverBudget)
+        {
+            Assert.DoesNotContain(value, result.Setting ?? string.Empty, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("CostProjection:Prices:0:RequestOverheadTokens")]
+    [InlineData("CostProjection:Prices:2:RequestOverheadTokens")]
+    [InlineData("CostProjection:Prices:1:RequestUsd")]
+    public void AnExplicitZeroOverheadOrRequestUsdIsAcceptedButNeverAZeroTokenRate(string key)
+    {
+        var result = Evaluate(With((key, "0")));
+
+        Assert.True(result.Approved);
+    }
+
+    [Theory]
+    [InlineData("0.0")]
+    [InlineData("0e5")]
+    [InlineData("0.000")]
+    public void AnExplicitZeroWrittenAnotherWayIsStillAcceptedAsZero(string zero)
+    {
+        var result = Evaluate(With(("CostProjection:Prices:1:RequestUsd", zero)));
+
+        Assert.True(result.Approved, result.Reason);
+        // Ranking without its 0.0001 RequestUsd: each request 0.0222 → 930 × 0.0222 = 20.646.
+        Assert.Equal(20.646m, Step(result, "ranking").Usd);
+    }
+
+    /// <summary>The baseline plus a fourth price entry for a model no step uses, complete and valid unless changed.</summary>
+    private static Dictionary<string, string?> WithUnusedModelEntry(string? field = null, string? value = null)
+    {
+        var settings = With(
+            ("CostProjection:Prices:3:Model", "vendor-z/unused-9"),
+            ("CostProjection:Prices:3:InputUsdPerMillionTokens", "0.3"),
+            ("CostProjection:Prices:3:OutputUsdPerMillionTokens", "0.6"),
+            ("CostProjection:Prices:3:RequestOverheadTokens", "10"),
+            ("CostProjection:Prices:3:RequestUsd", "0"),
+            ("CostProjection:Prices:3:TokenBound", "utf8-bytes"),
+            ("CostProjection:Prices:3:Coverage", "all-charges"));
+        if (field is not null)
+        {
+            var key = $"CostProjection:Prices:3:{field}";
+            if (value is null)
+            {
+                settings.Remove(key);
+            }
+            else
+            {
+                settings[key] = value;
+            }
+        }
+
+        return settings;
+    }
+
+    [Fact]
+    public void AValidPriceEntryForAModelNoStepUsesChangesNothingAndNeedsNoOutputRate()
+    {
+        var withEntry = Evaluate(WithUnusedModelEntry());
+        var withoutOutput = Evaluate(WithUnusedModelEntry("OutputUsdPerMillionTokens", null));
+
+        Assert.True(withEntry.Approved, withEntry.Reason);
+        Assert.Equal(23.78973m, withEntry.MonthlyUsd);
+        Assert.True(withoutOutput.Approved, withoutOutput.Reason);
+    }
+
+    public static TheoryData<string, string?, string> UnusedModelRejections() => new()
+    {
+        { "InputUsdPerMillionTokens", "-1", CostRejection.InvalidPrice },
+        { "InputUsdPerMillionTokens", "0", CostRejection.InvalidPrice },
+        { "InputUsdPerMillionTokens", null, CostRejection.InvalidPrice },
+        { "OutputUsdPerMillionTokens", "NaN", CostRejection.InvalidPrice },
+        { "OutputUsdPerMillionTokens", "0", CostRejection.InvalidPrice },
+        { "RequestOverheadTokens", "-5", CostRejection.InvalidPrice },
+        { "RequestUsd", null, CostRejection.InvalidPrice },
+        { "TokenBound", "tokenizer", CostRejection.UnsupportedTokenBound },
+        { "Coverage", null, CostRejection.UncoveredCharge },
+    };
+
+    [Theory]
+    [MemberData(nameof(UnusedModelRejections))]
+    public void AnInvalidPriceEntryForAModelNoStepUsesStillGivesNoApproval(string field, string? value, string reason)
+    {
+        var result = Evaluate(WithUnusedModelEntry(field, value));
+
+        Assert.Equal(reason, result.Reason);
+        Assert.Equal($"CostProjection:Prices:3:{field}", result.Setting);
+        Assert.Null(result.AssumptionsHash);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("https://openrouter.ai/api/v1")]
+    [InlineData("https://openrouter.ai/api/v1/")]
+    public void TheOpenRouterDefaultEndpointUnsetOrExplicitIsAccepted(string? baseUrl)
+    {
+        Assert.True(Evaluate(With(("Llm:BaseUrl", baseUrl))).Approved);
+    }
+
+    [Fact]
+    public void MaxAttemptsUnsetIsTwoForBothSteps()
+    {
+        var result = Evaluate(With(("Extraction:MaxAttempts", null), ("Ranking:MaxAttempts", null)));
+
+        Assert.Equal(20 * 31 * 2, Step(result, "extraction").Requests);
+        Assert.Equal(10 * 31 * 2, Step(result, "ranking").Requests);
+    }
+
+    // ---- AC10: warning boundaries -----------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Settings whose monthly total is 0.93 + 0.01 × <paramref name="rescored"/>, every token rate positive:
+    /// extraction 31 requests (1 a day, 1 attempt) of 10000 input and 1000 output tokens at 1 USD per million = 0.011 each,
+    /// 0.341; ranking 31 requests plus one CV replacement rescoring <paramref name="rescored"/> offers, each 1000 input and
+    /// 500 output tokens at 1 USD per million plus RequestUsd 0.0085 = 0.01; embeddings 1 input of 2000 tokens a day at
+    /// 1 USD per million plus RequestUsd 0.001 = 0.003 per snapshot attempt × 93 = 0.279. No overhead anywhere.
+    /// </summary>
+    private static Dictionary<string, string?> RoundTotal(int rescored) => With(
+        ("Extraction:MaxAttempts", "1"),
+        ("Ranking:MaxAttempts", "1"),
+        ("Llm:Limits:Ranking:MaxInputTokens", "1000"),
+        ("Llm:Limits:Ranking:MaxOutputTokens", "500"),
+        ("CostProjection:Volumes:ExtractedOffersPerDay", "1"),
+        ("CostProjection:Volumes:RankedOffersPerDay", "1"),
+        ("CostProjection:Volumes:EmbeddedInputsPerDay", "1"),
+        ("CostProjection:Volumes:CvReplacementsPerMonth", "1"),
+        ("CostProjection:Volumes:OffersRescoredPerCvReplacement", rescored.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        ("CostProjection:Prices:0:InputUsdPerMillionTokens", "1"),
+        ("CostProjection:Prices:0:OutputUsdPerMillionTokens", "1"),
+        ("CostProjection:Prices:0:RequestOverheadTokens", "0"),
+        ("CostProjection:Prices:0:RequestUsd", "0"),
+        ("CostProjection:Prices:1:InputUsdPerMillionTokens", "1"),
+        ("CostProjection:Prices:1:OutputUsdPerMillionTokens", "1"),
+        ("CostProjection:Prices:1:RequestOverheadTokens", "0"),
+        ("CostProjection:Prices:1:RequestUsd", "0.0085"),
+        ("CostProjection:Prices:2:InputUsdPerMillionTokens", "1"),
+        ("CostProjection:Prices:2:RequestOverheadTokens", "0"),
+        ("CostProjection:Prices:2:RequestUsd", "0.001"));
+
+    [Theory]
+    [InlineData(2307, "24.00", true, false)]
+    [InlineData(2308, "24.01", true, true)]
+    [InlineData(2907, "30.00", true, true)]
+    [InlineData(2908, "30.01", false, true)]
+    public void TheWarningStartsAboveTwentyFourDollarsAndApprovalEndsAboveThirty(int rescored, string total, bool approved, bool warning)
+    {
+        var expected = decimal.Parse(total, System.Globalization.CultureInfo.InvariantCulture);
+
+        var result = Evaluate(RoundTotal(rescored));
+
+        Assert.Equal(expected, result.MonthlyUsd);
+        Assert.Equal(approved, result.Approved);
+        Assert.Equal(warning, result.Warning);
+        if (!approved)
+        {
+            Assert.Equal(CostRejection.OverBudget, result.Reason);
+        }
+    }
+
+    [Fact]
+    public void ExactlyThirtyDollarsPlusAChargeBelowDecimalPrecisionIsOverBudget()
+    {
+        // Extraction's input rate 1 + 1e-27 USD per million: each of the 31 requests sends 10000 input tokens, so the
+        // month costs 31 × 10000 × 1e-27 / 1e6 = 3.1e-28 USD more than the exact $30.00 of RoundTotal(2907). A decimal
+        // product 10000 × 1.000000000000000000000000001 needs 32 digits and would round that charge away.
+        var result = Evaluate(Changed(RoundTotal(2907), "CostProjection:Prices:0:InputUsdPerMillionTokens", "1.000000000000000000000000001"));
+
+        Assert.Equal(CostRejection.OverBudget, result.Reason);
+        Assert.False(result.Approved);
+        Assert.True(result.MonthlyUsd > 30m);
+        Assert.True(Step(result, "extraction").Usd > 0.341m);
+    }
+
+    [Fact]
+    public void ExactlyTwentyFourDollarsPlusAChargeBelowDecimalPrecisionWarns()
+    {
+        var result = Evaluate(Changed(RoundTotal(2307), "CostProjection:Prices:0:InputUsdPerMillionTokens", "1.000000000000000000000000001"));
+
+        Assert.True(result.Approved, result.Reason);
+        Assert.True(result.Warning);
+    }
+
+    /// <summary>
+    /// <see cref="RoundTotal"/> with the same exact total, part of it in fractional overhead charges: extraction's input
+    /// rate 0.5 with overhead 1e-28 tokens and RequestUsd 0.0079995 (each request 0.0139995 + 5e-35 USD, 31 of them
+    /// 0.4339845 + 1.55e-33); embeddings' input rate 0.5 with overhead 0.333… (28 threes) tokens (each snapshot attempt
+    /// 0.002 + 1/6e-6 - 1/6e-34 USD, 93 of them 0.1860155 - 1.55e-33). Together 0.62, exactly as in RoundTotal.
+    /// </summary>
+    private static Dictionary<string, string?> FractionalOverheadTotal(int rescored)
+    {
+        var settings = RoundTotal(rescored);
+        settings["CostProjection:Prices:0:InputUsdPerMillionTokens"] = "0.5";
+        settings["CostProjection:Prices:0:RequestOverheadTokens"] = "1e-28";
+        settings["CostProjection:Prices:0:RequestUsd"] = "0.0079995";
+        settings["CostProjection:Prices:2:InputUsdPerMillionTokens"] = "0.5";
+        settings["CostProjection:Prices:2:RequestOverheadTokens"] = "0.3333333333333333333333333333";
+        return settings;
+    }
+
+    [Fact]
+    public void AnExactThirtyDollarTotalWithFractionalOverheadChargesIsApprovedNotRoundedOverTheBudget()
+    {
+        var result = Evaluate(FractionalOverheadTotal(2907));
+
+        Assert.True(result.Approved, result.Reason);
+        Assert.Equal(30m, result.MonthlyUsd);
+        Assert.True(result.Warning);
+    }
+
+    [Fact]
+    public void AnExactTwentyFourDollarTotalWithFractionalOverheadChargesHasNoWarning()
+    {
+        var result = Evaluate(FractionalOverheadTotal(2307));
+
+        Assert.True(result.Approved, result.Reason);
+        Assert.Equal(24m, result.MonthlyUsd);
+        Assert.False(result.Warning);
+    }
+
+    // ---- AC11: the hash covers every assumption ----------------------------------------------------------------------
+
+    public static TheoryData<string, string?> HashInputs() => new()
+    {
+        { "Llm:Steps:Ranking:Model", ExtractModel },
+        { "Llm:Embeddings:Model", ExtractModel },
+        { "Llm:BaseUrl", "https://openrouter.ai/api/v1" },
+        { "Llm:Limits:Extraction:MaxInputTokens", "9999" },
+        { "Llm:Limits:Extraction:MaxOutputTokens", "999" },
+        { "Llm:Limits:Ranking:MaxInputTokens", "19999" },
+        { "Llm:Limits:Ranking:MaxOutputTokens", "499" },
+        { "Llm:Limits:Embeddings:MaxInputTokens", "1999" },
+        { "Llm:Limits:Embeddings:MaxBatchSize", "9" },
+        { "Extraction:MaxAttempts", "1" },
+        { "Ranking:MaxAttempts", "2" },
+        { "CostProjection:Volumes:ExtractedOffersPerDay", "19" },
+        { "CostProjection:Volumes:RankedOffersPerDay", "9" },
+        { "CostProjection:Volumes:EmbeddedInputsPerDay", "44" },
+        { "CostProjection:Volumes:CvReplacementsPerMonth", "1" },
+        { "CostProjection:Volumes:OffersRescoredPerCvReplacement", "4" },
+        { "CostProjection:Prices:0:InputUsdPerMillionTokens", "0.11" },
+        { "CostProjection:Prices:1:OutputUsdPerMillionTokens", "4.5" },
+        { "CostProjection:Prices:2:RequestOverheadTokens", "101" },
+        { "CostProjection:Prices:2:RequestUsd", "0.0011" },
+    };
+
+    [Theory]
+    [MemberData(nameof(HashInputs))]
+    public void ChangingAnyAssumptionChangesTheHash(string key, string? value)
+    {
+        var baseline = Evaluate(Baseline()).AssumptionsHash;
+
+        var changed = Evaluate(With((key, value)));
+
+        Assert.True(changed.Approved, changed.Reason);
+        if (key == "Llm:BaseUrl")
+        {
+            // The explicit default is the same endpoint as unset; a changed endpoint can't be approved (unsupported_endpoint).
+            Assert.Equal(baseline, changed.AssumptionsHash);
+        }
+        else
+        {
+            Assert.NotEqual(baseline, changed.AssumptionsHash);
+        }
+    }
+
+    [Fact]
+    public void ChangingALowerDuplicatePriceDeclarationChangesTheHashButNotTheProjection()
+    {
+        // A second, lower entry for the ranking model: the maxima (and so the projection) stay those of entry 1.
+        Dictionary<string, string?> WithLowerDuplicate(string input) => With(
+            ("CostProjection:Prices:3:Model", RankModel),
+            ("CostProjection:Prices:3:InputUsdPerMillionTokens", input),
+            ("CostProjection:Prices:3:OutputUsdPerMillionTokens", "2"),
+            ("CostProjection:Prices:3:RequestOverheadTokens", "50"),
+            ("CostProjection:Prices:3:RequestUsd", "0"),
+            ("CostProjection:Prices:3:TokenBound", "utf8-bytes"),
+            ("CostProjection:Prices:3:Coverage", "all-charges"));
+
+        var first = Evaluate(WithLowerDuplicate("0.5"));
+        var second = Evaluate(WithLowerDuplicate("0.6"));
+
+        Assert.Equal(23.78973m, first.MonthlyUsd);
+        Assert.Equal(first.MonthlyUsd, second.MonthlyUsd);
+        Assert.NotEqual(first.AssumptionsHash, second.AssumptionsHash);
+        Assert.NotEqual(Evaluate(Baseline()).AssumptionsHash, first.AssumptionsHash);
+    }
+
+    [Fact]
+    public void APriceThatChangesWhileTheProjectionRunsIsReadOnceSoTheHashNamesThePricesTheTotalUsed()
+    {
+        // A configuration reload mid-evaluation: the first read of ranking's input rate sees 1, every later read 2.
+        var reloading = new ConfigurationBuilder()
+            .Add(new ChangingAfterFirstReadSource(Baseline(), "CostProjection:Prices:1:InputUsdPerMillionTokens", "2"))
+            .Build();
+        var atOne = Evaluate(Baseline());
+        var atTwo = Evaluate(With(("CostProjection:Prices:1:InputUsdPerMillionTokens", "2")));
+
+        var result = CostProjection.Evaluate(reloading);
+
+        Assert.True(result.Approved, result.Reason);
+        Assert.Equal(atOne.MonthlyUsd, result.MonthlyUsd);
+        Assert.Equal(atOne.AssumptionsHash, result.AssumptionsHash);
+        Assert.NotEqual(atTwo.AssumptionsHash, result.AssumptionsHash);
+    }
+
+    /// <summary>In-memory settings where one key answers its original value once and <c>later</c> from then on.</summary>
+    private sealed class ChangingAfterFirstReadSource(Dictionary<string, string?> settings, string key, string later) : IConfigurationSource
+    {
+        public IConfigurationProvider Build(IConfigurationBuilder builder) => new Provider(settings, key, later);
+
+        private sealed class Provider(Dictionary<string, string?> settings, string key, string later) : ConfigurationProvider
+        {
+            private int reads;
+
+            public override void Load() => Data = new Dictionary<string, string?>(settings, StringComparer.OrdinalIgnoreCase);
+
+            public override bool TryGet(string requested, out string? value)
+            {
+                var found = base.TryGet(requested, out value);
+                if (found && string.Equals(requested, key, StringComparison.OrdinalIgnoreCase) && Interlocked.Increment(ref reads) > 1)
+                {
+                    value = later;
+                }
+
+                return found;
+            }
+        }
+    }
+
+    [Fact]
+    public void ChangingAValidPriceOfAModelNoStepUsesChangesTheHashButNotTheProjection()
+    {
+        var first = Evaluate(WithUnusedModelEntry());
+        var second = Evaluate(WithUnusedModelEntry("InputUsdPerMillionTokens", "0.4"));
+
+        Assert.True(second.Approved, second.Reason);
+        Assert.Equal(first.MonthlyUsd, second.MonthlyUsd);
+        Assert.NotEqual(first.AssumptionsHash, second.AssumptionsHash);
+        Assert.NotEqual(Evaluate(Baseline()).AssumptionsHash, first.AssumptionsHash);
+    }
+
+    [Fact]
+    public void TheHashIsTheSameForTheSameSettingsAndIgnoresTrailingZeros()
+    {
+        var first = Evaluate(Baseline()).AssumptionsHash;
+        var second = Evaluate(With(("CostProjection:Prices:1:InputUsdPerMillionTokens", "1.000"))).AssumptionsHash;
+
+        Assert.Equal(first, second);
+    }
+
+    [Theory]
+    [InlineData("TokenBound")]
+    [InlineData("Coverage")]
+    public void TheTokenBoundAndCoverageDeclarationsAreRequiredBeforeAnyHashExists(string field)
+    {
+        // The only accepted values are fixed, so the hash records them; a missing or other value has no hash at all.
+        var result = Evaluate(With(($"CostProjection:Prices:0:{field}", "other")));
+
+        Assert.Null(result.AssumptionsHash);
+    }
+}
