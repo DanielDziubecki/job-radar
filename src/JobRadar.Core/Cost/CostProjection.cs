@@ -323,7 +323,10 @@ public static partial class CostProjection
         return value;
     }
 
-    /// <summary>Every price entry by model; a model with several entries keeps the highest value of each numeric field.</summary>
+    /// <summary>
+    /// Every price entry by model; a model with several entries keeps the highest value of each numeric field. An entry
+    /// without a Model is incomplete and gives invalid_price: dropping it could leave a lower declaration in force.
+    /// </summary>
     private static Dictionary<string, List<RawPrice>> Prices(IConfiguration configuration)
     {
         var byModel = new Dictionary<string, List<RawPrice>>(StringComparer.Ordinal);
@@ -332,7 +335,7 @@ public static partial class CostProjection
             var model = entry[nameof(Price.Model)]?.Trim();
             if (string.IsNullOrEmpty(model))
             {
-                continue;
+                throw new Rejected(CostRejection.InvalidPrice, $"{entry.Path}:{nameof(Price.Model)}");
             }
 
             if (!byModel.TryGetValue(model, out var list))
