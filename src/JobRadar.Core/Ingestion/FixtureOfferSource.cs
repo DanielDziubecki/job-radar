@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using JobRadar.Core.PrivateData;
 
 namespace JobRadar.Core.Ingestion;
 
@@ -8,12 +9,21 @@ namespace JobRadar.Core.Ingestion;
 /// order. Each file must be a JSON object with non-empty string fields <c>externalId</c>, <c>url</c> and
 /// <c>content</c>; the stored payload is the file's text, verbatim. A malformed file, or a file repeating an
 /// external id already read in the same run, is yielded as failed (the first file wins); so is a file that
-/// can't be read or decoded, or whose external id can't be stored. Throws when the directory cannot be listed.
+/// can't be read or decoded, or whose external id can't be stored. The source reads only while the private-data guard is
+/// open (Railway staging opted in, or local Development) and its directory exists: otherwise it is skipped with
+/// <see cref="GuardClosedReason"/> or <see cref="FolderMissingReason"/> and reads nothing. Throws when an existing
+/// directory cannot be listed.
 /// </summary>
-public sealed class FixtureOfferSource(OfferSourceSettings settings) : IOfferSource
+public sealed class FixtureOfferSource(OfferSourceSettings settings, PrivateDataGuard guard) : IOfferSource
 {
     /// <summary>The <see cref="OfferSourceOptions.Kind"/> of fixture sources.</summary>
     public const string KindName = "Fixture";
+
+    /// <summary>The skip reason while the private-data guard is closed (production, or staging not opted in).</summary>
+    public const string GuardClosedReason = "guard_closed";
+
+    /// <summary>The skip reason when the configured directory is blank or does not exist.</summary>
+    public const string FolderMissingReason = "folder_missing";
 
     /// <summary>The longest external id the raw offer store accepts (<c>raw_offers.external_id</c>).</summary>
     public const int MaxExternalIdLength = 200;
@@ -22,6 +32,17 @@ public sealed class FixtureOfferSource(OfferSourceSettings settings) : IOfferSou
 
     /// <inheritdoc />
     public OfferSourceSettings Settings { get; } = settings ?? throw new ArgumentNullException(nameof(settings));
+
+    /// <inheritdoc />
+    public string? SkipReason()
+    {
+        if (!guard.Evaluate().IsOpen)
+        {
+            return GuardClosedReason;
+        }
+
+        return string.IsNullOrWhiteSpace(Settings.Directory) || !Directory.Exists(Settings.Directory) ? FolderMissingReason : null;
+    }
 
     /// <inheritdoc />
     public async IAsyncEnumerable<SourceItem> FetchAsync([EnumeratorCancellation] CancellationToken cancellationToken)
@@ -151,12 +172,12 @@ public sealed class FixtureOfferSource(OfferSourceSettings settings) : IOfferSou
     }
 }
 
-/// <summary>Creates <see cref="FixtureOfferSource"/> instances for sources of kind <c>Fixture</c>.</summary>
-public sealed class FixtureOfferSourceFactory : IOfferSourceFactory
+/// <summary>Creates <see cref="FixtureOfferSource"/> instances for sources of kind <c>Fixture</c>, gated by the private-data guard.</summary>
+public sealed class FixtureOfferSourceFactory(PrivateDataGuard guard) : IOfferSourceFactory
 {
     /// <inheritdoc />
     public string Kind => FixtureOfferSource.KindName;
 
     /// <inheritdoc />
-    public IOfferSource Create(OfferSourceSettings settings) => new FixtureOfferSource(settings);
+    public IOfferSource Create(OfferSourceSettings settings) => new FixtureOfferSource(settings, guard);
 }
