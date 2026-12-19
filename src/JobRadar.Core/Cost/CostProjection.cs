@@ -197,8 +197,8 @@ public static partial class CostProjection
         var rankingPrice = PriceOf(prices, rankingModel, chat: true);
         var embeddingPrice = PriceOf(prices, embeddingModel, chat: false);
 
-        // Every amount is summed exactly, in units of 1e-34 USD (a price has at most 28 decimal places and a rate is per
-        // million tokens), so no positive charge can round away before the budget comparison.
+        // Every amount is summed exactly, in units of 1e-62 USD (a token count has at most 28 decimal places, a rate 28
+        // more and is per million tokens), so no charge is rounded, up or down, before the budget comparison.
         var extractionRequests = extractedPerDay * DaysPerMonth * extractionAttempts;
         var rankingRequests = rankedPerDay * DaysPerMonth * rankingAttempts;
         var rescoringRequests = cvReplacements * rescoredPerReplacement * rankingAttempts;
@@ -206,7 +206,7 @@ public static partial class CostProjection
         var embeddingAttempts = (long)DeduplicationJob.MaxSnapshotAttempts * DaysPerMonth;
         var embeddingUsdPerAttempt =
             TokenUsd(
-                (embeddedPerDay * (BigInteger)embeddings.MaxInputTokens * OneUnit) + (embeddingRequestsPerAttempt * Exact(embeddingPrice.RequestOverheadTokens)),
+                (embeddedPerDay * (BigInteger)embeddings.MaxInputTokens * OneToken) + (embeddingRequestsPerAttempt * Tokens(embeddingPrice.RequestOverheadTokens)),
                 embeddingPrice.InputUsdPerMillionTokens)
             + (embeddingRequestsPerAttempt * Exact(embeddingPrice.RequestUsd));
         var exactSteps = new (string Step, long Requests, BigInteger Units)[]
@@ -247,40 +247,45 @@ public static partial class CostProjection
                 (Volumes.CvReplacementsPerMonth, cvReplacements),
                 (Volumes.OffersRescoredPerCvReplacement, rescoredPerReplacement),
             ],
-            [extractionPrice, rankingPrice, embeddingPrice]);
+            prices);
         return new CostProjectionResult(null, null, steps, total, hash);
     }
 
-    /// <summary>The decimal places of the exact unit: 28 of a decimal price, and 6 more for a rate per million tokens.</summary>
-    private const int UnitScale = MaxDecimalDigits + 6;
+    /// <summary>
+    /// The decimal places of the exact USD unit: a token count with up to 28 decimal places (a fractional overhead) times
+    /// a rate with up to 28, per million (6 more). Every product of the projection is a whole number of these units.
+    /// </summary>
+    private const int UnitScale = (2 * MaxDecimalDigits) + 6;
 
-    private static readonly BigInteger OneUnit = BigInteger.Pow(10, UnitScale);
-
-    private static readonly BigInteger OneMillion = 1_000_000;
+    /// <summary>One token in exact token units of 1e-28.</summary>
+    private static readonly BigInteger OneToken = BigInteger.Pow(10, MaxDecimalDigits);
 
     /// <summary>One chat attempt at its full limits, in exact units.</summary>
     private static BigInteger ChatRequestUnits(LlmChatLimits limits, Price price) =>
-        TokenUsd((limits.MaxInputTokens * OneUnit) + Exact(price.RequestOverheadTokens), price.InputUsdPerMillionTokens)
-        + TokenUsd(limits.MaxOutputTokens * OneUnit, price.OutputUsdPerMillionTokens)
+        TokenUsd((limits.MaxInputTokens * OneToken) + Tokens(price.RequestOverheadTokens), price.InputUsdPerMillionTokens)
+        + TokenUsd(limits.MaxOutputTokens * OneToken, price.OutputUsdPerMillionTokens)
         + Exact(price.RequestUsd);
 
     /// <summary>
-    /// A token count (in exact units, so a declared fractional overhead counts) at <paramref name="usdPerMillion"/>, in
-    /// exact USD units, rounded up. With whole tokens it is exact: a rate has at most 28 decimal places.
+    /// A token count in exact token units (so a declared fractional overhead counts in full) at
+    /// <paramref name="usdPerMillion"/>, in exact USD units: token units of 1e-28 times rate units of 1e-28 USD per
+    /// million tokens are units of 1e-62 USD, with no division and so no rounding.
     /// </summary>
-    private static BigInteger TokenUsd(BigInteger tokenUnits, decimal usdPerMillion)
-    {
-        var divisor = OneUnit * OneMillion;
-        return ((tokenUnits * Exact(usdPerMillion)) + divisor - 1) / divisor;
-    }
+    private static BigInteger TokenUsd(BigInteger tokenUnits, decimal usdPerMillion) => tokenUnits * Scaled(usdPerMillion, MaxDecimalDigits);
 
-    /// <summary>A decimal in exact units of 1e-34.</summary>
-    private static BigInteger Exact(decimal value)
+    /// <summary>A USD amount in exact units of 1e-62.</summary>
+    private static BigInteger Exact(decimal value) => Scaled(value, UnitScale);
+
+    /// <summary>A token count in exact units of 1e-28.</summary>
+    private static BigInteger Tokens(decimal value) => Scaled(value, MaxDecimalDigits);
+
+    /// <summary>A decimal as a whole number of units of 10^-<paramref name="unitScale"/> (at least 28, so exact).</summary>
+    private static BigInteger Scaled(decimal value, int unitScale)
     {
         var bits = decimal.GetBits(value);
         var mantissa = (new BigInteger((uint)bits[2]) << 64) | (new BigInteger((uint)bits[1]) << 32) | new BigInteger((uint)bits[0]);
         var scale = (bits[3] >> 16) & 0xFF;
-        var units = mantissa * BigInteger.Pow(10, UnitScale - scale);
+        var units = mantissa * BigInteger.Pow(10, unitScale - scale);
         return value < 0 ? -units : units;
     }
 
@@ -447,7 +452,7 @@ public static partial class CostProjection
 
     /// <summary>
     /// The price the projection uses for <paramref name="model"/>: the highest value of each field over its validated
-    /// declarations, which it keeps for the hash. A chat model needs an output rate in every declaration.
+    /// declarations. A chat model needs an output rate in every declaration.
     /// </summary>
     private static Price PriceOf(Dictionary<string, List<PriceDeclaration>> prices, string model, bool chat)
     {
@@ -466,8 +471,7 @@ public static partial class CostProjection
             declarations.Max(d => d.InputUsdPerMillionTokens ?? 0m),
             declarations.Max(d => d.OutputUsdPerMillionTokens ?? 0m),
             declarations.Max(d => d.RequestOverheadTokens ?? 0m),
-            declarations.Max(d => d.RequestUsd ?? 0m),
-            declarations);
+            declarations.Max(d => d.RequestUsd ?? 0m));
     }
 
     /// <summary>
@@ -476,11 +480,12 @@ public static partial class CostProjection
     /// would round to zero (<c>-0</c>, <c>-1e-29</c>), and so are NaN, infinities and values that would be rounded
     /// (more than 28 significant digits, a non-zero value below 1e-28) or overflow, so no declaration can turn into
     /// another number than the one written. A <paramref name="positive"/> field (a token rate) refuses zero too. An
-    /// omitted field is invalid when required and null otherwise.
+    /// omitted field (absent from configuration) is invalid when required and null otherwise; a configured blank value
+    /// is malformed, never read as omitted.
     /// </summary>
     private static decimal? Amount(string? raw, string path, string field, bool required, bool positive)
     {
-        if (string.IsNullOrWhiteSpace(raw))
+        if (raw is null)
         {
             return required ? throw new Rejected(CostRejection.InvalidPrice, $"{path}:{field}") : null;
         }
@@ -539,11 +544,11 @@ public static partial class CostProjection
         Dictionary<string, int> limits,
         IEnumerable<(string Key, int Value)> attempts,
         IEnumerable<(string Key, long Value)> volumes,
-        IEnumerable<Price> prices)
+        Dictionary<string, List<PriceDeclaration>> prices)
     {
         var lines = new List<string>
         {
-            "format=2",
+            "format=3",
             $"base_url={baseUrl}",
             $"constant.budget_usd={Normalized(MonthlyBudgetUsd)}",
             $"constant.days_per_month={DaysPerMonth.ToString(CultureInfo.InvariantCulture)}",
@@ -553,13 +558,13 @@ public static partial class CostProjection
         lines.AddRange(limits.OrderBy(l => l.Key, StringComparer.Ordinal).Select(l => $"limit.{l.Key}={l.Value.ToString(CultureInfo.InvariantCulture)}"));
         lines.AddRange(attempts.Select(a => $"attempts.{a.Key}={a.Value.ToString(CultureInfo.InvariantCulture)}"));
         lines.AddRange(volumes.Select(v => $"volume.{v.Key}={v.Value.ToString(CultureInfo.InvariantCulture)}"));
-        // Every validated declaration of every priced model, the same values the projection took its maxima from (not
-        // only those maxima), so a change to any of them (a lower duplicate entry included) gives another hash. TokenBound
-        // and Coverage have one accepted value each, so they are recorded as those. Entries are canonicalized and sorted,
-        // so their order in configuration doesn't matter.
-        foreach (var price in prices.DistinctBy(p => p.Model, StringComparer.Ordinal).OrderBy(p => p.Model, StringComparer.Ordinal))
+        // Every validated declaration of every model, priced or not: the same captured values the projection took its
+        // maxima from, so a change to any entry (a lower duplicate or one for a model no step uses included) gives another
+        // hash. TokenBound and Coverage have one accepted value each, so they are recorded as those. Entries are
+        // canonicalized and sorted, so their order in configuration doesn't matter.
+        foreach (var (model, modelDeclarations) in prices.OrderBy(p => p.Key, StringComparer.Ordinal))
         {
-            var declarations = price.Declarations
+            var declarations = modelDeclarations
                 .Select(d => string.Join(
                     ';',
                     $"input={Canonical(d.InputUsdPerMillionTokens)}",
@@ -569,7 +574,7 @@ public static partial class CostProjection
                     $"token_bound={Utf8BytesTokenBound}",
                     $"coverage={AllChargesCoverage}"))
                 .Order(StringComparer.Ordinal);
-            lines.AddRange(declarations.Select(d => $"price.{price.Model}={d}"));
+            lines.AddRange(declarations.Select(d => $"price.{model}={d}"));
         }
 
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', lines))));
@@ -607,14 +612,13 @@ public static partial class CostProjection
         decimal? RequestOverheadTokens,
         decimal? RequestUsd);
 
-    /// <summary>A model's price: the highest value of each field over its validated declarations, which it keeps for the hash.</summary>
+    /// <summary>A model's price: the highest value of each field over its validated declarations (all of them are hashed).</summary>
     private sealed record Price(
         string Model,
         decimal InputUsdPerMillionTokens,
         decimal OutputUsdPerMillionTokens,
         decimal RequestOverheadTokens,
-        decimal RequestUsd,
-        IReadOnlyList<PriceDeclaration> Declarations);
+        decimal RequestUsd);
 
     private sealed class Rejected(string reason, string? setting) : Exception(reason)
     {

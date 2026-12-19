@@ -23,9 +23,10 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
     private static readonly DateTimeOffset T = new(2026, 12, 19, 9, 30, 0, TimeSpan.Zero);
 
     /// <summary>
-    /// Pinned slugs, Llm:BaseUrl blank, all six limits, complete prices (extraction's RequestUsd an explicit 0) and
-    /// volumes. Worked out by hand: extraction 1240 requests 1.7484, ranking 930 requests 20.739, rescoring 30 requests
-    /// 0.669, embeddings 465 requests 0.63333; 23.78973 USD a month in all.
+    /// Pinned slugs, Llm:BaseUrl blank, all six limits, complete prices (a positive RequestUsd on every model) and
+    /// volumes. Worked out by hand: extraction 1240 requests of (10000 + 100) × 0.1/1e6 + 1000 × 0.4/1e6 + 0.0001
+    /// = 0.00151 each, 1.8724; ranking 930 requests 20.739, rescoring 30 requests 0.669, embeddings 465 requests 0.63333;
+    /// 23.91373 USD a month in all.
     /// </summary>
     private static Dictionary<string, string?> Approvable() => new()
     {
@@ -50,7 +51,7 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         ["CostProjection:Prices:0:InputUsdPerMillionTokens"] = "0.1",
         ["CostProjection:Prices:0:OutputUsdPerMillionTokens"] = "0.4",
         ["CostProjection:Prices:0:RequestOverheadTokens"] = "100",
-        ["CostProjection:Prices:0:RequestUsd"] = "0",
+        ["CostProjection:Prices:0:RequestUsd"] = "0.0001",
         ["CostProjection:Prices:0:TokenBound"] = "utf8-bytes",
         ["CostProjection:Prices:0:Coverage"] = "all-charges",
         ["CostProjection:Prices:1:Model"] = RankModel,
@@ -82,13 +83,13 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         var row = Assert.Single(await ApprovalsAsync(db));
         Assert.Equal(Environment, row.Environment);
         Assert.Matches("^[0-9a-f]{64}$", row.AssumptionsHash);
-        Assert.Equal(23.78973m, row.ProjectedMonthlyUsd);
+        Assert.Equal(23.91373m, row.ProjectedMonthlyUsd);
         Assert.False(row.Warning);
         Assert.Equal(T, row.CreatedAt);
         Assert.Equal(T.AddDays(30), row.ExpiresAt);
         using var breakdown = JsonDocument.Parse(row.Breakdown);
         Assert.Equal(
-            [("extraction", 1240L, 1.7484m), ("ranking", 930L, 20.739m), ("rescoring", 30L, 0.669m), ("embeddings", 465L, 0.63333m)],
+            [("extraction", 1240L, 1.8724m), ("ranking", 930L, 20.739m), ("rescoring", 30L, 0.669m), ("embeddings", 465L, 0.63333m)],
             breakdown.RootElement.EnumerateArray().Select(e =>
                 (e.GetProperty("step").GetString(), e.GetProperty("requests").GetInt64(), e.GetProperty("usd").GetDecimal())));
         Assert.Equal(row.Id, (await FindValidAsync(db, Approvable(), Environment, T))?.Id);
@@ -104,13 +105,27 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
 
         var run = await RunAsync(db, settings);
 
-        // Ranking 11 × 31 × 3 = 1023 requests at 0.0223 = 22.8129; total 25.86363 (86.2% of 30).
+        // Ranking 11 × 31 × 3 = 1023 requests at 0.0223 = 22.8129; total 25.98763 (86.6% of 30).
         Assert.Equal(0, run.ExitCode);
         var row = Assert.Single(await ApprovalsAsync(db));
-        Assert.Equal(25.86363m, row.ProjectedMonthlyUsd);
+        Assert.Equal(25.98763m, row.ProjectedMonthlyUsd);
         Assert.True(row.Warning);
         var warning = Assert.Single(run.Logs, e => e.Level == LogLevel.Warning);
-        Assert.Contains("86.2", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("86.6", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnExplicitZeroRequestUsdIsAcceptedAndPricedAsZero()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+
+        var run = await RunAsync(db, With(("CostProjection:Prices:0:RequestUsd", "0")));
+
+        // Extraction without its 0.0001 flat fee: 1240 × 0.00141 = 1.7484; total 23.78973.
+        Assert.Equal(0, run.ExitCode);
+        var row = Assert.Single(await ApprovalsAsync(db));
+        Assert.Equal(23.78973m, row.ProjectedMonthlyUsd);
     }
 
     // ---- AC9: no approval -------------------------------------------------------------------------------------
@@ -137,6 +152,8 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         { "Extraction:MaxAttempts", "two", "invalid_retries" },
         { "Ranking:MaxAttempts", string.Empty, "invalid_retries" },
         { "Extraction:MaxAttempts", " ", "invalid_retries" },
+        { "CostProjection:Prices:2:OutputUsdPerMillionTokens", string.Empty, "invalid_price" },
+        { "CostProjection:Prices:2:OutputUsdPerMillionTokens", "  ", "invalid_price" },
         { "Llm:BaseUrl", "https://llm.example.test/v1", "unsupported_endpoint" },
         { "CostProjection:Volumes:RankedOffersPerDay", "20", "over_budget" },
     };
@@ -351,10 +368,35 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         Assert.Equal(0, (await RunAsync(db, With(LowerRankingDuplicate("0.5")))).ExitCode);
         var row = Assert.Single(await ApprovalsAsync(db));
 
-        Assert.Equal(23.78973m, row.ProjectedMonthlyUsd);
+        Assert.Equal(23.91373m, row.ProjectedMonthlyUsd);
         Assert.Equal(row.Id, (await FindValidAsync(db, With(LowerRankingDuplicate("0.5")), Environment, T))?.Id);
         Assert.Null(await FindValidAsync(db, With(LowerRankingDuplicate("0.6")), Environment, T));
     }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ChangingAValidPriceOfAModelNoStepUsesInvalidatesTheApprovalThoughTheProjectionIsUnchanged()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        Assert.Equal(0, (await RunAsync(db, With(UnusedModelEntry("0.3")))).ExitCode);
+        var row = Assert.Single(await ApprovalsAsync(db));
+
+        Assert.Equal(23.91373m, row.ProjectedMonthlyUsd);
+        Assert.Equal(row.Id, (await FindValidAsync(db, With(UnusedModelEntry("0.3")), Environment, T))?.Id);
+        Assert.Null(await FindValidAsync(db, With(UnusedModelEntry("0.4")), Environment, T));
+    }
+
+    /// <summary>A valid price entry for a model no step uses, with the given input rate.</summary>
+    private static (string Key, string Value)[] UnusedModelEntry(string input) =>
+    [
+        ("CostProjection:Prices:3:Model", "vendor-z/unused-9"),
+        ("CostProjection:Prices:3:InputUsdPerMillionTokens", input),
+        ("CostProjection:Prices:3:OutputUsdPerMillionTokens", "0.6"),
+        ("CostProjection:Prices:3:RequestOverheadTokens", "10"),
+        ("CostProjection:Prices:3:RequestUsd", "0"),
+        ("CostProjection:Prices:3:TokenBound", "utf8-bytes"),
+        ("CostProjection:Prices:3:Coverage", "all-charges"),
+    ];
 
     /// <summary>A second price entry for the ranking model, lower than entry 1 in every field, with the given input rate.</summary>
     private static (string Key, string Value)[] LowerRankingDuplicate(string input) =>
