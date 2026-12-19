@@ -9,6 +9,10 @@ COPY src/JobRadar.Core/ src/JobRadar.Core/
 COPY src/JobRadar.Worker/ src/JobRadar.Worker/
 RUN dotnet restore src/JobRadar.Worker/JobRadar.Worker.csproj --locked-mode
 RUN dotnet publish src/JobRadar.Worker/JobRadar.Worker.csproj --no-restore -c Release -o /app -warnaserror
+# The synthetic fixtures the staging rehearsal uses (`run-pipeline --rehearsal`, docs/RAILWAY.md) must ship in /app/Fixtures.
+RUN for f in offer-001.json offer-002.json offer-003.json README.md; do \
+      test -s "/app/Fixtures/$f" || { echo "missing /app/Fixtures/$f" >&2; exit 1; }; \
+    done
 
 FROM mcr.microsoft.com/dotnet/runtime:10.0@sha256:21d7f7b3d42da24365f872cf2f1ecf2eb7fa06dbe64f4734f8caccf227d9be5a
 WORKDIR /app
