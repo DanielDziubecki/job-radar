@@ -60,6 +60,10 @@ export default defineRailway(() => {
         // secrets, typed into Railway by the bootstrap and never written here
         "worker/Llm__ApiKey",
         "Digest__LinkSigningKey",
+        // the API's Google sign-in (owner, client id and secret) and proxy networks, set per environment in Railway
+        // before the API deploys (docs/RAILWAY.md); the API refuses to start without the Auth settings
+        "Auth__*",
+        "ForwardedHeaders__*",
         // optional, set in Railway when wanted (.env.example)
         "Telemetry__*",
         "worker/Profile__Path",

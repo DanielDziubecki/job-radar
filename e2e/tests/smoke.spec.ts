@@ -1,7 +1,21 @@
 import { expect, test } from "@playwright/test";
 
-// Smoke: the API is up, its database answers, and one real route behaves. Read-only: it writes
-// nothing, so it is safe against staging. No secrets: an invalid feedback link needs none.
+// Smoke: the API is up, its database answers, and the sign-in wall holds. Read-only and signed out: it writes
+// nothing and needs no secrets, so it is safe against staging. Every request except /health follows no redirects
+// (maxRedirects 0), so a redirect to sign-in is seen, never followed to Google.
+
+const baseURL = process.env.E2E_BASE_URL ?? "";
+const isLocal = ["127.0.0.1", "localhost"].includes(new URL(baseURL).hostname);
+
+/** Asserts a redirect whose Location, resolved against the base URL, is the same origin's /signin. */
+function expectSignInRedirect(status: number, location: string | undefined) {
+  expect(status).toBeGreaterThanOrEqual(300);
+  expect(status).toBeLessThan(400);
+  expect(location).toBeDefined();
+  const target = new URL(location ?? "", baseURL);
+  expect(target.origin).toBe(new URL(baseURL).origin);
+  expect(target.pathname).toBe("/signin");
+}
 
 test("GET /health is healthy, with the database check, and leaks no details", async ({ request }) => {
   const response = await request.get("/health");
@@ -16,20 +30,33 @@ test("GET /health is healthy, with the database check, and leaks no details", as
   expect(JSON.stringify(body)).not.toMatch(/Host=|Password=|Exception/i);
 });
 
-test("a digest feedback link that isn't valid is refused with a small page, never cached", async ({ request }) => {
-  const response = await request.get("/digest/feedback?token=not-a-valid-token");
+test("a digest feedback link signed out is 401, never redirected and never cached", async ({ request }) => {
+  const response = await request.get("/digest/feedback?token=not-a-valid-token", { maxRedirects: 0 });
 
-  // 400 when the signing key is set (staging, production); 503 when it isn't (a local stack)
-  expect([400, 503]).toContain(response.status());
-  expect(response.headers()["content-type"]).toContain("text/html");
+  expect(response.status()).toBe(401);
+  expect(response.headers()["location"]).toBeUndefined();
   expect(response.headers()["cache-control"]).toBe("no-store");
-  const page = await response.text();
-  expect(page).toContain("Feedback not recorded");
-  expect(page).not.toContain("not-a-valid-token");
 });
 
-test("an unknown route is a 404", async ({ request }) => {
-  const response = await request.get("/no-such-route");
+for (const path of ["/", "/no-such-route"]) {
+  test(`GET ${path} signed out redirects to /signin`, async ({ request }) => {
+    const response = await request.get(path, { maxRedirects: 0 });
 
-  expect(response.status()).toBe(404);
+    expectSignInRedirect(response.status(), response.headers()["location"]);
+    expect(response.headers()["cache-control"]).toBe("no-store");
+  });
+}
+
+test("GET /signin redirects to Google with an https callback (staging only)", async ({ request }) => {
+  test.skip(isLocal, "the local stack has a synthetic Google client: nothing requests /signin locally");
+
+  const response = await request.get("/signin", { maxRedirects: 0 });
+
+  expect(response.status()).toBeGreaterThanOrEqual(300);
+  expect(response.status()).toBeLessThan(400);
+  const location = new URL(response.headers()["location"] ?? "");
+  expect(location.host).toBe("accounts.google.com");
+  const redirectUri = location.searchParams.get("redirect_uri") ?? "";
+  expect(redirectUri.startsWith("https://")).toBe(true);
+  expect(redirectUri.endsWith("/signin-oidc")).toBe(true);
 });

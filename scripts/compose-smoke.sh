@@ -6,6 +6,10 @@ set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/compose-target.sh"
 
+# The API refuses to start without Auth settings. Synthetic values: the smoke never signs in (it never requests
+# /signin), so no real Google client is needed.
+local_auth=(env Auth__OwnerEmail=owner@example.test Auth__Google__ClientId=local-smoke Auth__Google__ClientSecret=local-smoke)
+
 worker_dll=src/JobRadar.Worker/bin/Debug/net10.0/JobRadar.Worker.dll
 [[ -f "$worker_dll" ]] || { echo "compose-smoke: no $worker_dll; run make build first" >&2; exit 1; }
 
@@ -23,7 +27,7 @@ connection_string=$(grep '^ConnectionStrings__JobRadar=' .env | cut -d= -f2-)
 require_compose_target "$connection_string" compose-smoke || exit 1
 ConnectionStrings__JobRadar="$connection_string" dotnet "$worker_dll" migrate \
   || { echo "compose-smoke: the worker's migrate failed" >&2; exit 1; }
-ConnectionStrings__JobRadar="$connection_string" ASPNETCORE_URLS="http://127.0.0.1:5080" \
+ConnectionStrings__JobRadar="$connection_string" ASPNETCORE_URLS="http://127.0.0.1:5080" "${local_auth[@]}" \
   dotnet src/JobRadar.Api/bin/Debug/net10.0/JobRadar.Api.dll &
 api_pid=$!
 
