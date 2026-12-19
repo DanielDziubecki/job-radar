@@ -5,7 +5,8 @@ namespace JobRadar.Core.Storage;
 
 /// <summary>
 /// The offer tables (raw_offers, offers, offer_salary_ranges, offer_extractions, offer_embeddings and offer_scores),
-/// the digest tables (digests, digest_items and digest_feedback), cost_approvals, owner_profile and owner_cv.
+/// the digest tables (digests, digest_items and digest_feedback), cost_approvals, owner_profile, owner_cv and
+/// pipeline_scheduler.
 /// </summary>
 public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : DbContext(options)
 {
@@ -44,6 +45,9 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
 
     /// <summary>The owner's current CV: at most one row.</summary>
     public DbSet<OwnerCv> OwnerCvs => Set<OwnerCv>();
+
+    /// <summary>The daily pipeline's scheduler state: at most one row.</summary>
+    public DbSet<PipelineScheduler> PipelineSchedulers => Set<PipelineScheduler>();
 
     /// <inheritdoc />
     public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
@@ -214,6 +218,14 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             cv.Property(c => c.ContentType).HasConversion<string>().HasMaxLength(10);
             cv.Property(c => c.Sha256).HasMaxLength(64).IsFixedLength();
             cv.Property(c => c.UploadedAt).HasColumnType("timestamp with time zone");
+        });
+
+        modelBuilder.Entity<PipelineScheduler>(scheduler =>
+        {
+            scheduler.ToTable("pipeline_scheduler", table => table.HasCheckConstraint("CK_pipeline_scheduler_single_row", "id = 1"));
+            scheduler.HasKey(p => p.Id);
+            scheduler.Property(p => p.Id).ValueGeneratedNever();
+            scheduler.Property(p => p.UpdatedAt).HasColumnType("timestamp with time zone");
         });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())
