@@ -67,6 +67,8 @@ export default defineRailway(() => {
         // optional, set in Railway when wanted (.env.example)
         "Telemetry__*",
         "worker/Profile__Path",
+        // set by hand in staging only, never in production (docs/RAILWAY.md, "Private data")
+        "PrivateData__*",
       ],
     },
     resources: [db, worker, api],
