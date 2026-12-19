@@ -50,7 +50,14 @@ public sealed record RankingRunSummary(
     int Skipped,
     decimal TotalCostUsd,
     int CallsWithoutReportedCost,
-    decimal? CostPerThousandOffersUsd);
+    decimal? CostPerThousandOffersUsd)
+{
+    /// <summary>
+    /// The ids of the <see cref="Rejected"/> offers (those <see cref="HardFilter"/> rejected in this run), ascending;
+    /// skipped and ineligible offers are not listed.
+    /// </summary>
+    public IReadOnlyList<long> RejectedOfferIds { get; init; } = [];
+}
 
 /// <summary>
 /// Takes each canonical offer (<see cref="DedupGroupQueries.CanonicalOffers"/>) whose raw offer was extracted
@@ -184,6 +191,7 @@ public sealed partial class RankingJob(
                 else if (!HardFilter.Evaluate(offer, profile.Profile.DealBreakers).Passed)
                 {
                     tally.Rejected++;
+                    tally.RejectedOfferIds.Add(offer.Id);
                 }
                 else
                 {
@@ -209,7 +217,10 @@ public sealed partial class RankingJob(
         decimal? perThousand = processed == 0 ? null : tally.TotalCost / processed * 1000m;
         var summary = new RankingRunSummary(
             processed, tally.Scored, tally.Failed, tally.Deferred, tally.Rejected, tally.Ineligible, tally.Skipped,
-            tally.TotalCost, tally.CallsWithoutCost, perThousand);
+            tally.TotalCost, tally.CallsWithoutCost, perThousand)
+        {
+            RejectedOfferIds = tally.RejectedOfferIds.Order().ToList().AsReadOnly(),
+        };
         LogRunSummary(logger, summary.Processed, summary.Scored, summary.Failed, summary.Deferred, summary.Rejected, summary.Ineligible,
             summary.Skipped, summary.TotalCostUsd, summary.CostPerThousandOffersUsd, summary.CallsWithoutReportedCost);
         return summary;
@@ -429,6 +440,8 @@ public sealed partial class RankingJob(
         public int Deferred { get; set; }
 
         public int Rejected { get; set; }
+
+        public List<long> RejectedOfferIds { get; } = [];
 
         public int Ineligible { get; set; }
 
