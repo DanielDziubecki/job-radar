@@ -221,7 +221,16 @@ public static partial class CostProjection
             throw new Rejected(CostRejection.OverBudget, null);
         }
 
-        var total = steps.Sum(s => s.Usd);
+        decimal total;
+        try
+        {
+            total = steps.Sum(s => s.Usd);
+        }
+        catch (OverflowException)
+        {
+            throw new Rejected(CostRejection.OverBudget, null);
+        }
+
         if (total > MonthlyBudgetUsd)
         {
             return new CostProjectionResult(CostRejection.OverBudget, null, steps, total, null);
@@ -239,7 +248,8 @@ public static partial class CostProjection
                 (Volumes.CvReplacementsPerMonth, cvReplacements),
                 (Volumes.OffersRescoredPerCvReplacement, rescoredPerReplacement),
             ],
-            new[] { (extractionModel, extractionPrice), (rankingModel, rankingPrice), (embeddingModel, embeddingPrice) });
+            [extractionModel, rankingModel, embeddingModel],
+            prices);
         return new CostProjectionResult(null, null, steps, total, hash);
     }
 
@@ -283,13 +293,15 @@ public static partial class CostProjection
 
     private static int Attempts(IConfiguration configuration, string setting, int fallback, Func<int, bool> valid)
     {
+        // Only an absent setting takes the default; a blank one is a value the worker's binder can't use.
         var raw = configuration[setting];
-        if (string.IsNullOrWhiteSpace(raw))
+        if (raw is null)
         {
             return fallback;
         }
 
-        if (!int.TryParse(raw.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var attempts) || !valid(attempts))
+        if (string.IsNullOrWhiteSpace(raw)
+            || !int.TryParse(raw.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var attempts) || !valid(attempts))
         {
             throw new Rejected(CostRejection.InvalidRetries, setting);
         }
@@ -392,24 +404,52 @@ public static partial class CostProjection
         Dictionary<string, int> limits,
         IEnumerable<(string Key, int Value)> attempts,
         IEnumerable<(string Key, long Value)> volumes,
-        IEnumerable<(string Model, Price Price)> prices)
+        IEnumerable<string> pricedModels,
+        Dictionary<string, List<RawPrice>> prices)
     {
-        var lines = new List<string> { "format=1", $"base_url={baseUrl}" };
+        var lines = new List<string>
+        {
+            "format=2",
+            $"base_url={baseUrl}",
+            $"constant.budget_usd={Normalized(MonthlyBudgetUsd)}",
+            $"constant.days_per_month={DaysPerMonth.ToString(CultureInfo.InvariantCulture)}",
+            $"constant.max_snapshot_attempts={DeduplicationJob.MaxSnapshotAttempts.ToString(CultureInfo.InvariantCulture)}",
+        };
         lines.AddRange(models.Select(m => $"model.{m.Key}={m.Model}"));
         lines.AddRange(limits.OrderBy(l => l.Key, StringComparer.Ordinal).Select(l => $"limit.{l.Key}={l.Value.ToString(CultureInfo.InvariantCulture)}"));
         lines.AddRange(attempts.Select(a => $"attempts.{a.Key}={a.Value.ToString(CultureInfo.InvariantCulture)}"));
         lines.AddRange(volumes.Select(v => $"volume.{v.Key}={v.Value.ToString(CultureInfo.InvariantCulture)}"));
-        foreach (var (model, price) in prices.DistinctBy(p => p.Model).OrderBy(p => p.Model, StringComparer.Ordinal))
+        // Every declaration of every priced model, not only the maxima the arithmetic uses, so a change to any of them
+        // (a lower duplicate entry included) gives another hash. Entries are canonicalized and sorted, so their order
+        // in configuration doesn't matter.
+        foreach (var model in pricedModels.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
         {
-            lines.Add($"price.{model}.input={Normalized(price.InputUsdPerMillionTokens)}");
-            lines.Add($"price.{model}.output={Normalized(price.OutputUsdPerMillionTokens)}");
-            lines.Add($"price.{model}.overhead={Normalized(price.RequestOverheadTokens)}");
-            lines.Add($"price.{model}.request_usd={Normalized(price.RequestUsd)}");
-            lines.Add($"price.{model}.token_bound={price.TokenBound}");
-            lines.Add($"price.{model}.coverage={price.Coverage}");
+            var declarations = prices[model]
+                .Select(p => string.Join(
+                    ';',
+                    $"input={Canonical(p.Entry, nameof(Price.InputUsdPerMillionTokens))}",
+                    $"output={Canonical(p.Entry, nameof(Price.OutputUsdPerMillionTokens))}",
+                    $"overhead={Canonical(p.Entry, nameof(Price.RequestOverheadTokens))}",
+                    $"request_usd={Canonical(p.Entry, nameof(Price.RequestUsd))}",
+                    $"token_bound={p.Entry[nameof(Price.TokenBound)]?.Trim()}",
+                    $"coverage={p.Entry[nameof(Price.Coverage)]?.Trim()}"))
+                .Order(StringComparer.Ordinal);
+            lines.AddRange(declarations.Select(d => $"price.{model}={d}"));
         }
 
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', lines))));
+    }
+
+    /// <summary>A validated price field as hashed: its normalized value, or <c>-</c> when omitted (only an optional output rate).</summary>
+    private static string Canonical(IConfiguration entry, string field)
+    {
+        var raw = entry[field];
+        return string.IsNullOrWhiteSpace(raw)
+            ? "-"
+            : Normalized(decimal.Parse(
+                raw.Trim(),
+                NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent,
+                CultureInfo.InvariantCulture));
     }
 
     /// <summary>The value without trailing zeros, so 1.50 and 1.5 hash alike.</summary>

@@ -116,19 +116,50 @@ public sealed class CostProjectionTests
         Assert.True(embeddings.Usd > oneAttempt);
     }
 
+    /// <summary>
+    /// The baseline with the embedding input rate at 0.5 USD per million tokens and the given embedding overhead; the
+    /// flat fees (RequestUsd 0.001 on each of the 5 split requests) and the request counts stay as they are.
+    /// </summary>
+    private static Dictionary<string, string?> EmbeddingOverhead(string overheadTokens) => With(
+        ("CostProjection:Prices:2:InputUsdPerMillionTokens", "0.5"),
+        ("CostProjection:Prices:2:RequestOverheadTokens", overheadTokens));
+
     [Fact]
-    public void SettingsWithinBudgetWithoutSplitOverheadAreOverBudgetWithIt()
+    public void SettingsWithinBudgetWithoutPerRequestEmbeddingOverheadAreApproved()
     {
-        // Embedding RequestUsd 0.04: split, (45 × 2000 + 5 × 100) × 0.02/1e6 + 5 × 0.04 = 0.20181 per attempt → 18.76833,
-        // total 41.92473. Priced as one unsplit request, 0.041802 per attempt → 3.887586, total 27.044016.
-        var settings = With(("CostProjection:Prices:2:RequestUsd", "0.04"));
-        var withoutSplitOverhead = 23.78973m - 0.63333m + ((45m * 2000 + 100) * 0.02m / 1_000_000m + 0.04m) * 93;
+        // Chat steps 1.7484 + 20.739 + 0.669 = 23.1564. Embeddings: (45 × 2000 + 5 × 0) × 0.5/1e6 + 5 × 0.001 = 0.05
+        // per attempt × 93 = 4.65. Total 27.8064.
+        var result = Evaluate(EmbeddingOverhead("0"));
 
-        var result = Evaluate(settings);
+        Assert.True(result.Approved);
+        Assert.Equal(27.8064m, result.MonthlyUsd);
+    }
 
-        Assert.True(withoutSplitOverhead <= 30m);
+    [Fact]
+    public void TheSameSettingsAreOverBudgetOnlyBecauseEverySplitRequestCarriesItsOverheadTokens()
+    {
+        // Overhead 20000 tokens on each of the 5 split requests: (90000 + 5 × 20000) × 0.5/1e6 + 0.005 = 0.1 per attempt
+        // × 93 = 9.3, total 32.4564. With the overhead on one request only it would be (90000 + 20000) × 0.5/1e6 + 0.005
+        // = 0.06 × 93 = 5.58, total 28.7364: within budget. Flat fees and request counts are the same in both.
+        var result = Evaluate(EmbeddingOverhead("20000"));
+
         Assert.Equal(CostRejection.OverBudget, result.Reason);
-        Assert.True(result.MonthlyUsd > 30m);
+        Assert.Equal(32.4564m, result.MonthlyUsd);
+        Assert.Equal(new CostStepProjection("embeddings", 465, 9.3m), Step(result, "embeddings"));
+        Assert.Null(result.AssumptionsHash);
+    }
+
+    [Fact]
+    public void StepTotalsThatFitButWhoseSumOverflowsAreOverBudgetNotAFailure()
+    {
+        // Extraction 1240 requests × 5e25 = 6.2e28 and ranking 930 × 5e25 = 4.65e28 each fit in a decimal (max ≈ 7.9e28);
+        // their sum does not.
+        var result = Evaluate(With(
+            ("CostProjection:Prices:0:RequestUsd", "5e25"),
+            ("CostProjection:Prices:1:RequestUsd", "5e25"),
+            ("CostProjection:Volumes:CvReplacementsPerMonth", "0")));
+
+        Assert.Equal(CostRejection.OverBudget, result.Reason);
         Assert.Null(result.AssumptionsHash);
     }
 
@@ -186,6 +217,8 @@ public sealed class CostProjectionTests
         { "Extraction:MaxAttempts", "0", CostRejection.InvalidRetries },
         { "Ranking:MaxAttempts", "6", CostRejection.InvalidRetries },
         { "Ranking:MaxAttempts", "two", CostRejection.InvalidRetries },
+        { "Ranking:MaxAttempts", string.Empty, CostRejection.InvalidRetries },
+        { "Extraction:MaxAttempts", "  ", CostRejection.InvalidRetries },
         { "Llm:BaseUrl", "https://llm.example.test/v1", CostRejection.UnsupportedEndpoint },
         { "Llm:BaseUrl", "http://openrouter.ai/api/v1", CostRejection.UnsupportedEndpoint },
         { "CostProjection:Volumes:RankedOffersPerDay", "20", CostRejection.OverBudget },
@@ -200,7 +233,7 @@ public sealed class CostProjectionTests
         Assert.Equal(reason, result.Reason);
         Assert.False(result.Approved);
         Assert.Null(result.AssumptionsHash);
-        if (value is not null && reason != CostRejection.OverBudget)
+        if (!string.IsNullOrWhiteSpace(value) && reason != CostRejection.OverBudget)
         {
             Assert.DoesNotContain(value, result.Setting ?? string.Empty, StringComparison.Ordinal);
         }
@@ -319,6 +352,28 @@ public sealed class CostProjectionTests
         {
             Assert.NotEqual(baseline, changed.AssumptionsHash);
         }
+    }
+
+    [Fact]
+    public void ChangingALowerDuplicatePriceDeclarationChangesTheHashButNotTheProjection()
+    {
+        // A second, lower entry for the ranking model: the maxima (and so the projection) stay those of entry 1.
+        Dictionary<string, string?> WithLowerDuplicate(string input) => With(
+            ("CostProjection:Prices:3:Model", RankModel),
+            ("CostProjection:Prices:3:InputUsdPerMillionTokens", input),
+            ("CostProjection:Prices:3:OutputUsdPerMillionTokens", "2"),
+            ("CostProjection:Prices:3:RequestOverheadTokens", "50"),
+            ("CostProjection:Prices:3:RequestUsd", "0"),
+            ("CostProjection:Prices:3:TokenBound", "utf8-bytes"),
+            ("CostProjection:Prices:3:Coverage", "all-charges"));
+
+        var first = Evaluate(WithLowerDuplicate("0.5"));
+        var second = Evaluate(WithLowerDuplicate("0.6"));
+
+        Assert.Equal(23.78973m, first.MonthlyUsd);
+        Assert.Equal(first.MonthlyUsd, second.MonthlyUsd);
+        Assert.NotEqual(first.AssumptionsHash, second.AssumptionsHash);
+        Assert.NotEqual(Evaluate(Baseline()).AssumptionsHash, first.AssumptionsHash);
     }
 
     [Fact]
