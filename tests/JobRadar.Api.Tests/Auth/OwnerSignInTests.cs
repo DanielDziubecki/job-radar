@@ -478,6 +478,8 @@ public sealed partial class OwnerSignInTests
             responses.Add(($"signed out {path}", await anonymous.GetAsync(path)));
         }
 
+        responses.Add(("signed out POST /digests/items/1/rating", await anonymous.PostFormAsync("/digests/items/1/rating", [new("vote", "up")])));
+
         var owner = new TestBrowser(CreateClient(factory));
         var run = await GoogleSignIn.RunAsync(owner, google, SyntheticAuth.OwnerEmail);
         responses.Add(("callback", run.Callback));
@@ -487,6 +489,7 @@ public sealed partial class OwnerSignInTests
         }
 
         responses.Add(("signed in POST /signout without token", await owner.PostFormAsync("/signout", [])));
+        responses.Add(("signed in POST /digests/items/1/rating without token", await owner.PostFormAsync("/digests/items/1/rating", [new("vote", "up")])));
 
         Assert.All(responses, r => Assert.True(
             r.Response.Headers.CacheControl?.ToString() == "no-store",

@@ -1,22 +1,24 @@
 using JobRadar.Api.Auth;
 using JobRadar.Core.Digest;
-using JobRadar.Core.PrivateData;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.Extensions.Options;
 
 namespace JobRadar.Api.Pages.Digest;
 
 /// <summary>
-/// GET /digest/feedback, owner only and read-only: a 👍/👎 link from an older digest no longer records anything. A
-/// valid token answers 200, a tampered or missing one 400, and a blank signing key 503. While the private-data guard
-/// is closed (evaluated on every request) every link answers 503 before its token is checked. Nothing is looked up or
-/// written, and the token is never shown or logged.
+/// GET /digest/feedback, owner only and read-only: a 👍/👎 link from a digest opens a confirmation page whose form
+/// POSTs the vote to /digests/items/{id}/rating, so a link alone never writes. A valid token answers 200, a tampered
+/// or missing one 400, and a blank signing key 503. The private-data guard does not apply to ratings (#67). Nothing is
+/// looked up or written, and the token is never shown or logged: the page carries only the item id and the vote.
 /// </summary>
 [UnauthorizedWithoutRedirect]
-public sealed class FeedbackModel(IOptions<DigestOptions> options, PrivateDataGuard guard) : PageModel
+public sealed class FeedbackModel(IOptions<DigestOptions> options) : PageModel
 {
     /// <summary>Which page to show.</summary>
     public FeedbackOutcome Outcome { get; private set; }
+
+    /// <summary>For <see cref="FeedbackOutcome.Confirm"/>, the link's digest item id and vote; otherwise null.</summary>
+    public DigestLinkClaims? Claims { get; private set; }
 
     /// <summary>
     /// Verifies the token's signature only. The token is read from the query here, not bound as a handler argument:
@@ -26,9 +28,10 @@ public sealed class FeedbackModel(IOptions<DigestOptions> options, PrivateDataGu
     {
         var token = Request.Query.TryGetValue("token", out var values) && values.Count == 1 ? values[0] : null;
         var key = options.Value.LinkSigningKey;
-        Outcome = string.IsNullOrWhiteSpace(key) || !guard.Evaluate().IsOpen ? FeedbackOutcome.Unavailable
-            : DigestLinkToken.Verify(token, key) is null ? FeedbackOutcome.Invalid
-            : FeedbackOutcome.ReadOnly;
+        Claims = string.IsNullOrWhiteSpace(key) ? null : DigestLinkToken.Verify(token, key);
+        Outcome = string.IsNullOrWhiteSpace(key) ? FeedbackOutcome.Unavailable
+            : Claims is null ? FeedbackOutcome.Invalid
+            : FeedbackOutcome.Confirm;
         Response.StatusCode = Outcome switch
         {
             FeedbackOutcome.Unavailable => StatusCodes.Status503ServiceUnavailable,
@@ -41,12 +44,12 @@ public sealed class FeedbackModel(IOptions<DigestOptions> options, PrivateDataGu
 /// <summary>The result of opening a rating link.</summary>
 public enum FeedbackOutcome
 {
-    /// <summary>A valid link; nothing is recorded.</summary>
-    ReadOnly,
+    /// <summary>A valid link; the page asks the owner to confirm, nothing is recorded yet.</summary>
+    Confirm,
 
     /// <summary>A tampered, foreign or missing token.</summary>
     Invalid,
 
-    /// <summary>No signing key is configured, or the private-data guard is closed.</summary>
+    /// <summary>No signing key is configured.</summary>
     Unavailable,
 }

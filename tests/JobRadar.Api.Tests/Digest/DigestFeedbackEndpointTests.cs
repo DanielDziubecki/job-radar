@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
+using System.Text.RegularExpressions;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Digest;
 using JobRadar.Core.PrivateData;
@@ -17,10 +18,10 @@ namespace JobRadar.Api.Tests.Digest;
 
 /// <summary>
 /// The API's <c>GET /digest/feedback</c> endpoint against a real migrated Postgres database: owner only (401 signed out,
-/// no redirect) and read-only (a valid link answers a page and writes nothing).
+/// no redirect) and read-only (a valid link answers a confirmation page and writes nothing until the owner confirms).
 /// </summary>
 [Collection(HostTestsGroup.Name)]
-public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
+public sealed partial class DigestFeedbackEndpointTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
     private const string HostileTitle = "Dev <Ops> & \"AI\"";
     private const string HostingDiagnostics = "Microsoft.AspNetCore.Hosting.Diagnostics";
@@ -61,11 +62,11 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
         Assert.Equal("application/json", health.Content.Headers.ContentType?.MediaType);
     }
 
-    // ---- AC9: signed in, a valid link answers a read-only page and writes nothing ---------------------------
+    // ---- #67 AC8: signed in, a valid link answers a confirmation page and writes nothing ------------------------
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task ASignedInValidThumbsUpLinkAnswersAReadOnlyPageAndInsertsNoRatingForAnUnratedItem()
+    public async Task ASignedInValidThumbsUpLinkAnswersAConfirmationPageAndInsertsNoRatingForAnUnratedItem()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         var item = await SeedItemAsync(db, HostileTitle);
@@ -81,9 +82,67 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("text/html; charset=utf-8", response.Content.Headers.ContentType?.ToString());
         Assert.True(response.Headers.CacheControl?.NoStore, "Cache-Control: no-store is missing");
-        Assert.Contains("Rating links no longer record ratings.", body, StringComparison.Ordinal);
+        Assert.Contains("Your <em>👍</em> is not recorded yet.", WebUtility.HtmlDecode(body), StringComparison.Ordinal);
+        var form = ConfirmForm(body);
+        Assert.Equal($"/digests/items/{item}/rating", form.Action);
+        Assert.Equal("up", form.Vote);
+        Assert.False(string.IsNullOrEmpty(form.Antiforgery));
         Assert.DoesNotContain(token, body, StringComparison.Ordinal);
         Assert.Empty(await FeedbackRowsAsync(db));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ASignedInValidThumbsDownLinkAnswersAConfirmationPageForThumbsDown()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var item = await SeedItemAsync(db, HostileTitle);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var response = await browser.GetAsync(FeedbackPath(DigestLinkToken.Create(Signer, item, DigestVote.Down)));
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("Your <em>👎</em> is not recorded yet.", WebUtility.HtmlDecode(body), StringComparison.Ordinal);
+        var form = ConfirmForm(body);
+        Assert.Equal($"/digests/items/{item}/rating", form.Action);
+        Assert.Equal("down", form.Vote);
+        Assert.Empty(await FeedbackRowsAsync(db));
+    }
+
+    // ---- #67 AC9: confirming stores the same row as an in-app click -------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ConfirmingTheLinksFormStoresTheSameRowAsAnInAppThumbsUpClickAndRedirectsToTheItemsDigest()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var item = await SeedItemAsync(db, HostileTitle);
+        var digest = await DigestOfItemAsync(db, item);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        using var page = await browser.GetAsync(FeedbackPath(DigestLinkToken.Create(Signer, item, DigestVote.Up)));
+        var body = await page.Content.ReadAsStringAsync();
+        var form = ConfirmForm(body);
+
+        using var confirm = await browser.PostFormAsync(form.Action, form.Fields);
+        var afterLink = await FeedbackVotesAsync(db);
+        await ClearFeedbackAsync(db);
+        using var latest = await browser.GetAsync("/digests/latest");
+        var latestPage = await latest.Content.ReadAsStringAsync();
+        using var click = await browser.PostFormAsync(
+            $"/digests/items/{item}/rating", [new("__RequestVerificationToken", AntiforgeryToken(latestPage)), new("vote", "up")]);
+
+        Assert.Equal(HttpStatusCode.SeeOther, confirm.StatusCode);
+        Assert.Equal($"/digests/{digest}#o1", confirm.Headers.Location?.OriginalString);
+        Assert.Equal([$"{item} Up"], afterLink);
+        Assert.Equal(HttpStatusCode.SeeOther, click.StatusCode);
+        Assert.Equal(afterLink, await FeedbackVotesAsync(db));
     }
 
     [Fact]
@@ -108,7 +167,7 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task ASignedInValidLinkForAnItemThatDoesNotExistStillAnswers200BecauseNothingIsLookedUp()
+    public async Task ASignedInValidLinkForAnItemThatDoesNotExistStillAnswers200AndConfirmingItIs404()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         var existing = await SeedItemAsync(db, HostileTitle);
@@ -118,8 +177,12 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
         await GoogleSignIn.SignInOwnerAsync(browser, google);
 
         using var response = await browser.GetAsync(FeedbackPath(DigestLinkToken.Create(Signer, existing + 1000, DigestVote.Up)));
+        var body = await response.Content.ReadAsStringAsync();
+        var form = ConfirmForm(body);
+        using var confirm = await browser.PostFormAsync(form.Action, form.Fields);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, confirm.StatusCode);
         Assert.Empty(await FeedbackRowsAsync(db));
     }
 
@@ -202,11 +265,11 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
         Assert.DoesNotContain(shortKey, error.Message, StringComparison.Ordinal);
     }
 
-    // ---- #63 AC11: the private-data guard is checked on every request ----------------------------------------
+    // ---- #67: the private-data guard no longer applies to rating links ----------------------------------------
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task OnOneHostAValidLinkAnswersWhileTheGuardIsOpen503WhileItIsClosedAndAnswersAgainOnceReopened()
+    public async Task OnOneHostAValidLinkAnswersTheConfirmationPageWhetherTheGuardIsOpenOrClosedAndWritesNothing()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         var item = await SeedItemAsync(db, HostileTitle);
@@ -221,17 +284,20 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
         using (var open = await browser.GetAsync(FeedbackPath(down)))
         {
             Assert.Equal(HttpStatusCode.OK, open.StatusCode);
-            Assert.Contains("Rating links no longer record ratings.", await open.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+            Assert.Contains("Your <em>👎</em> is not recorded yet.", WebUtility.HtmlDecode(await open.Content.ReadAsStringAsync()), StringComparison.Ordinal);
         }
 
         configuration[PrivateDataGuard.EnabledSetting] = "false";
         using (var closed = await browser.GetAsync(FeedbackPath(down)))
         {
             var body = await closed.Content.ReadAsStringAsync();
-            Assert.Equal(HttpStatusCode.ServiceUnavailable, closed.StatusCode);
+            Assert.Equal(HttpStatusCode.OK, closed.StatusCode);
             Assert.Equal("text/html; charset=utf-8", closed.Content.Headers.ContentType?.ToString());
             Assert.True(closed.Headers.CacheControl?.NoStore, "Cache-Control: no-store is missing");
-            Assert.Contains("Rating links are not available right now.", body, StringComparison.Ordinal);
+            Assert.Contains("Your <em>👎</em> is not recorded yet.", WebUtility.HtmlDecode(body), StringComparison.Ordinal);
+            var form = ConfirmForm(body);
+            Assert.Equal($"/digests/items/{item}/rating", form.Action);
+            Assert.Equal("down", form.Vote);
             Assert.DoesNotContain(down, body, StringComparison.Ordinal);
         }
 
@@ -246,7 +312,7 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task WhileTheGuardIsClosedATamperedLinkAlsoGets503BecauseTheGuardIsCheckedBeforeTheToken()
+    public async Task WhileTheGuardIsClosedATamperedLinkGets400AndAValidOneTheConfirmationPage()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         var item = await SeedItemAsync(db, HostileTitle);
@@ -257,9 +323,14 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
         var tampered = Tamper(DigestLinkToken.Create(Signer, item, DigestVote.Down), item, "flipped") ?? string.Empty;
 
         using var response = await browser.GetAsync(FeedbackPath(tampered));
+        using var valid = await browser.GetAsync(FeedbackPath(DigestLinkToken.Create(Signer, item, DigestVote.Up)));
 
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
-        Assert.Contains("Rating links are not available right now.", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("This rating link is not valid.", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.OK, valid.StatusCode);
+        var form = ConfirmForm(await valid.Content.ReadAsStringAsync());
+        Assert.Equal($"/digests/items/{item}/rating", form.Action);
+        Assert.Equal("up", form.Vote);
         Assert.Empty(await FeedbackRowsAsync(db));
     }
 
@@ -267,10 +338,12 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task LogsScopesAndSpansOfSignedInValidAndTamperedLinksCarryNoTokenAndNoKey()
+    public async Task LogsScopesAndSpansOfSignedInValidAndTamperedLinksAndTheirConfirmationCarryNoTokenKeyTitleOrReason()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
-        var item = await SeedItemAsync(db, HostileTitle);
+        var canary = TelemetryCanary.Create();
+        var reason = $"Synthetic reason {canary}";
+        var item = await SeedItemAsync(db, HostileTitle, snapshotReason: reason);
         var logs = new CollectingLoggerProvider();
         var spans = new InMemorySpans();
         await using var google = new FakeGoogle();
@@ -288,11 +361,25 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
             Assert.Equal(status, response.StatusCode);
         }
 
-        await spans.WaitForAsync(_ => FeedbackServerSpans(spans).Count >= 3);
+        using (var page = await browser.GetAsync(FeedbackPath(up)))
+        {
+            var body = await page.Content.ReadAsStringAsync();
+            var form = ConfirmForm(body);
+            using var confirm = await browser.PostFormAsync(form.Action, form.Fields);
+            Assert.Equal(HttpStatusCode.SeeOther, confirm.StatusCode);
+        }
 
-        Assert.Equal(3, FeedbackServerSpans(spans).Count);
+        await spans.WaitForAsync(_ => FeedbackServerSpans(spans).Count >= 4);
+        await spans.WaitForAsync(s => s.Activity.Kind == ActivityKind.Server && s.Tag("url.path") == $"/digests/items/{item}/rating");
+
+        Assert.Equal(4, FeedbackServerSpans(spans).Count);
+        var rated = Assert.Single(logs.Entries, e => e.Category.EndsWith("RatingEndpoint", StringComparison.Ordinal));
+        Assert.Equal(LogLevel.Information, rated.Level);
+        Assert.Equal(
+            [$"DigestItemId={item}", "Vote=Up"],
+            rated.State.Where(p => p.Key != "{OriginalFormat}").Select(p => $"{p.Key}={p.Value}").Order(StringComparer.Ordinal));
         Assert.Contains(logs.Entries, entry => entry.Scopes?.Any(scope => scope.Contains("/digest/feedback", StringComparison.Ordinal)) == true);
-        string[] forbidden = [up, down, tampered, Signer];
+        string[] forbidden = [up, down, tampered, Signer, HostileTitle, canary.Value];
         foreach (var text in logs.Entries.SelectMany(e => e.AllText()))
         {
             Assert.All(forbidden, value => Assert.DoesNotContain(value, text, StringComparison.Ordinal));
@@ -316,6 +403,41 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
         spans.Spans.Where(s => s.Activity.Kind == ActivityKind.Server && s.Tag("url.path") == "/digest/feedback").ToList();
 
     private static string FeedbackPath(string token) => $"/digest/feedback?token={token}";
+
+    [GeneratedRegex("name=\"__RequestVerificationToken\" type=\"hidden\" value=\"(?<value>[^\"]+)\"")]
+    private static partial Regex AntiforgeryField();
+
+    [GeneratedRegex("<form class=\"confirm-form\" method=\"post\" action=\"(?<action>[^\"]+)\">(?<inner>.*?)</form>", RegexOptions.Singleline)]
+    private static partial Regex ConfirmFormPattern();
+
+    [GeneratedRegex("<input type=\"hidden\" name=\"vote\" value=\"(?<vote>[^\"]+)\">")]
+    private static partial Regex VoteField();
+
+    [GeneratedRegex("<button[^>]*type=\"submit\"[^>]*>")]
+    private static partial Regex SubmitButton();
+
+    private static string AntiforgeryToken(string page) =>
+        AntiforgeryField().Matches(page).Select(m => WebUtility.HtmlDecode(m.Groups["value"].Value)).LastOrDefault() ?? string.Empty;
+
+    private sealed record ConfirmationForm(string Action, string Vote, string Antiforgery)
+    {
+        /// <summary>The fields a browser submits with this form: its own vote and antiforgery token, nothing else.</summary>
+        public KeyValuePair<string, string>[] Fields => [new("__RequestVerificationToken", Antiforgery), new("vote", Vote)];
+    }
+
+    /// <summary>
+    /// The page's one confirmation form, read only from inside that form: its action, its single vote field, its single
+    /// antiforgery field (never the sign-out form's) and exactly one submit button. Fails if any of them is missing.
+    /// </summary>
+    private static ConfirmationForm ConfirmForm(string page)
+    {
+        var match = Assert.Single(ConfirmFormPattern().Matches(page));
+        var inner = match.Groups["inner"].Value;
+        var vote = Assert.Single(VoteField().Matches(inner)).Groups["vote"].Value;
+        var antiforgery = WebUtility.HtmlDecode(Assert.Single(AntiforgeryField().Matches(inner)).Groups["value"].Value);
+        Assert.Single(SubmitButton().Matches(inner));
+        return new ConfirmationForm(WebUtility.HtmlDecode(match.Groups["action"].Value), vote, antiforgery);
+    }
 
     private static HttpClient CreateClient(WebApplicationFactory<Program> factory) =>
         factory.CreateClient(new WebApplicationFactoryClientOptions
@@ -383,8 +505,11 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
             });
         });
 
-    /// <summary>Seeds a raw offer, its offer titled <paramref name="title"/>, a digest and one item; returns the item id.</summary>
-    private static async Task<long> SeedItemAsync(string connectionString, string title, long? id = null)
+    /// <summary>
+    /// Seeds a raw offer, its offer titled <paramref name="title"/>, a digest and one item; returns the item id. With
+    /// <paramref name="snapshotReason"/> the item gets a full snapshot (that title and reason), otherwise none.
+    /// </summary>
+    private static async Task<long> SeedItemAsync(string connectionString, string title, long? id = null, string? snapshotReason = null)
     {
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync();
@@ -399,12 +524,20 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
                 SELECT id, @title, 'https://example.test/' || @external, '{B2B}', '{}', '{C#}', '{}' FROM raw RETURNING id),
             digest AS (
                 INSERT INTO digests (composed_at, profile_version, offer_count) VALUES (now(), repeat('c', 64), 1) RETURNING id)
-            INSERT INTO digest_items (id, digest_id, offer_id, position, score)
-            SELECT coalesce(@id, nextval(pg_get_serial_sequence('digest_items', 'id'))), digest.id, offer.id, 1, 80 FROM digest, offer RETURNING id;
+            INSERT INTO digest_items (id, digest_id, offer_id, position, score, title, company, url, salary_ranges, reason, gaps)
+            SELECT coalesce(@id, nextval(pg_get_serial_sequence('digest_items', 'id'))), digest.id, offer.id, 1, 80,
+                   CASE WHEN @reason IS NULL THEN NULL ELSE @title END,
+                   CASE WHEN @reason IS NULL THEN NULL ELSE 'Acme Synthetic' END,
+                   CASE WHEN @reason IS NULL THEN NULL ELSE 'https://example.test/' || @external END,
+                   CASE WHEN @reason IS NULL THEN NULL ELSE '[]'::jsonb END,
+                   @reason,
+                   CASE WHEN @reason IS NULL THEN NULL ELSE '{}'::text[] END
+              FROM digest, offer RETURNING id;
             """,
             connection);
         command.Parameters.AddWithValue("external", externalId);
         command.Parameters.AddWithValue("title", title);
+        command.Parameters.Add(new NpgsqlParameter("reason", NpgsqlTypes.NpgsqlDbType.Text) { Value = snapshotReason is { } r ? r : DBNull.Value });
         command.Parameters.Add(new NpgsqlParameter("id", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = id is { } value ? value : DBNull.Value });
         return Convert.ToInt64(await command.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
     }
@@ -418,6 +551,26 @@ public sealed class DigestFeedbackEndpointTests(PostgresContainerFixture postgre
         command.Parameters.AddWithValue("item", item);
         command.Parameters.AddWithValue("vote", vote);
         command.Parameters.AddWithValue("at", at);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task<long> DigestOfItemAsync(string connectionString, long item)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT digest_id FROM digest_items WHERE id = @item", connection);
+        command.Parameters.AddWithValue("item", item);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
+    }
+
+    private static async Task<List<string>> FeedbackVotesAsync(string connectionString) =>
+        (await FeedbackRowsAsync(connectionString)).Select(row => string.Join(' ', row.Split(' ')[..2])).ToList();
+
+    private static async Task ClearFeedbackAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("DELETE FROM digest_feedback", connection);
         await command.ExecuteNonQueryAsync();
     }
 

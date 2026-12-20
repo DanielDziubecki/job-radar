@@ -55,14 +55,13 @@ public static class DigestServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Adds the digest options and the scoped <see cref="IDigestFeedbackRecorder"/>, which needs only the
-    /// <see cref="Storage.OfferDbContext"/> (no profile), and the <see cref="PrivateDataGuard"/> the feedback endpoint
-    /// checks (unless registered).
+    /// Adds the digest options (the link signing key the confirmation page verifies with) and the scoped
+    /// <see cref="IDigestFeedbackRecorder"/>, the one rating command, which needs only the
+    /// <see cref="Storage.OfferDbContext"/> and the clock: no profile and no private-data guard.
     /// </summary>
     public static IServiceCollection AddJobRadarDigestFeedback(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddJobRadarDigestOptions(configuration);
-        services.AddJobRadarPrivateDataGuard();
         services.TryAddScoped<IDigestFeedbackRecorder, DigestFeedbackRecorder>();
         return services;
     }

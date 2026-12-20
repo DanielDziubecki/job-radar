@@ -11,8 +11,12 @@ public sealed record DigestSummary(long Id, DateTimeOffset ComposedAt, int Offer
 /// One listed offer as the digest pages show it. <see cref="CurrentOfferData"/> is true for an item recorded before
 /// snapshots existed: its offer fields are the offer's current ones and its reason and gaps were not recorded.
 /// <see cref="Reason"/> and <see cref="Gaps"/> are null when not recorded or while private data is locked.
+/// <see cref="Id"/> is the <c>digest_items</c> id the rating form posts to, and <see cref="Vote"/> the stored rating
+/// (null when unrated), read in both guard states: ratings are not private-data guarded.
 /// </summary>
 public sealed record DigestItemView(
+    long Id,
+    DigestVote? Vote,
     int Position,
     string Title,
     string? Company,
@@ -86,7 +90,7 @@ public sealed class DigestReader(OfferDbContext context, PrivateDataGuard guard)
                 from item in items
                 join offer in offers on item.OfferId equals offer.Id
                 orderby item.Position
-                select new Row(item.Position, item.OfferId, item.Title, item.Company, item.Url, item.SalaryRanges, offer.Title, offer.Company, offer.Url)
+                select new Row(item.Id, item.Position, item.OfferId, item.Title, item.Company, item.Url, item.SalaryRanges, offer.Title, offer.Company, offer.Url)
                 {
                     Reason = item.Reason,
                     Gaps = item.Gaps,
@@ -100,7 +104,7 @@ public sealed class DigestReader(OfferDbContext context, PrivateDataGuard guard)
                 from item in items
                 join offer in offers on item.OfferId equals offer.Id
                 orderby item.Position
-                select new Row(item.Position, item.OfferId, item.Title, item.Company, item.Url, item.SalaryRanges, offer.Title, offer.Company, offer.Url))
+                select new Row(item.Id, item.Position, item.OfferId, item.Title, item.Company, item.Url, item.SalaryRanges, offer.Title, offer.Company, offer.Url))
                 .ToListAsync(cancellationToken).ConfigureAwait(false);
         }
 
@@ -114,8 +118,17 @@ public sealed class DigestReader(OfferDbContext context, PrivateDataGuard guard)
                 .GroupBy(r => r.OfferId)
                 .ToDictionary(g => g.Key, g => (IReadOnlyList<DigestSalarySnapshot>)g.Select(DigestSalarySnapshot.Of).ToList());
 
+        var itemIds = rows.Select(r => r.Id).ToList();
+        var votes = itemIds.Count == 0
+            ? []
+            : await context.DigestFeedback.AsNoTracking()
+                .Where(f => itemIds.Contains(f.DigestItemId))
+                .ToDictionaryAsync(f => f.DigestItemId, f => f.Vote, cancellationToken).ConfigureAwait(false);
+
         var views = rows.Select(r => r.Title is { } title
             ? new DigestItemView(
+                r.Id,
+                votes.TryGetValue(r.Id, out var vote) ? vote : null,
                 r.Position,
                 title,
                 r.Company,
@@ -125,6 +138,8 @@ public sealed class DigestReader(OfferDbContext context, PrivateDataGuard guard)
                 open ? r.Reason : null,
                 open ? r.Gaps?.ToList() ?? [] : null)
             : new DigestItemView(
+                r.Id,
+                votes.TryGetValue(r.Id, out var legacyVote) ? legacyVote : null,
                 r.Position,
                 r.OfferTitle,
                 r.OfferCompany,
@@ -157,6 +172,7 @@ public sealed class DigestReader(OfferDbContext context, PrivateDataGuard guard)
     }
 
     private sealed record Row(
+        long Id,
         int Position,
         long OfferId,
         string? Title,

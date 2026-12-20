@@ -602,6 +602,118 @@ footer .frame {
 
 .tag-on { border-style: solid; border-color: var(--color-accent); color: var(--color-accent); }
 
+/* Rating and the signed-link confirmation page: design/issue-67/mockup/digest.css. Tokens only. */
+
+/* The rating row closes each offer: a hairline, a mono label, two pill buttons. */
+.rate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-md);
+  margin: var(--space-lg) 0 0;
+  padding-top: var(--space-md);
+  border-top: var(--space-hair) dashed var(--color-line);
+}
+.rate-label {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+  min-width: var(--space-xxxl);
+}
+.rate-buttons { display: inline-flex; gap: var(--space-sm); }
+
+.vote {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-height: var(--space-xl);
+  padding: var(--space-xs) var(--space-md);
+  border-radius: var(--radius-pill);
+  border: var(--space-hair) solid var(--color-line-strong);
+  background: transparent;
+  color: var(--color-ink-soft);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-small);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--line-height-tight);
+  cursor: pointer;
+}
+.vote .glyph { font-size: var(--font-size-body); line-height: var(--line-height-tight); filter: grayscale(1); opacity: 0.85; }
+.vote .check { display: none; width: var(--space-md); height: var(--space-md); }
+.vote:hover { border-color: var(--color-ink-soft); color: var(--color-ink); }
+.vote:hover .glyph { filter: none; opacity: 1; }
+
+/* Current vote: colour + a check mark, never colour alone. */
+.vote-up[aria-pressed="true"] {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+  color: var(--color-accent-strong);
+}
+.vote-down[aria-pressed="true"] {
+  background: var(--color-stop-soft);
+  border-color: var(--color-stop);
+  color: var(--color-ink);
+}
+.vote[aria-pressed="true"] .glyph { filter: none; opacity: 1; }
+.vote[aria-pressed="true"] .check { display: inline-block; }
+
+.rate-state {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  color: var(--color-muted);
+}
+.rate-state strong { color: var(--color-ink); font-weight: var(--font-weight-medium); }
+
+/* Item just rated (the #o{position} the redirect lands on) */
+.offer:target { background: linear-gradient(90deg, var(--color-accent-soft), transparent 60%); }
+
+/* ---------- Confirmation page for signed links ---------- */
+.confirm { margin-top: var(--space-xxl); }
+.confirm .panel { margin-top: 0; }
+.confirm-vote {
+  display: flex;
+  align-items: center;
+  gap: var(--space-lg);
+}
+.confirm-glyph {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--space-xxxl);
+  height: var(--space-xxxl);
+  border-radius: var(--radius-pill);
+  font-size: var(--font-size-title);
+  line-height: var(--line-height-tight);
+}
+.confirm-glyph.up { background: var(--color-accent-soft); border: var(--space-hair) solid var(--color-accent); }
+.confirm-glyph.down { background: var(--color-stop-soft); border: var(--space-hair) solid var(--color-stop); }
+.confirm-vote h2 { margin: 0; }
+.confirm-vote .note { display: block; margin-top: var(--space-xs); }
+.confirm form { margin: 0; }
+.confirm .actions { margin-top: var(--space-lg); padding-top: var(--space-lg); border-top: var(--space-hair) solid var(--color-line); }
+
+.steps { margin: var(--space-xl) 0 0; padding: 0; list-style: none; counter-reset: step; }
+.steps li {
+  counter-increment: step;
+  display: grid;
+  grid-template-columns: var(--space-xl) minmax(0, 1fr);
+  gap: var(--space-md);
+  padding: var(--space-sm) 0;
+  color: var(--color-ink-soft);
+  font-size: var(--font-size-small);
+}
+.steps li::before {
+  content: counter(step, decimal-leading-zero);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  color: var(--color-accent);
+  padding-top: var(--space-xs);
+}
+
+
 @media (max-width: 720px) {
   .topbar .frame { flex-wrap: wrap; row-gap: var(--space-sm); }
   .topnav { order: 3; width: 100%; margin: 0; gap: var(--space-lg); }
@@ -613,6 +725,14 @@ footer .frame {
   .archive a { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-md); padding: var(--space-md) 0; }
   .archive .arrow { display: none; }
   .archive .day { font-size: var(--font-size-body); }
+  .rate-label { min-width: 0; width: 100%; }
+  .rate-buttons { flex: 1; }
+  .vote { flex: 1; justify-content: center; min-height: var(--space-xxl); }
+  .rate-state { margin-left: 0; width: 100%; }
+  .confirm { margin-top: var(--space-xl); }
+  .confirm-vote { gap: var(--space-md); }
+  .confirm-glyph { width: var(--space-xxl); height: var(--space-xxl); font-size: var(--font-size-lead); }
+  .confirm .actions .btn { width: 100%; justify-content: center; }
 }
 
 

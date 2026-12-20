@@ -7,6 +7,7 @@
     var (weekday, dayMonth) = view.Headline(summary.ComposedAt);
     var id = summary.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
     var lockPath = "M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3";
+    var checkPath = "M3 8.5l3 3 7-7";
 }
 <div>
   @if (!Model.IsLatest)
@@ -49,7 +50,7 @@
         <rect x="5" y="10.5" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/>
         <path d="@lockPath" fill="none" stroke="currentColor" stroke-width="1.5"/>
       </svg>
-      <p><strong>Reasons and gaps are hidden here.</strong> They come from your profile, and private data stays locked in this environment. Offers, companies and salaries are shown as published.</p>
+      <p><strong>Reasons and gaps are hidden here.</strong> They come from your profile, and private data stays locked in this environment. Offers, companies and salaries are shown as published. You can still rate every offer.</p>
     </div>
   }
 
@@ -69,12 +70,16 @@
     <ol class="offers">
       @foreach (var item in digest.Items)
       {
-        var anchor = "o" + item.Position.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var position = item.Position.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var anchor = "o" + position;
+        var titleId = "t" + position;
+        var rateLabelId = "r" + position;
+        var returnUrl = (Model.IsLatest ? "/digests/latest" : "/digests/" + id) + "#" + anchor;
         var company = DigestRenderer.Company(item.Company);
         var salary = DigestRenderer.Salary(item.SalaryRanges);
-        <li class="offer">
-          <article aria-labelledby="@anchor">
-            <h2 id="@anchor">@item.Title</h2>
+        <li class="offer" id="@anchor">
+          <article aria-labelledby="@titleId">
+            <h2 id="@titleId">@item.Title</h2>
             <p class="offer-sub">
               <span class="company@(company == DigestRenderer.CompanyNotGiven ? " not-given" : "")">@company</span>
               <span class="salary@(salary == DigestRenderer.SalaryNotGiven ? " not-given" : "")">@salary</span>
@@ -124,6 +129,32 @@
                 </div>
               </dl>
             }
+            <form class="rate" method="post" action="@JobRadar.Api.Digests.RatingEndpoint.Path(item.Id)" aria-label="Rate this offer" asp-antiforgery="true">
+              <input type="hidden" name="returnUrl" value="@returnUrl">
+              <span class="rate-label" id="@rateLabelId">Your rating</span>
+              <span class="rate-buttons" role="group" aria-labelledby="@rateLabelId">
+                <button class="vote vote-up" type="submit" name="vote" value="up" aria-pressed="@(item.Vote == DigestVote.Up ? "true" : "false")">
+                  <svg class="check" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="@checkPath" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span class="glyph" aria-hidden="true">👍</span> Good fit
+                </button>
+                <button class="vote vote-down" type="submit" name="vote" value="down" aria-pressed="@(item.Vote == DigestVote.Down ? "true" : "false")">
+                  <svg class="check" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="@checkPath" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span class="glyph" aria-hidden="true">👎</span> Not for me
+                </button>
+              </span>
+              @if (item.Vote == DigestVote.Up)
+              {
+                <span class="rate-state">Rated <strong>👍</strong> · tap 👎 to change</span>
+              }
+              else if (item.Vote == DigestVote.Down)
+              {
+                <span class="rate-state">Rated <strong>👎</strong> · tap 👍 to change</span>
+              }
+              else
+              {
+                <span class="rate-state">Not rated yet</span>
+              }
+            </form>
           </article>
         </li>
       }

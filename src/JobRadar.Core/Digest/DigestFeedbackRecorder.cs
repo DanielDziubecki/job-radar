@@ -1,75 +1,80 @@
-using JobRadar.Core.PrivateData;
 using JobRadar.Core.Storage;
 using Microsoft.EntityFrameworkCore;
 
 namespace JobRadar.Core.Digest;
 
-/// <summary>What recording a vote did.</summary>
-public enum DigestFeedbackOutcome
+/// <summary>What rating an item did.</summary>
+public enum DigestRatingOutcome
 {
     /// <summary>The vote is the item's stored rating now.</summary>
-    Recorded = 1,
+    Rated = 1,
 
-    /// <summary>No <c>digest_items</c> row has the token's id; nothing was stored.</summary>
+    /// <summary>No <c>digest_items</c> row has the id; nothing was stored.</summary>
     UnknownItem = 2,
 }
 
-/// <summary>The outcome, and for <see cref="DigestFeedbackOutcome.Recorded"/> the rated offer's title (public offer data).</summary>
-public sealed record DigestFeedbackResult(DigestFeedbackOutcome Outcome, string? OfferTitle);
+/// <summary>The outcome, and for <see cref="DigestRatingOutcome.Rated"/> the rated item's digest and position (for the redirect).</summary>
+public sealed record DigestRatingResult(DigestRatingOutcome Outcome, long DigestId, int Position)
+{
+    /// <summary>The result for an id with no item.</summary>
+    public static DigestRatingResult Unknown { get; } = new(DigestRatingOutcome.UnknownItem, 0, 0);
+}
 
-/// <summary>Records a verified 👍/👎 vote for a digest item.</summary>
+/// <summary>The one write path of 👍/👎 ratings.</summary>
 public interface IDigestFeedbackRecorder
 {
-    /// <summary>Stores <paramref name="claims"/>' vote as the item's one rating, replacing a different one.</summary>
-    Task<DigestFeedbackResult> RecordAsync(DigestLinkClaims claims, CancellationToken cancellationToken);
+    /// <summary>Stores <paramref name="vote"/> as item <paramref name="digestItemId"/>'s one rating, replacing a different one.</summary>
+    Task<DigestRatingResult> RateAsync(long digestItemId, DigestVote vote, CancellationToken cancellationToken);
 }
 
 /// <summary>
 /// Keeps one <c>digest_feedback</c> row per digest item with one upsert statement, so concurrent clicks never fail
 /// on the key. A different vote replaces the stored one and its <c>recorded_at</c>; the same vote changes nothing.
-/// The time comes from <see cref="TimeProvider"/>, cut to Postgres' microseconds. Logs nothing. Before its first
-/// command it checks the private-data guard against the database its context actually targets, and throws
-/// <see cref="PrivateDataLockedException"/> while the guard is closed or that target is not approved.
+/// The time comes from <see cref="TimeProvider"/>, cut to Postgres' microseconds. Logs nothing. Ratings are not
+/// gated by the private-data guard (#67): they are stored in every environment, so later work can reconcile them.
 /// </summary>
-public sealed class DigestFeedbackRecorder(OfferDbContext context, TimeProvider timeProvider, PrivateDataGuard guard) : IDigestFeedbackRecorder
+public sealed class DigestFeedbackRecorder(OfferDbContext context, TimeProvider timeProvider) : IDigestFeedbackRecorder
 {
     /// <inheritdoc />
-    public async Task<DigestFeedbackResult> RecordAsync(DigestLinkClaims claims, CancellationToken cancellationToken)
+    public async Task<DigestRatingResult> RateAsync(long digestItemId, DigestVote vote, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(claims);
-        guard.EnsureOpenFor(context);
+        if (!Enum.IsDefined(vote))
+        {
+            throw new ArgumentOutOfRangeException(nameof(vote));
+        }
+
         var now = timeProvider.GetUtcNow().ToUniversalTime();
         var recordedAt = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
-        var vote = claims.Vote.ToString();
+        var voteName = vote.ToString();
 
         // The item row stays key-share locked from the lookup through the upsert, so a digest deleted meanwhile
         // either waits for the vote or, deleted first, makes the lookup find nothing: never a foreign-key failure.
         await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        var titles = await context.Database.SqlQuery<string>(
+        var items = await context.Database.SqlQuery<ItemRow>(
             $"""
-            SELECT offers.title AS "Value"
+            SELECT digest_id AS "DigestId", position AS "Position"
               FROM digest_items
-              JOIN offers ON offers.id = digest_items.offer_id
-             WHERE digest_items.id = {claims.DigestItemId}
-               FOR KEY SHARE OF digest_items
+             WHERE id = {digestItemId}
+               FOR KEY SHARE
             """)
             .ToListAsync(cancellationToken).ConfigureAwait(false);
-        if (titles.Count == 0)
+        if (items.Count == 0)
         {
-            return new DigestFeedbackResult(DigestFeedbackOutcome.UnknownItem, null);
+            return DigestRatingResult.Unknown;
         }
 
-        var title = titles[0];
         await context.Database.ExecuteSqlAsync(
             $"""
             INSERT INTO digest_feedback (digest_item_id, vote, recorded_at)
-            VALUES ({claims.DigestItemId}, {vote}, {recordedAt})
+            VALUES ({digestItemId}, {voteName}, {recordedAt})
             ON CONFLICT (digest_item_id) DO UPDATE
                 SET vote = EXCLUDED.vote, recorded_at = EXCLUDED.recorded_at
                 WHERE digest_feedback.vote IS DISTINCT FROM EXCLUDED.vote
             """,
             cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        return new DigestFeedbackResult(DigestFeedbackOutcome.Recorded, title);
+        return new DigestRatingResult(DigestRatingOutcome.Rated, items[0].DigestId, items[0].Position);
     }
+
+    private sealed record ItemRow(long DigestId, int Position);
 }
