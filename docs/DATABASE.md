@@ -183,6 +183,21 @@ antiforgery field and an optional local `returnUrl`). The digest pages (`/digest
   guarded.
 - Each stored rating logs one Information event carrying only the item id and the vote.
 
+**Langfuse feedback scores (#118).** After a vote is committed, the recorder sends one best-effort
+`user-feedback` score to Langfuse (`POST /api/public/scores`, Basic auth from the same
+`Telemetry:Langfuse` keys): value `1` for 👍 and `0` for 👎, `dataType` `NUMERIC`, attached to the
+rating request's own exported trace (`traceId`), with metadata carrying only the item's `offerId`
+(no comment, and no offer, profile or CV text). The score id is `{environment}-digest-item-{id}`
+(the environment from `RAILWAY_ENVIRONMENT_NAME`, else the host environment, trimmed and lowercased),
+so it stays the same for an item and environments sharing a project never collide; changing the vote
+re-posts the same id and updates the value. The send is skipped when no Langfuse keys are set or
+while the private-data guard is closed, and a Langfuse failure never fails the vote (the database is
+the source of truth); each failed attempt logs one Warning carrying only the status or exception
+type. Each click adds about **2 Langfuse units** (the score plus the client span of its POST) to the
+rating trace that is already exported. At the default digest size (up to 10 offers a day), rating
+every item once a day is about 300 clicks a month, about **600 units** — far below the 50,000-unit
+Hobby limit (D7).
+
 The API is the writer of `digest_feedback`, so every rollback below counts the API as a writer that
 stays stopped until the ratings are restored.
 
