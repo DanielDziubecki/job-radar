@@ -14,6 +14,17 @@ namespace JobRadar.Core.Storage.Migrations;
 /// </summary>
 public partial class AddOfferSearchIndexes : Migration
 {
+    /// <summary>
+    /// The generated expression this migration creates, frozen at migration time: a later change to
+    /// <see cref="OfferDbContext.SearchVectorSql"/> must not rewrite what this migration builds on a fresh
+    /// install. A change to the live expression needs its own migration.
+    /// </summary>
+    private const string SearchVectorExpression =
+        "setweight(to_tsvector('simple', coalesce(title, '')), 'A') || "
+        + "setweight(to_tsvector('simple', coalesce(company, '')), 'B') || "
+        + "setweight(to_tsvector('simple', coalesce(offer_search_skills_text(required_skills), '')), 'C') || "
+        + "setweight(to_tsvector('simple', coalesce(offer_search_skills_text(nice_to_have_skills), '')), 'C')";
+
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
     {
@@ -62,7 +73,7 @@ public partial class AddOfferSearchIndexes : Migration
 
         migrationBuilder.Sql($"""
             ALTER TABLE offers ADD COLUMN search_vector tsvector
-            GENERATED ALWAYS AS ({OfferDbContext.SearchVectorSql}) STORED;
+            GENERATED ALWAYS AS ({SearchVectorExpression}) STORED;
             """);
 
         migrationBuilder.Sql("""

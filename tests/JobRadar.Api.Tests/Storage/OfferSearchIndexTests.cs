@@ -132,11 +132,24 @@ public sealed class OfferSearchIndexTests(PostgresContainerFixture postgres) : I
             Assert.Equal(vector, stored.Vector);
         }
 
+        // Refresh to an indexed 1536-element vector first, so the next refresh must clear a non-NULL search
+        // embedding: replacing one wrong-dimension array with another would send no vector change to the trigger.
+        var indexed = Sum(Unit(0), Scaled(Unit(1), 0.25f));
+        await using (var indexing = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var row = await indexing.OfferEmbeddings.SingleAsync(e => e.OfferId == offerId);
+            row.Replace("fake/embed", new string('e', 64), indexed, EmbeddedAt.AddHours(1));
+            await indexing.SaveChangesAsync();
+        }
+
+        Assert.Equal(["equal"], await RowsAsync(connectionString,
+            "SELECT CASE WHEN embedding = vector::vector THEN 'equal' ELSE 'different' END FROM offer_embeddings"));
+
         var refreshed = Enumerable.Range(0, length).Select(i => -0.25f - i).ToArray();
         await using (var context = PostgresContainerFixture.NewContext(connectionString))
         {
             var row = await context.OfferEmbeddings.SingleAsync(e => e.OfferId == offerId);
-            row.Replace("fake/embed", new string('e', 64), refreshed, EmbeddedAt.AddHours(1));
+            row.Replace("fake/embed", new string('f', 64), refreshed, EmbeddedAt.AddHours(2));
             await context.SaveChangesAsync();
         }
 
@@ -147,6 +160,9 @@ public sealed class OfferSearchIndexTests(PostgresContainerFixture postgres) : I
             var stored = await after.OfferEmbeddings.AsNoTracking().SingleAsync(e => e.OfferId == offerId);
             Assert.Equal(refreshed, stored.Vector);
         }
+
+        // The cleared search embedding no longer answers the indexed query for the vector it was built from.
+        Assert.Empty(await IndexForcedNearestNeighboursAsync(connectionString, indexed, limit: 1));
     }
 
     // ---- AC6: re-extraction updates the search vector; EF never writes it ----------------------------------
