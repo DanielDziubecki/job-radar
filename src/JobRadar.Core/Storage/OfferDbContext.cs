@@ -14,7 +14,8 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
     /// The stored generated expression of <c>offers.search_vector</c>: title (weight A), company (B) and the
     /// required plus nice-to-have skills (C), in the 'simple' configuration (no stemming, lowercased), because
     /// offers mix Polish and English. <c>offer_search_skills_text</c> is the migration's IMMUTABLE helper that
-    /// joins a text[] column; array_to_string itself is not immutable. Keep equal to the migration's expression.
+    /// joins a text[] column; array_to_string itself is not immutable. AddOfferSearchIndexes keeps a frozen copy
+    /// of this expression; changing it here requires a new migration that rebuilds the column.
     /// </summary>
     public const string SearchVectorSql =
         "setweight(to_tsvector('simple', coalesce(title, '')), 'A') || "
