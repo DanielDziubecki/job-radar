@@ -1,9 +1,13 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Security.Claims;
+using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.PrivateData;
+using JobRadar.Core.Telemetry;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -14,6 +18,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Npgsql;
+using OpenTelemetry.Trace;
 
 namespace JobRadar.Api.Tests.Digest;
 
@@ -279,9 +284,423 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
         }
     }
 
+    // ---- #118 AC1: an up vote sends one user-feedback score attached to the rating request's trace -----------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnUpVoteSendsOneUserFeedbackScoreWithTheOfferIdAndTheRatingRequestsTraceId()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var (_, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer");
+        var offerId = await OfferIdOfItemAsync(db, item);
+        var keys = SyntheticLangfuseKeys.Create("rating-up");
+        await using var langfuse = new OtlpTestReceiver(ScoreContractResponder);
+        var spans = new InMemorySpans();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, time: new FakeTimeProvider(T1), spans: spans, langfuseKeys: keys, langfuseEndpoint: $"{langfuse.BaseUrl}/api/public/otel");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await PageTokenAsync(browser, "/digests/latest");
+
+        using var post = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up"), new("returnUrl", "/digests/latest#o1")]);
+
+        Assert.Equal(HttpStatusCode.SeeOther, post.StatusCode);
+        Assert.Equal("/digests/latest#o1", post.Headers.Location?.OriginalString);
+        Assert.Equal([Row(item, "Up", T1)], await FeedbackRowsAsync(db));
+
+        var score = Assert.Single(langfuse.On("/api/public/scores"));
+        Assert.Equal(HttpStatusCode.OK, score.Answered);
+        Assert.Equal("POST", score.Method);
+        Assert.Equal(keys.Authorization, score.Headers["Authorization"]);
+        using var body = JsonDocument.Parse(score.Body);
+        var root = body.RootElement;
+        Assert.Equal("user-feedback", root.GetProperty("name").GetString());
+        Assert.Equal(1, root.GetProperty("value").GetInt32());
+        Assert.Equal("NUMERIC", root.GetProperty("dataType").GetString());
+        Assert.Equal($"staging-digest-item-{item}", root.GetProperty("id").GetString());
+        var metadata = root.GetProperty("metadata");
+        Assert.Equal(offerId, metadata.GetProperty("offerId").GetInt64());
+        Assert.Single(metadata.EnumerateObject());
+        var traceId = root.GetProperty("traceId").GetString() ?? string.Empty;
+        Assert.Matches("^[0-9a-f]{32}$", traceId);
+
+        await spans.WaitForAsync(s => s.Tag("url.path") == RatingPath(item) && s.Tag("http.response.status_code") == "303");
+        factory.Services.GetRequiredService<TracerProvider>().ForceFlush();
+        Assert.True(
+            await langfuse.WaitUntilAsync(r => Otlp.Spans(r.Where(x => x.Path == "/api/public/otel/v1/traces"))
+                .Any(s => s.TraceId == traceId && s.Kind == Otlp.SpanKindServer && s.Attributes.GetValueOrDefault("url.path") == RatingPath(item))),
+            "the rating request's own trace was not exported to Langfuse");
+    }
+
+    // ---- #118 AC2: changing the vote updates the same score id on the new request's trace --------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ChangingTheVoteToDownUpdatesTheSameScoreIdWithZeroOnTheNewRequestsTrace()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var (_, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer");
+        var keys = SyntheticLangfuseKeys.Create("rating-change");
+        await using var langfuse = new OtlpTestReceiver(ScoreContractResponder);
+        var spans = new InMemorySpans();
+        var time = new FakeTimeProvider(T1);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, time: time, spans: spans, langfuseKeys: keys, langfuseEndpoint: $"{langfuse.BaseUrl}/api/public/otel");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await PageTokenAsync(browser, "/digests/latest");
+
+        using (var up = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up")]))
+        {
+            Assert.Equal(HttpStatusCode.SeeOther, up.StatusCode);
+        }
+
+        await spans.WaitForAsync(s => s.Activity.Kind == ActivityKind.Server && s.Tag("url.path") == RatingPath(item));
+        var firstTraceId = spans.Spans.First(s => s.Activity.Kind == ActivityKind.Server && s.Tag("url.path") == RatingPath(item)).Activity.TraceId.ToString();
+
+        time.SetUtcNow(T2);
+        using var down = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "down")]);
+        Assert.Equal(HttpStatusCode.SeeOther, down.StatusCode);
+        await spans.WaitForAsync(s => s.Activity.Kind == ActivityKind.Server && s.Tag("url.path") == RatingPath(item) && s.Activity.TraceId.ToString() != firstTraceId);
+        var secondTraceId = spans.Spans.First(s => s.Activity.Kind == ActivityKind.Server && s.Tag("url.path") == RatingPath(item) && s.Activity.TraceId.ToString() != firstTraceId).Activity.TraceId.ToString();
+
+        factory.Services.GetRequiredService<TracerProvider>().ForceFlush();
+        var scores = langfuse.On("/api/public/scores");
+        Assert.Equal(2, scores.Count);
+        Assert.All(scores, s => Assert.Equal(HttpStatusCode.OK, s.Answered));
+        using var first = JsonDocument.Parse(scores[0].Body);
+        using var second = JsonDocument.Parse(scores[1].Body);
+        Assert.Equal(first.RootElement.GetProperty("id").GetString(), second.RootElement.GetProperty("id").GetString());
+        Assert.Equal($"staging-digest-item-{item}", second.RootElement.GetProperty("id").GetString());
+        Assert.Equal(1, first.RootElement.GetProperty("value").GetInt32());
+        Assert.Equal(0, second.RootElement.GetProperty("value").GetInt32());
+        Assert.Equal(firstTraceId, first.RootElement.GetProperty("traceId").GetString());
+        Assert.Equal(secondTraceId, second.RootElement.GetProperty("traceId").GetString());
+        Assert.NotEqual(firstTraceId, secondTraceId);
+        Assert.Equal([Row(item, "Down", T2)], await FeedbackRowsAsync(db));
+        Assert.True(
+            await langfuse.WaitUntilAsync(r =>
+            {
+                var exported = Otlp.Spans(r.Where(x => x.Path == "/api/public/otel/v1/traces")).ToList();
+                return exported.Any(s => s.TraceId == firstTraceId) && exported.Any(s => s.TraceId == secondTraceId);
+            }),
+            "both rating requests' traces were not exported to Langfuse");
+    }
+
+    // ---- #118 AC3: no comment, canary, secret or credentials in any score body or log ------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ScoreBodiesAndLogsCarryNoCommentCanarySecretOrCredentials()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var canary = TelemetryCanary.Create();
+        var (_, item) = await SeedDigestItemAsync(db, $"Synthetic Title {canary}", $"Reason {canary}");
+        var keys = SyntheticLangfuseKeys.Create("rating-canary");
+        await using var langfuse = new OtlpTestReceiver(ScoreContractResponder);
+        var logs = new CollectingLoggerProvider();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, logs: logs, langfuseKeys: keys, langfuseEndpoint: $"{langfuse.BaseUrl}/api/public/otel");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await PageTokenAsync(browser, "/digests/latest");
+
+        using (var up = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up")]))
+        {
+            Assert.Equal(HttpStatusCode.SeeOther, up.StatusCode);
+        }
+
+        using (var down = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "down")]))
+        {
+            Assert.Equal(HttpStatusCode.SeeOther, down.StatusCode);
+        }
+
+        var scores = langfuse.On("/api/public/scores");
+        Assert.Equal(2, scores.Count);
+        Assert.All(scores, s => Assert.Equal(HttpStatusCode.OK, s.Answered));
+        string[] forbidden = [canary.Value, keys.SecretValue, keys.EncodedCredentials, keys.Authorization];
+        foreach (var score in scores)
+        {
+            var text = Encoding.UTF8.GetString(score.Body);
+            Assert.DoesNotContain("\"comment\"", text, StringComparison.Ordinal);
+            Assert.All(forbidden, value => Assert.DoesNotContain(value, text, StringComparison.Ordinal));
+        }
+
+        foreach (var text in logs.Entries.SelectMany(e => e.AllText()))
+        {
+            Assert.All(forbidden, value => Assert.DoesNotContain(value, text, StringComparison.Ordinal));
+        }
+    }
+
+    // ---- #118 AC4: a failing Langfuse still redirects, stores the vote and logs one status/type-only Warning ---
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ALangfuseAnswering503StillRedirectsAndStoresTheVoteAndLogsOneStatusOnlyWarning()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var (digest, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer");
+        var keys = SyntheticLangfuseKeys.Create("rating-503");
+        await using var langfuse = new OtlpTestReceiver((_, path, _) => path == "/api/public/scores" ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK);
+        var logs = new CollectingLoggerProvider();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, time: new FakeTimeProvider(T1), logs: logs, langfuseKeys: keys, langfuseEndpoint: $"{langfuse.BaseUrl}/api/public/otel");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await PageTokenAsync(browser, "/digests/latest");
+
+        using var post = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up")]);
+
+        Assert.Equal(HttpStatusCode.SeeOther, post.StatusCode);
+        Assert.Equal($"/digests/{digest}#o1", post.Headers.Location?.OriginalString);
+        Assert.Equal([Row(item, "Up", T1)], await FeedbackRowsAsync(db));
+        var score = Assert.Single(langfuse.On("/api/public/scores"));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, score.Answered);
+        var warning = Assert.Single(logs.Entries, e => e.Category.EndsWith("LangfuseFeedbackScoreSender", StringComparison.Ordinal) && e.Level == LogLevel.Warning);
+        Assert.Contains("503", warning.Message, StringComparison.Ordinal);
+        string[] forbidden = [keys.SecretValue, keys.EncodedCredentials, keys.Authorization];
+        Assert.All(warning.AllText(), text => Assert.All(forbidden, value => Assert.DoesNotContain(value, text, StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ALangfuseOnAClosedPortStillRedirectsAndStoresTheVoteAndLogsOneTypeOnlyWarning()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var (digest, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer");
+        var keys = SyntheticLangfuseKeys.Create("rating-closed");
+        var closedPort = OtlpTestReceiver.FreeLoopbackPort();
+        var logs = new CollectingLoggerProvider();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, time: new FakeTimeProvider(T1), logs: logs, langfuseKeys: keys, langfuseEndpoint: $"http://127.0.0.1:{closedPort}");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await PageTokenAsync(browser, "/digests/latest");
+
+        using var post = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up")]);
+
+        Assert.Equal(HttpStatusCode.SeeOther, post.StatusCode);
+        Assert.Equal($"/digests/{digest}#o1", post.Headers.Location?.OriginalString);
+        Assert.Equal([Row(item, "Up", T1)], await FeedbackRowsAsync(db));
+        var warning = Assert.Single(logs.Entries, e => e.Category.EndsWith("LangfuseFeedbackScoreSender", StringComparison.Ordinal) && e.Level == LogLevel.Warning);
+        Assert.Contains("HttpRequestException", warning.Message, StringComparison.Ordinal);
+        string[] forbidden = [keys.SecretValue, keys.EncodedCredentials, keys.Authorization];
+        Assert.All(warning.AllText(), text => Assert.All(forbidden, value => Assert.DoesNotContain(value, text, StringComparison.Ordinal)));
+    }
+
+    // ---- #118 AC5: no keys, a running fake, the vote stores and no score goes out -----------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithoutLangfuseKeysTheVoteIsStoredAndNoScoreIsSent()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var (_, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer");
+        await using var langfuse = new OtlpTestReceiver(ScoreContractResponder);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, time: new FakeTimeProvider(T1));
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await PageTokenAsync(browser, "/digests/latest");
+
+        using var post = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up")]);
+
+        Assert.Equal(HttpStatusCode.SeeOther, post.StatusCode);
+        Assert.Equal([Row(item, "Up", T1)], await FeedbackRowsAsync(db));
+        Assert.Empty(langfuse.On("/api/public/scores"));
+    }
+
+    // ---- #118 AC6: the guard closed (production, or staging not opted in) stores the vote, sends no score ------
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData("production")]
+    [InlineData("staging-disabled")]
+    public async Task WhileThePrivateDataGuardIsClosedTheVoteIsStoredAndNoScoreIsSent(string guardCase)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var (_, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer");
+        var keys = SyntheticLangfuseKeys.Create("rating-locked");
+        await using var langfuse = new OtlpTestReceiver(ScoreContractResponder);
+        var environment = guardCase == "production" ? FixedEnvironmentVariables.Production() : FixedEnvironmentVariables.Staging();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, time: new FakeTimeProvider(T1), langfuseKeys: keys, langfuseEndpoint: $"{langfuse.BaseUrl}/api/public/otel", environment: environment, privateDataEnabled: guardCase != "staging-disabled");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await PageTokenAsync(browser, "/digests/latest");
+
+        using var post = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up")]);
+
+        Assert.Equal(HttpStatusCode.SeeOther, post.StatusCode);
+        Assert.Equal([Row(item, "Up", T1)], await FeedbackRowsAsync(db));
+        Assert.Empty(langfuse.On("/api/public/scores"));
+    }
+
+    // ---- #118 AC7: an unknown item, an invalid vote or a missing token sends no score -------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnUnknownItemAnInvalidVoteOrAMissingTokenSendsNoScore()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var (_, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer");
+        var keys = SyntheticLangfuseKeys.Create("rating-rejected");
+        await using var langfuse = new OtlpTestReceiver(ScoreContractResponder);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, langfuseKeys: keys, langfuseEndpoint: $"{langfuse.BaseUrl}/api/public/otel");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await PageTokenAsync(browser, "/digests/latest");
+
+        using var unknown = await browser.PostFormAsync(RatingPath(item + 1000), [new("__RequestVerificationToken", token), new("vote", "up")]);
+        using var sideways = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "sideways")]);
+        using var missing = await browser.PostFormAsync(RatingPath(item), [new("vote", "up")]);
+
+        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, sideways.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
+        Assert.Empty(langfuse.On("/api/public/scores"));
+    }
+
+    // ---- #118 AC8: the score uses the direct, loopback-only transport (no off-machine connect, no proxy) -------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AScoreNeverConnectsWhenTheLoopbackHostNameResolvesToANonLoopbackAddress()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var (digest, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer");
+        var keys = SyntheticLangfuseKeys.Create("rating-resolve-away");
+        await using var langfuse = new OtlpTestReceiver(ScoreContractResponder);
+        var away = TestNetwork.NonLoopbackAddress();
+        using var offMachine = RecordingTcpProxy.TryListenOn(away, langfuse.Port);
+        var resolver = new FixedHostResolver("localhost", away);
+        var logs = new CollectingLoggerProvider();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, time: new FakeTimeProvider(T1), logs: logs, langfuseKeys: keys, langfuseEndpoint: $"http://localhost:{langfuse.Port}", resolver: resolver);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await PageTokenAsync(browser, "/digests/latest");
+
+        using var post = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up")]);
+
+        Assert.Equal(HttpStatusCode.SeeOther, post.StatusCode);
+        Assert.Equal($"/digests/{digest}#o1", post.Headers.Location?.OriginalString);
+        Assert.Equal([Row(item, "Up", T1)], await FeedbackRowsAsync(db));
+        Assert.True(resolver.Lookups > 0, "the score client never asked the resolver where localhost points");
+        Assert.Empty(langfuse.On("/api/public/scores"));
+        Assert.Equal(0, offMachine?.Connections ?? 0);
+        var warning = Assert.Single(logs.Entries, e => e.Category.EndsWith("LangfuseFeedbackScoreSender", StringComparison.Ordinal) && e.Level == LogLevel.Warning);
+        string[] forbidden = [keys.SecretValue, keys.EncodedCredentials, keys.Authorization];
+        Assert.All(warning.AllText(), text => Assert.All(forbidden, value => Assert.DoesNotContain(value, text, StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AScoreOnLoopbackBypassesAConfiguredProxyAndReachesTheFakeDirectly()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var (_, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer");
+        var keys = SyntheticLangfuseKeys.Create("rating-proxy");
+        await using var langfuse = new OtlpTestReceiver(ScoreContractResponder);
+        using var proxy = new RecordingTcpProxy();
+        var previousProxy = HttpClient.DefaultProxy;
+        // Only requests to the Langfuse receiver are sent to the proxy, so other traffic in the process is unaffected.
+        HttpClient.DefaultProxy = new OnlyPortProxy(proxy.Address, langfuse.Port);
+        try
+        {
+            await using var google = new FakeGoogle();
+            await using var factory = CreateFactory(db, google, time: new FakeTimeProvider(T1), langfuseKeys: keys, langfuseEndpoint: langfuse.BaseUrl);
+            var browser = new TestBrowser(CreateClient(factory));
+            await GoogleSignIn.SignInOwnerAsync(browser, google);
+            var token = await PageTokenAsync(browser, "/digests/latest");
+
+            using var post = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up")]);
+
+            Assert.Equal(HttpStatusCode.SeeOther, post.StatusCode);
+            Assert.Equal([Row(item, "Up", T1)], await FeedbackRowsAsync(db));
+            var score = Assert.Single(langfuse.On("/api/public/scores"));
+            Assert.Equal(HttpStatusCode.OK, score.Answered);
+        }
+        finally
+        {
+            HttpClient.DefaultProxy = previousProxy;
+        }
+
+        Assert.Equal(0, proxy.Connections);
+    }
+
     // ---- helpers ----------------------------------------------------------------------------------------------
 
     private static string RatingPath(long item) => $"/digests/items/{item}/rating";
+
+    /// <summary>The offer id of a seeded digest item, the only value the score's metadata carries.</summary>
+    private static async Task<long> OfferIdOfItemAsync(string connectionString, long item)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT offer_id FROM digest_items WHERE id = @id", connection);
+        command.Parameters.AddWithValue("id", item);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Answers 200 for trace exports and contract-holding scores; 400 for a score body that breaks the contract.</summary>
+    private static HttpStatusCode ScoreContractResponder(string method, string path, byte[] body) =>
+        path == "/api/public/scores" && !IsContractScore(method, body) ? HttpStatusCode.BadRequest : HttpStatusCode.OK;
+
+    private static bool IsContractScore(string method, byte[] body)
+    {
+        if (method != "POST")
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !IsNonEmptyString(root, "id")
+                || !IsNonEmptyString(root, "name"))
+            {
+                return false;
+            }
+
+            if (!root.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var number) || number is not (0 or 1))
+            {
+                return false;
+            }
+
+            if (!root.TryGetProperty("dataType", out var dataType) || dataType.ValueKind != JsonValueKind.String || dataType.GetString() != "NUMERIC")
+            {
+                return false;
+            }
+
+            if (!root.TryGetProperty("traceId", out var traceId) || traceId.ValueKind != JsonValueKind.String || !Regex.IsMatch(traceId.GetString() ?? string.Empty, "^[0-9a-f]{32}$"))
+            {
+                return false;
+            }
+
+            if (root.TryGetProperty("comment", out _))
+            {
+                return false;
+            }
+
+            if (!root.TryGetProperty("metadata", out var metadata) || metadata.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            return metadata.EnumerateObject().Select(p => p.Name).ToList() is ["offerId"];
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsNonEmptyString(JsonElement owner, string name) =>
+        owner.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(value.GetString());
 
     private static string? Value(CapturedLogEntry entry, string key) =>
         Convert.ToString(entry.State.Single(p => p.Key == key).Value, CultureInfo.InvariantCulture);
@@ -328,26 +747,45 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
         FakeTimeProvider? time = null,
         CollectingLoggerProvider? logs = null,
         InMemorySpans? spans = null,
-        string? principalEmail = null) =>
+        string? principalEmail = null,
+        SyntheticLangfuseKeys? langfuseKeys = null,
+        string? langfuseEndpoint = null,
+        IEnvironmentVariableReader? environment = null,
+        bool privateDataEnabled = true,
+        TelemetryHostResolver? resolver = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Production");
             builder.UseSetting("ConnectionStrings:JobRadar", connectionString);
-            var settings = PrivateDataTestSettings.Open();
+            var settings = privateDataEnabled
+                ? PrivateDataTestSettings.Open()
+                : new Dictionary<string, string?> { [PrivateDataTestSettings.Enabled] = "false" };
             settings["ConnectionStrings:JobRadar"] = connectionString;
             settings["Digest:LinkSigningKey"] = Signer;
+            if (langfuseKeys is not null && langfuseEndpoint is not null)
+            {
+                settings["Telemetry:Langfuse:PublicKey"] = langfuseKeys.PublicValue;
+                settings["Telemetry:Langfuse:SecretKey"] = langfuseKeys.SecretValue;
+                settings["Telemetry:Langfuse:Endpoint"] = langfuseEndpoint;
+            }
+
             builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings)));
             builder.ConfigureLogging(logging => logging.AddProvider(logs ?? new CollectingLoggerProvider()).SetMinimumLevel(LogLevel.Trace));
             builder.ConfigureTestServices(services =>
             {
                 google.AttachTo(services);
-                services.AddSingleton<IEnvironmentVariableReader>(FixedEnvironmentVariables.Staging());
+                services.AddSingleton<IEnvironmentVariableReader>(environment ?? FixedEnvironmentVariables.Staging());
                 if (time is not null)
                 {
                     services.AddSingleton<TimeProvider>(time);
                 }
 
                 spans?.AttachTo(services);
+                if (resolver is not null)
+                {
+                    services.AddSingleton(resolver);
+                }
+
                 if (principalEmail is not null)
                 {
                     services.AddSingleton<IStartupFilter>(new TestPrincipal(principalEmail));
