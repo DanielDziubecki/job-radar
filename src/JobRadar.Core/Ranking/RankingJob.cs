@@ -73,7 +73,8 @@ public sealed record RankingRunSummary(
 /// while the cascade is on (<see cref="RankingCascadeOptions.Enabled"/>), screens each passing offer with
 /// <see cref="OfferScreen"/>: a reject is stored as a Rejected row and never sent to the strong model, every other
 /// outcome falls through. The offers that reach strong ranking go to the
-/// <see cref="IChatClient"/> keyed <see cref="LlmSteps.Ranking"/> with the embedded ranking prompt, a JSON-schema
+/// <see cref="IChatClient"/> keyed <see cref="LlmSteps.Ranking"/> with the ranking prompt resolved once per run
+/// through <see cref="IPromptProvider"/> (Langfuse, or the embedded ranking.md fallback), a JSON-schema
 /// response format and the profile-data marker. A valid answer is stored in <c>offer_scores</c> for the offer and
 /// the snapshot's profile version (<see cref="ProfileSnapshot.Version"/>); an answer that stays invalid after
 /// <see cref="RankingOptions.MaxAttempts"/> calls is stored as Failed, and so is a request over the step's limit
@@ -88,6 +89,7 @@ public sealed partial class RankingJob(
     IServiceScopeFactory scopes,
     IOptions<RankingOptions> options,
     OfferScreen offerScreen,
+    IPromptProvider promptProvider,
     TimeProvider timeProvider,
     ILogger<RankingJob> logger) : IRankingJob
 {
@@ -213,6 +215,11 @@ public sealed partial class RankingJob(
 
         if (due.Count > 0)
         {
+            // One prompt resolution per run: every offer in this run is screened and scored with the same texts.
+            var prompt = await promptProvider.GetAsync(EmbeddedPrompts.Ranking, cancellationToken).ConfigureAwait(false);
+            var screeningPrompt = options.Value.Cascade.Enabled
+                ? await promptProvider.GetAsync(EmbeddedPrompts.Screening, cancellationToken).ConfigureAwait(false)
+                : null;
             var clientScope = scopes.CreateAsyncScope();
             await using (clientScope.ConfigureAwait(false))
             {
@@ -224,12 +231,13 @@ public sealed partial class RankingJob(
                 foreach (var offer in due)
                 {
                     if (screeningClient is not null
-                        && await ScreenAsync(screeningClient, profile, profileVersion, offer, tally, cancellationToken).ConfigureAwait(false))
+                        && screeningPrompt is not null
+                        && await ScreenAsync(screeningClient, screeningPrompt, profile, profileVersion, offer, tally, cancellationToken).ConfigureAwait(false))
                     {
                         continue;
                     }
 
-                    await ScoreAsync(client, profile, profileVersion, offer, maxAttempts, tally, cancellationToken).ConfigureAwait(false);
+                    await ScoreAsync(client, prompt, profile, profileVersion, offer, maxAttempts, tally, cancellationToken).ConfigureAwait(false);
                 }
             }
         }
@@ -250,10 +258,10 @@ public sealed partial class RankingJob(
 
     /// <summary>Screens one offer; true when it was rejected and stored, so it never reaches the strong model.</summary>
     private async Task<bool> ScreenAsync(
-        IChatClient screeningClient, ProfileSnapshot profile, string profileVersion, DueOffer offer, Tally tally, CancellationToken cancellationToken)
+        IChatClient screeningClient, PromptResolution screeningPrompt, ProfileSnapshot profile, string profileVersion, DueOffer offer, Tally tally, CancellationToken cancellationToken)
     {
         var result = await offerScreen.ScreenAsync(
-            screeningClient, Messages(profile, offer, OfferScreen.SystemPrompt), offer.Offer.Id, profileVersion, cancellationToken).ConfigureAwait(false);
+            screeningClient, Messages(profile, offer, screeningPrompt.Text), screeningPrompt, offer.Offer.Id, profileVersion, cancellationToken).ConfigureAwait(false);
         if (result.ResponseReceived)
         {
             if (result.CostUsd is { } cost)
@@ -281,17 +289,18 @@ public sealed partial class RankingJob(
     }
 
     private async Task ScoreAsync(
-        IChatClient client, ProfileSnapshot profile, string profileVersion, DueOffer offer, int maxAttempts, Tally tally, CancellationToken cancellationToken)
+        IChatClient client, PromptResolution prompt, ProfileSnapshot profile, string profileVersion, DueOffer offer, int maxAttempts, Tally tally, CancellationToken cancellationToken)
     {
         var offerId = offer.Offer.Id;
         using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
         activity?.SetTag(OfferIdTag, offerId);
         activity?.SetTag(ProfileVersionTag, profileVersion);
+        prompt.SetTags(activity);
         decimal? offerCost = null;
         var attempts = 0;
         string? failureReason = null;
         RankingAnswer? answer = null;
-        var messages = Messages(profile, offer, SystemPrompt);
+        var messages = Messages(profile, offer, prompt.Text);
         while (attempts < maxAttempts)
         {
             attempts++;
