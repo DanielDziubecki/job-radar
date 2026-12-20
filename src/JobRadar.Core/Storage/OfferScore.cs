@@ -8,12 +8,15 @@ public enum ScoreStatus
 
     /// <summary>Every attempt gave an invalid answer; no score is stored for this content and profile version.</summary>
     Failed,
+
+    /// <summary>The cheap screening model rejected the offer as an obvious misfit; it never reached the strong model.</summary>
+    Rejected,
 }
 
 /// <summary>
 /// The last ranking outcome of one offer for one profile version (the SHA-256 of the profile file), for the raw
 /// offer's content hash it was scored from. An offer is due for scoring when it has no row for the current profile
-/// version or the row's content hash differs from the raw offer's current one. Failed rows count as done.
+/// version or the row's content hash differs from the raw offer's current one. Failed and Rejected rows count as done.
 /// </summary>
 public sealed class OfferScore
 {
@@ -105,6 +108,11 @@ public sealed class OfferScore
         if (status == ScoreStatus.Failed && (score is not null || reason is not null || gaps is not null || failureReason is null))
         {
             throw new ArgumentException("A failed score needs a failure reason and no score, reason or gaps.", nameof(status));
+        }
+
+        if (status == ScoreStatus.Rejected && (score is not null || reason is not null || gaps is not null || failureReason is not null))
+        {
+            throw new ArgumentException("A rejected score needs no score, reason, gaps or failure reason.", nameof(status));
         }
 
         ContentHash = contentHash;

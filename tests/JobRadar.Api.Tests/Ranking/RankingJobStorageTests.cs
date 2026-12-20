@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -13,6 +14,7 @@ using JobRadar.Core.Ranking;
 using JobRadar.Core.Storage;
 using JobRadar.Core.Telemetry;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -766,6 +768,411 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         Assert.Equal(before, await ScoreRowsAsync(db));
     }
 
+    // ---- M1-T4 AC1: the cascade screens before strong ranking -------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithTheCascadeOnTheTwoOffersTheScreeningModelRejectsGetRejectedRowsAndOnlyTheThreeOthersAreRanked()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var a = await SeedReadyAsync(db, "a");
+        var b = await SeedReadyAsync(db, "b");
+        var c = await SeedReadyAsync(db, "c");
+        var d = await SeedReadyAsync(db, "d");
+        var e = await SeedReadyAsync(db, "e");
+        var screening = new ScriptedChatClient()
+            .On(a.Marker, ScriptedAnswer.Reply("""{"fit":"reject"}"""))
+            .On(b.Marker, ScriptedAnswer.Reply("""{"fit":"reject"}"""))
+            .On(c.Marker, ScriptedAnswer.Reply("""{"fit":"maybe"}"""))
+            .On(d.Marker, ScriptedAnswer.Reply("""{"fit":"maybe"}"""))
+            .On(e.Marker, ScriptedAnswer.Reply("""{"fit":"maybe"}"""));
+        var ranking = new ScriptedChatClient()
+            .On(c.Marker, ScriptedAnswer.Reply(Answer(70, "C fits.")))
+            .On(d.Marker, ScriptedAnswer.Reply(Answer(60, "D fits.")))
+            .On(e.Marker, ScriptedAnswer.Reply(Answer(50, "E fits.")));
+        await using var services = BuildServices(db, profile, ranking, screening: screening, cascade: true);
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Equal(5, screening.Calls.Count);
+        Assert.Equal(3, ranking.Calls.Count);
+        Assert.Empty(ranking.CallsFor(a.Marker));
+        Assert.Empty(ranking.CallsFor(b.Marker));
+        Assert.Single(ranking.CallsFor(c.Marker));
+        Assert.Single(ranking.CallsFor(d.Marker));
+        Assert.Single(ranking.CallsFor(e.Marker));
+        Assert.Equal((5, 3, 2), (summary.Processed, summary.Scored, summary.ScreenedOut));
+        Assert.Equal([a.OfferId, b.OfferId], summary.ScreenedOutOfferIds);
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var rows = await context.OfferScores.AsNoTracking().ToListAsync();
+        Assert.Equal(5, rows.Count);
+        foreach (var rejected in new[] { a, b })
+        {
+            var row = rows.Single(r => r.OfferId == rejected.OfferId);
+            Assert.Equal((ScoreStatus.Rejected, (int?)null, (string?)null, 1, (string?)null), (row.Status, row.Score, row.Reason, row.Attempts, row.FailureReason));
+            Assert.Null(row.Gaps);
+            Assert.Equal(rejected.ContentHash, row.ContentHash);
+            Assert.Equal(profile.Version, row.ProfileVersion);
+        }
+
+        // The stored column value is the string 'Rejected'.
+        await using var connection = new NpgsqlConnection(db);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT status FROM offer_scores WHERE offer_id = @id", connection);
+        command.Parameters.AddWithValue("id", a.OfferId);
+        Assert.Equal("Rejected", (string?)await command.ExecuteScalarAsync());
+    }
+
+    // ---- M1-T4 AC2: Rejected rows count as done ---------------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ASecondCascadeRunWithoutChangesCallsNeitherModelAndSkipsAllFiveOffers()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var a = await SeedReadyAsync(db, "a");
+        var b = await SeedReadyAsync(db, "b");
+        var c = await SeedReadyAsync(db, "c");
+        var d = await SeedReadyAsync(db, "d");
+        var e = await SeedReadyAsync(db, "e");
+        var screening = new ScriptedChatClient()
+            .On(a.Marker, ScriptedAnswer.Reply("""{"fit":"reject"}"""))
+            .On(b.Marker, ScriptedAnswer.Reply("""{"fit":"reject"}"""))
+            .On(c.Marker, ScriptedAnswer.Reply("""{"fit":"maybe"}"""))
+            .On(d.Marker, ScriptedAnswer.Reply("""{"fit":"maybe"}"""))
+            .On(e.Marker, ScriptedAnswer.Reply("""{"fit":"maybe"}"""));
+        var ranking = new ScriptedChatClient()
+            .On(c.Marker, ScriptedAnswer.Reply(Answer(70, "C fits.")))
+            .On(d.Marker, ScriptedAnswer.Reply(Answer(60, "D fits.")))
+            .On(e.Marker, ScriptedAnswer.Reply(Answer(50, "E fits.")));
+        await using var services = BuildServices(db, profile, ranking, screening: screening, cascade: true);
+        var job = services.GetRequiredService<IRankingJob>();
+        await job.RunAsync(profile.Snapshot, CancellationToken.None);
+        var screeningCalls = screening.Calls.Count;
+        var rankingCalls = ranking.Calls.Count;
+
+        var summary = await job.RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Equal(screeningCalls, screening.Calls.Count);
+        Assert.Equal(rankingCalls, ranking.Calls.Count);
+        Assert.Equal((0, 0, 0, 5), (summary.Processed, summary.Scored, summary.ScreenedOut, summary.Skipped));
+    }
+
+    // ---- M1-T4 AC3: an invalid screening answer falls through after one call ------------------------------
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("{}")]
+    [InlineData("""{"fit":"no"}""")]
+    [InlineData("{\"fit\":\"\\ud800\"}")]
+    [InlineData("""{"fit":"reject","fit":"maybe"}""")]
+    [Trait("Category", "Integration")]
+    public async Task AnInvalidScreeningAnswerSendsTheOfferToRankingAfterOneScreeningCall(string answer)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var offer = await SeedReadyAsync(db, "invalid");
+        var screening = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(answer));
+        var ranking = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(60, "Fits.")));
+        await using var services = BuildServices(db, profile, ranking, screening: screening, cascade: true);
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Single(screening.CallsFor(offer.Marker));
+        Assert.Single(ranking.CallsFor(offer.Marker));
+        Assert.Equal((1, 0), (summary.Scored, summary.ScreenedOut));
+        Assert.Empty(summary.ScreenedOutOfferIds);
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var row = await context.OfferScores.AsNoTracking().SingleAsync(s => s.OfferId == offer.OfferId);
+        Assert.Equal((ScoreStatus.Succeeded, (int?)60), (row.Status, row.Score));
+    }
+
+    // ---- M1-T4 AC4: a failed or over-limit screening request falls through --------------------------------
+
+    [Theory]
+    [InlineData("request-failed")]
+    [InlineData("input-too-large")]
+    [Trait("Category", "Integration")]
+    public async Task AFailedOrOverLimitScreeningRequestSendsTheOfferToRankingAndWritesNoRejectedRow(string failure)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var offer = await SeedReadyAsync(db, "failed");
+        Exception exception = failure switch
+        {
+            "request-failed" => new LlmRequestFailedException(502, "error status"),
+            _ => new LlmInputTooLargeException(LlmSteps.Screening, LlmLimits.MaxInputTokensSetting(LlmSteps.Screening)),
+        };
+        var screening = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Throw(exception));
+        var ranking = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(60, "Fits.")));
+        await using var services = BuildServices(db, profile, ranking, screening: screening, cascade: true);
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Single(screening.CallsFor(offer.Marker));
+        Assert.Single(ranking.CallsFor(offer.Marker));
+        Assert.Equal((1, 0), (summary.Scored, summary.ScreenedOut));
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var row = await context.OfferScores.AsNoTracking().SingleAsync(s => s.OfferId == offer.OfferId);
+        Assert.Equal(ScoreStatus.Succeeded, row.Status);
+    }
+
+    // ---- M1-T4 AC12: a screening model that is not configured stops the run -------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AScreeningModelThatIsNotConfiguredStopsTheRunWithoutRankingOrARow()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var offer = await SeedReadyAsync(db, "unconfigured");
+        var screening = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Throw(new LlmNotConfiguredException("Llm:Steps:Screening:Model", "is blank")));
+        var ranking = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(60, "Never.")));
+        await using var services = BuildServices(db, profile, ranking, screening: screening, cascade: true);
+
+        await Assert.ThrowsAsync<LlmNotConfiguredException>(() => services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None));
+
+        Assert.Single(screening.Calls);
+        Assert.Empty(ranking.Calls);
+        await using var context = PostgresContainerFixture.NewContext(db);
+        Assert.False(await context.OfferScores.AnyAsync());
+    }
+
+    // ---- M1-T4 AC11: the guard is checked before every screening call --------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AGuardThatClosesAfterARejectedRowIsSavedStopsTheRunBeforeTheNextOfferIsScreened()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var a = await SeedReadyAsync(db, "a");
+        var b = await SeedReadyAsync(db, "b");
+        var railway = FixedEnvironmentVariables.Staging();
+        var screening = new ScriptedChatClient()
+            .On(a.Marker, ScriptedAnswer.Reply("""{"fit":"reject"}"""))
+            .On(b.Marker, ScriptedAnswer.Reply("""{"fit":"reject"}"""));
+        var ranking = new ScriptedChatClient();
+        await using var services = BuildServices(db, profile, ranking, screening: screening, cascade: true, interceptor: new CloseGuardAfterFirstScoreWrite(railway), railway: railway);
+
+        var error = await Assert.ThrowsAsync<PrivateDataLockedException>(() => services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None));
+
+        Assert.Equal(PrivateDataLockReason.Production, error.Reason);
+        var call = Assert.Single(screening.Calls);
+        Assert.Contains(a.Marker, call.Messages[1].Text, StringComparison.Ordinal);
+        Assert.Empty(ranking.Calls);
+        await using var context = PostgresContainerFixture.NewContext(db);
+        Assert.Equal(ScoreStatus.Rejected, (await context.OfferScores.AsNoTracking().SingleAsync(s => s.OfferId == a.OfferId)).Status);
+        Assert.False(await context.OfferScores.AnyAsync(s => s.OfferId == b.OfferId));
+    }
+
+    // ---- M1-T4 AC5: what the screening call carries ---------------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheScreeningCallCarriesTheMarkerAFitEnumSchemaTheEmbeddedScreeningPromptAndPrivateTextOnlyInTheUserMessage()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var offer = await SeedReadyAsync(db, "screened");
+        var screening = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply("""{"fit":"maybe"}"""));
+        var ranking = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(60, "Fits.")));
+        await using var services = BuildServices(db, profile, ranking, screening: screening, cascade: true);
+
+        await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        var call = Assert.Single(screening.Calls);
+        Assert.True(call.ProfileData);
+        Assert.True(call.Options.CarriesProfileData());
+        var format = Assert.IsType<ChatResponseFormatJson>(call.Options?.ResponseFormat);
+        Assert.NotNull(format.Schema);
+        var schema = format.Schema.Value;
+        Assert.Equal("object", schema.GetProperty("type").GetString());
+        Assert.Equal(["fit"], schema.GetProperty("required").EnumerateArray().Select(item => item.GetString()));
+        var fit = schema.GetProperty("properties").GetProperty("fit");
+        Assert.Equal(["reject", "maybe"], fit.GetProperty("enum").EnumerateArray().Select(item => item.GetString()));
+        Assert.Equal(2, call.Messages.Count);
+        Assert.Equal(ChatRole.System, call.Messages[0].Role);
+        Assert.Equal(EmbeddedScreeningPrompt(), call.Messages[0].Text);
+        Assert.Equal(ChatRole.User, call.Messages[1].Role);
+        var user = call.Messages[1].Text;
+        Assert.Contains(profile.CvSummary, user, StringComparison.Ordinal);
+        Assert.Contains(profile.MustHave, user, StringComparison.Ordinal);
+        Assert.Contains(profile.Preference, user, StringComparison.Ordinal);
+        Assert.Contains(offer.Payload, user, StringComparison.Ordinal);
+        Assert.DoesNotContain(profile.CvSentinel, call.Messages[0].Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(offer.Marker, call.Messages[0].Text, StringComparison.Ordinal);
+    }
+
+    // ---- M1-T4 AC7: with the cascade off nothing changes ------------------------------------------------------
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    [Trait("Category", "Integration")]
+    public async Task WithTheCascadeAbsentOrOffTheScreeningClientIsNeverCalledAndEveryPassingOfferIsRanked(bool? cascade)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var a = await SeedReadyAsync(db, "a");
+        var b = await SeedReadyAsync(db, "b");
+        var screening = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("""{"fit":"reject"}"""));
+        var ranking = new ScriptedChatClient()
+            .On(a.Marker, ScriptedAnswer.Reply(Answer(70, "A fits.")))
+            .On(b.Marker, ScriptedAnswer.Reply(Answer(60, "B fits.")));
+        await using var services = BuildServices(db, profile, ranking, screening: screening, cascade: cascade);
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Empty(screening.Calls);
+        Assert.Equal(2, ranking.Calls.Count);
+        Assert.Equal((2, 0, 0m), (summary.Scored, summary.ScreenedOut, summary.ScreeningCostUsd));
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var rows = await context.OfferScores.AsNoTracking().ToListAsync();
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, row => Assert.Equal(ScoreStatus.Succeeded, row.Status));
+    }
+
+    // ---- M1-T4 AC8: screening cost in the totals, the rows and the log ------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ScreeningCostsAreSummedIntoTheRunTotalsTheRejectedRowsAndTheSummaryLog()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var a = await SeedReadyAsync(db, "a");
+        var b = await SeedReadyAsync(db, "b");
+        var c = await SeedReadyAsync(db, "c");
+        var d = await SeedReadyAsync(db, "d");
+        var e = await SeedReadyAsync(db, "e");
+        var screening = new ScriptedChatClient()
+            .On(a.Marker, ScriptedAnswer.Reply("""{"fit":"reject"}""", 0.0001))
+            .On(b.Marker, ScriptedAnswer.Reply("""{"fit":"reject"}""", 0.0001))
+            .On(c.Marker, ScriptedAnswer.Reply("""{"fit":"maybe"}""", 0.0001))
+            .On(d.Marker, ScriptedAnswer.Reply("""{"fit":"maybe"}""", 0.0001))
+            .On(e.Marker, ScriptedAnswer.Reply("""{"fit":"maybe"}""", 0.0001));
+        var ranking = new ScriptedChatClient()
+            .On(c.Marker, ScriptedAnswer.Reply(Answer(70, "C fits."), 0.001))
+            .On(d.Marker, ScriptedAnswer.Reply(Answer(60, "D fits."), 0.001))
+            .On(e.Marker, ScriptedAnswer.Reply(Answer(50, "E fits."), 0.001));
+        var logs = new CollectingLoggerProvider();
+        await using var services = BuildServices(db, profile, ranking, logs: logs, screening: screening, cascade: true);
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Equal(0.0005m, summary.ScreeningCostUsd);
+        Assert.Equal(0.0035m, summary.TotalCostUsd);
+        Assert.Equal(0, summary.CallsWithoutReportedCost);
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var costs = await context.OfferScores.AsNoTracking().ToDictionaryAsync(s => s.OfferId, s => s.CostUsd);
+        Assert.Equal(0.0001m, costs[a.OfferId]);
+        Assert.Equal(0.0001m, costs[b.OfferId]);
+        Assert.Equal(0.001m, costs[c.OfferId]);
+        Assert.Equal(0.001m, costs[d.OfferId]);
+        Assert.Equal(0.001m, costs[e.OfferId]);
+        var info = Assert.Single(logs.Entries, entry => entry.Level == LogLevel.Information && entry.State.Any(p => p.Key == "ScreenedOut"));
+        var state = info.State.ToDictionary(p => p.Key, p => p.Value);
+        Assert.Equal(2, state["ScreenedOut"]);
+        Assert.Equal(0.0005m, state["ScreeningCostUsd"]);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AScreeningReplyWithoutACostCountsAsACallWithoutReportedCostAndLeavesItsRejectedRowsCostNull()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var a = await SeedReadyAsync(db, "a");
+        var b = await SeedReadyAsync(db, "b");
+        var screening = new ScriptedChatClient()
+            .On(a.Marker, ScriptedAnswer.Reply("""{"fit":"reject"}"""))
+            .On(b.Marker, ScriptedAnswer.Reply("""{"fit":"maybe"}""", 0.0001));
+        var ranking = new ScriptedChatClient().On(b.Marker, ScriptedAnswer.Reply(Answer(60, "B fits."), 0.001));
+        await using var services = BuildServices(db, profile, ranking, screening: screening, cascade: true);
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Equal(1, summary.CallsWithoutReportedCost);
+        Assert.Equal(0.0001m, summary.ScreeningCostUsd);
+        Assert.Equal(0.0011m, summary.TotalCostUsd);
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var rows = await context.OfferScores.AsNoTracking().ToDictionaryAsync(s => s.OfferId, s => s);
+        Assert.Equal(ScoreStatus.Rejected, rows[a.OfferId].Status);
+        Assert.Null(rows[a.OfferId].CostUsd);
+        Assert.Equal(0.001m, rows[b.OfferId].CostUsd);
+    }
+
+    // ---- M1-T4 AC9: screening spans and logs stay content-free ------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ScreeningSpansCarryOnlyTheOfferIdProfileVersionAndOutcomeAndNoSpanOrLogHoldsPrivateOrAnswerText()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var rejected = await SeedReadyAsync(db, "rejected");
+        var maybe = await SeedReadyAsync(db, "maybe");
+        var rejectSentinel = $"screen-reject-sentinel-{Guid.NewGuid():N}";
+        var maybeSentinel = $"screen-maybe-sentinel-{Guid.NewGuid():N}";
+        var reasonSentinel = $"reason-sentinel-{Guid.NewGuid():N}";
+        var screening = new ScriptedChatClient()
+            .On(rejected.Marker, ScriptedAnswer.Reply($"{{\"fit\":\"reject\",\"note\":\"{rejectSentinel}\"}}"))
+            .On(maybe.Marker, ScriptedAnswer.Reply($"{{\"fit\":\"maybe\",\"note\":\"{maybeSentinel}\"}}"));
+        var ranking = new ScriptedChatClient().On(maybe.Marker, ScriptedAnswer.Reply(Answer(70, $"Fits well. {reasonSentinel}")));
+        var logs = new CollectingLoggerProvider();
+        var activities = new ConcurrentQueue<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == JobRadarActivitySources.Name,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activities.Enqueue,
+        };
+        ActivitySource.AddActivityListener(listener);
+        await using var services = BuildServices(db, profile, ranking, logs: logs, screening: screening, cascade: true);
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Equal((1, 1), (summary.ScreenedOut, summary.Scored));
+        string[] allowlist = [RankingJob.OfferIdTag, RankingJob.ProfileVersionTag, OfferScreen.OutcomeTag];
+        foreach (var (seeded, outcome) in new[] { (rejected, "reject"), (maybe, "maybe") })
+        {
+            var span = Assert.Single(activities, a => a.OperationName == OfferScreen.SpanName && Equals(a.GetTagItem(RankingJob.OfferIdTag), seeded.OfferId));
+            Assert.Subset(allowlist.ToHashSet(), span.TagObjects.Select(t => t.Key).ToHashSet());
+            Assert.Equal(profile.Version, span.GetTagItem(RankingJob.ProfileVersionTag));
+            Assert.Equal(outcome, span.GetTagItem(OfferScreen.OutcomeTag));
+        }
+
+        var forbidden = profile.NonBlankLines
+            .Concat([profile.CvSentinel, profile.MustSentinel, profile.PrefSentinel, rejectSentinel, maybeSentinel, reasonSentinel, rejected.Marker, maybe.Marker])
+            .ToList();
+        var texts = new List<string>();
+        foreach (var activity in activities)
+        {
+            texts.Add(activity.DisplayName);
+            texts.Add(activity.OperationName);
+            texts.Add(activity.StatusDescription ?? string.Empty);
+            texts.AddRange(activity.TagObjects.Select(t => $"{t.Key}={t.Value}"));
+            foreach (var activityEvent in activity.Events)
+            {
+                texts.Add(activityEvent.Name);
+                texts.AddRange(activityEvent.Tags.Select(t => $"{t.Key}={t.Value}"));
+            }
+        }
+
+        texts.AddRange(logs.Entries.SelectMany(e => e.AllText()));
+        Assert.NotEmpty(logs.Entries);
+        foreach (var text in texts)
+        {
+            foreach (var secret in forbidden)
+            {
+                Assert.DoesNotContain(secret, text, StringComparison.Ordinal);
+            }
+        }
+    }
+
     // ---- helpers ----------------------------------------------------------------------------------------
 
     /// <summary>A ranking model whose answer arrives after the deployment's connection string was changed.</summary>
@@ -789,6 +1196,25 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         public object? GetService(Type serviceType, object? serviceKey = null) => null;
 
         public void Dispose() => inner.Dispose();
+    }
+
+    /// <summary>
+    /// Turns the deployment into production right after the first offer_scores write. Npgsql runs INSERT … RETURNING
+    /// as a reader, so the write is seen in <see cref="ReaderExecutedAsync"/>, not as a non-query.
+    /// </summary>
+    private sealed class CloseGuardAfterFirstScoreWrite(FixedEnvironmentVariables railway) : DbCommandInterceptor
+    {
+        private int _writes;
+
+        public override ValueTask<DbDataReader> ReaderExecutedAsync(DbCommand command, CommandExecutedEventData eventData, DbDataReader result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("INSERT INTO offer_scores", StringComparison.Ordinal) && Interlocked.Increment(ref _writes) == 1)
+            {
+                railway.Set(PrivateDataGuard.EnvironmentNameVariable, "production");
+            }
+
+            return ValueTask.FromResult(result);
+        }
     }
 
     private sealed record TestProfile(string Path, string Version, string CvSummary, string MustHave, string Preference, string CvSentinel, string MustSentinel, string PrefSentinel, IReadOnlyList<string> NonBlankLines, ProfileSnapshot Snapshot);
@@ -834,11 +1260,18 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         int? maxAttempts = null,
         CollectingLoggerProvider? logs = null,
         bool open = true,
-        CountingCommandInterceptor? interceptor = null,
-        FixedEnvironmentVariables? railway = null)
+        DbCommandInterceptor? interceptor = null,
+        FixedEnvironmentVariables? railway = null,
+        IChatClient? screening = null,
+        bool? cascade = null)
     {
-        var services = BaseServices(connectionString, maxAttempts, logs, out _, open, interceptor, railway);
+        var services = BaseServices(connectionString, maxAttempts, logs, out _, open, interceptor, railway, cascade);
         services.AddKeyedSingleton(LlmSteps.Ranking, ranking);
+        if (screening is not null)
+        {
+            services.AddKeyedSingleton(LlmSteps.Screening, screening);
+        }
+
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
     }
 
@@ -860,13 +1293,19 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         CollectingLoggerProvider? logs,
         out Dictionary<string, string?> settings,
         bool open = true,
-        CountingCommandInterceptor? interceptor = null,
-        FixedEnvironmentVariables? railway = null)
+        DbCommandInterceptor? interceptor = null,
+        FixedEnvironmentVariables? railway = null,
+        bool? cascade = null)
     {
         settings = PrivateDataTestSettings.Open();
         if (maxAttempts is { } attempts)
         {
             settings["Ranking:MaxAttempts"] = attempts.ToString(CultureInfo.InvariantCulture);
+        }
+
+        if (cascade is { } enabled)
+        {
+            settings["Ranking:Cascade:Enabled"] = enabled ? "true" : "false";
         }
 
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
@@ -1016,6 +1455,14 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
     private static string EmbeddedPrompt()
     {
         using var stream = typeof(RankingJob).Assembly.GetManifestResourceStream("JobRadar.Core.Ranking.Prompts.ranking.md");
+        Assert.NotNull(stream);
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    private static string EmbeddedScreeningPrompt()
+    {
+        using var stream = typeof(RankingJob).Assembly.GetManifestResourceStream("JobRadar.Core.Ranking.Prompts.screening.md");
         Assert.NotNull(stream);
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
