@@ -1,7 +1,5 @@
 using System.Diagnostics;
 using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
 using System.Text;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Telemetry;
@@ -157,7 +155,7 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
     {
         var keys = SyntheticLangfuseKeys.Create("api-resolve-away");
         await using var receiver = new OtlpTestReceiver();
-        var away = NonLoopbackAddress();
+        var away = TestNetwork.NonLoopbackAddress();
         using var offMachine = RecordingTcpProxy.TryListenOn(away, receiver.Port);
         var spans = new InMemorySpans();
         var logs = new CollectingLoggerProvider();
@@ -187,7 +185,7 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
     {
         var keys = SyntheticLangfuseKeys.Create("api-resolve-loopback");
         await using var receiver = new OtlpTestReceiver();
-        var away = NonLoopbackAddress();
+        var away = TestNetwork.NonLoopbackAddress();
         using var offMachine = RecordingTcpProxy.TryListenOn(away, receiver.Port);
         var spans = new InMemorySpans();
         // The non-loopback address comes first; it must be skipped, not tried. The system's own loopback addresses
@@ -462,100 +460,4 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
             Assert.DoesNotContain(value, e.Name, StringComparison.Ordinal);
             Assert.DoesNotContain(value, e.Text, StringComparison.Ordinal);
         }));
-
-    /// <summary>A non-loopback address of this machine, or a documentation address (TEST-NET-1) when it has none.</summary>
-    private static IPAddress NonLoopbackAddress() =>
-        NetworkInterface.GetAllNetworkInterfaces()
-            .Where(n => n.OperationalStatus == OperationalStatus.Up)
-            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
-            .Select(a => a.Address)
-            .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a))
-        ?? IPAddress.Parse("192.0.2.1");
-
-    /// <summary>Answers one host name with fixed addresses (as a hijacked or misconfigured resolver would) and counts lookups.</summary>
-    private sealed class FixedHostResolver(string host, params IPAddress[] addresses) : TelemetryHostResolver
-    {
-        private int _lookups;
-
-        public int Lookups => Volatile.Read(ref _lookups);
-
-        public override Task<IPAddress[]> ResolveAsync(string requested, CancellationToken cancellationToken)
-        {
-            Interlocked.Increment(ref _lookups);
-            return string.Equals(requested, host, StringComparison.OrdinalIgnoreCase)
-                ? Task.FromResult(addresses)
-                : base.ResolveAsync(requested, cancellationToken);
-        }
-    }
-
-    /// <summary>A proxy that sends only requests for one loopback port to <paramref name="proxy"/> and bypasses the rest.</summary>
-    private sealed class OnlyPortProxy(Uri proxy, int port) : IWebProxy
-    {
-        public ICredentials? Credentials { get; set; }
-
-        public Uri? GetProxy(Uri destination) => proxy;
-
-        public bool IsBypassed(Uri host) => host.Port != port;
-    }
-
-    /// <summary>A loopback TCP listener standing in for a proxy: it counts connections and closes them.</summary>
-    private sealed class RecordingTcpProxy : IDisposable
-    {
-        private readonly TcpListener _listener;
-        private readonly CancellationTokenSource _stop = new();
-        private int _connections;
-
-        public RecordingTcpProxy()
-            : this(IPAddress.Loopback, 0)
-        {
-        }
-
-        private RecordingTcpProxy(IPAddress address, int port)
-        {
-            _listener = new TcpListener(address, port);
-            _listener.Start();
-            var bound = (IPEndPoint)_listener.LocalEndpoint;
-            Address = new Uri($"http://{bound.Address}:{bound.Port}");
-            _ = Task.Run(AcceptLoopAsync);
-        }
-
-        public Uri Address { get; }
-
-        /// <summary>Listens on <paramref name="address"/>:<paramref name="port"/>, or returns null when this machine can't bind it.</summary>
-        public static RecordingTcpProxy? TryListenOn(IPAddress address, int port)
-        {
-            try
-            {
-                return new RecordingTcpProxy(address, port);
-            }
-            catch (SocketException)
-            {
-                return null;
-            }
-        }
-
-        public int Connections => Volatile.Read(ref _connections);
-
-        public void Dispose()
-        {
-            _stop.Cancel();
-            _listener.Stop();
-            _stop.Dispose();
-        }
-
-        private async Task AcceptLoopAsync()
-        {
-            try
-            {
-                while (true)
-                {
-                    using var connection = await _listener.AcceptTcpClientAsync(_stop.Token);
-                    Interlocked.Increment(ref _connections);
-                }
-            }
-            catch (Exception exception) when (exception is OperationCanceledException or SocketException or ObjectDisposedException)
-            {
-            }
-        }
-    }
 }

@@ -21,11 +21,17 @@ public sealed class OtlpTestReceiver : IAsyncDisposable
     private readonly HttpListener _listener = new();
     private readonly ConcurrentQueue<OtlpRequest> _requests = new();
     private readonly Task _loop;
-    private readonly HttpStatusCode _status;
+    private readonly Func<string, string, byte[], HttpStatusCode> _responder;
 
     public OtlpTestReceiver(HttpStatusCode status = HttpStatusCode.OK)
+        : this((_, _, _) => status)
     {
-        _status = status;
+    }
+
+    /// <summary>Answers each request with the status <paramref name="responder"/> picks from its method, path and body.</summary>
+    public OtlpTestReceiver(Func<string, string, byte[], HttpStatusCode> responder)
+    {
+        _responder = responder;
         Port = FreeLoopbackPort();
         _listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
         // Also answers requests addressed to "localhost", for endpoints configured by host name.
@@ -106,8 +112,12 @@ public sealed class OtlpTestReceiver : IAsyncDisposable
             var headers = context.Request.Headers.AllKeys
                 .OfType<string>()
                 .ToDictionary(k => k, k => context.Request.Headers[k] ?? string.Empty, StringComparer.OrdinalIgnoreCase);
-            var request = new OtlpRequest(context.Request.HttpMethod, context.Request.Url?.AbsolutePath ?? string.Empty, headers, body.ToArray(), _status);
-            context.Response.StatusCode = (int)_status;
+            var method = context.Request.HttpMethod;
+            var path = context.Request.Url?.AbsolutePath ?? string.Empty;
+            var bytes = body.ToArray();
+            var status = _responder(method, path, bytes);
+            var request = new OtlpRequest(method, path, headers, bytes, status);
+            context.Response.StatusCode = (int)status;
             context.Response.Close();
             // Recorded only once answered, so a recorded request is one the exporter got a response to.
             _requests.Enqueue(request);
@@ -165,6 +175,8 @@ public sealed class ProtoMessage
 
     public string? Text(int field) => LengthDelimited(field).Select(bytes => Encoding.UTF8.GetString(bytes)).FirstOrDefault();
 
+    public byte[]? Bytes(int field) => LengthDelimited(field).FirstOrDefault();
+
     public ulong? Varint(int field) => _fields.Where(f => f.Field == field && f.Bytes is null).Select(f => (ulong?)f.Varint).FirstOrDefault();
 
     private IEnumerable<byte[]> LengthDelimited(int field)
@@ -199,8 +211,8 @@ public static class Otlp
     /// <summary>Span.SpanKind values (opentelemetry-proto).</summary>
     public const ulong SpanKindServer = 2;
 
-    /// <summary>One span with the service.name of its resource.</summary>
-    public sealed record Span(string ServiceName, string Name, ulong Kind, IReadOnlyDictionary<string, string> Attributes, ulong StatusCode);
+    /// <summary>One span with the service.name of its resource and its 32-hex-digit trace id.</summary>
+    public sealed record Span(string ServiceName, string Name, ulong Kind, IReadOnlyDictionary<string, string> Attributes, ulong StatusCode, string TraceId);
 
     /// <summary>One metric name with the service.name of its resource.</summary>
     public sealed record Metric(string ServiceName, string Name);
@@ -216,7 +228,7 @@ public static class Otlp
         let service = ServiceName(resource)
         from scope in resource.Messages(2)
         from span in scope.Messages(2)
-        select new Span(service, span.Text(5) ?? string.Empty, span.Varint(6) ?? 0, Attributes(span, 9), span.Message(15)?.Varint(3) ?? 0);
+        select new Span(service, span.Text(5) ?? string.Empty, span.Varint(6) ?? 0, Attributes(span, 9), span.Message(15)?.Varint(3) ?? 0, Convert.ToHexString(span.Bytes(1) ?? []).ToLowerInvariant());
 
     // ExportMetricsServiceRequest.resource_metrics=1; ResourceMetrics.resource=1, scope_metrics=2; ScopeMetrics.metrics=2; Metric.name=1.
     public static IEnumerable<Metric> Metrics(IEnumerable<OtlpRequest> requests) =>
