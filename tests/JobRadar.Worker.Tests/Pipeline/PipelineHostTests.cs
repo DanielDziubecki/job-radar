@@ -409,11 +409,22 @@ public sealed class PipelineHostTests(PostgresContainerFixture postgres) : IClas
 
     private sealed class OpenGate : IPipelineRunGate
     {
+        private DateTimeOffset? _lastStart;
+
         public Task<IAsyncDisposable> AcquireAsync(CancellationToken cancellationToken) => Task.FromResult<IAsyncDisposable>(new Released());
 
         public Task<bool> IsPausedAsync(CancellationToken cancellationToken) => Task.FromResult(false);
 
         public Task SetPausedAsync(bool paused, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task RecordScheduledRunStartAsync(DateTimeOffset startedAt, CancellationToken cancellationToken)
+        {
+            _lastStart = startedAt;
+            return Task.CompletedTask;
+        }
+
+        public Task<SchedulerStatus> GetStatusAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(new SchedulerStatus(false, false, _lastStart));
 
         private sealed class Released : IAsyncDisposable
         {
