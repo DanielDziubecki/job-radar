@@ -39,7 +39,7 @@ Every other variable on these services is owned by the file too, except the ones
 secrets `Llm__ApiKey` and `Digest__LinkSigningKey`, the api's Google sign-in settings `Auth__*` and
 its proxy networks `ForwardedHeaders__*` (see "Google sign-in" below), the optional
 `Telemetry__*` and `Profile__Path`, `PrivateData__*` (see "Private data" below), and the worker's LLM and cost settings `Llm__Steps__*`,
-`Llm__Embeddings__*`, `Llm__Limits__*` and `CostProjection__*` ("Cost approval" below). Those live only in Railway. A variable added by hand in Railway and not ignored
+`Llm__Embeddings__*`, `Llm__Limits__*`, `CostProjection__*` and `Ranking__Cascade__*` ("Cost approval" below). Those live only in Railway. A variable added by hand in Railway and not ignored
 shows up in the next plan as a removal.
 
 Not in the file, because Railway's IaC does not cover them yet: the environments themselves, the
@@ -342,23 +342,25 @@ Exit codes: `0` approved (logged with the projected total, its share of the budg
 above 80% of the budget, $24, it is logged as a warning and the row has `warning = true`); `2` no approval, with one
 reason code logged (`unpinned_model`, `unsupported_route`, `missing_price`, `invalid_price`,
 `unsupported_token_bound`, `uncovered_charge`, `invalid_limit`, `invalid_volume`, `invalid_retries`,
-`unsupported_endpoint` or `over_budget`) and at most the setting's name; `1` an operational failure (the database,
+`invalid_cascade`, `unsupported_endpoint` or `over_budget`) and at most the setting's name; `1` an operational failure (the database,
 say), logged with the exception type only.
 
 What it needs, all as worker variables in Railway:
 
 - **Pinned models.** `Llm__Steps__Extraction__Model`, `Llm__Steps__Ranking__Model` and `Llm__Embeddings__Model` must
   be plain `vendor/model` slugs (lowercase). A preset (`@…`) or `openrouter/…` router gives `unpinned_model`, a
-  `:variant` gives `unsupported_route`. `Llm__BaseUrl` must be unset or the OpenRouter default.
+  `:variant` gives `unsupported_route`. `Llm__BaseUrl` must be unset or the OpenRouter default. With the cascade on
+  (below), `Llm__Steps__Screening__Model` must be a pinned slug too, under the same rules.
 - **All six limits, set explicitly.** `Llm__Limits__Extraction__MaxInputTokens` and `__MaxOutputTokens`,
   `Llm__Limits__Ranking__MaxInputTokens` and `__MaxOutputTokens`, `Llm__Limits__Embeddings__MaxInputTokens` and
   `__MaxBatchSize`, each a whole number of at least 1. These are the limits the worker enforces: a chat request whose
   complete JSON body is over MaxInputTokens UTF-8 bytes is refused before sending (the offer is stored as
   `Failed`/`input_too_large`), every chat request carries `max_tokens` = MaxOutputTokens, an embedding input over its
   limit is never sent, and embedding calls hold at most MaxBatchSize inputs. Nothing is ever truncated. Without these
-  settings the worker uses built-in defaults (64000/4096, 64000/2048, 8000 and 16), but `cost-project` gives
+  settings the worker uses built-in defaults (64000/4096, 64000/2048, 8000 and 16; screening 64000/256), but `cost-project` gives
   `invalid_limit`. Only an absent variable takes its default: a blank one is refused like a malformed one (the call
-  fails naming the setting, nothing is sent), so delete a variable to go back to the default.
+  fails naming the setting, nothing is sent), so delete a variable to go back to the default. With the cascade on,
+  `Llm__Limits__Screening__MaxInputTokens` and `__MaxOutputTokens` are required as well, under the same rules.
 - **Retries.** `Extraction__MaxAttempts` and `Ranking__MaxAttempts` (1–5, default 2 when the variable is absent; a
   blank or non-numeric value gives `invalid_retries`). Every attempt is priced in full, failed ones included. Both
   variables are in the config-as-code ignore list (`.railway/railway.ts`), so a config apply keeps a value set in
@@ -395,10 +397,31 @@ What it needs, all as worker variables in Railway:
 - **Volumes**, upper bounds on paid work with backlog and retries included: `CostProjection__Volumes__ExtractedOffersPerDay`,
   `__RankedOffersPerDay` and `__EmbeddedInputsPerDay` (each at least 1), `__CvReplacementsPerMonth` and
   `__OffersRescoredPerCvReplacement` (each 0 or more).
+- **The ranking cascade.** `Ranking__Cascade__Enabled` (default false when absent; a non-boolean value gives
+  `invalid_cascade`) turns on the cheap screening model before strong ranking. While it is on, `cost-project`
+  also requires `Llm__Steps__Screening__Model` (pinned), both `Llm__Limits__Screening__*` limits and a price entry
+  for the screening model, and prices one screening call per ranked and per rescored offer (never retried, worst
+  case: every offer falls through to the strong model). The flag, the screening model and its limits join the
+  approval's hash, so turning the cascade on or off invalidates an approval recorded with the other value. While it
+  is off, stray screening model and limit settings change neither the projection nor the hash; a screening price
+  entry still changes the hash, like any price entry. All of these variables are in the config-as-code ignore list
+  (`.railway/railway.ts`), so a config apply keeps values set in Railway.
+
+  **Rolling the cascade out** (manual; nothing enforces approvals at run time today):
+  1. Pause the scheduler: `dotnet JobRadar.Worker.dll scheduler pause`.
+  2. Set `Ranking__Cascade__Enabled=true`, `Llm__Steps__Screening__Model`, both `Llm__Limits__Screening__*` limits
+     and the screening model's `CostProjection__Prices__<n>__*` entry in Railway, and redeploy the worker so it
+     picks them up.
+  3. Run `dotnet JobRadar.Worker.dll cost-project` until it exits 0 (fix the setting it names and run it again).
+     Only then resume (`scheduler resume`) or run `run-pipeline`.
+  4. If `cost-project` refuses and the settings cannot be fixed, set `Ranking__Cascade__Enabled` back to false
+     (and redeploy) before resuming. Adding or changing any price entry already voids existing approvals, cascade
+     on or off, so re-run `cost-project` after any price change.
 
 How it prices a 31-day month: each extraction or ranking attempt at MaxInputTokens + RequestOverheadTokens input
 tokens, MaxOutputTokens output tokens and RequestUsd, × MaxAttempts; rescoring after CV replacements the same way, at
-the ranking model; embeddings at ceil(EmbeddedInputsPerDay / MaxBatchSize) requests per deduplication attempt, each
+the ranking model; with the cascade on, one screening call per ranked and per rescored offer at the screening
+model and limits (no retries); embeddings at ceil(EmbeddedInputsPerDay / MaxBatchSize) requests per deduplication attempt, each
 input at MaxInputTokens and each request with its overhead and RequestUsd, × 3 attempts a day. The sum is exact (no
 intermediate rounding, fractional overheads included), so a total of exactly $30.00 is approved and any charge above
 it gives `over_budget`; a reported amount that a decimal
