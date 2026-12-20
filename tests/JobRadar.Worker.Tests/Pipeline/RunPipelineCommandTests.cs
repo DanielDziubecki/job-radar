@@ -35,7 +35,7 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
     private const string UnrelatedUrl = "https://example.test/offers/unrelated-eligible-offer";
 
     private static readonly string[] ReportKeys =
-        ["run_id", "digest_id", "fixture", "status", "rehearsal_id", "batch_offers", "batch_embedded", "batch_new_groups", "preview_offer_ids", "input_mode", "hard_filter_rejections", "hard_filter_rejection_ids"];
+        ["run_id", "digest_id", "fixture", "status", "rehearsal_id", "batch_offers", "batch_embedded", "batch_new_groups", "preview_offer_ids", "preview_offer_companies", "input_mode", "hard_filter_rejections", "hard_filter_rejection_ids"];
 
     private readonly string _root = Directory.CreateTempSubdirectory("jobradar-run-pipeline-").FullName;
 
@@ -263,13 +263,18 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
 
         Assert.Equal(0, preview.ExitCode);
         Assert.Equal(
-            ["run_id", "digest_id", "fixture", "rehearsal_id", "batch_offers", "batch_embedded", "batch_new_groups", "input_mode", "hard_filter_rejections", "hard_filter_rejection_ids", "preview_offer_ids", "status"],
+            ["run_id", "digest_id", "fixture", "rehearsal_id", "batch_offers", "batch_embedded", "batch_new_groups", "input_mode", "hard_filter_rejections", "hard_filter_rejection_ids", "preview_offer_ids", "preview_offer_companies", "status"],
             preview.Report.Keys);
         Assert.Equal("none", preview.Report["digest_id"]);
         var previewIds = preview.Report["preview_offer_ids"].Split(',').Select(long.Parse).ToList();
         Assert.NotEmpty(previewIds);
         var batch = await BatchOffersAsync(database, preview.Report["rehearsal_id"]);
         Assert.All(previewIds, id => Assert.Contains(id, batch.Select(o => o.OfferId)));
+        // The rehearsal preview names each top-N offer's company beside its id, in the same order, so the staging
+        // check can save the exact Company filter without a database lookup.
+        Assert.Equal(
+            previewIds.Select(id => batch.Single(o => o.OfferId == id).Company).ToList(),
+            preview.Report["preview_offer_companies"].Split(',').ToList());
         Assert.Equal(0, await CountAsync(database, "digests"));
         Assert.Equal(0, await CountAsync(database, "digest_items"));
         Assert.Empty(sender.Sent);
@@ -310,8 +315,13 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         Assert.NotEmpty(previewIds);
         var chosen = previewIds[0];
 
-        // The staging check's single Company filter for the chosen offer's company, everything else cleared.
-        await SaveCompanyFilterAsync(database, await CompanyOfAsync(database, chosen));
+        // The staging check's single Company filter, everything else cleared: the company comes from the preview
+        // report itself (preview_offer_companies, in preview_offer_ids order), as the runbook reads it.
+        var companies = preview.Report["preview_offer_companies"].Split(',');
+        Assert.Equal(previewIds.Count, companies.Length);
+        var batch = await BatchOffersAsync(database, preview.Report["rehearsal_id"]);
+        Assert.Equal(previewIds.Select(id => batch.Single(o => o.OfferId == id).Company).ToList(), companies.ToList());
+        await SaveCompanyFilterAsync(database, companies[0]);
 
         var publish = await RunAsync(["run-pipeline", "--batch", preview.Report["rehearsal_id"]], database, settings: settings);
 
@@ -367,6 +377,7 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         Assert.Equal(1, partial.ExitCode);
         Assert.Equal("failed", partial.Report["status"]);
         Assert.Equal(string.Empty, partial.Report["preview_offer_ids"]);
+        Assert.Equal(string.Empty, partial.Report["preview_offer_companies"]);
         Assert.Equal(0, await CountAsync(database, "digests"));
         var id = partial.Report["rehearsal_id"];
 
@@ -439,7 +450,8 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         public void Add(string key, string value) => _entries.Add(new(key, value));
     }
 
-    [GeneratedRegex("^([a-z_]+)=([0-9a-zA-Z,_\\-]*)$")]
+    // Company names in preview_offer_companies carry spaces; every other value stays ids, counts and modes.
+    [GeneratedRegex("^([a-z_]+)=([0-9a-zA-Z,_\\- ]*)$")]
     private static partial Regex ReportLine();
 
     private async Task<CommandRun> RunAsync(
@@ -568,13 +580,6 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         var filters = Assert.IsType<HardFilters>(HardFilters.Validate(new HardFilterInput(Company: company)).Filters);
         await using var context = PostgresContainerFixture.NewContext(database);
         await OwnerProfileStore.SaveHardFiltersAsync(OpenGuard(), context, filters, DateTimeOffset.UtcNow, CancellationToken.None);
-    }
-
-    private static async Task<string> CompanyOfAsync(string database, long offerId)
-    {
-        await using var context = PostgresContainerFixture.NewContext(database);
-        var company = await context.Offers.Where(o => o.Id == offerId).Select(o => o.Company).SingleAsync();
-        return Assert.IsType<string>(company);
     }
 
     private static PrivateDataGuard OpenGuard() => new(
