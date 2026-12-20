@@ -901,7 +901,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
     /// <summary>The database seam with no saved owner_profile row.</summary>
     private sealed class NoOwnerProfile : IRunStartInputsReader
     {
-        public Task<RunStartInputs> ReadAsync(DateTimeOffset runStart, CancellationToken cancellationToken) =>
+        public Task<RunStartInputs> ReadAsync(TimeProvider clock, CancellationToken cancellationToken) =>
             Task.FromResult(new RunStartInputs(null, null));
     }
 
