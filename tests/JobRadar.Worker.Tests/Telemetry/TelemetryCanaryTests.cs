@@ -28,6 +28,8 @@ public sealed class TelemetryCanaryTests
         using var body = new ByteArrayContent(Encoding.UTF8.GetBytes($"surrounding-before {canary.Value} surrounding-after"));
         using var response = await client.PostAsync(new Uri($"{receiver.BaseUrl}/v1/anything"), body);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        // The receiver records a request just after answering it; wait so the assertion cannot race the enqueue.
+        Assert.True(await receiver.WaitUntilAsync(r => r.Count == 1), "the receiver never recorded the request");
 
         var failure = Assert.ThrowsAny<XunitException>(() => canary.AssertAbsentFrom(receiver));
 
@@ -45,6 +47,8 @@ public sealed class TelemetryCanaryTests
         using var body = new ByteArrayContent(Encoding.UTF8.GetBytes($"clean body {TelemetryCanary.Create().Value}"));
         using var response = await client.PostAsync(new Uri($"{receiver.BaseUrl}/v1/anything"), body);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        // Wait for the recording so the absence assertion cannot pass vacuously before the request lands.
+        Assert.True(await receiver.WaitUntilAsync(r => r.Count == 1), "the receiver never recorded the request");
 
         canary.AssertAbsentFrom(receiver);
     }
