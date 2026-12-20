@@ -274,6 +274,7 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             scheduler.HasKey(p => p.Id);
             scheduler.Property(p => p.Id).ValueGeneratedNever();
             scheduler.Property(p => p.UpdatedAt).HasColumnType("timestamp with time zone");
+            scheduler.Property(p => p.LastRunStartedAt).HasColumnType("timestamp with time zone");
         });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())

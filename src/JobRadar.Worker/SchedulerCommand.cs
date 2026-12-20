@@ -1,3 +1,4 @@
+using System.Globalization;
 using JobRadar.Worker.Pipeline;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -5,9 +6,11 @@ using Microsoft.Extensions.Logging;
 namespace JobRadar.Worker;
 
 /// <summary>
-/// The <c>scheduler pause</c> and <c>scheduler resume</c> commands. Pause sets <c>pipeline_scheduler.paused</c>, then
-/// takes and releases the run lock, waiting with no time limit, so it returns only after a run in progress has ended;
-/// later due runs are skipped. Resume clears the flag. Prints <c>scheduler=paused</c> or <c>scheduler=resumed</c>; exits 0,
+/// The <c>scheduler pause</c>, <c>scheduler resume</c> and <c>scheduler status</c> commands. Pause sets
+/// <c>pipeline_scheduler.paused</c>, then takes and releases the run lock, waiting with no time limit, so it returns
+/// only after a run in progress has ended; later due runs are skipped. Resume clears the flag. Status reports the
+/// paused flag, whether a run holds the lock right now (probed without waiting) and the last due scheduled run's
+/// start, as content-free key=value lines. Prints <c>scheduler=paused</c> or <c>scheduler=resumed</c>; exits 0,
 /// 1 on an operational failure (exception type logged to stderr) and 2 on bad arguments.
 /// </summary>
 internal static partial class SchedulerCommand
@@ -19,7 +22,7 @@ internal static partial class SchedulerCommand
     public static async Task<int> RunAsync(IServiceProvider services, string? action, TextWriter stdout, CancellationToken cancellationToken)
     {
         var logger = services.GetRequiredService<ILoggerFactory>().CreateLogger(LoggerCategory);
-        if (action is not ("pause" or "resume"))
+        if (action is not ("pause" or "resume" or "status"))
         {
             LogBadArguments(logger);
             await stdout.WriteLineAsync("refused=bad_arguments").ConfigureAwait(false);
@@ -38,11 +41,20 @@ internal static partial class SchedulerCommand
                 LogPaused(logger);
                 await stdout.WriteLineAsync("scheduler=paused").ConfigureAwait(false);
             }
-            else
+            else if (action == "resume")
             {
                 await gate.SetPausedAsync(false, cancellationToken).ConfigureAwait(false);
                 LogResumed(logger);
                 await stdout.WriteLineAsync("scheduler=resumed").ConfigureAwait(false);
+            }
+            else
+            {
+                var status = await gate.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+                await stdout.WriteLineAsync("scheduler=" + (status.Paused ? "paused" : "running")).ConfigureAwait(false);
+                await stdout.WriteLineAsync("run_in_progress=" + (status.RunInProgress ? "true" : "false")).ConfigureAwait(false);
+                await stdout.WriteLineAsync("last_scheduled_run_start=" + (status.LastScheduledRunStart is { } last
+                    ? last.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)
+                    : "none")).ConfigureAwait(false);
             }
 
             return 0;
@@ -54,7 +66,7 @@ internal static partial class SchedulerCommand
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "scheduler refused: invalid arguments (usage: scheduler pause|resume)")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "scheduler refused: invalid arguments (usage: scheduler pause|resume|status)")]
     private static partial void LogBadArguments(ILogger logger);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Scheduler paused; no run is in progress")]

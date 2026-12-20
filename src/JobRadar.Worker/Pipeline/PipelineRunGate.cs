@@ -20,7 +20,23 @@ public interface IPipelineRunGate
 
     /// <summary>Sets the scheduler's paused flag.</summary>
     Task SetPausedAsync(bool paused, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Records when a due scheduled run started processing, before the paused flag is read: even a run then skipped
+    /// while paused is scheduled activity, and the staging check (#72) must not span <c>Pipeline:RunAt</c>. Manual
+    /// <c>run-pipeline</c> runs never call this.
+    /// </summary>
+    Task RecordScheduledRunStartAsync(DateTimeOffset startedAt, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The scheduler's state for <c>scheduler status</c>: the paused flag, whether a run holds the lock right now
+    /// (probed without waiting), and the last recorded scheduled run start.
+    /// </summary>
+    Task<SchedulerStatus> GetStatusAsync(CancellationToken cancellationToken);
 }
+
+/// <summary>The scheduler's state as <c>scheduler status</c> reports it; a null last start means no due run yet.</summary>
+public sealed record SchedulerStatus(bool Paused, bool RunInProgress, DateTimeOffset? LastScheduledRunStart);
 
 /// <summary>
 /// The Postgres gate: a session-level <c>pg_advisory_lock</c> on <see cref="LockKey"/>, held on a connection of its own
@@ -35,6 +51,9 @@ public sealed class PostgresPipelineRunGate(IDbConnectionFactory connections) : 
     private const string LockSql = "SELECT pg_advisory_lock(5363613787182358898)";
     private const string UnlockSql = "SELECT pg_advisory_unlock(5363613787182358898)";
     private const string SetPausedSql = "INSERT INTO pipeline_scheduler (id, paused, updated_at) VALUES (1, @paused, now()) ON CONFLICT (id) DO UPDATE SET paused = EXCLUDED.paused, updated_at = EXCLUDED.updated_at";
+    private const string RecordStartSql = "UPDATE pipeline_scheduler SET last_run_started_at = @startedAt WHERE id = 1";
+    private const string StatusSql = "SELECT paused, last_run_started_at FROM pipeline_scheduler WHERE id = 1";
+    private const string TryLockSql = "SELECT pg_try_advisory_lock(5363613787182358898)";
 
     /// <inheritdoc />
     public async Task<IAsyncDisposable> AcquireAsync(CancellationToken cancellationToken)
@@ -82,6 +101,59 @@ public sealed class PostgresPipelineRunGate(IDbConnectionFactory connections) : 
             parameter.Value = paused;
             command.Parameters.Add(parameter);
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task RecordScheduledRunStartAsync(DateTimeOffset startedAt, CancellationToken cancellationToken)
+    {
+        var connection = await connections.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using (connection.ConfigureAwait(false))
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = RecordStartSql;
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = "startedAt";
+            parameter.Value = startedAt.ToUniversalTime();
+            command.Parameters.Add(parameter);
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<SchedulerStatus> GetStatusAsync(CancellationToken cancellationToken)
+    {
+        var paused = false;
+        DateTimeOffset? lastStart = null;
+        var connection = await connections.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using (connection.ConfigureAwait(false))
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = StatusSql;
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                paused = reader.GetBoolean(0);
+                lastStart = await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false)
+                    ? null
+                    : reader.GetFieldValue<DateTimeOffset>(1);
+            }
+        }
+
+        // A run in progress holds the lock on its own session: try it without waiting, and give it straight back.
+        var probe = await connections.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using (probe.ConfigureAwait(false))
+        {
+            await using var command = probe.CreateCommand();
+            command.CommandText = TryLockSql;
+            var acquired = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+            if (acquired)
+            {
+                command.CommandText = UnlockSql;
+                await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            return new SchedulerStatus(paused, !acquired, lastStart);
         }
     }
 

@@ -175,6 +175,54 @@ public sealed class SchedulerGateTests(PostgresContainerFixture postgres) : ICla
         Assert.True(await PausedAsync(database));
     }
 
+    // ---- #72: the last scheduled run start is the staging check's evidence ----------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ADueScheduledRunRecordsItsStartEvenWhenThePausedSchedulerSkipsIt()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var scheduled = new BlockingPipeline("scheduled", new ConcurrentQueue<string>(), block: false);
+        var time = new FakeTimeProvider(Start);
+        var logs = new CollectingLoggerProvider();
+        Assert.Equal(0, await RunCommandAsync(["scheduler", "pause"], database));
+        using var host = BuildScheduledHost(database, time, scheduled, logs);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+        Assert.Null(await LastRunStartedAsync(database));
+
+        await AdvanceTo(time, FirstRunAt);
+        await WaitFor(() => logs.Entries.Any(IsPausedSkip), "the paused skip was never logged");
+
+        // Even a skipped due run is scheduled activity: the staging check must not span RunAt.
+        Assert.Equal(FirstRunAt, await LastRunStartedAsync(database));
+        Assert.Empty(scheduled.Calls);
+        await host.StopAsync();
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ADueScheduledRunThatRunsRecordsItsStartAndAManualRunPipelineLeavesItUnchanged()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var scheduled = new BlockingPipeline("scheduled", new ConcurrentQueue<string>(), block: false);
+        var time = new FakeTimeProvider(Start);
+        using var host = BuildScheduledHost(database, time, scheduled, new CollectingLoggerProvider());
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        await AdvanceTo(time, FirstRunAt);
+        await WaitFor(() => !scheduled.Calls.IsEmpty, "the scheduled run never started");
+        Assert.Equal(FirstRunAt, await LastRunStartedAsync(database));
+
+        // The staging check's preview and publication are manual runs: they must not move the scheduled-run evidence.
+        var manual = new BlockingPipeline("manual", new ConcurrentQueue<string>(), block: false);
+        Assert.Equal(0, await RunCommandAsync(["run-pipeline"], database, manual));
+        Assert.Single(manual.Calls);
+        Assert.Equal(FirstRunAt, await LastRunStartedAsync(database));
+        await host.StopAsync();
+    }
+
     // ---- helpers ----------------------------------------------------------------------------------------------------
 
     private static bool IsPausedSkip(CapturedLogEntry entry) =>
@@ -192,6 +240,12 @@ public sealed class SchedulerGateTests(PostgresContainerFixture postgres) : ICla
     {
         await using var context = PostgresContainerFixture.NewContext(database);
         return await context.PipelineSchedulers.Where(s => s.Id == 1).Select(s => s.Paused).SingleAsync();
+    }
+
+    private static async Task<DateTimeOffset?> LastRunStartedAsync(string database)
+    {
+        await using var context = PostgresContainerFixture.NewContext(database);
+        return await context.PipelineSchedulers.Where(s => s.Id == 1).Select(s => s.LastRunStartedAt).SingleAsync();
     }
 
     /// <summary>Takes the run lock on a session of its own, as another run would.</summary>

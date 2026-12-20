@@ -26,4 +26,10 @@ public sealed class PipelineScheduler
 
     /// <summary>When the flag was last set, in UTC.</summary>
     public DateTimeOffset UpdatedAt { get; private set; }
+
+    /// <summary>
+    /// When the last due scheduled run started processing (even one then skipped while paused), in UTC; null until
+    /// the first due run. The staging check compares it across the check to prove no scheduled run happened.
+    /// </summary>
+    public DateTimeOffset? LastRunStartedAt { get; private set; }
 }

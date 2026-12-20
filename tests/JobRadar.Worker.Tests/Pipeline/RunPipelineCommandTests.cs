@@ -1,14 +1,19 @@
 using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Cv;
 using JobRadar.Core.Digest;
 using JobRadar.Core.Extraction;
 using JobRadar.Core.Llm;
+using JobRadar.Core.Pipeline;
 using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
 using JobRadar.Core.Storage;
+using JobRadar.Core.Telemetry;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
@@ -32,7 +37,7 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
     private const string UnrelatedUrl = "https://example.test/offers/unrelated-eligible-offer";
 
     private static readonly string[] ReportKeys =
-        ["run_id", "digest_id", "fixture", "status", "rehearsal_id", "batch_offers", "batch_embedded", "batch_new_groups", "preview_offer_ids"];
+        ["run_id", "digest_id", "fixture", "status", "rehearsal_id", "batch_offers", "batch_embedded", "batch_new_groups", "preview_offer_ids", "preview_offer_companies", "input_mode", "hard_filter_rejections", "hard_filter_rejection_ids"];
 
     private readonly string _root = Directory.CreateTempSubdirectory("jobradar-run-pipeline-").FullName;
 
@@ -52,10 +57,14 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         var run = await RunAsync(["run-pipeline"], database);
 
         Assert.Equal(0, run.ExitCode);
-        Assert.Equal(["run_id", "digest_id", "fixture", "status"], run.Report.Keys);
+        Assert.Equal(["run_id", "digest_id", "fixture", "input_mode", "hard_filter_rejections", "hard_filter_rejection_ids", "status"], run.Report.Keys);
         Assert.True(Guid.TryParse(run.Report["run_id"], out _));
         Assert.Equal("none", run.Report["digest_id"]);
         Assert.Equal("off", run.Report["fixture"]);
+        // No profile: the Ranking stage never took a snapshot, so there is no input mode to name.
+        Assert.Equal("none", run.Report["input_mode"]);
+        Assert.Equal("0", run.Report["hard_filter_rejections"]);
+        Assert.Equal(string.Empty, run.Report["hard_filter_rejection_ids"]);
         Assert.Equal("succeeded", run.Report["status"]);
         Assert.NotEmpty(run.StandardError);
     }
@@ -82,7 +91,7 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         });
 
         Assert.Equal(1, run.ExitCode);
-        Assert.Equal(["run_id", "digest_id", "fixture", "status"], run.Report.Keys);
+        Assert.Equal(["run_id", "digest_id", "fixture", "input_mode", "hard_filter_rejections", "hard_filter_rejection_ids", "status"], run.Report.Keys);
         Assert.Equal("failed", run.Report["status"]);
         Assert.Equal("ingested", run.Report["fixture"]);
         Assert.DoesNotContain(canary.Value, run.StandardOutput, StringComparison.Ordinal);
@@ -109,8 +118,10 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         foreach (var run in new[] { first, second })
         {
             Assert.Equal(0, run.ExitCode);
-            Assert.Equal(["run_id", "digest_id", "fixture", "rehearsal_id", "batch_offers", "batch_embedded", "batch_new_groups", "status"], run.Report.Keys);
+            Assert.Equal(["run_id", "digest_id", "fixture", "rehearsal_id", "batch_offers", "batch_embedded", "batch_new_groups", "input_mode", "hard_filter_rejections", "hard_filter_rejection_ids", "status"], run.Report.Keys);
             Assert.Equal("rehearsal", run.Report["fixture"]);
+            // A saved profile without a CV or a cost approval ranks on the fallback input.
+            Assert.Equal("fallback", run.Report["input_mode"]);
             Assert.Matches("^[0-9a-f]{12}$", run.Report["rehearsal_id"]);
             Assert.Equal("4", run.Report["batch_offers"]);
             Assert.Equal("4", run.Report["batch_embedded"]);
@@ -254,13 +265,18 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
 
         Assert.Equal(0, preview.ExitCode);
         Assert.Equal(
-            ["run_id", "digest_id", "fixture", "rehearsal_id", "batch_offers", "batch_embedded", "batch_new_groups", "preview_offer_ids", "status"],
+            ["run_id", "digest_id", "fixture", "rehearsal_id", "batch_offers", "batch_embedded", "batch_new_groups", "input_mode", "hard_filter_rejections", "hard_filter_rejection_ids", "preview_offer_ids", "preview_offer_companies", "status"],
             preview.Report.Keys);
         Assert.Equal("none", preview.Report["digest_id"]);
         var previewIds = preview.Report["preview_offer_ids"].Split(',').Select(long.Parse).ToList();
         Assert.NotEmpty(previewIds);
         var batch = await BatchOffersAsync(database, preview.Report["rehearsal_id"]);
         Assert.All(previewIds, id => Assert.Contains(id, batch.Select(o => o.OfferId)));
+        // The rehearsal preview names each top-N offer's company beside its id, in the same order, so the staging
+        // check can save the exact Company filter without a database lookup.
+        Assert.Equal(
+            previewIds.Select(id => batch.Single(o => o.OfferId == id).Company).ToList(),
+            preview.Report["preview_offer_companies"].Split(',').ToList());
         Assert.Equal(0, await CountAsync(database, "digests"));
         Assert.Equal(0, await CountAsync(database, "digest_items"));
         Assert.Empty(sender.Sent);
@@ -277,6 +293,48 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         var unrelated = await UnrelatedOfferIdAsync(database);
         Assert.Equal(1, await ScoreCountAsync(database, unrelated));
         Assert.DoesNotContain(unrelated, previewIds);
+    }
+
+    // ---- #72 (part of #101): the input mode and the hard-filter rejection report ------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ACvBackedPreviewThenACompanyFilterPublishesWithTheChosenOfferAsTheOnlyHardFilterRejection()
+    {
+        var database = await postgres.CreateMigratedDatabaseAsync();
+        await SaveProfileAsync(database);
+        await SaveCvAsync(database, "Fictional CV of Ottoline Fenwick.\nTen years of made-up .NET work on invented search products.");
+        var settings = CvBackedSettings();
+        await ApproveCostAsync(database, settings);
+
+        var preview = await RunAsync(["run-pipeline", "--rehearsal", "--preview"], database, fixtures: ShippedFixtures(), settings: settings);
+
+        Assert.Equal(0, preview.ExitCode);
+        Assert.Equal("cv", preview.Report["input_mode"]);
+        Assert.Equal("0", preview.Report["hard_filter_rejections"]);
+        Assert.Equal(string.Empty, preview.Report["hard_filter_rejection_ids"]);
+        var previewIds = preview.Report["preview_offer_ids"].Split(',').Select(long.Parse).ToList();
+        Assert.NotEmpty(previewIds);
+        var chosen = previewIds[0];
+
+        // The staging check's single Company filter, everything else cleared: the company comes from the preview
+        // report itself (preview_offer_companies, in preview_offer_ids order), as the runbook reads it.
+        var companies = preview.Report["preview_offer_companies"].Split(',');
+        Assert.Equal(previewIds.Count, companies.Length);
+        var batch = await BatchOffersAsync(database, preview.Report["rehearsal_id"]);
+        Assert.Equal(previewIds.Select(id => batch.Single(o => o.OfferId == id).Company).ToList(), companies.ToList());
+        await SaveCompanyFilterAsync(database, companies[0]);
+
+        var publish = await RunAsync(["run-pipeline", "--batch", preview.Report["rehearsal_id"]], database, settings: settings);
+
+        Assert.Equal(0, publish.ExitCode);
+        Assert.Equal("cv", publish.Report["input_mode"]);
+        Assert.Equal("1", publish.Report["hard_filter_rejections"]);
+        Assert.Equal(chosen.ToString(CultureInfo.InvariantCulture), publish.Report["hard_filter_rejection_ids"]);
+        var digestId = long.Parse(publish.Report["digest_id"], CultureInfo.InvariantCulture);
+        var published = await DigestOfferIdsAsync(database, digestId);
+        Assert.DoesNotContain(chosen, published);
+        Assert.Equal(previewIds.Where(id => id != chosen).ToList(), published);
     }
 
     [Fact]
@@ -321,6 +379,7 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         Assert.Equal(1, partial.ExitCode);
         Assert.Equal("failed", partial.Report["status"]);
         Assert.Equal(string.Empty, partial.Report["preview_offer_ids"]);
+        Assert.Equal(string.Empty, partial.Report["preview_offer_companies"]);
         Assert.Equal(0, await CountAsync(database, "digests"));
         var id = partial.Report["rehearsal_id"];
 
@@ -355,6 +414,47 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         Assert.Equal("failed", run.Report["status"]);
         Assert.Equal("none", run.Report["digest_id"]);
         Assert.Equal(0, await CountAsync(database, "digests"));
+    }
+
+    // ---- #72 review: the one-shot command initializes tracing without a started host ------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AOneShotRehearsalPreviewEmitsThePipelineRunSpanWithNoCanaryInAnySpan()
+    {
+        var database = await postgres.CreateMigratedDatabaseAsync();
+        var preferencesCanary = TelemetryCanary.Create();
+        var cvCanary = TelemetryCanary.Create();
+        await SaveProfileAsync(database, $"Fictional preferences for a rehearsal {preferencesCanary}.");
+        await SaveCvAsync(database, $"Fictional CV of Ottoline Fenwick {cvCanary}.\nTen years of made-up .NET work on invented search products.");
+        var settings = CvBackedSettings();
+        await ApproveCostAsync(database, settings);
+        var ranking = Ranking();
+        var spans = new InMemorySpans();
+
+        var run = await RunAsync(["run-pipeline", "--rehearsal", "--preview"], database, fixtures: ShippedFixtures(), ranking: ranking, settings: settings, spans: spans);
+
+        Assert.Equal(0, run.ExitCode);
+        // CV-backed mode under the approval, and the ranking calls really carried the canary-bearing CV: the canary
+        // search below proves redaction on the traced command, not an empty run that never touched the private text.
+        Assert.Equal("cv", run.Report["input_mode"]);
+        Assert.Contains(ranking.Calls, c => c.Messages.Any(m => m.Role == ChatRole.User && m.Text.Contains(cvCanary.Value, StringComparison.Ordinal)));
+
+        // The command builds its host without starting it: it must initialize tracing itself, or no rehearsal span
+        // reaches Langfuse and an empty canary search there proves nothing.
+        Assert.Contains(spans.Spans, s => s.Activity.DisplayName == DailyPipeline.RunSpanName);
+        Assert.All(spans.Spans, s => Assert.Equal(TelemetryServiceCollectionExtensions.WorkerServiceName, s.ServiceName));
+        foreach (var span in spans.Spans)
+        {
+            foreach (var canary in new[] { preferencesCanary, cvCanary })
+            {
+                Assert.All(span.Activity.TagObjects, tag => Assert.DoesNotContain(canary.Value, tag.Value?.ToString() ?? string.Empty, StringComparison.Ordinal));
+                foreach (var ev in span.Activity.Events)
+                {
+                    Assert.All(ev.Tags, tag => Assert.DoesNotContain(canary.Value, tag.Value?.ToString() ?? string.Empty, StringComparison.Ordinal));
+                }
+            }
+        }
     }
 
     // ---- arrangement ------------------------------------------------------------------------------------------------------
@@ -393,7 +493,8 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         public void Add(string key, string value) => _entries.Add(new(key, value));
     }
 
-    [GeneratedRegex("^([a-z_]+)=([0-9a-zA-Z,_\\-]*)$")]
+    // Company names in preview_offer_companies carry spaces; every other value stays ids, counts and modes.
+    [GeneratedRegex("^([a-z_]+)=([0-9a-zA-Z,_\\- ]*)$")]
     private static partial Regex ReportLine();
 
     private async Task<CommandRun> RunAsync(
@@ -405,21 +506,10 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         CountingCommandInterceptor? interceptor = null,
         ScriptedChatClient? ranking = null,
         RecordingSender? sender = null,
-        Dictionary<string, string?>? settings = null)
+        Dictionary<string, string?>? settings = null,
+        InMemorySpans? spans = null)
     {
-        var all = new Dictionary<string, string?>
-        {
-            ["ConnectionStrings:JobRadar"] = database,
-            [PrivateDataGuard.EnabledSetting] = "true",
-            [TelemetryTestSettings.LlmEmbeddingModel] = EmbeddingModel,
-            ["Ingestion:Sources:fixture:Enabled"] = "false",
-            ["Ingestion:Sources:fixture:Directory"] = fixtures ?? string.Empty,
-            [DigestDeliveryOptions.EnabledSetting] = sender is null ? "false" : "true",
-        };
-        foreach (var (key, value) in settings ?? [])
-        {
-            all[key] = value;
-        }
+        var all = Settings(database, fixtures, sender is not null, settings);
 
         int exitCode;
         using var console = new CapturedConsole();
@@ -430,6 +520,11 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
             builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Extraction, extraction ?? Extraction());
             builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Ranking, ranking ?? Ranking());
             builder.Services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(_embeddings);
+            if (spans is not null)
+            {
+                spans.AttachTo(builder.Services);
+            }
+
             if (sender is not null)
             {
                 builder.Services.AddSingleton<IDigestSender>(sender);
@@ -442,6 +537,104 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         });
         return new CommandRun(exitCode, console.StandardOutput, console.StandardError);
     }
+
+    /// <summary>The settings layer a run-pipeline host runs with; the cost approval is priced on the same layer.</summary>
+    private static Dictionary<string, string?> Settings(string database, string? fixtures, bool delivery, Dictionary<string, string?>? overrides)
+    {
+        var all = new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:JobRadar"] = database,
+            [PrivateDataGuard.EnabledSetting] = "true",
+            [TelemetryTestSettings.LlmEmbeddingModel] = EmbeddingModel,
+            ["Ingestion:Sources:fixture:Enabled"] = "false",
+            ["Ingestion:Sources:fixture:Directory"] = fixtures ?? string.Empty,
+            [DigestDeliveryOptions.EnabledSetting] = delivery ? "true" : "false",
+        };
+        foreach (var (key, value) in overrides ?? [])
+        {
+            all[key] = value;
+        }
+
+        return all;
+    }
+
+    /// <summary>
+    /// Pinned models, limits, prices and volumes that cost-project approves, on the staging environment, so a run
+    /// with an uploaded CV ranks CV-backed under the approval.
+    /// </summary>
+    private static Dictionary<string, string?> CvBackedSettings() => new()
+    {
+        ["RAILWAY_ENVIRONMENT_NAME"] = "staging",
+        ["Llm:Steps:Extraction:Model"] = "synthetic/extract-pinned",
+        ["Llm:Steps:Ranking:Model"] = "synthetic/rank-pinned",
+        ["Llm:Limits:Extraction:MaxInputTokens"] = "10000",
+        ["Llm:Limits:Extraction:MaxOutputTokens"] = "1000",
+        ["Llm:Limits:Ranking:MaxInputTokens"] = "20000",
+        ["Llm:Limits:Ranking:MaxOutputTokens"] = "500",
+        ["Llm:Limits:Embeddings:MaxInputTokens"] = "2000",
+        ["Llm:Limits:Embeddings:MaxBatchSize"] = "10",
+        ["Extraction:MaxAttempts"] = "2",
+        ["Ranking:MaxAttempts"] = "3",
+        ["CostProjection:Volumes:ExtractedOffersPerDay"] = "20",
+        ["CostProjection:Volumes:RankedOffersPerDay"] = "10",
+        ["CostProjection:Volumes:EmbeddedInputsPerDay"] = "45",
+        ["CostProjection:Volumes:CvReplacementsPerMonth"] = "2",
+        ["CostProjection:Volumes:OffersRescoredPerCvReplacement"] = "5",
+        ["CostProjection:Prices:0:Model"] = "synthetic/extract-pinned",
+        ["CostProjection:Prices:0:InputUsdPerMillionTokens"] = "0.1",
+        ["CostProjection:Prices:0:OutputUsdPerMillionTokens"] = "0.4",
+        ["CostProjection:Prices:0:RequestOverheadTokens"] = "100",
+        ["CostProjection:Prices:0:RequestUsd"] = "0.0001",
+        ["CostProjection:Prices:0:TokenBound"] = "utf8-bytes",
+        ["CostProjection:Prices:0:Coverage"] = "all-charges",
+        ["CostProjection:Prices:1:Model"] = "synthetic/rank-pinned",
+        ["CostProjection:Prices:1:InputUsdPerMillionTokens"] = "1",
+        ["CostProjection:Prices:1:OutputUsdPerMillionTokens"] = "4",
+        ["CostProjection:Prices:1:RequestOverheadTokens"] = "200",
+        ["CostProjection:Prices:1:RequestUsd"] = "0.0001",
+        ["CostProjection:Prices:1:TokenBound"] = "utf8-bytes",
+        ["CostProjection:Prices:1:Coverage"] = "all-charges",
+        ["CostProjection:Prices:2:Model"] = EmbeddingModel,
+        ["CostProjection:Prices:2:InputUsdPerMillionTokens"] = "0.02",
+        ["CostProjection:Prices:2:RequestOverheadTokens"] = "100",
+        ["CostProjection:Prices:2:RequestUsd"] = "0.001",
+        ["CostProjection:Prices:2:TokenBound"] = "utf8-bytes",
+        ["CostProjection:Prices:2:Coverage"] = "all-charges",
+    };
+
+    /// <summary>Records the cost approval through the real cost-project command, on the same settings layer.</summary>
+    private static async Task ApproveCostAsync(string database, Dictionary<string, string?> overrides)
+    {
+        var all = Settings(database, fixtures: null, delivery: false, overrides);
+        using var console = new CapturedConsole();
+        var exitCode = await WorkerHost.RunAsync(["cost-project"], builder =>
+        {
+            builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(all));
+            builder.Logging.ClearProviders();
+        });
+        Assert.Equal(0, exitCode);
+    }
+
+    /// <summary>Stores a fictional CV through the guarded store /cv uses.</summary>
+    private static async Task SaveCvAsync(string database, string text)
+    {
+        await using var context = PostgresContainerFixture.NewContext(database);
+        await OwnerCvStore.SaveAsync(
+            context, OpenGuard(), Encoding.UTF8.GetBytes("synthetic cv file"), "cv.pdf", CvContentType.Pdf, text, DateTimeOffset.UtcNow, CancellationToken.None);
+    }
+
+    /// <summary>Saves exactly one Company hard filter, as the staging check does after the preview.</summary>
+    private static async Task SaveCompanyFilterAsync(string database, string company)
+    {
+        var filters = Assert.IsType<HardFilters>(HardFilters.Validate(new HardFilterInput(Company: company)).Filters);
+        await using var context = PostgresContainerFixture.NewContext(database);
+        await OwnerProfileStore.SaveHardFiltersAsync(OpenGuard(), context, filters, DateTimeOffset.UtcNow, CancellationToken.None);
+    }
+
+    private static PrivateDataGuard OpenGuard() => new(
+        FixedEnvironmentVariables.Staging(),
+        new ConfigurationBuilder().AddInMemoryCollection(PrivateDataTestSettings.Open()).Build(),
+        new NamedHostEnvironment(Microsoft.Extensions.Hosting.Environments.Production));
 
     /// <summary>Extraction: the unrelated offer by marker; every rehearsal offer from its own request's title, company and URL lines.</summary>
     private static ScriptedChatClient Extraction() => new ScriptedChatClient()
@@ -517,10 +710,10 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         return folder;
     }
 
-    private static async Task SaveProfileAsync(string database)
+    private static async Task SaveProfileAsync(string database, string preferences = "Fictional preferences for a rehearsal.")
     {
         await using var context = PostgresContainerFixture.NewContext(database);
-        await OwnerProfileStore.SaveAsync(context, "Fictional preferences for a rehearsal.", DateTimeOffset.UtcNow, CancellationToken.None);
+        await OwnerProfileStore.SaveAsync(context, preferences, DateTimeOffset.UtcNow, CancellationToken.None);
     }
 
     /// <summary>An extracted, scored, unpublished offer of a public source that ranks above every rehearsal offer.</summary>

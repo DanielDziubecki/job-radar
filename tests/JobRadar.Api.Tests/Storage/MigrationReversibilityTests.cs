@@ -687,8 +687,9 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
     }
 
     /// <summary>
-    /// Every column of every row of all thirteen tables, the search columns included, so applying and
-    /// reverting AddPgvectorStorage can be shown to keep the complete AddOfferSearchIndexes state.
+    /// Every column of every row of all thirteen tables, the search columns included and minus the scheduler's
+    /// last-run column (added by a later expand-only migration), so applying and reverting AddPgvectorStorage
+    /// can be shown to keep the complete AddOfferSearchIndexes state.
     /// </summary>
     private static async Task<List<string>> EveryRowIncludingSearchColumnsAsync(string connectionString)
     {
@@ -707,7 +708,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             UNION ALL SELECT 'approval ' || to_jsonb(a)::text FROM cost_approvals a
             UNION ALL SELECT 'profile ' || to_jsonb(p)::text FROM owner_profile p
             UNION ALL SELECT 'cv ' || to_jsonb(v)::text FROM owner_cv v
-            UNION ALL SELECT 'scheduler ' || to_jsonb(ps)::text FROM pipeline_scheduler ps
+            UNION ALL SELECT 'scheduler ' || (to_jsonb(ps) - 'last_run_started_at')::text FROM pipeline_scheduler ps
             ORDER BY 1
             """);
         Assert.Equal(16, rows.Count);
@@ -825,6 +826,42 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         Assert.Equal(versionBefore, await RowsAsync(connectionString, "SELECT extversion FROM pg_extension WHERE extname = 'vector'"));
     }
 
+    // ---- #72: AddPipelineSchedulerLastRun adds and drops only last_run_started_at -----------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddPipelineSchedulerLastRunDropsOnlyItsColumnAndKeepsEveryRow()
+    {
+        // Scoped to its own target schema: the database starts at AddPgvectorStorage, the migration before it.
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddPgvectorStorage");
+        Assert.Equal(13, await HistoryCountAsync(connectionString));
+        await SeedEveryTableWithSearchEmbeddingsAsync(connectionString);
+        await SeedProfileEmbeddingAsync(connectionString);
+        await ExecuteAsync(connectionString, "UPDATE pipeline_scheduler SET paused = true;");
+        var schemaBefore = await SchemaColumnsAsync(connectionString);
+        var rowsBefore = await EveryRowBeforeLastRunAsync(connectionString);
+
+        await MigrateToLatestAsync(connectionString);
+
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(["1 True"], await SchedulerRowsAsync(connectionString));
+        // Expand-only: the new column starts null for the seeded row, and every earlier row is unchanged.
+        Assert.Equal(["null"], await RowsAsync(connectionString,
+            "SELECT COALESCE(last_run_started_at::text, 'null') FROM pipeline_scheduler WHERE id = 1"));
+        Assert.Equal(rowsBefore, await EveryRowBeforeLastRunAsync(connectionString));
+
+        await MigrateToAsync(connectionString, "AddPgvectorStorage");
+
+        Assert.Equal(13, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowBeforeLastRunAsync(connectionString));
+
+        await MigrateToLatestAsync(connectionString);
+
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowBeforeLastRunAsync(connectionString));
+    }
+
     // ---- #126 AC10: the model matches the migrations --------------------------------------------------------
 
     [Fact]
@@ -873,8 +910,9 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
     }
 
     /// <summary>
-    /// Every column of every row of all thirteen tables, minus the two search columns, so the same snapshot
-    /// compares the schema before Up, after Down and after Up again.
+    /// Every column of every row of all thirteen tables, minus the two search columns and the scheduler's
+    /// last-run column (each added by a later expand-only migration), so the same snapshot compares the schema
+    /// before Up, after Down and after Up again.
     /// </summary>
     private static async Task<List<string>> OriginalColumnRowsAsync(string connectionString)
     {
@@ -893,10 +931,40 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             UNION ALL SELECT 'approval ' || to_jsonb(a)::text FROM cost_approvals a
             UNION ALL SELECT 'profile ' || to_jsonb(p)::text FROM owner_profile p
             UNION ALL SELECT 'cv ' || to_jsonb(v)::text FROM owner_cv v
-            UNION ALL SELECT 'scheduler ' || to_jsonb(ps)::text FROM pipeline_scheduler ps
+            UNION ALL SELECT 'scheduler ' || (to_jsonb(ps) - 'last_run_started_at')::text FROM pipeline_scheduler ps
             ORDER BY 1
             """);
         Assert.Equal(16, rows.Count);
+        return rows;
+    }
+
+    /// <summary>
+    /// Every column of every row of all fourteen tables at AddPgvectorStorage, the profile embedding included,
+    /// minus the scheduler's last-run column, so the same snapshot compares the state before Up, after Down
+    /// and after Up again.
+    /// </summary>
+    private static async Task<List<string>> EveryRowBeforeLastRunAsync(string connectionString)
+    {
+        var rows = await RowsAsync(
+            connectionString,
+            """
+            SELECT 'raw ' || to_jsonb(r)::text FROM raw_offers r
+            UNION ALL SELECT 'offer ' || (to_jsonb(o) - 'search_vector')::text FROM offers o
+            UNION ALL SELECT 'range ' || to_jsonb(s)::text FROM offer_salary_ranges s
+            UNION ALL SELECT 'extraction ' || to_jsonb(e)::text FROM offer_extractions e
+            UNION ALL SELECT 'embedding ' || (to_jsonb(m) - 'embedding')::text FROM offer_embeddings m
+            UNION ALL SELECT 'score ' || to_jsonb(c)::text FROM offer_scores c
+            UNION ALL SELECT 'digest ' || to_jsonb(d)::text FROM digests d
+            UNION ALL SELECT 'item ' || to_jsonb(i)::text FROM digest_items i
+            UNION ALL SELECT 'feedback ' || to_jsonb(f)::text FROM digest_feedback f
+            UNION ALL SELECT 'approval ' || to_jsonb(a)::text FROM cost_approvals a
+            UNION ALL SELECT 'profile ' || to_jsonb(p)::text FROM owner_profile p
+            UNION ALL SELECT 'cv ' || to_jsonb(v)::text FROM owner_cv v
+            UNION ALL SELECT 'scheduler ' || (to_jsonb(ps) - 'last_run_started_at')::text FROM pipeline_scheduler ps
+            UNION ALL SELECT 'profile_embedding ' || to_jsonb(pe)::text FROM profile_embeddings pe
+            ORDER BY 1
+            """);
+        Assert.Equal(17, rows.Count);
         return rows;
     }
 
@@ -961,7 +1029,8 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
     private static async Task<List<string>> SchedulerRowsAsync(string connectionString)
     {
         await using var context = PostgresContainerFixture.NewContext(connectionString);
-        return (await context.PipelineSchedulers.AsNoTracking().OrderBy(s => s.Id).ToListAsync())
+        // Projected, not the whole entity: this reads schemas from before last_run_started_at existed too.
+        return (await context.PipelineSchedulers.AsNoTracking().OrderBy(s => s.Id).Select(s => new { s.Id, s.Paused }).ToListAsync())
             .Select(s => $"{s.Id} {s.Paused}")
             .ToList();
     }
