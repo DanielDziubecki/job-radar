@@ -76,11 +76,13 @@ A configured file that is missing, unreadable or malformed (and no row) fails th
 ### Ranking input mode, the CV cap and the cost-approval gate
 
 With the `owner_profile` row, the snapshot also resolves, once at the start of the run. The row, the approval and the
-CV are read in one repeatable-read transaction (`RunStartInputsReader`). The run-start instant (`TimeProvider` now) is
-sampled right before the transaction's first statement, which fixes the database snapshot all three reads see: an
-approval valid at that instant holds for the whole run, even if it expires while the statement is in flight. A row,
-approval or CV committed after the snapshot is fixed, whatever its `created_at`, is invisible to the run and applies
-from the next run. The settings the approval is checked against are copied once when the read begins, so a
+CV are read in one repeatable-read transaction (`RunStartInputsReader`) with one startup cutoff. The transaction first
+takes a `SHARE` lock on `owner_profile`, `cost_approvals` and `owner_cv`, so writes to them wait until the reads end
+(milliseconds; a CV upload, profile save or `cost-project` started then simply commits after). Then it samples the
+run-start instant (`TimeProvider` now) and fixes the database snapshot all three reads see: no commit can land between
+the lock, the instant and the snapshot. An approval valid at that instant holds for the whole run, even if it expires
+while the snapshot is fixed. A row, approval or CV committed after the cutoff, whatever its `created_at`, is invisible
+to the run and applies from the next run. The settings the approval is checked against are copied once when the read begins, so a
 configuration reload during startup applies from the next run too:
 
 - **The cost approval**: `CostApprovals.FindValidAsync` for the current settings and environment (docs/DATABASE.md,
