@@ -142,8 +142,8 @@ public interface IRunStartInputsReader
 {
     /// <summary>
     /// The <c>owner_profile</c> row, the cost approval and the CV, read from one database snapshot. The run's start is
-    /// the moment that snapshot is established: its instant is sampled from <paramref name="clock"/> right before that, and
-    /// the approval must be unexpired at it and recorded by it. The settings the approval is checked against are frozen
+    /// the moment that snapshot is established, with writes to the inputs held off from just before the start instant is
+    /// sampled from <paramref name="clock"/> until the reads end; the approval must be unexpired at it and recorded by it. The settings the approval is checked against are frozen
     /// once, when the read begins. So a row, an approval or a CV committed after the run
     /// started (whatever its timestamps) applies from the next run only. The CV is not read without a row and a valid
     /// approval. Checks the private-data guard against the database it uses.
@@ -152,9 +152,9 @@ public interface IRunStartInputsReader
 }
 
 /// <summary>
-/// Reads the run's inputs in one repeatable-read transaction of a new <see cref="OfferDbContext"/> scope: Postgres fixes
-/// the transaction's snapshot at its first query (the <c>owner_profile</c> read), and the approval and CV queries see
-/// that same snapshot. The approval is checked against the settings the LLM clients actually send with
+/// Reads the run's inputs in one repeatable-read transaction of a new <see cref="OfferDbContext"/> scope: it first takes a
+/// SHARE lock on <c>owner_profile</c>, <c>cost_approvals</c> and <c>owner_cv</c> (writers wait until it ends), samples the
+/// start instant, and fixes the snapshot the profile, approval and CV queries all see. The approval is checked against the settings the LLM clients actually send with
 /// (<paramref name="effective"/>: the <see cref="LlmOptions"/> and retry counts the process bound when it built them), not
 /// only against the live configuration: when the two give different assumptions (a configuration reload the clients
 /// don't follow), there is no valid approval.
@@ -188,10 +188,13 @@ public sealed class RunStartInputsReader(
             var transaction = await context.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
             await using (transaction.ConfigureAwait(false))
             {
-                // The run starts here: the start instant is sampled right before this first statement fixes the snapshot
-                // every later read of this run's inputs sees. An approval valid at that instant is valid for the run even if
-                // it expires while the statement is in flight; a commit after the snapshot is fixed is invisible to it, so
-                // it can't reach this run whatever its timestamps.
+                // The run starts here, at one cutoff. The SHARE lock blocks every write to the three input tables until
+                // this transaction ends: a write committed before it is part of the run, any later one waits and commits
+                // after the snapshot is fixed, so it can't reach this run whatever its timestamps. With no commit possible
+                // between the lock, the start instant and the snapshot, the three agree. An approval valid at that instant
+                // is valid for the run even if it expires while the snapshot is fixed.
+                await context.Database.ExecuteSqlRawAsync(
+                    "LOCK TABLE owner_profile, cost_approvals, owner_cv IN SHARE MODE", cancellationToken).ConfigureAwait(false);
                 var runStart = clock.GetUtcNow();
                 await context.Database.ExecuteSqlRawAsync("SELECT 1", cancellationToken).ConfigureAwait(false);
                 var row = await OwnerProfileStore.FindAsync(context, cancellationToken).ConfigureAwait(false);

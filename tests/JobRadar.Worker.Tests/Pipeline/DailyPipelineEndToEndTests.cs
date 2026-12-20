@@ -1362,16 +1362,18 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         var cv1 = FictionalCv($"cv1-{Guid.NewGuid():N}");
         var cv2 = FictionalCv($"cv2-{Guid.NewGuid():N}");
         var hook = new AfterFirstOwnerProfileRead();
+        var write = new ConcurrentWrite();
         var run = await ArrangeAsync(
             profileFile: ProfileFileKind.None, savedPreferences: "Fictional preferences.", approvable: true, cv: cv1, interceptor: hook);
         await ApproveAsync(run, DateTimeOffset.UtcNow);
         // Committed on another connection once the run's startup owner_profile query has returned, before its CV query.
-        hook.Then = () => SaveCvAsync(run.Database, cv2);
+        hook.Then = () => write.StartAsync(run.Database, () => SaveCvAsync(run.Database, cv2));
         var ownerVersion = await SavedVersionAsync(run.Database);
         var v1 = ExpectedCvVersion(ownerVersion, cv1);
         var v2 = ExpectedCvVersion(ownerVersion, cv2);
 
         var first = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        await write.Completion;
         var firstCalls = run.Ranking.Calls.ToList();
         var (firstScores, firstDigests) = await VersionsAsync(run.Database);
         await AddOfferAsync(run, "004", 50);
@@ -1395,15 +1397,17 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
     {
         var cv = FictionalCv($"cv-{Guid.NewGuid():N}");
         var hook = new AfterFirstOwnerProfileRead();
+        var write = new ConcurrentWrite();
         var run = await ArrangeAsync(
             profileFile: ProfileFileKind.None, savedPreferences: "Fictional preferences.", approvable: true, cv: cv, interceptor: hook);
         // Its CreatedAt is sampled before the run starts (as cost-project does before saving); the commit comes after the
         // run's startup owner_profile query has returned, before its approval query.
         var createdAt = DateTimeOffset.UtcNow.AddMinutes(-1);
-        hook.Then = () => ApproveAsync(run, createdAt);
+        hook.Then = () => write.StartAsync(run.Database, () => ApproveAsync(run, createdAt));
         var ownerVersion = await SavedVersionAsync(run.Database);
 
         var first = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        await write.Completion;
         var firstCalls = run.Ranking.Calls.ToList();
         var (firstScores, firstDigests) = await VersionsAsync(run.Database);
         await AddOfferAsync(run, "004", 50);
@@ -1428,16 +1432,18 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         var cv1 = FictionalCv($"cv1-{Guid.NewGuid():N}");
         var cv2 = FictionalCv($"cv2-{Guid.NewGuid():N}");
         var hook = new BeforeFirstOwnerProfileRead();
+        var write = new ConcurrentWrite();
         var run = await ArrangeAsync(
             profileFile: ProfileFileKind.None, savedPreferences: "Fictional preferences.", approvable: true, cv: cv1, interceptor: hook);
         await ApproveAsync(run, DateTimeOffset.UtcNow);
         // Committed on another connection once the run has started, just before its startup owner_profile query is sent.
-        hook.Then = () => SaveCvAsync(run.Database, cv2);
+        hook.Then = () => write.StartAsync(run.Database, () => SaveCvAsync(run.Database, cv2));
         var ownerVersion = await SavedVersionAsync(run.Database);
         var v1 = ExpectedCvVersion(ownerVersion, cv1);
         var v2 = ExpectedCvVersion(ownerVersion, cv2);
 
         var first = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        await write.Completion;
         var firstCalls = run.Ranking.Calls.ToList();
         var (firstScores, firstDigests) = await VersionsAsync(run.Database);
         await AddOfferAsync(run, "004", 50);
@@ -1461,15 +1467,17 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
     {
         var cv = FictionalCv($"cv-{Guid.NewGuid():N}");
         var hook = new BeforeFirstOwnerProfileRead();
+        var write = new ConcurrentWrite();
         var run = await ArrangeAsync(
             profileFile: ProfileFileKind.None, savedPreferences: "Fictional preferences.", approvable: true, cv: cv, interceptor: hook);
         // Its CreatedAt is sampled before the run starts (as cost-project does before saving); the commit comes once the run
         // has started, just before its startup owner_profile query is sent.
         var createdAt = DateTimeOffset.UtcNow.AddMinutes(-1);
-        hook.Then = () => ApproveAsync(run, createdAt);
+        hook.Then = () => write.StartAsync(run.Database, () => ApproveAsync(run, createdAt));
         var ownerVersion = await SavedVersionAsync(run.Database);
 
         var first = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        await write.Completion;
         var firstCalls = run.Ranking.Calls.ToList();
         var (firstScores, firstDigests) = await VersionsAsync(run.Database);
         await AddOfferAsync(run, "004", 50);
@@ -1565,6 +1573,143 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         Assert.Equal(string.Empty, CvSent(next));
         Assert.DoesNotContain(CvFirstLine, Assert.Single(next.Messages, m => m.Role == ChatRole.User).Text, StringComparison.Ordinal);
         Assert.Equal([await OfferIdAsync(run.Database, "004")], await ScoreOffersAsync(run.Database, ownerVersion));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ACvReplacementCommittedAfterTheRunStartInstantButBeforeItsSnapshotIsFixedTakesEffectOnlyFromTheNextRun()
+    {
+        var cv1 = FictionalCv($"cv1-{Guid.NewGuid():N}");
+        var cv2 = FictionalCv($"cv2-{Guid.NewGuid():N}");
+        var hook = new BeforeFirstSnapshotAnchor();
+        var write = new ConcurrentWrite();
+        var run = await ArrangeAsync(
+            profileFile: ProfileFileKind.None, savedPreferences: "Fictional preferences.", approvable: true, cv: cv1, interceptor: hook);
+        await ApproveAsync(run, DateTimeOffset.UtcNow);
+        // Sent on another connection after the run's start instant is sampled, just before the statement that fixes its
+        // database snapshot.
+        hook.Then = () => write.StartAsync(run.Database, () => SaveCvAsync(run.Database, cv2));
+        var ownerVersion = await SavedVersionAsync(run.Database);
+        var v1 = ExpectedCvVersion(ownerVersion, cv1);
+        var v2 = ExpectedCvVersion(ownerVersion, cv2);
+
+        var first = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        await write.Completion;
+        var firstCalls = run.Ranking.Calls.ToList();
+        var (firstScores, firstDigests) = await VersionsAsync(run.Database);
+        await AddOfferAsync(run, "004", 50);
+        var second = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.Equal(1, hook.Fired);
+        Assert.Equal(RankingInputMode.CvBacked, first.RankingInputMode);
+        Assert.Equal(3, firstCalls.Count);
+        Assert.All(firstCalls, c => Assert.Equal(cv1, CvSent(c)));
+        Assert.Equal(3, firstScores.Count);
+        Assert.All(firstScores, v => Assert.Equal(v1, v));
+        Assert.Equal([v1], firstDigests);
+        Assert.Equal(RankingInputMode.CvBacked, second.RankingInputMode);
+        Assert.Equal(cv2, CvSent(Assert.Single(run.Ranking.Calls.Skip(firstCalls.Count))));
+        Assert.Equal([await OfferIdAsync(run.Database, "004")], await ScoreOffersAsync(run.Database, v2));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnApprovalTimestampedBeforeTheRunStartButCommittedAfterItsStartInstantBeforeItsSnapshotIsFixedTakesEffectOnlyFromTheNextRun()
+    {
+        var cv = FictionalCv($"cv-{Guid.NewGuid():N}");
+        var hook = new BeforeFirstSnapshotAnchor();
+        var write = new ConcurrentWrite();
+        var run = await ArrangeAsync(
+            profileFile: ProfileFileKind.None, savedPreferences: "Fictional preferences.", approvable: true, cv: cv, interceptor: hook);
+        // Its CreatedAt is sampled before the run starts (as cost-project does before saving); it is sent on another
+        // connection after the run's start instant is sampled, just before the statement that fixes its database snapshot.
+        var createdAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        hook.Then = () => write.StartAsync(run.Database, () => ApproveAsync(run, createdAt));
+        var ownerVersion = await SavedVersionAsync(run.Database);
+
+        var first = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        await write.Completion;
+        var firstCalls = run.Ranking.Calls.ToList();
+        var (firstScores, firstDigests) = await VersionsAsync(run.Database);
+        await AddOfferAsync(run, "004", 50);
+        var second = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.Equal(1, hook.Fired);
+        Assert.Equal(RankingInputMode.Fallback, first.RankingInputMode);
+        Assert.Equal(3, firstCalls.Count);
+        Assert.All(firstCalls, c => Assert.Equal(string.Empty, CvSent(c)));
+        Assert.All(firstCalls, c => Assert.DoesNotContain(CvFirstLine, Assert.Single(c.Messages, m => m.Role == ChatRole.User).Text, StringComparison.Ordinal));
+        Assert.All(firstScores, v => Assert.Equal(ownerVersion, v));
+        Assert.Equal([ownerVersion], firstDigests);
+        Assert.Equal(RankingInputMode.CvBacked, second.RankingInputMode);
+        Assert.Equal(cv, CvSent(Assert.Single(run.Ranking.Calls.Skip(firstCalls.Count))));
+        Assert.Equal([await OfferIdAsync(run.Database, "004")], await ScoreOffersAsync(run.Database, ExpectedCvVersion(ownerVersion, cv)));
+    }
+
+    /// <summary>
+    /// A write on another connection, started from inside the run's startup: <see cref="StartAsync"/> returns once the
+    /// write has committed or is waiting on a lock, so the run goes on without waiting for a write it may be blocking.
+    /// </summary>
+    private sealed class ConcurrentWrite
+    {
+        private Task? _write;
+
+        /// <summary>The write; await it after the run.</summary>
+        public Task Completion => _write ?? Task.CompletedTask;
+
+        public async Task StartAsync(string database, Func<Task> write)
+        {
+            _write = Task.Run(write);
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+            while (!_write.IsCompleted && !await WaitsOnALockAsync(database))
+            {
+                if (DateTime.UtcNow > deadline)
+                {
+                    throw new TimeoutException("The concurrent write neither committed nor waited on a lock.");
+                }
+
+                await Task.Delay(10);
+            }
+        }
+
+        private static async Task<bool> WaitsOnALockAsync(string database)
+        {
+            await using var connection = new NpgsqlConnection(database);
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText =
+                "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE NOT l.granted AND a.datname = current_database()";
+            return (long)(await command.ExecuteScalarAsync() ?? 0L) > 0;
+        }
+    }
+
+    /// <summary>
+    /// Runs <see cref="Then"/> once, right before the host's first <c>SELECT 1</c> statement is sent: after the run-start
+    /// reader has sampled the run's start instant, before the statement that fixes its database snapshot.
+    /// </summary>
+    private sealed class BeforeFirstSnapshotAnchor : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        private int _fired;
+
+        public Func<Task>? Then { get; set; }
+
+        public int Fired => Volatile.Read(ref _fired);
+
+        public override async ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> NonQueryExecutingAsync(
+            System.Data.Common.DbCommand command,
+            Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Then is { } then
+                && string.Equals(command.CommandText.Trim(), "SELECT 1", StringComparison.Ordinal)
+                && Interlocked.CompareExchange(ref _fired, 1, 0) == 0)
+            {
+                await then();
+            }
+
+            return result;
+        }
     }
 
     /// <summary>
