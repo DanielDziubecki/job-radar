@@ -11,7 +11,7 @@
 // rollback). Railway's IaC creates a GitHub service with an automatic-deploy trigger on the
 // default branch and has no switch for it yet, so the bootstrap asks for one click per service
 // to turn it off (docs/RAILWAY.md, step 4).
-import { defineRailway, github, postgres, project, service } from "railway/iac";
+import { database, defineRailway, github, project, service } from "railway/iac";
 
 const repo = "DanielDziubecki/job-radar";
 
@@ -25,7 +25,15 @@ const connectionString =
 const feedbackBaseUrl = "https://${{api.RAILWAY_PUBLIC_DOMAIN}}/digest/feedback";
 
 export default defineRailway(() => {
-  const db = postgres("postgres");
+  // The pgvector image, equal to docker-compose.yml and tests/…/Support/PostgresImage.cs (#114).
+  // The database helper keeps the existing resource (name, DATABASE_URL output, volume mount path);
+  // only the image changes. It takes no variables, so PGDATA cannot be pinned here:
+  // docs/RAILWAY.md "Postgres image cutover" checks the new image's data directory before any apply.
+  const db = database("postgres", "postgres", {
+    image: "pgvector/pgvector:0.8.1-pg17",
+    output: "DATABASE_URL",
+    defaultMountPath: "/var/lib/postgresql/data",
+  });
 
   // worker first: its pre-deploy command applies the migrations before the new code runs on them
   const worker = service("worker", {
