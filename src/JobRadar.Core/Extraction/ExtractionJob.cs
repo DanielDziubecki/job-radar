@@ -261,7 +261,12 @@ public sealed partial class ExtractionJob(
         }
     }
 
-    private static List<ChatMessage> Messages(string payload, string systemPrompt) =>
+    /// <summary>
+    /// The exact extraction call shape: <paramref name="systemPrompt"/> as the system message and the raw payload
+    /// wrapped in <see cref="PayloadStart"/>/<see cref="PayloadEnd"/> as the user message. Public so the eval runner
+    /// sends the same request the job does.
+    /// </summary>
+    public static List<ChatMessage> Messages(string payload, string systemPrompt) =>
     [
         new(ChatRole.System, systemPrompt),
         new(ChatRole.User, $"{PayloadStart}\n{payload}\n{PayloadEnd}"),
