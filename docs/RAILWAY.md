@@ -743,20 +743,26 @@ Run all four in the environment, before any `config apply` there:
 - **(a) Major version.** In a private SQL session: `SHOW server_version;` must give major version
   **17**. The pgvector image is pg17 and cannot open a cluster of another major (the SDK's default
   image, `postgres-ssl:18`, is Postgres 18). Any other major: stop.
-- **(b) Live inventory.** Record `SHOW data_directory;`, the volume mount path of `postgres` in
-  Railway, the `PGDATA` variable on `postgres` in Railway (if set), and the **exact current image**
-  of `postgres` (the rollback target).
+- **(b) Live inventory.** Privately record `SHOW data_directory;`, the volume mount path of
+  `postgres` in Railway, the `PGDATA` variable on `postgres` in Railway (its exact value, or that
+  it is unset), and the **exact current image** of `postgres` (the rollback target).
 - **(c) Plan.** `railway config plan --environment <env>` must show the `postgres` change as an
   image change on the **existing** service: no removal, recreation or detach of the volume, and no
   change or removal of any `PG*`, `POSTGRES_*` or `DATABASE_URL` variable and no
   `ConnectionStrings__JobRadar` on `worker` or `api`.
-- **(d) Data directory match.** The `PGDATA` the new image will use must equal the live
-  `data_directory` from (b) and lie on the same volume mount. The pgvector image is based on the
-  official postgres image, whose default `PGDATA` is the mount root `/var/lib/postgresql/data`;
-  a `PGDATA` variable set on `postgres` in Railway (recorded in (b)) overrides it. The pinned SDK's
-  database helper takes no variables, so `railway.ts` cannot pin `PGDATA`; if the live cluster sits
-  in a subdirectory (for example `…/data/pgdata`), the new image would not open it and this check
-  fails.
+- **(d) Data directory match.** The **effective target `PGDATA`** is the `PGDATA` variable on
+  `postgres` in Railway when it is set (recorded in (b)) and plan (c) leaves it unchanged;
+  otherwise it is the image default `/var/lib/postgresql/data` (the pgvector image is based on the
+  official postgres image, whose default `PGDATA` is the mount root). The check **passes** when
+  the effective target `PGDATA` equals the live `data_directory` from (b) on the **existing volume
+  mount** of `postgres`: a cluster at the mount root `/var/lib/postgresql/data` with `PGDATA`
+  confirmed unset passes, and so does a cluster in a subdirectory (for example
+  `/var/lib/postgresql/data/pgdata`) whose kept `PGDATA` equals that exact path on the same volume
+  and is left unchanged by plan (c). The check **fails** when the effective target `PGDATA`
+  differs from the live `data_directory`, when the path matches but is not on the existing volume
+  mount, or when the match cannot be confirmed (`PGDATA` unknown, or plan (c) would change or
+  remove it); the stop rule below then applies. The pinned SDK's database helper takes no
+  variables, so `railway.ts` cannot pin `PGDATA`.
 
 **Stop rule:** if any check fails or cannot be confirmed, do **not** apply in that environment.
 Report on the issue which check failed. A dump-and-restore onto a new pgvector service is the
