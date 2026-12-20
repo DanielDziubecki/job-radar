@@ -136,7 +136,20 @@ public static class WorkerHost
         {
             // The whole invocation is parsed and refused before any host is built, so no argument ever reaches
             // host configuration. A valid run gets an isolated host with only the two documented settings added.
-            var arguments = EvalExtractionCommand.Parse(args[1..]);
+            EvalExtractionCommand.Arguments arguments;
+            try
+            {
+                arguments = EvalExtractionCommand.Parse(args[1..]);
+            }
+            catch (Exception exception)
+            {
+                // An I/O failure reading the dataset, prompt or config before the host exists: exit 3 with a
+                // type-only diagnostic, never a runtime crash carrying a local path.
+                await Console.Out.WriteLineAsync("status=failed").ConfigureAwait(false);
+                await Console.Error.WriteLineAsync("Eval extraction failed (" + exception.GetType().Name + ")").ConfigureAwait(false);
+                return EvalExtractionCommand.OperationalFailure;
+            }
+
             if (!arguments.Valid)
             {
                 await Console.Out.WriteLineAsync("refused=" + arguments.RefusalReason).ConfigureAwait(false);
