@@ -200,7 +200,9 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
             spans = [.. exporter.Spans.Where(s => s.TraceId == traceId)];
         }
 
-        var warning = Assert.Single(logs.Entries, e => e.Level == LogLevel.Warning);
+        // The prompt provider also warns (keys_missing) when no Langfuse keys are configured; this test is strict
+        // about the extraction job's own warning, and the leak check below still covers every captured entry.
+        var warning = Assert.Single(logs.Entries, e => e.Level == LogLevel.Warning && e.Category == typeof(ExtractionJob).FullName);
         var state = warning.State.ToDictionary(p => p.Key, p => Convert.ToString(p.Value, System.Globalization.CultureInfo.InvariantCulture));
         Assert.Equal(offer.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), state["RawOfferId"]);
         Assert.Equal(Source, state["Source"]);

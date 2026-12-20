@@ -45,7 +45,6 @@ public sealed partial class LangfusePromptProvider(
         var secretKey = telemetry.Langfuse.SecretKey;
         if (string.IsNullOrWhiteSpace(publicKey) || string.IsNullOrWhiteSpace(secretKey))
         {
-            // Debug, not Warning: a worker without keys is the normal offline case, and every run would warn.
             LogKeysMissing(logger, name);
             return embedded;
         }
@@ -142,7 +141,7 @@ public sealed partial class LangfusePromptProvider(
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Debug, Message = "Prompt {PromptName} uses the embedded copy: the Langfuse keys are not configured (keys_missing)")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Prompt {PromptName} uses the embedded copy: the Langfuse keys are not configured (keys_missing)")]
     private static partial void LogKeysMissing(ILogger logger, string promptName);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Prompt {PromptName} uses the embedded copy: {Setting} is invalid ({Reason})")]

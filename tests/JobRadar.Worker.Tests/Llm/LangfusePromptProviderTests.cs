@@ -244,6 +244,38 @@ public sealed class LangfusePromptProviderTests
         Assert.Equal((ExtractionJob.SystemPrompt, "embedded", "embedded"), (resolution.Text, resolution.Version, resolution.Source));
     }
 
+    [Theory]
+    [MemberData(nameof(KeyCases))]
+    public async Task WithoutBothKeysTheFallbackEmitsOneWarningNamingThePromptAndReasonAndNoKeyMaterial(bool publicKey, bool secretKey)
+    {
+        var keys = SyntheticLangfuseKeys.Create("prompt-keys-warning");
+        var settings = Settings(keys);
+        if (!publicKey)
+        {
+            settings.Remove("Telemetry:Langfuse:PublicKey");
+        }
+
+        if (!secretKey)
+        {
+            settings.Remove("Telemetry:Langfuse:SecretKey");
+        }
+
+        var logs = new CollectingLoggerProvider();
+        await using var services = Build(settings, new RecordingHttpHandler(), new FakeTimeProvider(), logs);
+
+        var resolution = await services.GetRequiredService<IPromptProvider>().GetAsync("extraction", CancellationToken.None);
+
+        Assert.Equal("embedded", resolution.Source);
+        var warning = Assert.Single(logs.Entries, e => e.Level == LogLevel.Warning);
+        Assert.Contains("extraction", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("keys_missing", warning.Message, StringComparison.Ordinal);
+        Assert.All(logs.Entries, e => Assert.All(e.AllText(), text =>
+        {
+            Assert.DoesNotContain(keys.PublicValue, text, StringComparison.Ordinal);
+            Assert.DoesNotContain(keys.SecretValue, text, StringComparison.Ordinal);
+        }));
+    }
+
     // ---- AC8: an invalid BaseUrl sends nothing --------------------------------------------------------------
 
     public static TheoryData<string> InvalidBaseUrls => new()
