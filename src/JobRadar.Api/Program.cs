@@ -5,6 +5,7 @@ using JobRadar.Api.Logging;
 using JobRadar.Core.Database;
 using JobRadar.Core.Digest;
 using JobRadar.Core.Health;
+using JobRadar.Core.Market;
 using JobRadar.Core.Pipeline;
 using JobRadar.Core.PrivateData;
 using JobRadar.Core.Telemetry;
@@ -28,6 +29,8 @@ builder.Services.AddJobRadarPrivateDataGuard();
 builder.Services.TryAddSingleton(TimeProvider.System);
 // /cv and POST /profile/cv: the in-process text extractor and the one-upload-at-a-time gate.
 builder.Services.AddCvUpload();
+// /ask: the walking-skeleton question service, always NotEnoughData until the real workflow lands.
+builder.Services.AddJobRadarMarketQuestions();
 builder.Services.AddOwnerAuthentication(builder.Configuration);
 builder.Services.AddRazorPages();
 
