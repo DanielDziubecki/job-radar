@@ -1,3 +1,4 @@
+using JobRadar.Core.Telemetry;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Configuration.EnvironmentVariables;
@@ -5,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace JobRadar.Core.Llm;
 
@@ -48,6 +50,27 @@ public static partial class LlmServiceCollectionExtensions
             provider.GetRequiredService<LlmOptions>(),
             ConfiguredKeyOutsideEnvironment(configuration),
             provider.GetRequiredService<ILogger<LlmOptions>>()));
+        return services;
+    }
+
+    /// <summary>
+    /// Adds the Langfuse prompt provider (D4): <see cref="PromptOptions"/> bound from the <c>Prompts</c> section,
+    /// the named "Langfuse" <see cref="HttpClient"/> (never follows redirects, no HTTP loggers, like "OpenRouter")
+    /// and <see cref="IPromptProvider"/>. The keys come from <c>Telemetry:Langfuse</c>; nothing fails at startup for
+    /// missing keys or an invalid URL: a fetch falls back to the embedded prompt copy instead.
+    /// </summary>
+    public static IServiceCollection AddJobRadarPrompts(this IServiceCollection services, IConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        services.AddOptions<PromptOptions>().Bind(configuration.GetSection(PromptOptions.SectionName));
+        services.TryAddSingleton(_ => TelemetryOptions.FromConfiguration(configuration));
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddHttpClient(LangfusePromptProvider.HttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+            .RemoveAllLoggers();
+        services.TryAddSingleton<IPromptProvider, LangfusePromptProvider>();
         return services;
     }
 
