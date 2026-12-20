@@ -584,7 +584,7 @@ Exit codes: `0` approved (logged with the projected total, its share of the budg
 above 80% of the budget, $24, it is logged as a warning and the row has `warning = true`); `2` no approval, with one
 reason code logged (`unpinned_model`, `unsupported_route`, `missing_price`, `invalid_price`,
 `unsupported_token_bound`, `uncovered_charge`, `invalid_limit`, `invalid_volume`, `invalid_retries`,
-`invalid_cascade`, `unsupported_endpoint` or `over_budget`) and at most the setting's name; `1` an operational failure (the database,
+`invalid_cascade`, `invalid_prefilter`, `unsupported_endpoint` or `over_budget`) and at most the setting's name; `1` an operational failure (the database,
 say), logged with the exception type only.
 
 What it needs, all as worker variables in Railway:
@@ -644,7 +644,10 @@ What it needs, all as worker variables in Railway:
   dropped.
 - **Volumes**, upper bounds on paid work with backlog and retries included: `CostProjection__Volumes__ExtractedOffersPerDay`,
   `__RankedOffersPerDay` and `__EmbeddedInputsPerDay` (each at least 1), `__CvReplacementsPerMonth` and
-  `__OffersRescoredPerCvReplacement` (each 0 or more).
+  `__OffersRescoredPerCvReplacement` (each 0 or more). `__RankedOffersPerDay` and `__OffersRescoredPerCvReplacement`
+  bound the offers **due before the prefilter**, the backlog and the offers it later marks `Cut` included: the
+  ranking step prices the kept share, the prefilter step embeds every candidate, so declaring only the kept offers
+  would leave paid embedding inputs out of the approval.
 - **The ranking cascade.** `Ranking__Cascade__Enabled` (default false when absent; a non-boolean value gives
   `invalid_cascade`) turns on the cheap screening model before strong ranking. While it is on, `cost-project`
   also requires `Llm__Steps__Screening__Model` (pinned), both `Llm__Limits__Screening__*` limits and a price entry
@@ -665,11 +668,32 @@ What it needs, all as worker variables in Railway:
   4. If `cost-project` refuses and the settings cannot be fixed, set `Ranking__Cascade__Enabled` back to false
      (and redeploy) before resuming. Adding or changing any price entry already voids existing approvals, cascade
      on or off, so re-run `cost-project` after any price change.
+- **The vector prefilter.** `Ranking__PrefilterTopN` (optional, default 0 = off when absent; a negative or
+  non-integer value gives `invalid_prefilter`) keeps only the N due offers nearest the profile by pgvector cosine
+  distance before screening and scoring; every other due offer is stored as a done `Cut` score row and never
+  reaches a chat model. While it is above 0, `cost-project` adds a `prefilter` step at the embedding model's price:
+  31 profile requests a month, 31 × ceil(RankedOffersPerDay / MaxBatchSize) offer batch requests and
+  CvReplacementsPerMonth × (1 + ceil(OffersRescoredPerCvReplacement / MaxBatchSize)) requests, each input at the
+  full embedding MaxInputTokens and each request with its overhead and RequestUsd, never retried. The value joins
+  the approval's hash only while it is on, so turning the prefilter on or off invalidates an approval recorded with
+  the other value; with it off the steps and the hash are unchanged. The variable is in the config-as-code ignore
+  list (`.railway/railway.ts`), so a config apply keeps a value set in Railway.
+
+  **Rolling the prefilter out** (manual; nothing enforces approvals at run time today):
+  1. Pause the scheduler: `dotnet JobRadar.Worker.dll scheduler pause`.
+  2. Set `Ranking__PrefilterTopN` in Railway (the volumes must already bound the due candidates before the cut)
+     and redeploy the worker so it picks it up.
+  3. Run `dotnet JobRadar.Worker.dll cost-project` until it exits 0 (fix the setting it names and run it again).
+     Only then resume (`scheduler resume`) or run `run-pipeline`. Until an approval covers the prefilter-on
+     settings, a run with an uploaded CV stays in fallback mode: the prefilter runs on the saved preferences
+     alone and no request carries the CV.
+  4. If `cost-project` refuses and the settings cannot be fixed, delete `Ranking__PrefilterTopN` (or set it to 0)
+     and redeploy before resuming.
 
 How it prices a 31-day month: each extraction or ranking attempt at MaxInputTokens + RequestOverheadTokens input
 tokens, MaxOutputTokens output tokens and RequestUsd, × MaxAttempts; rescoring after CV replacements the same way, at
 the ranking model; with the cascade on, one screening call per ranked and per rescored offer at the screening
-model and limits (no retries); embeddings at ceil(EmbeddedInputsPerDay / MaxBatchSize) requests per deduplication attempt, each
+model and limits (no retries); with the prefilter on, its profile and candidate embeddings as above; embeddings at ceil(EmbeddedInputsPerDay / MaxBatchSize) requests per deduplication attempt, each
 input at MaxInputTokens and each request with its overhead and RequestUsd, × 3 attempts a day. The sum is exact (no
 intermediate rounding, fractional overheads included), so a total of exactly $30.00 is approved and any charge above
 it gives `over_budget`; a reported amount that a decimal
