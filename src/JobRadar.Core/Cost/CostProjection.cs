@@ -38,6 +38,9 @@ public static class CostRejection
     /// <summary><c>Ranking:Cascade:Enabled</c> is set but not a boolean.</summary>
     public const string InvalidCascade = "invalid_cascade";
 
+    /// <summary><c>Ranking:PrefilterTopN</c> is set but not a whole number of at least 0.</summary>
+    public const string InvalidPrefilter = "invalid_prefilter";
+
     /// <summary>A volume is missing, malformed or out of range.</summary>
     public const string InvalidVolume = "invalid_volume";
 
@@ -88,7 +91,12 @@ public sealed record CostProjectionResult(
 /// replacements likewise; embeddings at <c>ceil(inputs / MaxBatchSize)</c> requests per snapshot attempt, each with
 /// overhead and RequestUsd, × <see cref="DeduplicationJob.MaxSnapshotAttempts"/>. While <c>Ranking:Cascade:Enabled</c>
 /// is true, screening adds one call per ranked and per rescored offer (never retried) at the screening model and
-/// limits, and the flag, model and limits join the hash; the worst case assumes every offer falls through. A month is 31 days.
+/// limits, and the flag, model and limits join the hash; the worst case assumes every offer falls through. While
+/// <c>Ranking:PrefilterTopN</c> is above 0, a 'prefilter' step prices the profile and every due candidate before the
+/// cut at the embedding model: 31 profile requests a day-month, 31 × ceil(RankedOffersPerDay / MaxBatchSize) offer
+/// batch requests and CvReplacementsPerMonth × (1 + ceil(OffersRescoredPerCvReplacement / MaxBatchSize)) requests,
+/// each input at the full embedding MaxInputTokens and each request with its overhead and RequestUsd, never retried;
+/// the value joins the hash only while it is on. A month is 31 days.
 /// </summary>
 public static partial class CostProjection
 {
@@ -131,8 +139,14 @@ public static partial class CostProjection
     /// <summary>The step name of the cascade's cheap screening in the breakdown.</summary>
     public const string ScreeningStep = "screening";
 
+    /// <summary>The step name of the vector prefilter's embeddings in the breakdown.</summary>
+    public const string PrefilterStep = "prefilter";
+
     /// <summary>The cascade switch: absent means off; a non-boolean value gives <see cref="CostRejection.InvalidCascade"/>.</summary>
     public const string CascadeSetting = RankingOptions.SectionName + ":Cascade:Enabled";
+
+    /// <summary>The prefilter top-N: absent or 0 means off; a negative or non-integer value gives <see cref="CostRejection.InvalidPrefilter"/>.</summary>
+    public const string PrefilterSetting = RankingOptions.SectionName + ":" + nameof(RankingOptions.PrefilterTopN);
 
     /// <summary>The volume settings, each an upper bound on paid work with backlog and retries included.</summary>
     public static class Volumes
@@ -140,7 +154,10 @@ public static partial class CostProjection
         /// <summary>Raw offers sent to extraction per day (at least 1).</summary>
         public const string ExtractedOffersPerDay = "CostProjection:Volumes:ExtractedOffersPerDay";
 
-        /// <summary>Canonical offers sent to ranking per day (at least 1).</summary>
+        /// <summary>
+        /// Upper bound on the canonical offers due per day before the prefilter, backlog and offers later Cut
+        /// included (at least 1); the ranking step prices the kept share and the prefilter step every candidate.
+        /// </summary>
         public const string RankedOffersPerDay = "CostProjection:Volumes:RankedOffersPerDay";
 
         /// <summary>Representatives embedded per snapshot attempt per day (at least 1).</summary>
@@ -149,7 +166,10 @@ public static partial class CostProjection
         /// <summary>CV replacements per month (0 or more).</summary>
         public const string CvReplacementsPerMonth = "CostProjection:Volumes:CvReplacementsPerMonth";
 
-        /// <summary>Offers scored again after each CV replacement (0 or more).</summary>
+        /// <summary>
+        /// Upper bound on the offers due again after each CV replacement, before the prefilter, offers later Cut
+        /// included (0 or more).
+        /// </summary>
         public const string OffersRescoredPerCvReplacement = "CostProjection:Volumes:OffersRescoredPerCvReplacement";
     }
 
@@ -191,6 +211,16 @@ public static partial class CostProjection
         if (cascadeRaw is not null && !bool.TryParse(cascadeRaw.Trim(), out cascade))
         {
             throw new Rejected(CostRejection.InvalidCascade, CascadeSetting);
+        }
+
+        // Absent or 0 means off; only a whole number above 0 turns the prefilter on. While it is off the steps and
+        // the hash stay exactly those of the base steps (and the cascade, when on).
+        var prefilterRaw = configuration[PrefilterSetting];
+        var prefilterTopN = 0;
+        if (prefilterRaw is not null
+            && (!int.TryParse(prefilterRaw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out prefilterTopN) || prefilterTopN < 0))
+        {
+            throw new Rejected(CostRejection.InvalidPrefilter, PrefilterSetting);
         }
 
         var limits = LlmLimits.AllSettings.ToDictionary(s => s, s => RequiredLimit(configuration, s), StringComparer.Ordinal);
@@ -236,6 +266,23 @@ public static partial class CostProjection
             screeningUnits = screeningRequests * ChatRequestUnits(new LlmChatLimits(screeningInput, screeningOutput), screeningPrice);
         }
 
+        // With the prefilter on, every due candidate is embedded before the cut: one profile input a day plus every
+        // ranked offer, and one profile plus every rescored offer per CV replacement, batched like deduplication's
+        // embeddings, each input at the full embedding limit and each request with its overhead and RequestUsd.
+        long prefilterRequests = 0;
+        BigInteger prefilterUnits = BigInteger.Zero;
+        if (prefilterTopN > 0)
+        {
+            var offerBatches = (rankedPerDay + embeddings.MaxBatchSize - 1) / embeddings.MaxBatchSize;
+            var rescoreBatches = (rescoredPerReplacement + embeddings.MaxBatchSize - 1) / embeddings.MaxBatchSize;
+            prefilterRequests = DaysPerMonth + (DaysPerMonth * offerBatches) + (cvReplacements * (1 + rescoreBatches));
+            var prefilterInputs = (DaysPerMonth * (1 + rankedPerDay)) + (cvReplacements * (1 + rescoredPerReplacement));
+            prefilterUnits = TokenUsd(
+                (prefilterInputs * (BigInteger)embeddings.MaxInputTokens * OneToken) + (prefilterRequests * Tokens(embeddingPrice.RequestOverheadTokens)),
+                embeddingPrice.InputUsdPerMillionTokens)
+                + (prefilterRequests * Exact(embeddingPrice.RequestUsd));
+        }
+
         // Every amount is summed exactly, in units of 1e-62 USD (a token count has at most 28 decimal places, a rate 28
         // more and is per million tokens), so no charge is rounded, up or down, before the budget comparison.
         var extractionRequests = extractedPerDay * DaysPerMonth * extractionAttempts;
@@ -255,9 +302,17 @@ public static partial class CostProjection
             (RescoringStep, rescoringRequests, rescoringRequests * ChatRequestUnits(ranking, rankingPrice)),
             (EmbeddingsStep, embeddingRequestsPerAttempt * embeddingAttempts, embeddingUsdPerAttempt * embeddingAttempts),
         };
-        var allSteps = cascade
-            ? exactSteps.Append((Step: ScreeningStep, Requests: screeningRequests, Units: screeningUnits)).ToArray()
-            : exactSteps;
+        var allSteps = exactSteps.ToList();
+        if (prefilterTopN > 0)
+        {
+            allSteps.Add((PrefilterStep, prefilterRequests, prefilterUnits));
+        }
+
+        if (cascade)
+        {
+            allSteps.Add((ScreeningStep, screeningRequests, screeningUnits));
+        }
+
         var totalUnits = allSteps.Aggregate(BigInteger.Zero, (sum, step) => sum + step.Units);
 
         List<CostStepProjection> steps;
@@ -277,6 +332,22 @@ public static partial class CostProjection
             return new CostProjectionResult(CostRejection.OverBudget, null, steps, total, null);
         }
 
+        var optionLines = new List<string>();
+        if (prefilterTopN > 0)
+        {
+            optionLines.Add($"prefilter.{PrefilterSetting}={prefilterTopN.ToString(CultureInfo.InvariantCulture)}");
+        }
+
+        if (cascade)
+        {
+            optionLines.AddRange([
+                $"cascade.{CascadeSetting}=true",
+                $"model.{LlmSteps.Screening}={screeningModel}",
+                $"limit.{screeningInputSetting}={screeningInput.ToString(CultureInfo.InvariantCulture)}",
+                $"limit.{screeningOutputSetting}={screeningOutput.ToString(CultureInfo.InvariantCulture)}",
+            ]);
+        }
+
         var hash = Hash(
             LlmOptions.DefaultBaseUrl,
             [(LlmSteps.Extraction, extractionModel), (LlmSteps.Ranking, rankingModel), (EmbeddingsStep, embeddingModel)],
@@ -290,14 +361,7 @@ public static partial class CostProjection
                 (Volumes.OffersRescoredPerCvReplacement, rescoredPerReplacement),
             ],
             prices,
-            cascade
-                ? [
-                    $"cascade.{CascadeSetting}=true",
-                    $"model.{LlmSteps.Screening}={screeningModel}",
-                    $"limit.{screeningInputSetting}={screeningInput.ToString(CultureInfo.InvariantCulture)}",
-                    $"limit.{screeningOutputSetting}={screeningOutput.ToString(CultureInfo.InvariantCulture)}",
-                ]
-                : []);
+            optionLines);
         return new CostProjectionResult(null, null, steps, total, hash);
     }
 
@@ -615,7 +679,7 @@ public static partial class CostProjection
         IEnumerable<(string Key, int Value)> attempts,
         IEnumerable<(string Key, long Value)> volumes,
         Dictionary<string, List<PriceDeclaration>> prices,
-        IEnumerable<string> cascadeLines)
+        IEnumerable<string> optionLines)
     {
         var lines = new List<string>
         {
@@ -648,8 +712,9 @@ public static partial class CostProjection
             lines.AddRange(declarations.Select(d => $"price.{model}={d}"));
         }
 
-        // The cascade's own assumptions, only while it is on: with it off the lines above are exactly main's.
-        lines.AddRange(cascadeLines);
+        // The prefilter's and the cascade's own assumptions, only while each is on: with both off the lines above
+        // are exactly main's.
+        lines.AddRange(optionLines);
 
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', lines))));
     }
