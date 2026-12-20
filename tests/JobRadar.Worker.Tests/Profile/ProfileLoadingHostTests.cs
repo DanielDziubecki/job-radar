@@ -714,7 +714,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
         SucceedBeforeRanking(builder.Services);
 
         // No database here: no owner_profile row, so every open run falls back to the profile file.
-        builder.Services.AddSingleton<IOwnerProfileReader>(new NoOwnerProfile());
+        builder.Services.AddSingleton<IRunStartInputsReader>(new NoOwnerProfile());
         return builder.Build();
     }
 
@@ -899,10 +899,10 @@ public sealed class ProfileLoadingHostTests : IDisposable
     }
 
     /// <summary>The database seam with no saved owner_profile row.</summary>
-    private sealed class NoOwnerProfile : IOwnerProfileReader
+    private sealed class NoOwnerProfile : IRunStartInputsReader
     {
-        public Task<JobRadar.Core.Storage.OwnerProfile?> FindAsync(CancellationToken cancellationToken) =>
-            Task.FromResult<JobRadar.Core.Storage.OwnerProfile?>(null);
+        public Task<RunStartInputs> ReadAsync(TimeProvider clock, CancellationToken cancellationToken) =>
+            Task.FromResult(new RunStartInputs(null, null));
     }
 
     private sealed class SucceedingExtractionJob : IExtractionJob
