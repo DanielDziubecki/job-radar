@@ -140,7 +140,9 @@ failed) or 2 (refused, or bad arguments):
   `refused=bad_arguments` and runs nothing. In a batch run, an offer whose extraction or ranking request failed
   (deferred) fails the run (`status=failed`, exit 1) before anything is previewed or published, so a preview never lists
   a partial ranking that a later publication would change: run the same `--batch <id> [--preview]` again. It ignores
-  the scheduler's paused flag.
+  the scheduler's paused flag. A run without a batch (every scheduled run, a plain `run-pipeline`) never selects
+  rehearsal offers, so a previewed batch stays eligible until `--batch <id>` publishes it.
+- `scheduler` takes exactly one action; any extra argument gives `refused=bad_arguments` (exit 2) and changes nothing.
 - `dotnet JobRadar.Worker.dll scheduler pause` sets `pipeline_scheduler.paused`, then waits (no time limit) for a run
   in progress to end; once it prints `scheduler=paused`, no run is in progress and every due scheduled run is skipped
   (logged at Information) until `scheduler resume`.
