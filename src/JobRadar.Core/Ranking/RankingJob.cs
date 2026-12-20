@@ -301,7 +301,7 @@ public sealed partial class RankingJob(
             var limits = llm.EmbeddingLimits();
             try
             {
-                await EmbedOffersAsync(context, embeddings, due, model, limits, tally, cancellationToken).ConfigureAwait(false);
+                var comparableIds = await EmbedOffersAsync(context, embeddings, due, model, limits, tally, cancellationToken).ConfigureAwait(false);
 
                 // The profile cache is private: nothing reads or writes it once the guard has closed.
                 guard.EnsureOpenFor(context);
@@ -312,7 +312,9 @@ public sealed partial class RankingJob(
                 }
 
                 var dueIds = due.Select(o => o.Offer.Id).ToList();
-                var keptIds = (await context.NearestOfferIdsAsync(model, profileVector, topN, dueIds, cancellationToken).ConfigureAwait(false)).ToList();
+                // Only offers with a current, comparable vector compete for the slots; an oversized offer keeps its
+                // stale vector out of the query. All due ids stay for the ascending-id fallback.
+                var keptIds = (await context.NearestOfferIdsAsync(model, profileVector, topN, comparableIds, cancellationToken).ConfigureAwait(false)).ToList();
                 if (keptIds.Count < topN)
                 {
                     keptIds.AddRange(dueIds.Except(keptIds).Order().Take(topN - keptIds.Count));
@@ -345,9 +347,11 @@ public sealed partial class RankingJob(
     /// Embeds the due offers whose <c>offer_embeddings</c> row is not current for the pinned model and the canonical
     /// text's hash, in batches of at most <c>Llm:Limits:Embeddings:MaxBatchSize</c>, committing each batch. Offer text
     /// is public board data, so no call carries the profile-data marker. An offer whose text is over the embedding
-    /// input limit is never sent (nothing is truncated) and keeps no comparable vector.
+    /// input limit is never sent (nothing is truncated) and keeps no comparable vector. Returns the ids of the offers
+    /// with a current, comparable vector after embedding (every offer within the limit): only these compete for the
+    /// kept slots, so a stale vector on an oversized offer cannot displace a comparable one.
     /// </summary>
-    private async Task EmbedOffersAsync(
+    private async Task<List<long>> EmbedOffersAsync(
         OfferDbContext context, IEmbeddingGenerator<string, Embedding<float>> embeddings, List<DueOffer> due, string model, LlmEmbeddingLimits limits, Tally tally, CancellationToken cancellationToken)
     {
         var rows = due.Select(o =>
@@ -391,30 +395,35 @@ public sealed partial class RankingJob(
             await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             context.ChangeTracker.Clear();
         }
+
+        return rows.Where(r => !r.TooLarge).Select(r => r.Offer.Offer.Id).ToList();
     }
 
     /// <summary>
     /// The profile's stored vector for this version, model and text hash, or a fresh one: the profile text is embedded
     /// once with the profile-data marker (guard checked right before the call) and stored under the guard. Returns
     /// null when the profile text is over the embedding input limit: nothing is sent or truncated and the prefilter
-    /// is skipped.
+    /// is skipped. The limit is checked before the cache, so a vector stored under a higher limit is not reused once
+    /// the limit is lowered.
     /// </summary>
     private async Task<Vector?> ProfileVectorAsync(
         OfferDbContext context, IEmbeddingGenerator<string, Embedding<float>> embeddings, ProfileSnapshot profile, string profileVersion, string model, LlmEmbeddingLimits limits, Tally tally, CancellationToken cancellationToken)
     {
         var text = ProfileEmbeddingText(profile);
+        // Checked before the cache: a vector cached under a higher limit must not slip past a lowered one and let
+        // the run cut offers.
+        if (Encoding.UTF8.GetByteCount(text) > limits.MaxInputTokens)
+        {
+            LogPrefilterSkipped(logger, "profile_too_large");
+            return null;
+        }
+
         var textHash = Hash(text);
         var row = await context.ProfileEmbeddings
             .SingleOrDefaultAsync(p => p.ProfileVersion == profileVersion && p.Model == model, cancellationToken).ConfigureAwait(false);
         if (row is not null && row.TextHash == textHash)
         {
             return row.Embedding;
-        }
-
-        if (Encoding.UTF8.GetByteCount(text) > limits.MaxInputTokens)
-        {
-            LogPrefilterSkipped(logger, "profile_too_large");
-            return null;
         }
 
         guard.EnsureOpen();
