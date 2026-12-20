@@ -156,7 +156,8 @@ public static partial class CostProjection
 
         /// <summary>
         /// Upper bound on the canonical offers due per day before the prefilter, backlog and offers later Cut
-        /// included (at least 1); the ranking step prices the kept share and the prefilter step every candidate.
+        /// included (at least 1); the ranking step prices every declared candidate (a fail-soft skip ranks them all)
+        /// and the prefilter step separately prices the embeddings for the same pool.
         /// </summary>
         public const string RankedOffersPerDay = "CostProjection:Volumes:RankedOffersPerDay";
 
