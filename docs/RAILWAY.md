@@ -129,8 +129,11 @@ failed) or 2 (refused, or bad arguments):
   prints `run_id=`, `digest_id=<id|none>`, `fixture=<off|guard_closed|folder_missing|ingested|rehearsal>` and
   `status=<succeeded|failed>`. `--rehearsal` first ingests a fresh batch: one offer per `*.json` template in
   `Ingestion__Sources__fixture__Directory`, whose title, company, URL and external id carry a new 12-hex
-  `rehearsal_id`, so dedup keeps it apart from every earlier batch; the run publishes only that batch. `--batch <id>`
-  ingests nothing and publishes only that earlier batch. With either it adds `rehearsal_id=`, `batch_offers=`,
+  `rehearsal_id`, so the exact dedup keys (URL, company and title, content hash) can't match an earlier batch. The run
+  then selects only from that batch. Expected, not guaranteed: embedding similarity keeps every batch offer in a group
+  of its own, and the run publishes a populated digest that lists only that batch's offers. A run can still finish
+  with an empty digest or none; the release-candidate check below verifies the outcome. `--batch <id>` ingests nothing
+  and selects only from that earlier batch, with the same expectation. With either it adds `rehearsal_id=`, `batch_offers=`,
   `batch_embedded=` (offers with a current embedding for the configured model) and `batch_new_groups=` (dedup groups of
   the batch with no member outside it and in no earlier digest). `--preview` ranks and selects but writes no digest
   and delivers nothing; it adds `preview_offer_ids=` (the would-be digest, in order). Both batch modes refuse with
@@ -145,31 +148,114 @@ failed) or 2 (refused, or bad arguments):
 - `scheduler` takes exactly one action; any extra argument gives `refused=bad_arguments` (exit 2) and changes nothing.
 - `dotnet JobRadar.Worker.dll scheduler pause` sets `pipeline_scheduler.paused`, then waits (no time limit) for a run
   in progress to end; once it prints `scheduler=paused`, no run is in progress and every due scheduled run is skipped
-  (logged at Information) until `scheduler resume`.
+  (logged at Information) until `dotnet JobRadar.Worker.dll scheduler resume` prints `scheduler=resumed`.
 
 The Fixture settings are **staging only**: `worker/Ingestion__Sources__fixture__*` is in the `ignore` list of
 `.railway/railway.ts`, like `PrivateData__*` and the model settings (`worker/Llm__Steps__*`, `worker/Llm__Embeddings__*`),
 so the file neither sets nor removes them. **Production gets none of these settings**: there the fixture source stays
 off, the guard stays closed (a Fixture source would be skipped with `guard_closed` anyway) and `/health` stays 200.
 
-The runbook, in the staging `worker` service (Railway shell or a one-off command):
+### Where to run the commands
+
+Run every command below **inside the deployed staging `worker` container**, where `/app/Fixtures` and
+`/app/JobRadar.Worker.dll` exist: `railway ssh --service worker --environment staging` (or the "SSH" / shell of the
+running `worker` deployment in the Railway dashboard, which is the same container), then `cd /app` once. Do **not**
+use `railway shell` or `railway run`: both run on your own machine with the service's variables injected, so they
+see no `/app/Fixtures` and `run-pipeline --rehearsal` refuses with `refused=folder_missing`.
+
+### The runbook
 
 1. **Set the variables in staging only**, by hand on `worker`: `PrivateData__Enabled=true` (also on `api`),
    `Ingestion__Sources__fixture__Directory=/app/Fixtures` (leave `Ingestion__Sources__fixture__Enabled` unset or
    `false`: the scheduled run then ingests no Fixture offers), the model settings (`Llm__Steps__Extraction__Model`,
-   `Llm__Steps__Ranking__Model`, `Llm__Embeddings__Model`) and `Llm__ApiKey`. Redeploy the worker.
-2. **Save the profile** on the API's `/profile` page.
-3. **Pause**: `scheduler pause`. Wait for `scheduler=paused`.
-4. **Rehearse with preview**: `run-pipeline --rehearsal --preview`. Note `rehearsal_id` and `preview_offer_ids`;
-   `digest_id` is `none`.
-5. **Publish that batch**: `run-pipeline --batch <rehearsal_id>`. Its digest lists exactly `preview_offer_ids`, in order.
-6. **Check the batch**: in both runs `batch_offers = batch_embedded = batch_new_groups`. If `batch_embedded` is lower,
-   an offer was not embedded (model settings, limits); if `batch_new_groups` is lower, the deployed embedding model put
-   a rehearsal offer in a group with an older offer: stop and investigate before relying on the digest.
-7. **Read the digest back** at `/digests/<digest_id>`: every item's title carries the `rehearsal_id`, and earlier
-   digests and ratings are still there. A plain `run-pipeline --rehearsal` (without `--preview`) does steps 4–5 in one
-   run and may be repeated; each run publishes a digest of its own new batch.
-8. **Resume**: `scheduler resume`.
+   `Llm__Steps__Ranking__Model`, `Llm__Embeddings__Model`) and `Llm__ApiKey`. Redeploy the worker. Note the commit SHA
+   of the `worker` deployment (Railway → `worker` → Deployments): the evidence names it.
+2. **Preflight.** The profile is saved on the API's `/profile` page (without one, Ranking and Digest are skipped with
+   `no profile` and no digest is published). Its hard filters must let a made-up offer through: the rehearsal offers
+   are titled `Rehearsal Engineer …` at `Rehearsal Company …` with arbitrary extracted fields, so a company, skill,
+   seniority, work-mode, contract, location or salary deal-breaker can reject them all. Remove such deal-breakers for
+   the rehearsal (note them privately and restore them afterwards).
+3. **Private baseline** (off the issue, never posted): note the digests listed on `/digests`, and open at least one
+   earlier digest's page (`/digests/<id>`) that has a rated item; note which item and its rating. Ratings are given on
+   a digest's page, not on `/digests`. If an earlier populated digest exists but nothing on it is rated, rate one item
+   now. If staging has no earlier populated digest, the preservation check is **blocked**: record it as `blocked`,
+   never as a pass.
+4. **Open the container shell** and go to the app folder (see "Where to run the commands"):
+   ```bash
+   railway ssh --service worker --environment staging
+   cd /app
+   ```
+5. **Pause** once, for the whole rehearsal: `dotnet JobRadar.Worker.dll scheduler pause`. Wait for
+   `scheduler=paused`. From here on, step 10 (resume) is **mandatory**, whatever happens, including an early abort.
+6. **Optional: rehearse with preview**: `dotnet JobRadar.Worker.dll run-pipeline --rehearsal --preview`. Note
+   `rehearsal_id` and `preview_offer_ids`; `digest_id` is `none`. Then publish that batch with
+   `dotnet JobRadar.Worker.dll run-pipeline --batch <rehearsal_id>` (the quoted id); its digest is expected to list
+   exactly `preview_offer_ids`, in order. This pair is a debugging aid, not part of the release-candidate check.
+7. **Release-candidate run 1**: `dotnet JobRadar.Worker.dll run-pipeline --rehearsal`. It passes when it exits 0 and
+   prints `batch_offers=3`, `batch_embedded=3`, `batch_new_groups=3` (one offer per template: `offer-001.json` to
+   `offer-003.json`), `status=succeeded` and a `digest_id` other than `none`. If it does not pass, skip run 2 and go to
+   step 10.
+8. **Release-candidate run 2**: `dotnet JobRadar.Worker.dll run-pipeline --rehearsal` again, right after run 1. It
+   passes on the same conditions, and its `rehearsal_id` and `digest_id` must both differ from run 1's.
+9. **Read back**, signed in as the owner on the staging API: open `/digests/<digest_id>` for each run. Each has at
+   least one item, and every item's title carries that run's `rehearsal_id`. Then revisit the baseline: every baseline
+   digest is still on `/digests`, and the baseline rated item still shows the same rating.
+10. **Resume**, always (after a pass, a failure or an abort): `dotnet JobRadar.Worker.dll scheduler resume`. Confirm
+    `scheduler=resumed` before posting anything. If it is not printed, run it again until it is.
+
+### Reading the counts
+
+The three counts are a pass check, not a diagnosis; anything other than `batch_offers=batch_embedded=batch_new_groups=3`
+fails the rehearsal. Likely causes, to investigate in the follow-up:
+
+- `batch_offers` lower than 3: the image shipped fewer templates (`/app/Fixtures`).
+- `batch_embedded` lower than `batch_offers`: an offer has no current embedding for the configured model (model
+  settings, limits) or its extraction failed.
+- `batch_new_groups` lower than `batch_offers`: an offer was not extracted or grouped, or, when `batch_embedded`
+  equals `batch_offers`, possibly a similarity merge by the deployed embedding model, either of two offers inside the
+  batch or of a batch offer with an existing group (an older offer, or a group already in an earlier digest).
+
+### Failure path
+
+A rehearsal **fails** when any pass condition above is unmet: a non-zero exit, `status=failed`, a count lower than
+`batch_offers` (or `batch_offers` other than 3), `digest_id=none`, the same `rehearsal_id` or `digest_id` in both runs,
+or a readback that finds a digest missing or empty, an item title without its run's `rehearsal_id`, a baseline digest
+missing from `/digests` or a changed baseline rating. Then: stop (skip the remaining runs), run step 10 and confirm
+`scheduler=resumed`, post the failing `key=value` lines and the yes/no checks as below, marked **failed**, and open a
+follow-up ticket. Do not change code or settings to make it pass inside the rehearsal.
+
+Sample: failed (low count)
+```text
+rehearsal_id=<12 hex>
+batch_offers=3
+batch_embedded=3
+batch_new_groups=2
+status=succeeded
+```
+
+Sample: failed readback (counts pass, digest empty), most likely the profile or its hard filters (preflight), not
+a dedup merge
+```text
+batch_offers=3
+batch_embedded=3
+batch_new_groups=3
+status=succeeded
+digest_id=<id>
+readback: digest has at least one item: no
+```
+
+### Evidence to post
+
+On the issue or its PR, content-free only:
+
+- the deployed `worker` commit SHA;
+- for each run, the printed `key=value` lines (`run_id`, `digest_id`, `fixture`, `rehearsal_id`, `batch_offers`,
+  `batch_embedded`, `batch_new_groups`, `status`) and its exit code;
+- the `scheduler=paused` and `scheduler=resumed` lines;
+- the readback checks as yes/no (or `blocked`): each new digest has at least one item; every item title carries its
+  run's `rehearsal_id`; every baseline digest is still on `/digests`; the baseline rating is unchanged.
+
+Never post offer text or titles, the profile, hard filters, reasons, ratings, logs or screenshots.
 
 For production, list the worker's variable names in Railway (never their values) and check that no
 `Ingestion__Sources__fixture__*`, `PrivateData__*`, `Llm__Steps__*` or `Llm__Embeddings__*` setting exists, and that
