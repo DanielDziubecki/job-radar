@@ -22,6 +22,7 @@ public sealed class OpenRouterClientTests
 {
     private const string ExtractModel = "test/extract";
     private const string RankModel = "test/rank";
+    private const string ScreenModel = "test/screen";
     private const string EmbedModel = "test/embed";
     private const string IgnoredKeyTemplate = "The configured Llm:ApiKey is ignored: the key is read only from the environment variable Llm__ApiKey";
     private const string NotConfiguredTemplate = "LLM embedding model is not configured";
@@ -979,6 +980,82 @@ public sealed class OpenRouterClientTests
             $"{{\"object\":\"list\",\"model\":\"fake/embed\",\"data\":[{data}],\"usage\":{{\"prompt_tokens\":{inputs.Count},\"total_tokens\":{inputs.Count},\"cost\":{cost}}}}}");
     }
 
+    // ---- M1-T4 AC6: the screening step's model, privacy policy and limits ------------------------------
+
+    [Fact]
+    public async Task AMarkedScreeningRequestUsesTheScreeningModelWithZdrAndDenyAndNotTheMarker()
+    {
+        await using var host = await LlmHost.StartAsync();
+
+        await host.Chat(LlmSteps.Screening).GetResponseAsync("hello", new ChatOptions().WithProfileData());
+
+        var request = Assert.Single(host.Handler.Requests);
+        Assert.Equal(ScreenModel, Body(request).GetProperty("model").GetString());
+        AssertPrivacyPolicy(request);
+        Assert.DoesNotContain(LlmProfileData.MarkerKey, request.Body, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(null, 256)]
+    [InlineData("50", 50)]
+    public async Task AScreeningBodyCarriesMaxTokensAtTheScreeningCap(string? configured, int expected)
+    {
+        var overrides = new Dictionary<string, string?>();
+        if (configured is not null)
+        {
+            overrides["Llm:Limits:Screening:MaxOutputTokens"] = configured;
+        }
+
+        await using var host = await LlmHost.StartAsync(overrides.Count == 0 ? null : overrides);
+
+        await host.Chat(LlmSteps.Screening).GetResponseAsync("hello", new ChatOptions().WithProfileData());
+
+        var body = Body(Assert.Single(host.Handler.Requests));
+        Assert.Equal(expected, body.GetProperty("max_tokens").GetInt32());
+        Assert.False(body.TryGetProperty("max_completion_tokens", out _));
+    }
+
+    [Fact]
+    public async Task AScreeningBodyOverTheScreeningInputLimitIsRefusedNamingTheSettingAndNothingIsSent()
+    {
+        var sentinel = Sentinel("screen");
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:Limits:Screening:MaxInputTokens"] = "100" });
+
+        var error = await Assert.ThrowsAsync<LlmInputTooLargeException>(() =>
+            host.Chat(LlmSteps.Screening).GetResponseAsync(
+                [new ChatMessage(ChatRole.User, $"offer text {sentinel}")],
+                new ChatOptions { ResponseFormat = ScreeningAnswerParser.ResponseFormat }.WithProfileData()));
+
+        Assert.Equal(LlmSteps.Screening, error.Step);
+        Assert.Equal("Llm:Limits:Screening:MaxInputTokens", error.Setting);
+        Assert.Contains("Llm:Limits:Screening:MaxInputTokens", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(sentinel, error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(host.Handler.Requests);
+        host.AssertNowhere(sentinel);
+    }
+
+    [Theory]
+    [InlineData("Llm:Limits:Screening:MaxInputTokens", "")]
+    [InlineData("Llm:Limits:Screening:MaxInputTokens", "0")]
+    [InlineData("Llm:Limits:Screening:MaxInputTokens", "lots")]
+    [InlineData("Llm:Limits:Screening:MaxOutputTokens", " ")]
+    [InlineData("Llm:Limits:Screening:MaxOutputTokens", "-1")]
+    public async Task AnInvalidScreeningLimitThrowsNotConfiguredNamingTheSettingAndSendsNothing(string setting, string value)
+    {
+        await using var host = await LlmHost.StartAsync(new() { [setting] = value });
+
+        var error = await Assert.ThrowsAsync<LlmNotConfiguredException>(() =>
+            host.Chat(LlmSteps.Screening).GetResponseAsync("hello", new ChatOptions().WithProfileData()));
+
+        Assert.Equal(setting, error.Setting);
+        if (value.Trim().Length > 0)
+        {
+            Assert.DoesNotContain(value, error.Message, StringComparison.Ordinal);
+        }
+
+        Assert.Empty(host.Handler.Requests);
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------
 
     private static string Sentinel(string label) => $"{label}-sentinel-{Guid.NewGuid():N}";
@@ -1057,6 +1134,7 @@ public sealed class OpenRouterClientTests
             {
                 ["Llm:Steps:Extraction:Model"] = ExtractModel,
                 ["Llm:Steps:Ranking:Model"] = RankModel,
+                ["Llm:Steps:Screening:Model"] = ScreenModel,
                 ["Llm:Embeddings:Model"] = EmbedModel,
                 ["Logging:LogLevel:Default"] = "Trace",
             };
@@ -1064,6 +1142,7 @@ public sealed class OpenRouterClientTests
             {
                 settings.Remove("Llm:Steps:Extraction:Model");
                 settings.Remove("Llm:Steps:Ranking:Model");
+                settings.Remove("Llm:Steps:Screening:Model");
                 settings.Remove("Llm:Embeddings:Model");
             }
 
