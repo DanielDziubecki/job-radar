@@ -28,7 +28,7 @@ pgvector extension and adds the search columns and indexes to `offer_embeddings`
 | `owner_cv` | The owner's current CV, **at most one row** (`id` = 1, enforced by the check `CK_owner_cv_single_row`): `content` (`bytea`, the uploaded file, at most 5 MB), `file_name`, `extracted_text` (the whole text), `content_type` (`Pdf` or `Docx`), `size_bytes`, `sha256` (`character(64)`, lowercase hex of `content`) and `uploaded_at` (UTC). Private data: never logged. See "The owner's CV: `owner_cv`" below. |
 | `owner_material` | The owner's projects and notes, one row per item: identity `id`, `kind` (`Project` or `Note`, enforced by the check `CK_owner_material_kind`), `title` (1–200 characters), `body` (1–20,000 characters, LF line endings) and `updated_at` (UTC). Private data: never logged. See "The owner's material: `owner_material`" below. |
 | `pipeline_scheduler` | The daily pipeline scheduler's state, **one row** (`id` = 1, check `CK_pipeline_scheduler_single_row`, seeded `(1, false)` by its migration): `paused`, `updated_at` (UTC) and `last_run_started_at` (UTC, null until the first due run). `paused` is set by `scheduler pause` / `scheduler resume`; while `paused` the worker skips its due runs (docs/RAILWAY.md, "Staging rehearsal"). `last_run_started_at` is set when a due scheduled run starts processing, even one then skipped while paused; `scheduler status` reports it, and the final staging check (docs/RAILWAY.md) compares it across the check. Manual `run-pipeline` runs never change it. A missing row means not paused. |
-| `profile_embeddings` | The profile embedding for the vector prefilter, one row per profile version and model (key `(profile_version, model)`): `profile_version` (`character(64)`: `owner_profile.version`, or the profile file's hash), `model` (the embedding model id), `text_hash` (`character(64)`, lowercase SHA-256 hex of the embedded profile text), `embedding` (dimensionless `vector`, NOT NULL) and `embedded_at` (UTC). No foreign key: the version may be a profile-file hash. Nothing writes it until the prefilter ticket (#116). See "Profile embeddings" below. |
+| `profile_embeddings` | The profile embedding for the vector prefilter, one row per profile version and model (key `(profile_version, model)`): `profile_version` (`character(64)`: `owner_profile.version`, or the profile file's hash), `model` (the embedding model id), `text_hash` (`character(64)`, lowercase SHA-256 hex of the embedded profile text), `embedding` (dimensionless `vector`, NOT NULL) and `embedded_at` (UTC). No foreign key: the version may be a profile-file hash. The ranking prefilter (#116) writes it and reuses a row while the version, model and text hash all match. See "Profile embeddings" below. |
 
 EF Core records applied migrations in `__EFMigrationsHistory`.
 
@@ -77,14 +77,16 @@ touch the offer column, its index or its trigger, and deduplication keeps readin
 `timestamptz` NOT NULL. The column pins no dimension: the embedding model is configuration
 (`Llm:Embeddings:Model`), so a fixed dimension would break when the model changes. Only the offer search
 column keeps #126's fixed `vector(1536)` and its HNSW index.
-There is no foreign key: the version may be the profile file's hash, not an `owner_profile` row. Nothing writes
-the table in this ticket; #116 computes and stores the profile embeddings. Its `Down` drops only
+There is no foreign key: the version may be the profile file's hash, not an `owner_profile` row. The ranking
+prefilter (#116) computes and stores the profile embeddings, one call per profile version. Its `Down` drops only
 `profile_embeddings` and keeps the `vector` extension, which `AddOfferSearchIndexes` created ("Reverting
 `AddPgvectorStorage`" below).
 
 `VectorQueries.NearestOfferIdsAsync(context, model, query, limit)` is the cosine-distance helper over
 `OfferDbContext`: it returns the ids of the offers whose stored `embedding` for `model` is nearest to the query
 vector, ordered by `<=>` (nearest first, equidistant offers by ascending offer id), at most `limit` of them.
+An overload takes the candidate offer ids and restricts the query to them; the ranking prefilter uses it to keep
+the N nearest among one run's due offers.
 Rows with a NULL `embedding` (a `vector` of another dimension) and rows of other models are never returned.
 The query vector must have exactly 1536 elements (`OfferEmbedding.SearchDimensions`), the offer search
 column's dimension; the helper rejects any other length.
@@ -854,7 +856,7 @@ pg_restore --no-owner --exit-on-error --dbname="postgresql://jobradar@127.0.0.1:
 ```
 
 This whole-database restore of a dump taken at the latest schema brings back `cost_approvals` with its rows too. The
-dump recreates the `vector` extension, the search columns and `profile_embeddings` (empty until #116 writes it), so the target server must provide pgvector (0.8 or
+dump recreates the `vector` extension, the search columns and `profile_embeddings` (written by the ranking prefilter, #116), so the target server must provide pgvector (0.8 or
 later) and the restoring role must be allowed to create the extension. A
 restored approval counts only while the current settings still pass validation, the environment and hash match, and
 `expires_at` is in the future ("Cost approvals: `cost_approvals`" above); if `cost-project` rejects the current
@@ -871,7 +873,7 @@ That path has its own four-table dump (`jobradar-before-revert-extractions.dump`
 below. For every other rollback, take and verify the dump (steps 1–3 above) **once, before the first revert, that is
 before any `Down` runs (before `AddOwnerMaterial` is reverted)**, so it holds `owner_material`, `owner_cv`, `owner_profile`, `cost_approvals`,
 `digest_feedback`, `digests`, `digest_items` (with its snapshot columns), `offer_scores`, `offer_embeddings`,
-`offer_extractions` and `profile_embeddings` (empty until #116 writes it), and the positions of `digests_id_seq` and `digest_items_id_seq`. Every later step of the rollback reuses that same file: whenever a section below says to take
+`offer_extractions` and `profile_embeddings` (written by the ranking prefilter, #116), and the positions of `digests_id_seq` and `digest_items_id_seq`. Every later step of the rollback reuses that same file: whenever a section below says to take
 and verify the dump and this rollback has already done so, skip that step and go on with the verified file. The
 selective restores below never load `cost_approvals`; only a whole-database restore of this dump brings its rows back
 ("Cost approvals: `cost_approvals`" above). Take it even when the digest tables (or
@@ -1001,9 +1003,9 @@ staging check cannot run. The API's `/health` answers 503 while the schema is be
 
 It is reverted right after `AddPipelineSchedulerLastRun`, and is the third revert of every older rollback ("The rollback procedure" above).
 Its `Down` **drops only `profile_embeddings`**; every other table and its rows are kept, and the `vector`
-extension stays installed (`AddOfferSearchIndexes` created it, and it may predate both migrations). Nothing
-writes `profile_embeddings` until #116, so the table is empty and nothing needs a backup; once it holds rows,
-back it up before reverting, as for any dropped table.
+extension stays installed (`AddOfferSearchIndexes` created it, and it may predate both migrations). Once the
+ranking prefilter (#116) has run, `profile_embeddings` holds rows: back it up before reverting, as for any dropped
+table (its rows can be recomputed by re-embedding the profile, at LLM cost).
 
 **When `AddOwnerMaterial` is applied**, the EF command below also runs its `Down` and drops every stored project
 and note: before running it, stop every writer, back up `owner_material` and prove the backup restores (the scratch
