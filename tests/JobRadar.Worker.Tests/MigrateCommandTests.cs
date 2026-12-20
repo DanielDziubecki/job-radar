@@ -60,11 +60,11 @@ public sealed class MigratePostgresFixture : IAsyncLifetime
 [Collection(ConsoleCaptureGroup.Name)]
 public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClassFixture<MigratePostgresFixture>
 {
-    private static readonly string[] AppTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_profile", "pipeline_scheduler", "raw_offers"];
+    private static readonly string[] AppTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task MigrateOnAnEmptyDatabaseExitsZeroAndCreatesTheThirteenTablesWithTwelveHistoryEntries()
+    public async Task MigrateOnAnEmptyDatabaseExitsZeroAndCreatesTheFourteenTablesWithThirteenHistoryEntries()
     {
         var connectionString = await postgres.CreateEmptyDatabaseAsync();
 
@@ -75,10 +75,10 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
 
         Assert.Equal(0, run.ExitCode);
         Assert.Equal(AppTables, await AppTablesAsync(connectionString));
-        Assert.Equal(12, (await HistoryAsync(connectionString)).Count);
+        Assert.Equal(13, (await HistoryAsync(connectionString)).Count);
         var migrated = Assert.Single(run.Logs, e => e.Level == LogLevel.Information && e.Category.EndsWith("MigrateCommand", StringComparison.Ordinal));
         Assert.StartsWith("Database migrated", migrated.Message, StringComparison.Ordinal);
-        Assert.Contains("12 migration(s) applied", migrated.Message, StringComparison.Ordinal);
+        Assert.Contains("13 migration(s) applied", migrated.Message, StringComparison.Ordinal);
         AssertNoPassword(run, password);
     }
 
@@ -100,7 +100,7 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
         Assert.Equal(0, run.ExitCode);
         Assert.Equal(before, await SchemaSnapshotAsync(connectionString));
         Assert.NotEmpty(before);
-        Assert.Equal(12, historyBefore.Count);
+        Assert.Equal(13, historyBefore.Count);
         Assert.Contains(before, line => line.StartsWith("column pipeline_scheduler.", StringComparison.Ordinal));
         var repeat = Assert.Single(run.Logs, e => e.Level == LogLevel.Information && e.Category.EndsWith("MigrateCommand", StringComparison.Ordinal));
         Assert.Contains("0 migration(s) applied", repeat.Message, StringComparison.Ordinal);
@@ -191,7 +191,7 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
 
     private static Task<List<string>> AppTablesAsync(string connectionString) => QueryStringsAsync(
         connectionString,
-        connection => new NpgsqlCommand("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('cost_approvals', 'raw_offers', 'offers', 'offer_salary_ranges', 'offer_extractions', 'offer_embeddings', 'offer_scores', 'digests', 'digest_items', 'digest_feedback', 'owner_cv', 'owner_profile', 'pipeline_scheduler') ORDER BY table_name", connection));
+        connection => new NpgsqlCommand("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('cost_approvals', 'raw_offers', 'offers', 'offer_salary_ranges', 'offer_extractions', 'offer_embeddings', 'offer_scores', 'digests', 'digest_items', 'digest_feedback', 'owner_cv', 'owner_profile', 'pipeline_scheduler', 'profile_embeddings') ORDER BY table_name", connection));
 
     private static async Task<List<string>> HistoryAsync(string connectionString)
     {

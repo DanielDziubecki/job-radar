@@ -1,12 +1,14 @@
 using System.Text;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Pgvector.EntityFrameworkCore;
 
 namespace JobRadar.Core.Storage;
 
 /// <summary>
 /// The offer tables (raw_offers, offers, offer_salary_ranges, offer_extractions, offer_embeddings and offer_scores),
-/// the digest tables (digests, digest_items and digest_feedback), cost_approvals, owner_profile, owner_cv and
-/// pipeline_scheduler.
+/// the digest tables (digests, digest_items and digest_feedback), cost_approvals, owner_profile, owner_cv,
+/// pipeline_scheduler and profile_embeddings.
 /// </summary>
 public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : DbContext(options)
 {
@@ -38,6 +40,9 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
     /// <summary>The deduplication embedding per offer.</summary>
     public DbSet<OfferEmbedding> OfferEmbeddings => Set<OfferEmbedding>();
 
+    /// <summary>The profile embedding per profile version and model, for the vector prefilter (#116).</summary>
+    public DbSet<ProfileEmbedding> ProfileEmbeddings => Set<ProfileEmbedding>();
+
     /// <summary>The ranking outcome per offer and profile version.</summary>
     public DbSet<OfferScore> OfferScores => Set<OfferScore>();
 
@@ -67,6 +72,19 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
     {
         NumberSalaryRanges();
         return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    /// <summary>
+    /// Turns on pgvector support for every context, whoever built its options: the model maps
+    /// <c>profile_embeddings.embedding</c> as a <c>vector</c> column, so even a context that never touches the
+    /// table needs the plugin to validate its model. Equivalent to <c>UseNpgsql(…, o => o.UseVector())</c> at
+    /// each call site, in the one place every <see cref="OfferDbContext"/> passes through.
+    /// </summary>
+    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+    {
+        ArgumentNullException.ThrowIfNull(optionsBuilder);
+        ((IDbContextOptionsBuilderInfrastructure)optionsBuilder).AddOrUpdateExtension(
+            optionsBuilder.Options.FindExtension<VectorDbContextOptionsExtension>() ?? new VectorDbContextOptionsExtension());
     }
 
     /// <inheritdoc />
@@ -148,6 +166,19 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             embedding.PrimitiveCollection(e => e.Vector).HasColumnType("real[]");
             embedding.Property(e => e.EmbeddedAt).HasColumnType("timestamp with time zone");
             embedding.HasOne<Offer>().WithOne().HasForeignKey<OfferEmbedding>(e => e.OfferId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ProfileEmbedding>(embedding =>
+        {
+            embedding.ToTable("profile_embeddings");
+            embedding.HasKey(e => new { e.ProfileVersion, e.Model });
+            embedding.Property(e => e.ProfileVersion).HasMaxLength(64).IsFixedLength();
+            embedding.Property(e => e.Model);
+            embedding.Property(e => e.TextHash).HasMaxLength(64).IsFixedLength();
+            // Dimensionless: the embedding model is configuration, so profile storage must not pin a dimension
+            // (the offer search column keeps #126's fixed vector(1536) and its HNSW index).
+            embedding.Property(e => e.Embedding).HasColumnType("vector");
+            embedding.Property(e => e.EmbeddedAt).HasColumnType("timestamp with time zone");
         });
 
         modelBuilder.Entity<OfferScore>(score =>
