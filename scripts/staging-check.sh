@@ -21,9 +21,14 @@
 # the last scheduled run start a UTC timestamp (or none), or the evidence is refused as unusable.
 #
 # Needs: Railway CLI 5.91.2+ (logged in, this checkout linked to job-radar), node, psql, bash.
+
+# Tracing off before anything runs: bash -x for troubleshooting, or an exported SHELLOPTS inherited at startup,
+# would otherwise print the Railway variable response, the credential exports and captured database diagnostics
+# (which can carry a failing row) to stderr. Verbose mode goes too, so no shell input echo survives either.
+set +x +v
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+root="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 project=job-radar
 env_name=staging
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/job-radar/staging-check"
@@ -36,11 +41,27 @@ say() { printf '%s\n' "$*"; }
 problem() { printf 'staging-check: %s\n' "$*" >&2; }
 die() { problem "$*"; exit 1; }
 
-# The state directory must live outside the checkout: check evidence never belongs in the repository.
+# The state directory must live outside the checkout, physically: resolve symlinks (even a dangling one) and parent
+# segments before comparing, so an alias that lands inside the repository is refused too. Node is already required.
 state_root="${XDG_STATE_HOME:-$HOME/.local/state}"
-[[ "$state_root" == /* ]] || state_root="$PWD/$state_root"
+state_root="$(node -e '
+  const fs = require("fs"), path = require("path");
+  const physical = (p, depth) => {
+    if (depth > 40) { throw new Error("too many symlinks"); }
+    let cur = path.sep;
+    for (const part of path.resolve(p).split(path.sep).filter(Boolean)) {
+      const next = path.join(cur, part);
+      let st = null;
+      try { st = fs.lstatSync(next); } catch {}
+      cur = st && st.isSymbolicLink() ? physical(path.resolve(cur, fs.readlinkSync(next)), depth + 1) : next;
+    }
+    return cur;
+  };
+  console.log(physical(process.argv[1], 0));
+' "$state_root" 2>/dev/null)" || state_root=""
+[[ -n "$state_root" ]] || die "cannot resolve the state directory path"
 case "$state_root/" in
-  "$root"/*) die "the state directory must be outside the repository checkout: XDG_STATE_HOME points inside it" ;;
+  "$root/"*) die "the state directory must be outside the repository checkout: XDG_STATE_HOME points inside it" ;;
 esac
 
 # Reads JSON on stdin and prints only what is asked for; variable values never reach the terminal. Node's own

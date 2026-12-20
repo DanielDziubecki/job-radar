@@ -838,6 +838,40 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
     }
 
     [BashNodeFact]
+    public void StartRefusesAStateDirectoryThatResolvesIntoTheCheckoutThroughAnAlias()
+    {
+        using var layout = new StagingCheckLayout();
+
+        // A symlink outside the checkout whose target is inside it: the physical destination decides, not the
+        // spelling.
+        var alias = Path.Combine(Path.GetTempPath(), $"staging-check-alias-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(layout.Root, "state-home"));
+        Directory.CreateSymbolicLink(alias, Path.Combine(layout.Root, "state-home"));
+        try
+        {
+            var run = layout.Run("start", extraEnv: new Dictionary<string, string> { ["XDG_STATE_HOME"] = alias });
+
+            Assert.NotEqual(0, run.ExitCode);
+            Assert.Contains("outside the repository checkout", run.StandardError, StringComparison.Ordinal);
+            Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+            Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+        }
+        finally
+        {
+            Directory.Delete(alias);
+        }
+
+        // A parent segment that lands back inside the checkout is the same alias in another spelling.
+        var viaParent = Path.Combine(layout.Root, "sub", "..", "state-home");
+        var parentRun = layout.Run("start", extraEnv: new Dictionary<string, string> { ["XDG_STATE_HOME"] = viaParent });
+
+        Assert.NotEqual(0, parentRun.ExitCode);
+        Assert.Contains("outside the repository checkout", parentRun.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(parentRun.Calls, "scheduler pause") < 0, Describe(parentRun));
+        Assert.True(IndexOf(parentRun.Calls, "psql") < 0, Describe(parentRun));
+    }
+
+    [BashNodeFact]
     public void StartStopsWithoutPauseOrDatabaseWriteWhenTheLinkedProjectIsWrong()
     {
         using var layout = new StagingCheckLayout();
@@ -1302,6 +1336,37 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
     }
 
     [BashNodeFact]
+    public void StagingCheckNeverPrintsPrivateValuesEvenWithShellTracingEnabled()
+    {
+        using var layout = new StagingCheckLayout();
+
+        // Tracing enabled for troubleshooting (bash -x): the credential fetch and export in start must not be traced.
+        var start = layout.Run("start", ambientLibpq: true, tracing: true);
+        Assert.Equal(0, start.ExitCode);
+
+        // Tracing inherited at startup (an exported SHELLOPTS): the failing-row diagnostic the restore captures must
+        // not be traced either.
+        var finish = layout.Run("finish --digest 42 --result pass", ambientLibpq: true, extraEnv: new Dictionary<string, string>
+        {
+            ["STUB_RESTORE_EXIT"] = "1",
+            ["SHELLOPTS"] = "xtrace",
+        });
+        Assert.NotEqual(0, finish.ExitCode);
+
+        string[] privateValues = [layout.Password, layout.CanaryPreferences, layout.CanaryCv, layout.CanaryFilter, layout.CanarySecret, "10.99.99.99", "db.ambient.invalid", "ambient-service", "jobradar-staging"];
+        foreach (var output in new[] { start.StandardOutput, start.StandardError, finish.StandardOutput, finish.StandardError })
+        {
+            Assert.All(privateValues, value => Assert.DoesNotContain(value, output, StringComparison.Ordinal));
+        }
+
+        foreach (var file in Directory.GetFiles(layout.StateHome, "*", SearchOption.AllDirectories))
+        {
+            var content = File.ReadAllText(file);
+            Assert.All(privateValues, value => Assert.DoesNotContain(value, content, StringComparison.Ordinal));
+        }
+    }
+
+    [BashNodeFact]
     public void StartStopsWithAFixedMessageWhenTheCredentialFetchFails()
     {
         using var layout = new StagingCheckLayout();
@@ -1691,7 +1756,9 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
     private sealed class StagingCheckLayout : IDisposable
     {
         public const string Commit = "0123456789abcdef0123456789abcdef01234567";
-        private const string Record = "echo \"$(basename \"$0\") $* | cwd=$PWD\" >> \"$STUB_LOG\"\n";
+        // The stubs stand for binaries (the Railway CLI, psql): they are never traced, even when an exported
+        // SHELLOPTS turns tracing on for every bash that starts, so each disables it before doing anything.
+        private const string Record = "set +x +v\necho \"$(basename \"$0\") $* | cwd=$PWD\" >> \"$STUB_LOG\"\n";
         private const string TunnelPort = "54329";
 
         private readonly string _bin;
@@ -1894,9 +1961,17 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
 
         public string ReadStateFile() => File.ReadAllText(Path.Combine(StateDir, "state.env"));
 
-        public StagingCheckRun Run(string command, Dictionary<string, string>? extraEnv = null, bool ambientLibpq = false)
+        public StagingCheckRun Run(string command, Dictionary<string, string>? extraEnv = null, bool ambientLibpq = false, bool tracing = false)
         {
-            var start = new ProcessStartInfo("bash", [Path.Combine("scripts", "staging-check.sh"), .. command.Split(' ', StringSplitOptions.RemoveEmptyEntries)])
+            var arguments = new List<string>();
+            if (tracing)
+            {
+                arguments.Add("-x");
+            }
+
+            arguments.Add(Path.Combine("scripts", "staging-check.sh"));
+            arguments.AddRange(command.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+            var start = new ProcessStartInfo("bash", arguments)
             {
                 WorkingDirectory = Root,
                 RedirectStandardOutput = true,
