@@ -84,7 +84,7 @@ export default defineRailway(() => {
         "worker/Ranking__MaxAttempts",
         "worker/Ranking__Cascade__*",
         // prompt pins, labels and the Langfuse prompt API base, set by hand in Railway (docs/RAILWAY.md, "Prompts")
-        "worker/Prompts__*",,
+        "worker/Prompts__*",
         // set by hand in staging only, never in production (docs/RAILWAY.md, "Private data")
         "PrivateData__*",
         // the Fixture folder and switch for staging rehearsals (docs/RAILWAY.md, "Staging rehearsal"); staging only
