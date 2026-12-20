@@ -1,4 +1,5 @@
 using JobRadar.Core.PrivateData;
+using JobRadar.Core.Telemetry;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -56,12 +57,19 @@ public static class DigestServiceCollectionExtensions
 
     /// <summary>
     /// Adds the digest options (the link signing key the confirmation page verifies with) and the scoped
-    /// <see cref="IDigestFeedbackRecorder"/>, the one rating command, which needs only the
-    /// <see cref="Storage.OfferDbContext"/> and the clock: no profile and no private-data guard.
+    /// <see cref="IDigestFeedbackRecorder"/>, the one rating command. After a vote is committed it sends one
+    /// best-effort Langfuse score through <see cref="IFeedbackScoreSender"/>, which needs the resolved telemetry,
+    /// the private-data guard (the send is skipped while it is closed), the environment name and the shared
+    /// loopback-only transport. Storing the vote itself needs only the <see cref="Storage.OfferDbContext"/> and
+    /// the clock: no profile and no private-data guard.
     /// </summary>
     public static IServiceCollection AddJobRadarDigestFeedback(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddJobRadarDigestOptions(configuration);
+        services.AddJobRadarPrivateDataGuard();
+        services.TryAddSingleton<TelemetryHostResolver>();
+        services.TryAddSingleton(provider => TelemetryOptions.FromConfiguration(provider.GetRequiredService<IConfiguration>()).Resolve());
+        services.TryAddSingleton<IFeedbackScoreSender, LangfuseFeedbackScoreSender>();
         services.TryAddScoped<IDigestFeedbackRecorder, DigestFeedbackRecorder>();
         return services;
     }

@@ -145,7 +145,7 @@ public static class TelemetryServiceCollectionExtensions
     /// header), the connection goes only to loopback addresses: <see cref="Uri.IsLoopback"/> trusts the name
     /// "localhost", but the resolver decides where it really points, so every address it returns is checked.
     /// </summary>
-    private static SocketsHttpHandler DirectTransport(Uri endpoint, TelemetryHostResolver? loopbackOnlyResolver)
+    internal static SocketsHttpHandler DirectTransport(Uri endpoint, TelemetryHostResolver? loopbackOnlyResolver)
     {
         var handler = new SocketsHttpHandler
         {
@@ -163,7 +163,7 @@ public static class TelemetryServiceCollectionExtensions
     }
 
     /// <summary>Connects to the first reachable loopback address of the endpoint's host; refuses when it has none.</summary>
-    private static async ValueTask<Stream> ConnectToLoopbackOnlyAsync(
+    internal static async ValueTask<Stream> ConnectToLoopbackOnlyAsync(
         TelemetryHostResolver resolver, DnsEndPoint target, CancellationToken cancellationToken)
     {
         var addresses = IPAddress.TryParse(target.Host, out var literal)
