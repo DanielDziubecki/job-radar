@@ -141,11 +141,13 @@ public sealed record RunStartInputs(OwnerProfile? Profile, string? ApprovedCv);
 public interface IRunStartInputsReader
 {
     /// <summary>
-    /// The <c>owner_profile</c> row, the cost approval and the CV, read from one database snapshot, so a row, an approval
-    /// or a CV committed after that snapshot is established (whatever its timestamps) applies from the next run only.
-    /// The CV is not read without a row and a valid approval. Checks the private-data guard against the database it uses.
+    /// The <c>owner_profile</c> row, the cost approval and the CV, read from one database snapshot. The run's start is
+    /// the moment that snapshot is established: its instant is sampled from <paramref name="clock"/> only after that, and
+    /// the approval must be unexpired at it and recorded by it. So a row, an approval or a CV committed after the run
+    /// started (whatever its timestamps) applies from the next run only. The CV is not read without a row and a valid
+    /// approval. Checks the private-data guard against the database it uses.
     /// </summary>
-    Task<RunStartInputs> ReadAsync(DateTimeOffset runStart, CancellationToken cancellationToken);
+    Task<RunStartInputs> ReadAsync(TimeProvider clock, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -165,8 +167,9 @@ public sealed class RunStartInputsReader(
     : IRunStartInputsReader
 {
     /// <inheritdoc />
-    public async Task<RunStartInputs> ReadAsync(DateTimeOffset runStart, CancellationToken cancellationToken)
+    public async Task<RunStartInputs> ReadAsync(TimeProvider clock, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(clock);
         // Fail closed: the settings in use must project, and hash, exactly as the live ones do.
         using var inUse = effective.Over(configuration);
         var live = CostProjection.Evaluate(configuration);
@@ -181,7 +184,11 @@ public sealed class RunStartInputsReader(
             var transaction = await context.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
             await using (transaction.ConfigureAwait(false))
             {
-                // The first query fixes the snapshot every later read of this run's inputs sees.
+                // The run starts here: this first statement fixes the snapshot every later read of this run's inputs sees,
+                // and the run's start instant is sampled only once it is fixed. A commit after that instant is invisible to
+                // the snapshot, so it can't reach this run whatever its timestamps; one between the two is invisible too.
+                await context.Database.ExecuteSqlRawAsync("SELECT 1", cancellationToken).ConfigureAwait(false);
+                var runStart = clock.GetUtcNow();
                 var row = await OwnerProfileStore.FindAsync(context, cancellationToken).ConfigureAwait(false);
                 if (row is null || !settingsMatch)
                 {
@@ -269,12 +276,10 @@ public sealed partial class ProfileSnapshotSource(
     /// <inheritdoc />
     public async Task<ProfileSnapshot?> TakeAsync(CancellationToken cancellationToken)
     {
-        // The run's start instant, sampled before any read: the approval must be recorded by it and unexpired at it.
-        var runStart = timeProvider.GetUtcNow();
         guard.EnsureOpen();
-        // The row, the approval and the CV come from one database snapshot taken now: an approval recorded, an expiry or
-        // a CV replacement after it takes effect from the next run.
-        var inputs = await database.ReadAsync(runStart, cancellationToken).ConfigureAwait(false);
+        // The row, the approval and the CV come from one database snapshot, and the run's start instant is sampled once it
+        // is fixed: an approval recorded, an expiry or a CV replacement after it takes effect from the next run.
+        var inputs = await database.ReadAsync(timeProvider, cancellationToken).ConfigureAwait(false);
         if (inputs.Profile is { } row)
         {
             // Redacted before anything that carries it (ranking spans, logs) can be emitted.
