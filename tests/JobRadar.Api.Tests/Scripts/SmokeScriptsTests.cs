@@ -896,7 +896,7 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
     {
         using var layout = new StagingCheckLayout();
 
-        // The current main worker refuses `scheduler status` (exit 2): the check must fail preflight, not guess.
+        // A worker without the evidence contracts refuses `scheduler status` (exit 2): the check must fail preflight, not guess.
         var run = layout.Run("start", extraEnv: new Dictionary<string, string> { ["STUB_STATUS_EXIT"] = "2" });
 
         Assert.NotEqual(0, run.ExitCode);

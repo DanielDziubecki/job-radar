@@ -1027,7 +1027,8 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
     private static async Task<List<string>> SchedulerRowsAsync(string connectionString)
     {
         await using var context = PostgresContainerFixture.NewContext(connectionString);
-        return (await context.PipelineSchedulers.AsNoTracking().OrderBy(s => s.Id).ToListAsync())
+        // Projected, not the whole entity: this reads schemas from before last_run_started_at existed too.
+        return (await context.PipelineSchedulers.AsNoTracking().OrderBy(s => s.Id).Select(s => new { s.Id, s.Paused }).ToListAsync())
             .Select(s => $"{s.Id} {s.Paused}")
             .ToList();
     }
