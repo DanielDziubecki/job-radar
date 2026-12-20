@@ -157,7 +157,10 @@ failed) or 2 (refused, or bad arguments):
 
 - `dotnet JobRadar.Worker.dll run-pipeline [--rehearsal | --batch <id>] [--preview]` runs the daily pipeline once
   under the run lock it shares with the scheduler (a Postgres advisory lock; it waits as long as a run holds it) and
-  prints `run_id=`, `digest_id=<id|none>`, `fixture=<off|guard_closed|folder_missing|ingested|rehearsal>` and
+  prints `run_id=`, `digest_id=<id|none>`, `fixture=<off|guard_closed|folder_missing|ingested|rehearsal>`,
+  `input_mode=<cv|fallback|none>` (the ranking input of the run's snapshot: CV-backed under a valid cost approval,
+  the fallback input, or `none` when the Ranking stage did not complete), `hard_filter_rejections=<count>` and
+  `hard_filter_rejection_ids=<ids>` (the offers the hard filters rejected before scoring, in order) and
   `status=<succeeded|failed>`. `--rehearsal` first ingests a fresh batch: one offer per `*.json` template in
   `Ingestion__Sources__fixture__Directory`, whose title, company, URL and external id carry a new 12-hex
   `rehearsal_id`, so the exact dedup keys (URL, company and title, content hash) can't match an earlier batch. The run
@@ -180,6 +183,11 @@ failed) or 2 (refused, or bad arguments):
 - `dotnet JobRadar.Worker.dll scheduler pause` sets `pipeline_scheduler.paused`, then waits (no time limit) for a run
   in progress to end; once it prints `scheduler=paused`, no run is in progress and every due scheduled run is skipped
   (logged at Information) until `dotnet JobRadar.Worker.dll scheduler resume` prints `scheduler=resumed`.
+- `dotnet JobRadar.Worker.dll scheduler status` prints `scheduler=<paused|running>`, `run_in_progress=<true|false>`
+  (whether a run holds the run lock right now, probed without waiting) and `last_scheduled_run_start=<UTC|none>`
+  (when the last due scheduled run started processing, even one then skipped while paused; manual `run-pipeline`
+  runs never change it). It changes nothing. The final staging check below reads it as its evidence that no
+  scheduled run happened during the check.
 
 The Fixture settings are **staging only**: `worker/Ingestion__Sources__fixture__*` is in the `ignore` list of
 `.railway/railway.ts`, like `PrivateData__*` and the model settings (`worker/Llm__Steps__*`, `worker/Llm__Embeddings__*`),
@@ -297,12 +305,12 @@ For production, list the worker's variable names in Railway (never their values)
 The milestone ends with one proof on **one staging build, with the scheduler paused**: CV-backed ranking under a
 cost approval, a stored 👍, and a hard filter that removes an offer from the would-be top N of the **same
 unpublished batch**. Run it after #66 (M1-T7), #67 (M1-T8), #68 (M1-T9) and #71 (M1-T12) have merged and deployed,
-and after #101's worker evidence contracts have landed: `scheduler status` (paused/running, run in progress, last
-scheduled run start), the run's `input_mode` (CV-backed or fallback) and the publishing run's hard-filter rejection
-ids. The helper and this checklist are gated on those contracts: `start` fails before any pause or write when
-`scheduler status` is unavailable, and the preflight below fails when the deployed SHA lacks a dependency. The live
-rehearsal is a post-deploy manual test (the factory cannot run real staging); production promotion stays as the
-factory does it (ADR-062).
+on a build that also carries this checklist's own worker evidence contracts (the part of #101 it ships):
+`scheduler status` (paused/running, run in progress, last scheduled run start), the run's `input_mode` (CV-backed or
+fallback) and the publishing run's hard-filter rejection ids. The helper and this checklist are gated on those
+contracts: `start` fails before any pause or write when `scheduler status` is unavailable, and the preflight below
+fails when the deployed SHA lacks a dependency. The live rehearsal is a post-deploy manual test (the factory cannot
+run real staging); production promotion stays as the factory does it (ADR-062).
 
 The helper is `scripts/staging-check.sh`, with its SQL in `scripts/staging-check/`. `start` verifies the target,
 prints the active api and worker deployment ids and commit SHAs, writes a state file (start time, ids, commits,
@@ -317,8 +325,13 @@ restores the owner rows in one transaction (deleting a row that did not exist be
 `digest_items` or `digest_feedback`: earlier digests and ratings are kept. It resumes the scheduler in every case,
 including a failed step, and raw database diagnostics (which can carry a failing row) never reach its output or
 files, and the restore transaction keeps them out of the Postgres server logs too: only ids, commits, dates, row
-counts and PASS/FAIL. Deployment evidence comes from the Railway deployment list itself: each record's `id`,
-`status` and `meta.commitHash` (the CLI's real SHA field); a record missing any of them makes the list unusable.
+counts and PASS/FAIL. Deployment evidence comes from the Railway deployment list itself: every history record's
+`id` and `createdAt`, and the selected active (newest SUCCESS) record's `meta.commitHash` (the CLI's real SHA
+field); a history record missing its id or createdAt, or an active record without a full 40-hex SHA, makes the list
+unusable. An older non-Git deployment without commit metadata is normal history and does not refuse the check.
+`start` records its time **before** the first deployment snapshot, so a deployment created during startup (while the
+worker SSH, the tunnel and the probe run) is newer than that cutoff and fails the check at `finish` even when the
+active id never changes.
 
 Needs: Railway CLI 5.91.2+ (logged in, this checkout linked to `job-radar`), node, bash and `psql` on the operator
 machine. Every Railway call the helper makes names `--environment staging`.
@@ -345,14 +358,15 @@ and recovery all use this same verified connection.
 
 1. **One build with every dependency.** Record the active api and worker commit SHAs (the helper prints them at
    `start`; Railway → service → Deployments shows them too). They must be equal. Matching SHAs alone do not prove
-   the build: for each of the four dependency merges (#66, #67, #68, #71) and #101, take its merge commit SHA from
-   the PR page and check `git fetch origin && git merge-base --is-ancestor <merge-sha> <deployed-sha>`. Any missing
-   ancestry, or missing evidence, is a **failed preflight**: do not start.
-2. **The worker evidence contracts (#101).** The deployed worker must print all three, and the current `main`
-   worker does not yet: it only has `scheduler pause|resume`. Verify before starting:
+   the build: for each of the four dependency merges (#66, #67, #68, #71) and this checklist's own merge (which
+   carries the worker evidence contracts, the part of #101 it ships), take its merge commit SHA from the PR page
+   and check `git fetch origin && git merge-base --is-ancestor <merge-sha> <deployed-sha>`. Any missing ancestry,
+   or missing evidence, is a **failed preflight**: do not start.
+2. **The worker evidence contracts (the part of #101 this checklist ships).** The deployed worker must print all
+   three. Verify before starting:
    - `dotnet JobRadar.Worker.dll scheduler status` prints `scheduler=` (paused/running), `run_in_progress=` and
-     `last_scheduled_run_start=`. A refusal (`refused=bad_arguments`) means the build lacks #101: stop. `start`
-     checks this too and fails before any pause or write.
+     `last_scheduled_run_start=`. A refusal (`refused=bad_arguments`) means the build lacks the contracts: stop.
+     `start` checks this too and fails before any pause or write.
    - `run-pipeline` prints the run's `input_mode` (CV-backed or fallback). Steps 5 and 7 below read it; a build
      that does not print it cannot prove CV-backed ranking: stop.
    - the publishing run prints its hard-filter rejection ids (count and ids, before scoring). Step 7 reads them;
@@ -374,11 +388,11 @@ Run the worker commands inside the deployed staging worker container (`railway s
 whatever happens, including an early abort.
 
 1. `bash scripts/staging-check.sh start` — must exit 0. It refuses a wrong project, a missing staging service,
-   differing api/worker commits, a missing or malformed active deployment record (id, 40-hex `meta.commitHash` or
-   createdAt absent), an unreachable or unrelated database, or existing `staging_check_*` tables (`unfinished
-   check: run finish --result fail`), without pausing or writing and without replacing an existing state file. If
-   the pause cannot be confirmed it resumes itself; when it cannot confirm the resume it prints `scheduler not
-   resumed` and the recovery commands below.
+   differing api/worker commits, an unusable deployment list (a history record without an id or createdAt, or an
+   active record without a full 40-hex `meta.commitHash`), an unreachable or unrelated database, or existing
+   `staging_check_*` tables (`unfinished check: run finish --result fail`), without pausing or writing and without
+   replacing an existing state file. If the pause cannot be confirmed it resumes itself; when it cannot confirm the
+   resume it prints `scheduler not resumed` and the recovery commands below.
 2. `dotnet JobRadar.Worker.dll cost-project` with the deployed pinned settings — **approval required** (exit 0,
    "Cost approval" above). No approval: fail, go to `finish --result fail`.
 3. On `/profile`: save **fictional** preferences containing a made-up canary word 1 (note it privately), and
@@ -393,7 +407,7 @@ whatever happens, including an early abort.
 7. Publish the **same, still unpublished batch**: `dotnet JobRadar.Worker.dll run-pipeline --batch <rehearsal_id>`.
    It must not print the fallback input mode, and its hard-filter rejection report must name **exactly the chosen
    offer id** (count 1) among the rejections **before scoring**: the offer was in the preview's top N and the
-   filter removed it. No rejection report at all fails the check (#101 missing). Note the `digest_id`.
+   filter removed it. No rejection report at all fails the check (worker evidence contract missing). Note the `digest_id`.
 8. Read the digest back by id, signed in as the owner: `/digests/<digest_id>`. The chosen offer is **absent**; every
    item shows title, company, salary, reason and gaps.
 9. Rate one item 👍 and reload the page: the vote stays.
@@ -418,8 +432,10 @@ fictional rows, the test filter and the canaries are gone.
 The check **fails** (evidence FAIL, `finish --result fail`) when any of these holds:
 
 - the api and worker commits differ, or a deployment id or commit changes during the check (including while the
-  restore runs), or a new api or worker deployment is created after `start`;
-- the deployed SHA lacks one of the four dependency merges or #101, or any worker evidence contract is unavailable
+  restore runs), or a new api or worker deployment is created after the start cutoff (recorded before the first
+  deployment snapshot, so one created during startup counts);
+- the deployed SHA lacks one of the four dependency merges or this checklist's own merge (the worker evidence
+  contracts), or any worker evidence contract is unavailable
   (`scheduler status`, the run's `input_mode`, the publishing run's rejection ids);
 - `cost-project` gives no approval;
 - a run prints the fallback input mode;

@@ -133,7 +133,8 @@ worker_command() { # pause|resume|status
   railway ssh --service worker --environment "$env_name" -- dotnet JobRadar.Worker.dll scheduler "$1" 2>/dev/null
 }
 
-# Sets status_state/status_run/status_last from `scheduler status` (#101's contract); returns 1 when unavailable.
+# Sets status_state/status_run/status_last from `scheduler status` (the worker evidence contract this checklist
+# ships, part of #101); returns 1 when unavailable.
 read_status() {
   local out
   out="$(worker_command status)" || return 1
@@ -246,7 +247,7 @@ cmd_start() {
   [[ "$api_commit" == "$worker_commit" ]] || die "commits differ: api=$api_commit worker=$worker_commit"
   say "api deployment=$api_id commit=$api_commit"
   say "worker deployment=$worker_id commit=$worker_commit"
-  read_status || die "scheduler status unavailable: the staging build must include #101's status contract; nothing was paused or written"
+  read_status || die "scheduler status unavailable: the staging build must include the worker evidence contracts (part of #101); nothing was paused or written"
   setup_database || exit 1
   probe_database || exit 1
   # Refuse an unfinished check BEFORE writing the state file, so a second start can never replace the original
