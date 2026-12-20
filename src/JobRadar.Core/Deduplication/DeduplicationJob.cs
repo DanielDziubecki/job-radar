@@ -201,7 +201,8 @@ public sealed partial class DeduplicationJob(
             .ToString();
     }
 
-    private static string Description(string payload)
+    // Shared with the hybrid retriever's snippet (#127): the description rule of the canonical text.
+    internal static string Description(string payload)
     {
         try
         {
@@ -226,7 +227,7 @@ public sealed partial class DeduplicationJob(
         return payload;
     }
 
-    private static string Collapse(string value) => Whitespace().Replace(value, " ").Trim();
+    internal static string Collapse(string value) => Whitespace().Replace(value, " ").Trim();
 
     private static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
