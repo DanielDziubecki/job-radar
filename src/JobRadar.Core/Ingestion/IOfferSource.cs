@@ -7,6 +7,12 @@ public interface IOfferSource
     OfferSourceSettings Settings { get; }
 
     /// <summary>
+    /// Why the source reads nothing in this run on purpose (a fixed reason code, never content), or null when it is to
+    /// be fetched. Asked once per run, before <see cref="FetchAsync"/>; a skipped source is not a failed one.
+    /// </summary>
+    string? SkipReason() => null;
+
+    /// <summary>
     /// Yields every offer the source currently has, plus one failed item per entry it could not read.
     /// Throws when the source as a whole cannot be read.
     /// </summary>

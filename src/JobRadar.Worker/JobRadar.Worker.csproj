@@ -5,4 +5,9 @@
   <ItemGroup>
     <ProjectReference Include="../JobRadar.Core/JobRadar.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The synthetic fixture offers (docs/INGESTION.md), published to Fixtures/ (/app/Fixtures in the image) for staging rehearsals. -->
+    <Content Remove="Fixtures/**" />
+    <Content Include="Fixtures/*.json;Fixtures/README.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

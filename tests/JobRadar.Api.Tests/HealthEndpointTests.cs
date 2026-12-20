@@ -114,9 +114,9 @@ public sealed class HealthEndpointTests(PostgresContainerFixture postgres) : ICl
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task HealthTurns200WithoutRestartOnceAddOwnerCvIsApplied()
+    public async Task HealthTurns200WithoutRestartOnceAddPipelineSchedulerIsApplied()
     {
-        var db = await postgres.CreateDatabaseMigratedToAsync("AddDigestItemSnapshots");
+        var db = await postgres.CreateDatabaseMigratedToAsync("AddOwnerCv");
         var logs = new CollectingLoggerProvider();
         await using var factory = CreateFactory(db, logs);
         using var client = factory.CreateClient();
@@ -128,7 +128,7 @@ public sealed class HealthEndpointTests(PostgresContainerFixture postgres) : ICl
 
         await using (var context = PostgresContainerFixture.NewContext(db))
         {
-            await context.GetService<IMigrator>().MigrateAsync("AddOwnerCv");
+            await context.GetService<IMigrator>().MigrateAsync("AddPipelineScheduler");
         }
 
         using var after = await client.GetAsync(HealthUri);

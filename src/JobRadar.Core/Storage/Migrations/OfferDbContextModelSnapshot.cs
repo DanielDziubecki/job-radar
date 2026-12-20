@@ -474,6 +474,28 @@ namespace JobRadar.Core.Storage.Migrations
                         });
                 });
 
+            modelBuilder.Entity("JobRadar.Core.Storage.PipelineScheduler", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<bool>("Paused")
+                        .HasColumnType("boolean")
+                        .HasColumnName("paused");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("pipeline_scheduler", (string)null, t =>
+                        {
+                            t.HasCheckConstraint("CK_pipeline_scheduler_single_row", "id = 1");
+                        });
+                });
+
             modelBuilder.Entity("JobRadar.Core.Storage.RawOffer", b =>
                 {
                     b.Property<long>("Id")

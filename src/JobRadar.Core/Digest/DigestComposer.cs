@@ -21,6 +21,18 @@ public interface IDigestComposer
     /// recorded too.
     /// </summary>
     Task<ComposedDigest> ComposeAsync(ProfileSnapshot profile, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Like <see cref="ComposeAsync(ProfileSnapshot, CancellationToken)"/>, selecting only offers of the rehearsal batch
+    /// <paramref name="batch"/> (<see cref="Pipeline.RehearsalBatch"/>) when it is not null.
+    /// </summary>
+    Task<ComposedDigest> ComposeAsync(ProfileSnapshot profile, string? batch, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The offer ids a digest composed now would list, in order (restricted to <paramref name="batch"/> when it is not
+    /// null), without writing any row: the offers stay eligible for a later publication.
+    /// </summary>
+    Task<IReadOnlyList<long>> PreviewAsync(ProfileSnapshot profile, string? batch, CancellationToken cancellationToken);
 }
 
 /// <summary>One listed offer: its <c>digest_items</c> id (which its feedback tokens carry), offer, position from 1 and score.</summary>
@@ -46,7 +58,10 @@ public sealed record ComposedDigest(
 /// by score (ties: lowest <c>offers.id</c>), records the digest and its items (with each item's immutable snapshot of
 /// title, company, URL, salary ranges, reason and gaps) in one transaction, and renders both bodies. The bodies carry
 /// signed 👍/👎 links (<see cref="DigestLinkToken"/>) only when <see cref="DigestOptions.LinkSigningKey"/> and
-/// <see cref="DigestOptions.FeedbackBaseUrl"/> are both set. Logs carry only the digest id and counts. While the
+/// <see cref="DigestOptions.FeedbackBaseUrl"/> are both set. A rehearsal batch id restricts the selection to that batch's
+/// offers (raw source <see cref="Pipeline.RehearsalBatch.SourceName"/>, external id prefixed with the id), and a selection
+/// without one leaves every rehearsal offer out; a preview
+/// selects the same way and writes nothing. Logs carry only the digest id and counts. While the
 /// private-data guard is closed it throws <see cref="PrivateDataLockedException"/> before any database access.
 /// </summary>
 public sealed partial class DigestComposer(
@@ -57,7 +72,27 @@ public sealed partial class DigestComposer(
     ILogger<DigestComposer> logger) : IDigestComposer
 {
     /// <inheritdoc />
-    public async Task<ComposedDigest> ComposeAsync(ProfileSnapshot profile, CancellationToken cancellationToken)
+    public Task<ComposedDigest> ComposeAsync(ProfileSnapshot profile, CancellationToken cancellationToken) =>
+        ComposeAsync(profile, batch: null, cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<long>> PreviewAsync(ProfileSnapshot profile, string? batch, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        guard.EnsureOpen();
+        var scope = scopes.CreateAsyncScope();
+        await using (scope.ConfigureAwait(false))
+        {
+            var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
+            guard.EnsureOpenFor(context);
+            var selected = await SelectAsync(context, profile.Version, options.Value.MaxOffers, batch, cancellationToken).ConfigureAwait(false);
+            LogPreviewed(logger, selected.Count);
+            return selected.Select(s => s.OfferId).ToList();
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<ComposedDigest> ComposeAsync(ProfileSnapshot profile, string? batch, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(profile);
         guard.EnsureOpen();
@@ -74,7 +109,7 @@ public sealed partial class DigestComposer(
             var transaction = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
             await using (transaction.ConfigureAwait(false))
             {
-                var selected = await SelectAsync(context, profileVersion, settings.MaxOffers, cancellationToken).ConfigureAwait(false);
+                var selected = await SelectAsync(context, profileVersion, settings.MaxOffers, batch, cancellationToken).ConfigureAwait(false);
                 var ids = selected.Select(s => s.OfferId).ToList();
                 var offers = await context.Offers.AsNoTracking()
                     .Include(o => o.SalaryRanges)
@@ -119,11 +154,16 @@ public sealed partial class DigestComposer(
         }
     }
 
-    private static async Task<List<Selected>> SelectAsync(OfferDbContext context, string profileVersion, int maxOffers, CancellationToken cancellationToken)
+    private static async Task<List<Selected>> SelectAsync(OfferDbContext context, string profileVersion, int maxOffers, string? batch, CancellationToken cancellationToken)
     {
+        // Unscoped runs (the scheduler's) never take rehearsal offers: a batch is published only by naming it, so a
+        // previewed batch stays eligible whatever runs in between.
+        var raws = batch is null
+            ? context.RawOffers.Where(r => r.Source != Pipeline.RehearsalBatch.SourceName)
+            : context.RawOffers.Where(r => r.Source == Pipeline.RehearsalBatch.SourceName && r.ExternalId.StartsWith(Pipeline.RehearsalBatch.ExternalIdPrefix(batch)));
         var rows = await (
             from offer in DedupGroupQueries.CanonicalOffers(context)
-            join raw in context.RawOffers on offer.RawOfferId equals raw.Id
+            join raw in raws on offer.RawOfferId equals raw.Id
             join score in context.OfferScores on offer.Id equals score.OfferId
             where score.ProfileVersion == profileVersion
                 && score.Status == ScoreStatus.Succeeded
@@ -151,6 +191,9 @@ public sealed partial class DigestComposer(
         $"{settings.FeedbackBaseUrl}?token={DigestLinkToken.Create(settings.LinkSigningKey ?? string.Empty, digestItemId, vote)}";
 
     private sealed record Selected(long OfferId, int Score, string Reason, IReadOnlyList<string> Gaps);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Digest previewed: {OfferCount} offers would be listed; nothing recorded")]
+    private static partial void LogPreviewed(ILogger logger, int offerCount);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Digest {DigestId} composed: {OfferCount} offers listed")]
     private static partial void LogComposed(ILogger logger, long digestId, int offerCount);

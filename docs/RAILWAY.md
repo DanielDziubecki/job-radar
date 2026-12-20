@@ -117,6 +117,64 @@ until encryption of private data at rest ships.
   this takes a manual change in Railway. Daniel has accepted this risk. Check the staging variables (`railway config plan --environment staging`) after any manual
   change there.
 
+## Staging rehearsal: `run-pipeline` and `scheduler`
+
+The worker image ships the synthetic fixture offers in `/app/Fixtures` (`src/JobRadar.Worker/Fixtures`; the image
+build fails without them). Three one-shot worker commands rehearse the daily pipeline in staging. Each prints only
+`key=value` lines on stdout, logs to stderr (content-free) and exits 0 (no stage failed), 1 (a stage or the command
+failed) or 2 (refused, or bad arguments):
+
+- `dotnet JobRadar.Worker.dll run-pipeline [--rehearsal | --batch <id>] [--preview]` runs the daily pipeline once
+  under the run lock it shares with the scheduler (a Postgres advisory lock; it waits as long as a run holds it) and
+  prints `run_id=`, `digest_id=<id|none>`, `fixture=<off|guard_closed|folder_missing|ingested|rehearsal>` and
+  `status=<succeeded|failed>`. `--rehearsal` first ingests a fresh batch: one offer per `*.json` template in
+  `Ingestion__Sources__fixture__Directory`, whose title, company, URL and external id carry a new 12-hex
+  `rehearsal_id`, so dedup keeps it apart from every earlier batch; the run publishes only that batch. `--batch <id>`
+  ingests nothing and publishes only that earlier batch. With either it adds `rehearsal_id=`, `batch_offers=`,
+  `batch_embedded=` (offers with a current embedding for the configured model) and `batch_new_groups=` (dedup groups of
+  the batch with no member outside it and in no earlier digest). `--preview` ranks and selects but writes no digest
+  and delivers nothing; it adds `preview_offer_ids=` (the would-be digest, in order). Both batch modes refuse with
+  `refused=guard_closed` while the private-data guard is closed, before any query; `--rehearsal` refuses with
+  `refused=folder_missing` without the folder. The guard is checked again once the run lock is held, so a guard that
+  closed during the wait still refuses. Any other argument (a misspelled `--preview`, say) refuses with
+  `refused=bad_arguments` and runs nothing. In a batch run, an offer whose extraction or ranking request failed
+  (deferred) fails the run (`status=failed`, exit 1) before anything is previewed or published, so a preview never lists
+  a partial ranking that a later publication would change: run the same `--batch <id> [--preview]` again. It ignores
+  the scheduler's paused flag. A run without a batch (every scheduled run, a plain `run-pipeline`) never selects
+  rehearsal offers, so a previewed batch stays eligible until `--batch <id>` publishes it.
+- `scheduler` takes exactly one action; any extra argument gives `refused=bad_arguments` (exit 2) and changes nothing.
+- `dotnet JobRadar.Worker.dll scheduler pause` sets `pipeline_scheduler.paused`, then waits (no time limit) for a run
+  in progress to end; once it prints `scheduler=paused`, no run is in progress and every due scheduled run is skipped
+  (logged at Information) until `scheduler resume`.
+
+The Fixture settings are **staging only**: `worker/Ingestion__Sources__fixture__*` is in the `ignore` list of
+`.railway/railway.ts`, like `PrivateData__*` and the model settings (`worker/Llm__Steps__*`, `worker/Llm__Embeddings__*`),
+so the file neither sets nor removes them. **Production gets none of these settings**: there the fixture source stays
+off, the guard stays closed (a Fixture source would be skipped with `guard_closed` anyway) and `/health` stays 200.
+
+The runbook, in the staging `worker` service (Railway shell or a one-off command):
+
+1. **Set the variables in staging only**, by hand on `worker`: `PrivateData__Enabled=true` (also on `api`),
+   `Ingestion__Sources__fixture__Directory=/app/Fixtures` (leave `Ingestion__Sources__fixture__Enabled` unset or
+   `false`: the scheduled run then ingests no Fixture offers), the model settings (`Llm__Steps__Extraction__Model`,
+   `Llm__Steps__Ranking__Model`, `Llm__Embeddings__Model`) and `Llm__ApiKey`. Redeploy the worker.
+2. **Save the profile** on the API's `/profile` page.
+3. **Pause**: `scheduler pause`. Wait for `scheduler=paused`.
+4. **Rehearse with preview**: `run-pipeline --rehearsal --preview`. Note `rehearsal_id` and `preview_offer_ids`;
+   `digest_id` is `none`.
+5. **Publish that batch**: `run-pipeline --batch <rehearsal_id>`. Its digest lists exactly `preview_offer_ids`, in order.
+6. **Check the batch**: in both runs `batch_offers = batch_embedded = batch_new_groups`. If `batch_embedded` is lower,
+   an offer was not embedded (model settings, limits); if `batch_new_groups` is lower, the deployed embedding model put
+   a rehearsal offer in a group with an older offer: stop and investigate before relying on the digest.
+7. **Read the digest back** at `/digests/<digest_id>`: every item's title carries the `rehearsal_id`, and earlier
+   digests and ratings are still there. A plain `run-pipeline --rehearsal` (without `--preview`) does steps 4–5 in one
+   run and may be repeated; each run publishes a digest of its own new batch.
+8. **Resume**: `scheduler resume`.
+
+For production, list the worker's variable names in Railway (never their values) and check that no
+`Ingestion__Sources__fixture__*`, `PrivateData__*`, `Llm__Steps__*` or `Llm__Embeddings__*` setting exists, and that
+`/health` answers 200.
+
 ## Google sign-in (the api)
 
 The api has a single owner, who signs in with Google (OpenID Connect, authorization code with PKCE).

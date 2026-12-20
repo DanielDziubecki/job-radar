@@ -2,8 +2,10 @@ using System.Security.Cryptography;
 using System.Text;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Ingestion;
+using JobRadar.Core.PrivateData;
 using JobRadar.Core.Storage;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -108,6 +110,11 @@ public sealed class IngestionJobStorageTests(PostgresContainerFixture postgres) 
         var ingestion = new IngestionOptions { UserAgent = "JobRadarTest/1.0 (+https://example.test/bot)" };
         ingestion.Sources[SourceName] = new OfferSourceOptions { Enabled = true, Kind = FixtureOfferSource.KindName, Directory = _directory };
         services.AddSingleton(Options.Create(ingestion));
+        // Fixture sources read only while the private-data guard is open: open it explicitly, as in opted-in staging.
+        services.AddSingleton(new PrivateDataGuard(
+            FixedEnvironmentVariables.Staging(),
+            new ConfigurationBuilder().AddInMemoryCollection(PrivateDataTestSettings.Open()).Build(),
+            new NamedHostEnvironment("Production")));
         services.AddSingleton<IOfferSourceFactory, FixtureOfferSourceFactory>();
         services.AddSingleton<OfferSourceRegistry>();
         services.AddSingleton<IIngestionJob, IngestionJob>();

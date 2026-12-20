@@ -91,10 +91,27 @@ public sealed partial class SmokeScriptsTests
         Assert.True(ignore.Success, "no ignore list in .railway/railway.ts");
         Assert.Contains("\"Auth__*\"", ignore.Value, StringComparison.Ordinal);
         Assert.Contains("\"ForwardedHeaders__*\"", ignore.Value, StringComparison.Ordinal);
+
+        // #66 AC13: the staging-only settings are left to each environment; none is managed here.
+        foreach (var pattern in new[] { "worker/Ingestion__Sources__fixture__*", "PrivateData__*", "worker/Llm__Steps__*", "worker/Llm__Embeddings__*" })
+        {
+            Assert.Contains($"\"{pattern}\"", ignore.Value, StringComparison.Ordinal);
+        }
+
+        var managed = ManagedVariable().Matches(railway).Select(m => m.Groups[1].Value).ToList();
+        Assert.Contains("ConnectionStrings__JobRadar", managed);
+        foreach (var prefix in new[] { "Ingestion__Sources__fixture__", "PrivateData__", "Llm__Steps__", "Llm__Embeddings__" })
+        {
+            Assert.DoesNotContain(managed, name => name.StartsWith(prefix, StringComparison.Ordinal));
+        }
     }
 
     [GeneratedRegex(@"ignore:\s*\[[^\]]*\]", RegexOptions.Singleline)]
     private static partial Regex IgnoreList();
+
+    /// <summary>A variable a service's <c>env</c> block sets: <c>Name: { value: … }</c>.</summary>
+    [GeneratedRegex(@"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*\{\s*value\s*:")]
+    private static partial Regex ManagedVariable();
 
     [BashFact]
     public void E2eOnTheLocalStackStopsWithoutApiOrPlaywrightWhenMigrateFails()
