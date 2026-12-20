@@ -1,5 +1,6 @@
 using JobRadar.Api.Auth;
 using JobRadar.Api.Cv;
+using JobRadar.Api.Digests;
 using JobRadar.Api.Logging;
 using JobRadar.Core.Database;
 using JobRadar.Core.Digest;
@@ -81,6 +82,7 @@ app.MapGet(
     .AllowAnonymous();
 app.MapPost(OwnerAuthentication.SignOutPath, OwnerAuthentication.SignOutAsync);
 app.MapCvUpload();
+app.MapRating();
 app.MapRazorPages();
 
 await app.RunAsync();

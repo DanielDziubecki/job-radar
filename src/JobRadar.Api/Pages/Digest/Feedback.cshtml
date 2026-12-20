@@ -1,14 +1,78 @@
 @page "/digest/feedback"
 @model JobRadar.Api.Pages.Digest.FeedbackModel
+@using JobRadar.Core.Digest
 @{
     ViewData["Title"] = "Rating links";
     var (eyebrow, headline, lead) = Model.Outcome switch
     {
         FeedbackOutcome.Invalid => ("Rating link · Not valid", "This rating link is not valid.", "The link was changed or cut short on the way. Nothing was recorded, and any rating you gave earlier is kept as it was."),
-        FeedbackOutcome.Unavailable => ("Rating link · Unavailable", "Rating links are not available right now.", "This environment can't check rating links yet. Nothing was recorded, and any rating you gave earlier is kept as it was."),
-        _ => ("Rating link · Nothing recorded", "Rating links no longer record ratings.", "You opened a 👍 or 👎 link from an older digest. Opening it changed nothing, and any rating you gave earlier is kept as it was."),
+        _ => ("Rating link · Unavailable", "Rating links are not available right now.", "This environment can't check rating links yet. Nothing was recorded, and any rating you gave earlier is kept as it was."),
     };
 }
+@if (Model.Outcome == FeedbackOutcome.Confirm && Model.Claims is { } claims)
+{
+    var up = claims.Vote == DigestVote.Up;
+    var glyph = up ? "👍" : "👎";
+    var itemId = claims.DigestItemId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+<div>
+  <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Rating link · Waiting for you</p>
+  <h1>Your <em>@glyph</em> is not recorded yet.</h1>
+  <p class="lead">This link came from a digest. Opening it changed nothing. Confirm below and the rating is stored, exactly as if you had tapped @glyph in the app.</p>
+
+  <div class="confirm">
+    <section class="panel" aria-labelledby="confirm-title">
+      <span class="panel-label">Rating to record</span>
+      <div class="confirm-vote">
+        <span class="confirm-glyph @(up ? "up" : "down")" aria-hidden="true">@glyph</span>
+        <div>
+          <h2 id="confirm-title">@(up ? "Good fit" : "Not for me")</h2>
+          <span class="note">Digest item #@itemId · you can change it later in the digest</span>
+        </div>
+      </div>
+      <form class="confirm-form" method="post" action="@JobRadar.Api.Digests.RatingEndpoint.Path(claims.DigestItemId)">
+        <input type="hidden" name="vote" value="@(up ? "up" : "down")">
+        @Html.AntiForgeryToken()
+        <div class="actions">
+          <button class="btn btn-primary" type="submit">Record @glyph rating</button>
+          <a class="btn btn-quiet" href="/digests/latest">Not now</a>
+        </div>
+      </form>
+    </section>
+  </div>
+
+  <ol class="steps" aria-label="Why a confirmation">
+    <li>Mail scanners and link previews open links on their own, so a link alone never writes.</li>
+    <li>Your tap on the button above, signed in as the owner, is what stores the rating.</li>
+  </ol>
+</div>
+
+<div class="radar" aria-hidden="true">
+  <svg viewBox="0 0 400 400" focusable="false">
+    <circle class="ring-faint" cx="200" cy="200" r="196"/>
+    <circle class="ring" cx="200" cy="200" r="150"/>
+    <circle class="ring-faint" cx="200" cy="200" r="104"/>
+    <circle class="ring" cx="200" cy="200" r="58"/>
+    <line class="ring-faint" x1="4" y1="200" x2="396" y2="200"/>
+    <line class="ring-faint" x1="200" y1="4" x2="200" y2="396"/>
+    @if (up)
+    {
+      <path class="sweep" d="M200 200 L330 70 A184 184 0 0 1 384 200 Z"/>
+      <line class="beam" x1="200" y1="200" x2="330" y2="70"/>
+      <circle class="blip-dim" cx="200" cy="200" r="4"/>
+      <circle class="blip" cx="318" cy="128" r="5"/>
+      <circle class="blip-dim" cx="120" cy="262" r="3"/>
+    }
+    else
+    {
+      <circle class="blip-dim" cx="200" cy="200" r="4"/>
+      <circle class="blip-dim" cx="282" cy="150" r="3"/>
+      <circle class="blip-dim" cx="120" cy="262" r="3"/>
+    }
+  </svg>
+</div>
+}
+else
+{
 <div>
   <p class="eyebrow"><span class="dot" aria-hidden="true"></span>@eyebrow</p>
   <h1>@headline</h1>
@@ -37,3 +101,4 @@
     <circle class="blip-dim" cx="282" cy="150" r="3"/>
   </svg>
 </div>
+}
