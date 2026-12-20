@@ -224,7 +224,8 @@ public sealed class RunStartInputsReader(
 
 /// <summary>
 /// The LLM settings the process's clients and jobs send with: the <see cref="LlmOptions"/> bound when the container was
-/// built (endpoint, models, limits) and the bound <c>Ranking:MaxAttempts</c> and <c>Extraction:MaxAttempts</c>.
+/// built (endpoint, models, limits, including the screening step's) and the bound <c>Ranking:MaxAttempts</c>,
+/// <c>Ranking:Cascade:Enabled</c> and <c>Extraction:MaxAttempts</c>.
 /// </summary>
 public sealed class EffectiveLlmSettings(LlmOptions llm, IOptions<RankingOptions> ranking, IOptions<ExtractionOptions> extraction)
 {
@@ -240,15 +241,19 @@ public sealed class EffectiveLlmSettings(LlmOptions llm, IOptions<RankingOptions
             [LlmOptions.BaseUrlSetting] = llm.BaseUrl,
             [LlmOptions.StepModelSetting(LlmSteps.Extraction)] = llm.Steps.Extraction.Model,
             [LlmOptions.StepModelSetting(LlmSteps.Ranking)] = llm.Steps.Ranking.Model,
+            [LlmOptions.StepModelSetting(LlmSteps.Screening)] = llm.Steps.Screening.Model,
             [LlmOptions.EmbeddingModelSetting] = llm.Embeddings.Model,
             [LlmLimits.MaxInputTokensSetting(LlmSteps.Extraction)] = llm.Limits.Extraction.MaxInputTokens,
             [LlmLimits.MaxOutputTokensSetting(LlmSteps.Extraction)] = llm.Limits.Extraction.MaxOutputTokens,
             [LlmLimits.MaxInputTokensSetting(LlmSteps.Ranking)] = llm.Limits.Ranking.MaxInputTokens,
             [LlmLimits.MaxOutputTokensSetting(LlmSteps.Ranking)] = llm.Limits.Ranking.MaxOutputTokens,
+            [LlmLimits.MaxInputTokensSetting(LlmSteps.Screening)] = llm.Limits.Screening.MaxInputTokens,
+            [LlmLimits.MaxOutputTokensSetting(LlmSteps.Screening)] = llm.Limits.Screening.MaxOutputTokens,
             [LlmLimits.EmbeddingMaxInputTokensSetting] = llm.Limits.Embeddings.MaxInputTokens,
             [LlmLimits.EmbeddingMaxBatchSizeSetting] = llm.Limits.Embeddings.MaxBatchSize,
             [RankingOptions.SectionName + ":" + nameof(RankingOptions.MaxAttempts)] =
                 ranking.Value.MaxAttempts.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            [CostProjection.CascadeSetting] = ranking.Value.Cascade.Enabled ? "true" : "false",
             [ExtractionOptions.SectionName + ":" + nameof(ExtractionOptions.MaxAttempts)] =
                 extraction.Value.MaxAttempts.ToString(System.Globalization.CultureInfo.InvariantCulture),
         };

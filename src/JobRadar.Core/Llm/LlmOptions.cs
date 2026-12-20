@@ -4,7 +4,7 @@ using Microsoft.Extensions.Configuration;
 namespace JobRadar.Core.Llm;
 
 /// <summary>
-/// Settings under <c>Llm</c>: <c>Llm:BaseUrl</c>, <c>Llm:Steps:{Extraction,Ranking}:Model</c> and
+/// Settings under <c>Llm</c>: <c>Llm:BaseUrl</c>, <c>Llm:Steps:{Extraction,Ranking,Screening}:Model</c> and
 /// <c>Llm:Embeddings:Model</c>. The API key is not a setting here: it comes only from
 /// <see cref="ILlmApiKeyProvider"/>. Model settings may be blank; a step fails only when it is used.
 /// </summary>
@@ -60,6 +60,7 @@ public sealed class LlmOptions
         {
             "Extraction" => Steps.Extraction.Model,
             "Ranking" => Steps.Ranking.Model,
+            "Screening" => Steps.Screening.Model,
             _ => null,
         };
         return string.IsNullOrWhiteSpace(model) ? null : model.Trim();
@@ -78,6 +79,7 @@ public sealed class LlmOptions
         var (limits, defaults) = StepSection(step) switch
         {
             "Extraction" => (Limits.Extraction, LlmLimits.Extraction),
+            "Screening" => (Limits.Screening, LlmLimits.Screening),
             _ => (Limits.Ranking, LlmLimits.Ranking),
         };
         return new LlmChatLimits(
@@ -158,6 +160,7 @@ public sealed class LlmOptions
     {
         LlmSteps.Extraction => "Extraction",
         LlmSteps.Ranking => "Ranking",
+        LlmSteps.Screening => "Screening",
         _ => throw new ArgumentOutOfRangeException(nameof(step), step, "Unknown LLM step."),
     };
 
@@ -183,6 +186,9 @@ public sealed class LlmLimitsOptions
 
     /// <summary>The ranking chat limits.</summary>
     public LlmChatLimitsOptions Ranking { get; set; } = new();
+
+    /// <summary>The screening chat limits.</summary>
+    public LlmChatLimitsOptions Screening { get; set; } = new();
 
     /// <summary>The embedding limits.</summary>
     public LlmEmbeddingLimitsOptions Embeddings { get; set; } = new();
@@ -229,6 +235,9 @@ public static class LlmLimits
     /// <summary>The ranking defaults.</summary>
     public static LlmChatLimits Ranking { get; } = new(64000, 2048);
 
+    /// <summary>The screening defaults.</summary>
+    public static LlmChatLimits Screening { get; } = new(64000, 256);
+
     /// <summary>The embedding defaults.</summary>
     public static LlmEmbeddingLimits Embeddings { get; } = new(8000, 16);
 
@@ -253,6 +262,7 @@ public static class LlmLimits
     {
         LlmSteps.Extraction => "Extraction",
         LlmSteps.Ranking => "Ranking",
+        LlmSteps.Screening => "Screening",
         _ => throw new ArgumentOutOfRangeException(nameof(step), step, "Unknown LLM step."),
     };
 }
@@ -265,6 +275,9 @@ public sealed class LlmStepsOptions
 
     /// <summary>The ranking step.</summary>
     public LlmModelOptions Ranking { get; set; } = new();
+
+    /// <summary>The screening step.</summary>
+    public LlmModelOptions Screening { get; set; } = new();
 }
 
 /// <summary>One model setting.</summary>
@@ -282,6 +295,9 @@ public static class LlmSteps
 
     /// <summary>LLM scoring of offers.</summary>
     public const string Ranking = "ranking";
+
+    /// <summary>Cheap-model screening of offers before strong ranking.</summary>
+    public const string Screening = "screening";
 }
 
 /// <summary>Thrown when an LLM step runs but a setting it needs (key, base URL or model) is missing or invalid.</summary>
@@ -319,7 +335,7 @@ public sealed class LlmInputTooLargeException : Exception
         Setting = setting;
     }
 
-    /// <summary>The step: extraction, ranking or embeddings.</summary>
+    /// <summary>The step: extraction, ranking, screening or embeddings.</summary>
     public string Step { get; }
 
     /// <summary>The limit setting.</summary>

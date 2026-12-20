@@ -9,6 +9,7 @@ public sealed class CostProjectionTests
     private const string ExtractModel = "vendor-a/extract-1";
     private const string RankModel = "vendor-b/rank-2";
     private const string EmbedModel = "vendor-c/embed-3";
+    private const string ScreenModel = "vendor-d/screen-1";
 
     /// <summary>
     /// Settings whose projection is worked out by hand in <see cref="TheBaselineProjectionMatchesTheHandComputedBreakdown"/>.
@@ -692,6 +693,141 @@ public sealed class CostProjectionTests
         Assert.Equal(first.MonthlyUsd, second.MonthlyUsd);
         Assert.NotEqual(first.AssumptionsHash, second.AssumptionsHash);
         Assert.NotEqual(Evaluate(Baseline()).AssumptionsHash, first.AssumptionsHash);
+    }
+
+    // ---- M1-T4 AC13, AC14, AC15: the screening cascade -----------------------------------------------------------
+
+    /// <summary>
+    /// The baseline with the cascade on: a pinned screening model, both screening limits and its price entry
+    /// (input 0.1, output 0.4, overhead 100, RequestUsd 0).
+    /// </summary>
+    private static Dictionary<string, string?> WithCascade() => With(
+        ("Ranking:Cascade:Enabled", "true"),
+        ("Llm:Steps:Screening:Model", ScreenModel),
+        ("Llm:Limits:Screening:MaxInputTokens", "20000"),
+        ("Llm:Limits:Screening:MaxOutputTokens", "50"),
+        ("CostProjection:Prices:3:Model", ScreenModel),
+        ("CostProjection:Prices:3:InputUsdPerMillionTokens", "0.1"),
+        ("CostProjection:Prices:3:OutputUsdPerMillionTokens", "0.4"),
+        ("CostProjection:Prices:3:RequestOverheadTokens", "100"),
+        ("CostProjection:Prices:3:RequestUsd", "0"),
+        ("CostProjection:Prices:3:TokenBound", "utf8-bytes"),
+        ("CostProjection:Prices:3:Coverage", "all-charges"));
+
+    [Fact]
+    public void WithTheCascadeOnAScreeningStepIsAddedForEveryRankedAndRescoredOffer()
+    {
+        var result = Evaluate(WithCascade());
+
+        Assert.True(result.Approved, result.Reason);
+        // Screening: one call per ranked and per rescored offer, no retries: 10 × 31 + 2 × 5 = 320 requests;
+        //   each (20000 + 100) × 0.1/1e6 + 50 × 0.4/1e6 + 0 = 0.00201 + 0.00002 = 0.00203 → 0.6496.
+        Assert.Equal(new CostStepProjection("screening", 320, 0.6496m), Step(result, "screening"));
+        var baseline = Evaluate(Baseline());
+        Assert.Equal(Step(baseline, "extraction"), Step(result, "extraction"));
+        Assert.Equal(Step(baseline, "ranking"), Step(result, "ranking"));
+        Assert.Equal(Step(baseline, "rescoring"), Step(result, "rescoring"));
+        Assert.Equal(Step(baseline, "embeddings"), Step(result, "embeddings"));
+        Assert.Equal(24.43933m, result.MonthlyUsd);
+        Assert.True(result.Warning);
+        var off = Evaluate(With(("Ranking:Cascade:Enabled", "false")));
+        // The same settings with the flag off carry the same price entry; only the cascade assumptions differ.
+        var offWithSamePrices = Evaluate(Changed(WithCascade(), "Ranking:Cascade:Enabled", "false"));
+        Assert.True(offWithSamePrices.Approved, offWithSamePrices.Reason);
+        Assert.NotEqual(offWithSamePrices.AssumptionsHash, result.AssumptionsHash);
+        Assert.NotEqual(off.AssumptionsHash, result.AssumptionsHash);
+    }
+
+    public static TheoryData<string, string?, string, string> CascadeRejections() => new()
+    {
+        { "Llm:Steps:Screening:Model", null, CostRejection.UnpinnedModel, "Llm:Steps:Screening:Model" },
+        { "Llm:Steps:Screening:Model", "", CostRejection.UnpinnedModel, "Llm:Steps:Screening:Model" },
+        { "Llm:Steps:Screening:Model", "@preset/screen", CostRejection.UnpinnedModel, "Llm:Steps:Screening:Model" },
+        { "Llm:Steps:Screening:Model", "openrouter/auto", CostRejection.UnpinnedModel, "Llm:Steps:Screening:Model" },
+        { "Llm:Steps:Screening:Model", "vendor-d/screen-1:online", CostRejection.UnsupportedRoute, "Llm:Steps:Screening:Model" },
+        { "Llm:Limits:Screening:MaxInputTokens", null, CostRejection.InvalidLimit, "Llm:Limits:Screening:MaxInputTokens" },
+        { "Llm:Limits:Screening:MaxOutputTokens", null, CostRejection.InvalidLimit, "Llm:Limits:Screening:MaxOutputTokens" },
+        { "Llm:Limits:Screening:MaxInputTokens", "0", CostRejection.InvalidLimit, "Llm:Limits:Screening:MaxInputTokens" },
+        { "Llm:Limits:Screening:MaxOutputTokens", "lots", CostRejection.InvalidLimit, "Llm:Limits:Screening:MaxOutputTokens" },
+        { "Llm:Limits:Screening:MaxInputTokens", "", CostRejection.InvalidLimit, "Llm:Limits:Screening:MaxInputTokens" },
+        { "Ranking:Cascade:Enabled", "yes", CostRejection.InvalidCascade, "Ranking:Cascade:Enabled" },
+        { "Ranking:Cascade:Enabled", "", CostRejection.InvalidCascade, "Ranking:Cascade:Enabled" },
+    };
+
+    [Theory]
+    [MemberData(nameof(CascadeRejections))]
+    public void WithTheCascadeOnAnInvalidOrUnpricedScreeningSettingGivesItsReasonAndNoApproval(string key, string? value, string reason, string setting)
+    {
+        var result = Evaluate(WithCascadeWith(key, value));
+
+        Assert.Equal(reason, result.Reason);
+        Assert.Equal(setting, result.Setting);
+        Assert.False(result.Approved);
+        Assert.Null(result.AssumptionsHash);
+    }
+
+    private static Dictionary<string, string?> WithCascadeWith(string key, string? value)
+    {
+        var settings = WithCascade();
+        if (value is null)
+        {
+            settings.Remove(key);
+        }
+        else
+        {
+            settings[key] = value;
+        }
+
+        return settings;
+    }
+
+    [Fact]
+    public void WithTheCascadeOnAScreeningModelWithoutAPriceGivesMissingPrice()
+    {
+        var settings = WithCascade();
+        foreach (var field in new[] { "Model", "InputUsdPerMillionTokens", "OutputUsdPerMillionTokens", "RequestOverheadTokens", "RequestUsd", "TokenBound", "Coverage" })
+        {
+            settings.Remove($"CostProjection:Prices:3:{field}");
+        }
+
+        var result = Evaluate(settings);
+
+        Assert.Equal(CostRejection.MissingPrice, result.Reason);
+        Assert.False(result.Approved);
+        Assert.Null(result.AssumptionsHash);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("false")]
+    public void WithTheCascadeAbsentOrOffStrayScreeningModelAndLimitSettingsChangeNeitherTheStepsNorTheHash(string? enabled)
+    {
+        var settings = With(
+            ("Ranking:Cascade:Enabled", enabled),
+            ("Llm:Steps:Screening:Model", ScreenModel),
+            ("Llm:Limits:Screening:MaxInputTokens", "20000"),
+            ("Llm:Limits:Screening:MaxOutputTokens", "50"));
+
+        var result = Evaluate(settings);
+        var baseline = Evaluate(Baseline());
+
+        Assert.True(result.Approved, result.Reason);
+        Assert.Equal(baseline.Steps, result.Steps);
+        Assert.Equal(baseline.MonthlyUsd, result.MonthlyUsd);
+        Assert.Equal(baseline.AssumptionsHash, result.AssumptionsHash);
+        Assert.DoesNotContain(result.Steps, s => s.Step == "screening");
+    }
+
+    [Fact]
+    public void WithTheCascadeOffAScreeningPriceEntryStillChangesTheHashButNotTheProjection()
+    {
+        var result = Evaluate(Changed(WithCascade(), "Ranking:Cascade:Enabled", "false"));
+        var baseline = Evaluate(Baseline());
+
+        Assert.True(result.Approved, result.Reason);
+        Assert.Equal(baseline.MonthlyUsd, result.MonthlyUsd);
+        Assert.Equal(baseline.Steps, result.Steps);
+        Assert.NotEqual(baseline.AssumptionsHash, result.AssumptionsHash);
     }
 
     [Fact]

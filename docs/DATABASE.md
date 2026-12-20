@@ -15,7 +15,7 @@ migrations in `src/JobRadar.Core/Storage/Migrations`: `InitialOfferStorage` crea
 | `offer_salary_ranges` | The salary ranges of an offer, in order: contract type, min, optional max, ISO 4217 currency, period (`Hour`, `Day`, `Month`, `Year`). |
 | `offer_extractions` | The extraction state, one row per extracted raw offer (`raw_offer_id` is the key): the content hash it was extracted from, status (`Succeeded` or `Failed`), attempts, a failure reason code, the reported cost in USD (`cost_usd`, null when none was reported) and `extracted_at`. A raw offer with no row here, or with a row for another content hash, is extracted (at LLM cost) on the next extraction run. |
 | `offer_embeddings` | The deduplication embedding, one row per embedded offer (`offer_id` is the key; deleted with its offer): the embedding `model` id that made it, `text_hash` (lowercase SHA-256 hex of the embedded text), the `vector` (`real[]`) and `embedded_at`. A row is used only while its model is the pinned `Llm:Embeddings:Model` and its hash matches the offer's current text; otherwise the offer is embedded again (at LLM cost) on the next deduplication run. |
-| `offer_scores` | The ranking outcome, one row per scored offer and profile version (key `(offer_id, profile_version)`; deleted with its offer): `profile_version` (the run's profile version: `owner_profile.version`, or the lowercase SHA-256 hex of the profile file when there is no row), the raw offer's `content_hash` it was scored from, status (`Succeeded` or `Failed`), `score` (0–100), `reason` (one paragraph), `gaps` (`text[]`, the missing skills in answer order), attempts, a failure reason code, `cost_usd` (null when none was reported) and `scored_at`. Score, reason and gaps are null on a `Failed` row. See "When an offer is scored" below. |
+| `offer_scores` | The ranking outcome, one row per scored offer and profile version (key `(offer_id, profile_version)`; deleted with its offer): `profile_version` (the run's profile version: `owner_profile.version`, or the lowercase SHA-256 hex of the profile file when there is no row), the raw offer's `content_hash` it was scored from, status (`Succeeded`, `Failed` or `Rejected`), `score` (0–100), `reason` (one paragraph), `gaps` (`text[]`, the missing skills in answer order), attempts, a failure reason code, `cost_usd` (null when none was reported) and `scored_at`. Score, reason and gaps are null on a `Failed` row; a `Rejected` row (the cascade's cheap screening model rejected the offer as an obvious misfit) has null score, reason, gaps and failure reason, attempts 1 and the screening call's reported cost. See "When an offer is scored" below. |
 | `digests` | One row per composed digest, empty ones included: identity `id`, `composed_at` (UTC), `profile_version` (the profile version whose scores it used) and `offer_count`. |
 | `digest_items` | One row per offer a digest listed: identity `id` (the 👍/👎 link tokens carry it), `digest_id` (deleted with its digest), `offer_id` (an offer listed in a digest cannot be deleted), `position` from 1 (unique per digest), the `score` it was listed with, and the publication snapshot: `title`, `company`, `url` (`text`), `salary_ranges` (`jsonb`), `reason` (`text`) and `gaps` (`text[]`), all nullable. See "Which offers a digest lists" and "What a digest showed" below. |
 | `digest_feedback` | The 👍/👎 rating of a digest item, one row per item (`digest_item_id` is the key; deleted with its item): `vote` (`Up` or `Down`) and `recorded_at` (UTC), when the current vote was recorded. Personal data: never logged. See "Ratings: `digest_feedback`" below. |
@@ -35,10 +35,16 @@ The ranking job (`IRankingJob`, run by the daily pipeline; see `docs/INGESTION.m
   current `content_hash` (not extracted yet, or a re-extraction failed and the offer keeps its old
   fields). It is not sent and its existing score rows are left as they are;
 - **skipped** when it has an `offer_scores` row for the current profile version whose
-  `content_hash` equals the raw offer's current one. `Failed` rows count as done and are not retried;
+  `content_hash` equals the raw offer's current one. `Failed` and `Rejected` rows count as done and
+  are not retried;
 - **rejected** when a deal-breaker rejects it (`HardFilter`). Rejections are not stored;
-- otherwise **due**: it is sent to the ranking model and its row for this profile version is
-  written or replaced.
+- otherwise **due**: with the cascade on (`Ranking:Cascade:Enabled`, default false) it is first
+  screened by the cheap model keyed `Llm:Steps:Screening`. A `{"fit":"reject"}` verdict stores a
+  `Rejected` row (null score, reason, gaps and failure reason, attempts 1, the screening call's
+  cost) and the offer never reaches the strong model; every other outcome — `maybe`, an invalid
+  answer, a failed or over-limit screening request — falls through. The offer then goes to the
+  ranking model and its row for this profile version is written or replaced. Turning the cascade
+  off does not make unchanged `Rejected` offers due again.
 
 Changing the offer's content (and re-extracting and re-deduplicating it) or editing the profile
 file makes offers due again, at LLM cost. Rows of older profile versions stay. A change to the
@@ -48,7 +54,7 @@ ranking prompt alone does not make anything due.
 
 The digest composer (`IDigestComposer`, run by the daily pipeline before delivery) lists a canonical offer only when it has
 a `Succeeded` `offer_scores` row for the current profile version whose `content_hash` equals its
-raw offer's current one. `Failed` rows, stale scores and scores of other profile versions never
+raw offer's current one. `Failed` and `Rejected` rows, stale scores and scores of other profile versions never
 qualify. An offer is **shown before** when any offer now in its `dedup_group_id` appears in
 `digest_items`: a merge cannot bring back an offer already shown under another member. Of the
 qualifying offers not shown before it lists the `Digest:MaxOffers` (3–10, default 10) with the
