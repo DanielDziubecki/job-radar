@@ -120,6 +120,30 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         Assert.DoesNotContain(rejected.Title, digest.TextBody, StringComparison.Ordinal);
     }
 
+    // ---- M1-T3 AC9: a Cut row never qualifies ---------------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnOfferWithACutRowForTheCurrentProfileVersionAndContentIsNotListedOrPreviewed()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var cut = await SeedAsync(db, "cut");
+        var scored = await SeedAsync(db, "scored");
+        await CutAsync(db, cut, profile.Version);
+        await ScoreAsync(db, scored, profile.Version, 60);
+        await using var services = BuildServices(db, profile);
+        var composer = services.GetRequiredService<IDigestComposer>();
+
+        var preview = await composer.PreviewAsync(profile.Snapshot, batch: null, CancellationToken.None);
+        var digest = await composer.ComposeAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Equal([scored.OfferId], preview);
+        Assert.Equal([scored.OfferId], digest.Items.Select(i => i.OfferId));
+        Assert.DoesNotContain(cut.Title, digest.HtmlBody, StringComparison.Ordinal);
+        Assert.DoesNotContain(cut.Title, digest.TextBody, StringComparison.Ordinal);
+    }
+
     // ---- AC3: nothing shown before, per dedup group -----------------------------------------------------
 
     [Fact]
@@ -847,6 +871,14 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
     {
         await using var context = PostgresContainerFixture.NewContext(connectionString);
         context.OfferScores.Add(new OfferScore(offer.OfferId, profileVersion, offer.ContentHash, ScoreStatus.Rejected, null, null, null, 1, null, 0.0001m, DateTimeOffset.UtcNow));
+        await context.SaveChangesAsync();
+    }
+
+    /// <summary>Stores a Cut row for the offer's current content, as the vector prefilter does.</summary>
+    private static async Task CutAsync(string connectionString, Seeded offer, string profileVersion)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        context.OfferScores.Add(new OfferScore(offer.OfferId, profileVersion, offer.ContentHash, ScoreStatus.Cut, null, null, null, 0, null, null, DateTimeOffset.UtcNow));
         await context.SaveChangesAsync();
     }
 
