@@ -80,6 +80,31 @@ public sealed class ScreeningAnswerParserTests
         Assert.Equal("fit_duplicate", result.FailureReason);
     }
 
+    // ---- #117 review: the schema forbids extra properties, so a reply carrying one must fall through ------
+
+    [Theory]
+    [InlineData("""{"fit":"reject","note":"an obvious misfit"}""")]
+    [InlineData("""{"fit":"maybe","confidence":0.9}""")]
+    [InlineData("""{"extra":"x","fit":"reject"}""")]
+    public void AReplyWithAnExtraPropertyFallsThroughWithAFixedCode(string answer)
+    {
+        var result = ScreeningAnswerParser.Parse(answer);
+
+        Assert.Null(result.Fit);
+        Assert.Equal("answer_extra_property", result.FailureReason);
+    }
+
+    [Fact]
+    public void AnExtraPropertyValueNeverAppearsInTheFailureReason()
+    {
+        var sentinel = $"sentinel-{Guid.NewGuid():N}";
+
+        var result = ScreeningAnswerParser.Parse($"{{\"fit\":\"reject\",\"note\":\"{sentinel}\"}}");
+
+        Assert.Null(result.Fit);
+        Assert.DoesNotContain(sentinel, result.FailureReason ?? string.Empty, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheFailureReasonNeverCarriesAnswerText()
     {

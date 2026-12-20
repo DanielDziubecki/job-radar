@@ -68,8 +68,9 @@ public static class ScreeningAnswerParser
                 return ScreeningParseResult.Fail("answer_not_object");
             }
 
-            // Exactly one fit field: a lookup would silently pick one of conflicting duplicates, and both
-            // property names and string values can hold undecodable escapes that throw when read.
+            // Exactly one fit field and no other property (the schema forbids additional properties): a lookup
+            // would silently pick one of conflicting duplicates, an extra field could smuggle a verdict past the
+            // schema, and both property names and string values can hold undecodable escapes that throw when read.
             JsonElement fit = default;
             var fitCount = 0;
             foreach (var property in root.EnumerateObject())
@@ -84,11 +85,13 @@ public static class ScreeningAnswerParser
                     return ScreeningParseResult.Fail("answer_property_name_not_decodable");
                 }
 
-                if (string.Equals(name, "fit", StringComparison.Ordinal))
+                if (!string.Equals(name, "fit", StringComparison.Ordinal))
                 {
-                    fitCount++;
-                    fit = property.Value;
+                    return ScreeningParseResult.Fail("answer_extra_property");
                 }
+
+                fitCount++;
+                fit = property.Value;
             }
 
             if (fitCount == 0)
