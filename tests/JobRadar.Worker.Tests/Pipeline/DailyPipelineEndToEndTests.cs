@@ -148,6 +148,7 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
 
     private const string ExtractionModel = "synthetic/extract-pinned";
     private const string RankingModel = "synthetic/rank-pinned";
+    private const string ScreeningModel = "synthetic/screen-pinned";
     private static readonly string[] FixtureNumbers = ["001", "002", "003"];
 
     private static JsonObject Body(RecordedLlmRequest request) => Assert.IsType<JsonObject>(JsonNode.Parse(request.Body));
@@ -1906,6 +1907,80 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         Assert.All(scores, v => Assert.Equal(ownerVersion, v));
         Assert.Equal([ownerVersion], digests);
     }
+
+    [Theory]
+    [InlineData("model")]
+    [InlineData("limit")]
+    [Trait("Category", "Integration")]
+    public async Task AnApprovalOfReloadedScreeningSettingsTheRealClientDoesNotUseSendsNoCvToOpenRouter(string changed)
+    {
+        // The worker built its screening client over an old screening model (or output limit); the configuration then
+        // reloads to approvable screening settings, and they are approved. The client still sends with the old setting,
+        // so the approval covers requests that are not sent: no CV may reach OpenRouter in that run.
+        var marker = $"cv-{Guid.NewGuid():N}";
+        var handler = new RecordingHttpHandler { Respond = OpenRouterAnswer };
+        var bound = CascadeSettings();
+        if (changed == "model")
+        {
+            bound["Llm:Steps:Screening:Model"] = "synthetic/screen-old";
+        }
+        else
+        {
+            bound["Llm:Limits:Screening:MaxOutputTokens"] = "128";
+        }
+
+        var run = await ArrangeAsync(
+            profileFile: ProfileFileKind.None,
+            savedPreferences: "Fictional preferences.",
+            approvable: true,
+            cv: FictionalCv(marker),
+            openRouter: handler,
+            lastSettings: bound);
+        _ = run.Host.Services.GetRequiredKeyedService<IChatClient>(LlmSteps.Screening);
+        var configuration = run.Host.Services.GetRequiredService<IConfiguration>();
+        if (changed == "model")
+        {
+            configuration["Llm:Steps:Screening:Model"] = ScreeningModel;
+        }
+        else
+        {
+            configuration["Llm:Limits:Screening:MaxOutputTokens"] = "50";
+        }
+
+        await ApproveAsync(run, DateTimeOffset.UtcNow);
+
+        var summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        var chat = handler.Requests
+            .Where(r => PathOf(r).EndsWith("/chat/completions", StringComparison.Ordinal))
+            .ToList();
+        Assert.All(chat, r => Assert.DoesNotContain(marker, r.Body, StringComparison.Ordinal));
+        Assert.All(chat, r => Assert.DoesNotContain(CvFirstLine, r.Body, StringComparison.Ordinal));
+        Assert.Equal(RankingInputMode.Fallback, summary.RankingInputMode);
+        // The screening client still sends with the setting it bound, not the approved one.
+        var screening = chat.Where(r => ModelOf(r) == (changed == "model" ? "synthetic/screen-old" : ScreeningModel)).ToList();
+        Assert.Equal(3, screening.Count);
+        if (changed == "limit")
+        {
+            Assert.All(screening, r => Assert.Equal(128, Assert.IsAssignableFrom<JsonValue>(Body(r)["max_tokens"]).GetValue<int>()));
+        }
+    }
+
+    /// <summary>The cascade settings over <see cref="ApprovableSettings"/>: a pinned, priced screening model and both limits.</summary>
+    private static Dictionary<string, string?> CascadeSettings() => new()
+    {
+        ["Ranking:Cascade:Enabled"] = "true",
+        ["Llm:Steps:Screening:Model"] = ScreeningModel,
+        ["Llm:Limits:Screening:MaxInputTokens"] = "20000",
+        ["Llm:Limits:Screening:MaxOutputTokens"] = "50",
+        ["CostProjection:Prices:3:Model"] = ScreeningModel,
+        ["CostProjection:Prices:3:InputUsdPerMillionTokens"] = "0.1",
+        ["CostProjection:Prices:3:OutputUsdPerMillionTokens"] = "0.4",
+        ["CostProjection:Prices:3:RequestOverheadTokens"] = "100",
+        ["CostProjection:Prices:3:RequestUsd"] = "0",
+        ["CostProjection:Prices:3:TokenBound"] = "utf8-bytes",
+        ["CostProjection:Prices:3:Coverage"] = "all-charges",
+    };
 
     [Fact]
     [Trait("Category", "Integration")]
