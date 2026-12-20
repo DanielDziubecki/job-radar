@@ -291,8 +291,10 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
     public async Task AnUpVoteSendsOneUserFeedbackScoreWithTheOfferIdAndTheRatingRequestsTraceId()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
-        var (_, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer");
+        var (_, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer", priorOffers: 2);
         var offerId = await OfferIdOfItemAsync(db, item);
+        // With equal ids the metadata assertion could pass even if the sender sent the item id as offerId.
+        Assert.NotEqual(item, offerId);
         var keys = SyntheticLangfuseKeys.Create("rating-up");
         await using var langfuse = new OtlpTestReceiver(ScoreContractResponder);
         var spans = new InMemorySpans();
@@ -498,7 +500,8 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
         var (_, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer");
         await using var langfuse = new OtlpTestReceiver(ScoreContractResponder);
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, time: new FakeTimeProvider(T1));
+        // The fake is the configured destination; both keys stay blank (TelemetryTestSettings.Isolated empties them).
+        await using var factory = CreateFactory(db, google, time: new FakeTimeProvider(T1), langfuseEndpoint: $"{langfuse.BaseUrl}/api/public/otel");
         var browser = new TestBrowser(CreateClient(factory));
         await GoogleSignIn.SignInOwnerAsync(browser, google);
         var token = await PageTokenAsync(browser, "/digests/latest");
@@ -762,11 +765,15 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
                 : new Dictionary<string, string?> { [PrivateDataTestSettings.Enabled] = "false" };
             settings["ConnectionStrings:JobRadar"] = connectionString;
             settings["Digest:LinkSigningKey"] = Signer;
-            if (langfuseKeys is not null && langfuseEndpoint is not null)
+            if (langfuseEndpoint is not null)
+            {
+                settings["Telemetry:Langfuse:Endpoint"] = langfuseEndpoint;
+            }
+
+            if (langfuseKeys is not null)
             {
                 settings["Telemetry:Langfuse:PublicKey"] = langfuseKeys.PublicValue;
                 settings["Telemetry:Langfuse:SecretKey"] = langfuseKeys.SecretValue;
-                settings["Telemetry:Langfuse:Endpoint"] = langfuseEndpoint;
             }
 
             builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings)));
@@ -807,12 +814,32 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
         };
     }
 
-    /// <summary>Seeds an offer and a digest with one snapshot item at position 1; returns the digest id and the item id.</summary>
-    private static async Task<(long Digest, long Item)> SeedDigestItemAsync(string connectionString, string title, string reason = "Synthetic reason.")
+    /// <summary>
+    /// Seeds an offer and a digest with one snapshot item at position 1; returns the digest id and the item id.
+    /// <paramref name="priorOffers"/> extra offers go in first, so the rated item's offer id differs from its item id.
+    /// </summary>
+    private static async Task<(long Digest, long Item)> SeedDigestItemAsync(string connectionString, string title, string reason = "Synthetic reason.", int priorOffers = 0)
     {
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync();
         var externalId = $"x-{Guid.NewGuid():N}";
+        if (priorOffers > 0)
+        {
+            await using var prior = new NpgsqlCommand(
+                """
+                WITH raw AS (
+                    INSERT INTO raw_offers (source, external_id, fetched_at, payload, content_hash)
+                    SELECT 'fixture', 'x-prior-' || g || '-' || @external, now(), 'Made-up offer for tests.', repeat('a', 64)
+                      FROM generate_series(1, @priorOffers) AS g RETURNING id)
+                INSERT INTO offers (raw_offer_id, title, url, contract_types, locations, required_skills, nice_to_have_skills)
+                SELECT id, 'Synthetic prior offer', 'https://example.test/prior/' || id, '{B2B}', '{}', '{C#}', '{}' FROM raw;
+                """,
+                connection);
+            prior.Parameters.AddWithValue("external", externalId);
+            prior.Parameters.AddWithValue("priorOffers", priorOffers);
+            await prior.ExecuteNonQueryAsync();
+        }
+
         await using var command = new NpgsqlCommand(
             """
             WITH raw AS (
