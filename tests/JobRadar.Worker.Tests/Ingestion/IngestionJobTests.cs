@@ -122,7 +122,7 @@ public sealed class IngestionJobTests
     }
 
     [Fact]
-    public async Task ThrowingSourceIsMarkedFailedAndLoggedWhileTheHealthySourceIsStillIngested()
+    public async Task AFixtureSourceWhoseFolderIsMissingIsSkippedWithoutFailingWhileTheHealthySourceIsStillIngested()
     {
         using var healthy = new TempDirectory().WithSyntheticFixtures();
         var missing = Path.Combine(Path.GetTempPath(), $"jobradar-missing-{Guid.NewGuid():N}");
@@ -146,10 +146,40 @@ public sealed class IngestionJobTests
 
         Assert.Equal(3, store.Rows.Count(r => r.Source == "healthy"));
         Assert.DoesNotContain(store.Rows, r => r.Source == "broken");
-        Assert.Equal(new SourceRunSummary("broken", 0, 0, 0, 0, SourceFailed: true), summary.Sources.Single(s => s.Source == "broken"));
+        Assert.Equal(new SourceRunSummary("broken", 0, 0, 0, 0, SourceFailed: false, SkipReason: FixtureOfferSource.FolderMissingReason), summary.Sources.Single(s => s.Source == "broken"));
         Assert.Equal(new SourceRunSummary("healthy", 3, 0, 0, 0, SourceFailed: false), summary.Sources.Single(s => s.Source == "healthy"));
-        var error = Assert.Single(logs.Entries, e => e.Level == LogLevel.Error);
-        Assert.Contains("broken", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(logs.Entries, e => e.Level >= LogLevel.Error);
+        Assert.Contains(logs.Entries, e => e.Level == LogLevel.Information
+            && e.Message.Contains("broken", StringComparison.Ordinal)
+            && e.Message.Contains(FixtureOfferSource.FolderMissingReason, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task WithTheGuardClosedAFixtureSourceWithAnExistingFolderIsSkippedAndStoresNothing()
+    {
+        using var directory = new TempDirectory().WithSyntheticFixtures();
+        var store = new InMemoryRawOfferStore();
+        using var services = IngestionServices.Build(FixtureSettings(directory.Path), store, guard: IngestionServices.ClosedGuard());
+
+        var summary = await services.GetRequiredService<IIngestionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Empty(store.Rows);
+        Assert.Equal(new SourceRunSummary("fixture", 0, 0, 0, 0, SourceFailed: false, SkipReason: FixtureOfferSource.GuardClosedReason), Assert.Single(summary.Sources));
+        Assert.Equal(FixtureOfferSource.GuardClosedReason, summary.Fixture);
+    }
+
+    [Fact]
+    public async Task TheRunReportsTheFixtureOutcomeOffWithoutAnEnabledFixtureSourceAndIngestedWhenOneRan()
+    {
+        using var directory = new TempDirectory().WithSyntheticFixtures();
+        using var off = IngestionServices.Build(new Dictionary<string, string?> { ["UserAgent"] = UserAgent }, new InMemoryRawOfferStore());
+        using var on = IngestionServices.Build(FixtureSettings(directory.Path), new InMemoryRawOfferStore());
+
+        var offSummary = await off.GetRequiredService<IIngestionJob>().RunAsync(CancellationToken.None);
+        var onSummary = await on.GetRequiredService<IIngestionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Equal(IngestionRunSummary.FixtureOff, offSummary.Fixture);
+        Assert.Equal(IngestionRunSummary.FixtureIngested, onSummary.Fixture);
     }
 
     [Fact]
@@ -169,6 +199,7 @@ public sealed class IngestionJobTests
             },
             store,
             logs,
+            null,
             new ThrowingSourceFactory("Throwing"),
             recording);
 

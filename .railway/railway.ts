@@ -76,6 +76,8 @@ export default defineRailway(() => {
         "worker/Ranking__MaxAttempts",
         // set by hand in staging only, never in production (docs/RAILWAY.md, "Private data")
         "PrivateData__*",
+        // the Fixture folder and switch for staging rehearsals (docs/RAILWAY.md, "Staging rehearsal"); staging only
+        "worker/Ingestion__Sources__fixture__*",
       ],
     },
     resources: [db, worker, api],

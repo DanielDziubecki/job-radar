@@ -10,9 +10,13 @@ namespace JobRadar.Worker.Pipeline;
 /// in <see cref="PipelineOptions.TimeZone"/>, never at startup, one run at a time. Each run gets the deadline instant
 /// (<see cref="PipelineOptions.Deadline"/> on the run's local date, or the next one when it is not later than RunAt).
 /// A run that throws is logged at Error and the schedule goes on; a run that overruns the next RunAt is not caught up.
+/// Each due run first takes the run lock (<see cref="IPipelineRunGate"/>, shared with <c>run-pipeline</c>), waiting as long
+/// as another run holds it, then reads the paused flag: while the scheduler is paused the run is skipped and logged at
+/// Information, and the pipeline is not called.
 /// </summary>
 public sealed partial class PipelineHostedService(
     IDailyPipeline pipeline,
+    IPipelineRunGate gate,
     IOptions<PipelineOptions> options,
     TimeProvider timeProvider,
     ILogger<PipelineHostedService> logger) : BackgroundService
@@ -65,7 +69,17 @@ public sealed partial class PipelineHostedService(
     {
         try
         {
-            await pipeline.RunAsync(deadline, stoppingToken).ConfigureAwait(false);
+            var lease = await gate.AcquireAsync(stoppingToken).ConfigureAwait(false);
+            await using (lease.ConfigureAwait(false))
+            {
+                if (await gate.IsPausedAsync(stoppingToken).ConfigureAwait(false))
+                {
+                    LogSkippedWhilePaused(logger, deadline);
+                    return;
+                }
+
+                await pipeline.RunAsync(deadline, stoppingToken).ConfigureAwait(false);
+            }
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
         {
@@ -73,6 +87,9 @@ public sealed partial class PipelineHostedService(
             LogRunFailed(logger, exception.GetType().Name);
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Scheduled pipeline run skipped: the scheduler is paused (deadline {Deadline})")]
+    private static partial void LogSkippedWhilePaused(ILogger logger, DateTimeOffset deadline);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Daily pipeline run failed ({ExceptionType})")]
     private static partial void LogRunFailed(ILogger logger, string exceptionType);
