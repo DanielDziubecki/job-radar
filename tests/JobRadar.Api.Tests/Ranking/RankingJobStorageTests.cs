@@ -330,6 +330,78 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         Assert.Null(summary.CostPerThousandOffersUsd);
     }
 
+    // ---- M1-T12 AC3: a repost of an offer shown in a published digest is neither sent nor stored -----------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ARepostJoiningTheGroupOfAPublishedOfferIsNotSentGetsNoRowAndIsNotCountedWhenTheShownOfferStaysCanonical()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var group = Guid.NewGuid();
+        var shown = await SeedReadyAsync(db, "shown", group: group);
+        await PublishAsync(db, shown);
+        var repost = await SeedReadyAsync(db, "repost", group: group);
+        var fake = new ScriptedChatClient()
+            .On(shown.Marker, ScriptedAnswer.Reply(Answer(90, "Should never be asked.")))
+            .On(repost.Marker, ScriptedAnswer.Reply(Answer(90, "Should never be asked.")));
+        await using var services = BuildServices(db, profile, fake);
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.True(shown.OfferId < repost.OfferId);
+        Assert.Empty(fake.Calls);
+        await using var context = PostgresContainerFixture.NewContext(db);
+        Assert.False(await context.OfferScores.AnyAsync());
+        Assert.Equal((0, 0, 0, 0, 0), (summary.Processed, summary.Rejected, summary.Ineligible, summary.Skipped, summary.Deferred));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ARepostThatBecomesTheCanonicalMemberOfAShownGroupIsNotSentAndGetsNoRow()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var repost = await SeedReadyAsync(db, "repost", setGroup: false);
+        var group = Guid.NewGuid();
+        var shown = await SeedReadyAsync(db, "shown", group: group);
+        await PublishAsync(db, shown);
+        await SetGroupAsync(db, repost, group);
+        var fake = new ScriptedChatClient()
+            .On(shown.Marker, ScriptedAnswer.Reply(Answer(90, "Should never be asked.")))
+            .On(repost.Marker, ScriptedAnswer.Reply(Answer(90, "Should never be asked.")));
+        await using var services = BuildServices(db, profile, fake);
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.True(repost.OfferId < shown.OfferId);
+        Assert.Empty(fake.Calls);
+        await using var context = PostgresContainerFixture.NewContext(db);
+        Assert.False(await context.OfferScores.AnyAsync());
+        Assert.Equal(0, summary.Processed);
+    }
+
+    // ---- M1-T12 AC4: no date cutoff -------------------------------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ANewCanonicalOfferWithNoPostedDateIsSentAndScored()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var undated = await SeedReadyAsync(db, "undated");
+        var fake = new ScriptedChatClient().On(undated.Marker, ScriptedAnswer.Reply(Answer(64, "Fits.")));
+        await using var services = BuildServices(db, profile, fake);
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        await using var context = PostgresContainerFixture.NewContext(db);
+        Assert.Null((await context.Offers.AsNoTracking().SingleAsync(o => o.Id == undated.OfferId)).PostedDate);
+        Assert.Single(fake.CallsFor(undated.Marker));
+        Assert.Equal(1, summary.Scored);
+        Assert.True(await context.OfferScores.AnyAsync(s => s.OfferId == undated.OfferId && s.ProfileVersion == profile.Version));
+    }
+
     // ---- AC8: changed content or a new profile version is scored again -------------------------------
 
     [Fact]
@@ -851,6 +923,29 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         context.OfferExtractions.Add(new OfferExtraction(raw.Id, hash, ExtractionStatus.Succeeded, 1, null, 0.001m, DateTimeOffset.UtcNow));
         await context.SaveChangesAsync();
         return new Seeded(offer.Id, raw.Id, externalId, marker, title, payload, hash);
+    }
+
+    /// <summary>Records a committed (published) digest listing <paramref name="offer"/>, as the composer's commit does.</summary>
+    private static async Task PublishAsync(string connectionString, Seeded offer)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            WITH digest AS (INSERT INTO digests (composed_at, profile_version, offer_count) VALUES (now(), repeat('d', 64), 1) RETURNING id)
+            INSERT INTO digest_items (digest_id, offer_id, position, score) SELECT id, @offer, 1, 80 FROM digest;
+            """,
+            connection);
+        command.Parameters.AddWithValue("offer", offer.OfferId);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task SetGroupAsync(string connectionString, Seeded offer, Guid group)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        var stored = await context.Offers.SingleAsync(o => o.Id == offer.OfferId);
+        stored.DedupGroupId = group;
+        await context.SaveChangesAsync();
     }
 
     /// <summary>Saves new content under the same raw offer, as ingestion does; extraction state is untouched.</summary>

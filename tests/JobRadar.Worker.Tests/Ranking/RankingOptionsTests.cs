@@ -32,6 +32,50 @@ public sealed class RankingOptionsTests
         Assert.Equal(2, host.Services.GetRequiredService<IOptions<RankingOptions>>().Value.MaxAttempts);
     }
 
+    // ---- M1-T12 AC1: the CV cap ------------------------------------------------------------------------------
+
+    [Fact]
+    public void MaxCvTokensIsFourThousandWhenTheSettingIsAbsent()
+    {
+        using var host = BuildHost([]);
+
+        Assert.Equal(4000, host.Services.GetRequiredService<IOptions<RankingOptions>>().Value.MaxCvTokens);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-5")]
+    public async Task StartupFailsNamingTheSettingWhenMaxCvTokensIsBelowOne(string value)
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["Ranking:MaxCvTokens"] = value });
+
+        var error = await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
+
+        Assert.Contains("Ranking:MaxCvTokens", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ACvOverTheCapIsCutAtTheLastWholeCharacterAndAMultiByteCharacterAtTheBoundaryIsNeverSplit()
+    {
+        // "abc" is 3 bytes, "ż" 2 bytes (bytes 4-5), "🚀" 4 bytes (bytes 6-9), "d" byte 10.
+        const string cv = "abcż🚀d";
+
+        Assert.Equal("abc", CvCap.Apply(cv, 4));
+        Assert.Equal("abcż", CvCap.Apply(cv, 5));
+        Assert.Equal("abcż", CvCap.Apply(cv, 8));
+        Assert.Equal("abcż🚀", CvCap.Apply(cv, 9));
+    }
+
+    [Theory]
+    [InlineData(10)]
+    [InlineData(4000)]
+    public void ACvAtOrUnderTheCapIsSentUnchanged(int cap)
+    {
+        const string cv = "abcż🚀d";
+
+        Assert.Equal(cv, CvCap.Apply(cv, cap));
+    }
+
     [Fact]
     public void TheWorkerHostRegistersTheRankingJob()
     {
