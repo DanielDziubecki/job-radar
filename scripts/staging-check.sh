@@ -34,8 +34,9 @@ say() { printf '%s\n' "$*"; }
 problem() { printf 'staging-check: %s\n' "$*" >&2; }
 die() { problem "$*"; exit 1; }
 
-# Reads JSON on stdin and prints only what is asked for; variable values never reach the terminal.
-json() { node -e "$1"; }
+# Reads JSON on stdin and prints only what is asked for; variable values never reach the terminal. Node's own
+# diagnostics (a parse error can carry a response excerpt) are discarded; the parsers answer empty or active=invalid.
+json() { node -e "$1" 2>/dev/null; }
 fact() { grep "^$1=" <<<"$2" | head -n1 | cut -d= -f2- || true; }
 
 manual_resume='manual recovery: railway ssh --service worker --environment staging, then: cd /app && dotnet JobRadar.Worker.dll scheduler resume (repeat until scheduler=resumed)'
@@ -52,15 +53,18 @@ cleanup() {
 trap cleanup EXIT
 
 # The linked project must be job-radar and staging must have postgres, api and worker. Returns 1 with the cause.
+# The CLI's raw stderr can carry request diagnostics: it is discarded, and a malformed response gets a fixed message.
 check_target() {
   railway whoami >/dev/null 2>&1 || { problem "not logged in to Railway; run: railway login"; return 1; }
   local linked
-  linked="$(railway status --json | json "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j.name ?? j.project?.name ?? '')})")" \
+  linked="$(railway status --json 2>/dev/null | json "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);console.log((j&&j.name)||(j&&j.project&&j.project.name)||'')}catch{console.log('')}})")" \
     || { problem "cannot read the linked Railway project"; return 1; }
+  [[ -n "$linked" ]] || { problem "cannot read the linked Railway project (malformed response; diagnostics withheld)"; return 1; }
   [[ "$linked" == "$project" ]] || { problem "wrong project: this checkout is linked to '$linked', not '$project'"; return 1; }
   local services
-  services="$(railway service list --environment "$env_name" --json | json "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.parse(s).map(v=>v.name ?? v).join('\n'))})")" \
+  services="$(railway service list --environment "$env_name" --json 2>/dev/null | json "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);console.log(Array.isArray(j)?j.map(v=>(v&&v.name)||v).join('\n'):'')}catch{console.log('')}})")" \
     || { problem "cannot list the services in $env_name"; return 1; }
+  [[ -n "$services" ]] || { problem "cannot list the services in $env_name (malformed response; diagnostics withheld)"; return 1; }
   local svc
   for svc in postgres api worker; do
     grep -qx "$svc" <<<"$services" || { problem "missing service: $svc is not in $env_name"; return 1; }
@@ -68,25 +72,27 @@ check_target() {
 }
 
 # The active (newest SUCCESS) deployment of a service: active_id=, active_commit=, newest_created_ms=. Records use
-# the Railway CLI deployment-list shape: the Git SHA lives in meta.commitHash. Every record must carry a non-empty
-# id, a full 40-hex meta.commitHash and a parseable createdAt; anything absent or malformed makes the whole list
-# unusable (active=invalid), so two missing SHAs can never compare equal. active=none: no SUCCESS.
+# the Railway CLI deployment-list shape: the Git SHA lives in meta.commitHash. Every history record must carry a
+# non-empty id and a parseable createdAt; only the selected active record must also carry a full 40-hex
+# meta.commitHash (an older non-Git deployment without commit metadata is normal history). Anything absent or
+# malformed where it is required makes the list unusable (active=invalid), so two missing SHAs can never compare
+# equal. active=none: no SUCCESS.
 deployment_facts() { # <service>
-  railway deployment list --service "$1" --environment "$env_name" --json | json '
+  railway deployment list --service "$1" --environment "$env_name" --json 2>/dev/null | json '
     let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
       let j; try{ j=JSON.parse(s); }catch{ console.log("active=invalid"); return; }
       if(!Array.isArray(j)){ console.log("active=invalid"); return; }
       for(const d of j){
         if(!d || typeof d!=="object"){ console.log("active=invalid"); return; }
         if(typeof d.id!=="string" || !d.id){ console.log("active=invalid"); return; }
-        const commit=d.meta && typeof d.meta.commitHash==="string" ? d.meta.commitHash : "";
-        if(!/^[0-9a-f]{40}$/.test(commit)){ console.log("active=invalid"); return; }
         if(!Number.isFinite(Date.parse(d.createdAt))){ console.log("active=invalid"); return; }
       }
       const active=j.find(d=>d.status==="SUCCESS");
       if(!active){ console.log("active=none"); return; }
+      const commit=active.meta && typeof active.meta.commitHash==="string" ? active.meta.commitHash : "";
+      if(!/^[0-9a-f]{40}$/.test(commit)){ console.log("active=invalid"); return; }
       console.log("active_id="+active.id);
-      console.log("active_commit="+active.meta.commitHash);
+      console.log("active_commit="+commit);
       console.log("newest_created_ms="+Math.max(0,...j.map(d=>Date.parse(d.createdAt))));
     })'
 }
@@ -121,9 +127,10 @@ read_deployments() {
   newest_created_ms=$(( api_newest > worker_newest ? api_newest : worker_newest ))
 }
 
-# Runs a scheduler command in the deployed staging worker container and prints its stdout.
+# Runs a scheduler command in the deployed staging worker container and prints its stdout. The CLI's and the
+# container's raw stderr can carry diagnostics: it is discarded; the worker's stdout report is content-free.
 worker_command() { # pause|resume|status
-  railway ssh --service worker --environment "$env_name" -- dotnet JobRadar.Worker.dll scheduler "$1"
+  railway ssh --service worker --environment "$env_name" -- dotnet JobRadar.Worker.dll scheduler "$1" 2>/dev/null
 }
 
 # Sets status_state/status_run/status_last from `scheduler status` (#101's contract); returns 1 when unavailable.
@@ -177,7 +184,7 @@ setup_database() {
   tunnel_fifo="$state_dir/tunnel.$$.fifo"
   rm -f "$tunnel_fifo"
   mkfifo -m 600 "$tunnel_fifo" || { problem "cannot create the tunnel pipe"; return 1; }
-  railway connect postgres --environment "$env_name" --ssh --tunnel-only >"$tunnel_fifo" 2>&1 &
+  railway connect postgres --environment "$env_name" --ssh --tunnel-only >"$tunnel_fifo" 2>/dev/null &
   tunnel_pid=$!
   exec 3<>"$tunnel_fifo"
   local line port="" deadline=$(( $(date +%s) + 30 ))
@@ -229,6 +236,12 @@ recover_start() { # <why>
 
 cmd_start() {
   check_target || exit 1
+  # The deployment-history cutoff is recorded BEFORE the first deployment snapshot: a deployment created during
+  # startup (the worker SSH, the tunnel, the probe) is newer than the cutoff, so finish still fails the check even
+  # when the active id never changes.
+  local start_iso start_ms
+  start_iso="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  start_ms=$(( $(date +%s) * 1000 ))
   read_deployments || exit 1
   [[ "$api_commit" == "$worker_commit" ]] || die "commits differ: api=$api_commit worker=$worker_commit"
   say "api deployment=$api_id commit=$api_commit"
@@ -242,9 +255,6 @@ cmd_start() {
   tables="$(psql_run --command "SELECT 'backup_tables=' || count(*) FROM pg_tables WHERE tablename IN ('staging_check_owner_profile','staging_check_owner_cv')")" \
     || die "cannot check for an unfinished backup; nothing was written"
   [[ "$tables" == "backup_tables=0" ]] || die "unfinished check: run finish --result fail"
-  local start_iso start_ms
-  start_iso="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  start_ms=$(( $(date +%s) * 1000 ))
   (umask 077; cat > "$state_file" <<EOF
 start_iso=$start_iso
 start_ms=$start_ms

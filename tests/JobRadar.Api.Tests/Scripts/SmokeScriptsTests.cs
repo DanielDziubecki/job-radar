@@ -1309,6 +1309,125 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
     }
 
     [BashNodeFact]
+    public void StartBacksUpAndPausesWhenAnOlderDeploymentRecordHasNoCommitSha()
+    {
+        using var layout = new StagingCheckLayout();
+        // The active Git deployment is valid; an older non-Git record carries no commit metadata. Only the active
+        // record's SHA is evidence, so the history without one must not refuse the check.
+        layout.SetDeployments("api", $$$"""
+            [{"id":"dep-api-1","status":"SUCCESS","createdAt":"2020-01-02T00:00:00.000Z","meta":{"commitHash":"{{{StagingCheckLayout.Commit}}}"}},
+             {"id":"dep-api-0","status":"REMOVED","createdAt":"2020-01-01T00:00:00.000Z"}]
+            """);
+
+        var run = layout.Run("start");
+
+        Assert.Equal(0, run.ExitCode);
+        Assert.Contains($"api deployment=dep-api-1 commit={StagingCheckLayout.Commit}", run.StandardOutput, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithoutPauseOrDatabaseWriteWhenTheActiveDeploymentLacksACommitSha()
+    {
+        using var layout = new StagingCheckLayout();
+        // The history is well-formed, but the selected active record has no Git SHA: there is no commit evidence.
+        layout.SetDeployments("api", $$$"""
+            [{"id":"dep-api-1","status":"SUCCESS","createdAt":"2020-01-02T00:00:00.000Z"},
+             {"id":"dep-api-0","status":"REMOVED","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"{{{StagingCheckLayout.Commit}}}"}}]
+            """);
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("deployment missing", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void FinishPrintsFailWhenADeploymentWasCreatedDuringStartup()
+    {
+        using var layout = new StagingCheckLayout();
+        // A deployment lands after the history cutoff but while start is still running its preflight; the active id
+        // never changes. The cutoff must precede the first snapshot, so finish still sees the newer record.
+        layout.CreateDeploymentOnFirstList("api");
+        Assert.Equal(0, layout.Run("start").ExitCode);
+
+        var run = layout.Run("finish --digest 42 --result pass");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("result=FAIL", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("reason=new_deployment", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("api_start=dep-api-1 api_finish=dep-api-1", run.StandardOutput, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithAFixedMessageWhenTheProjectResponseIsMalformed()
+    {
+        using var layout = new StagingCheckLayout();
+        layout.SetProjectJson($$"""{"name":"job-radar","truncated":"{{layout.CanarySecret}}""");
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("cannot read the linked Railway project", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain(layout.CanarySecret, run.StandardOutput + run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithAFixedMessageWhenTheServiceListResponseIsMalformed()
+    {
+        using var layout = new StagingCheckLayout();
+        layout.SetServicesJson($$"""[{"name":"postgres"},{"name":"{{layout.CanarySecret}}""");
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("cannot list the services", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain(layout.CanarySecret, run.StandardOutput + run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithAFixedMessageWhenTheDeploymentResponseIsMalformed()
+    {
+        using var layout = new StagingCheckLayout();
+        layout.SetDeployments("api", $$"""[{"id":"dep-api-1","status":"SUCCESS","commit":"{{layout.CanarySecret}}""");
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("deployment missing", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain(layout.CanarySecret, run.StandardOutput + run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void RailwayCommandDiagnosticsNeverReachTheOutputOrTheStateFiles()
+    {
+        using var layout = new StagingCheckLayout();
+        var canaryEnv = new Dictionary<string, string> { ["STUB_CLI_STDERR_CANARY"] = layout.CanarySecret };
+
+        // Every metadata and worker boundary answers with a synthetic secret on stderr while the check runs normally.
+        var start = layout.Run("start", extraEnv: canaryEnv);
+        Assert.Equal(0, start.ExitCode);
+        var finish = layout.Run("finish --digest 42 --result pass", extraEnv: canaryEnv);
+        Assert.Equal(0, finish.ExitCode);
+
+        var output = start.StandardOutput + start.StandardError + finish.StandardOutput + finish.StandardError;
+        Assert.DoesNotContain(layout.CanarySecret, output, StringComparison.Ordinal);
+        foreach (var file in Directory.GetFiles(Path.Combine(layout.Root, "state-home"), "*", SearchOption.AllDirectories))
+        {
+            Assert.DoesNotContain(layout.CanarySecret, File.ReadAllText(file), StringComparison.Ordinal);
+        }
+    }
+
+    [BashNodeFact]
     public void StartKeepsTheOriginalBaselineWhenASecondStartIsRefused()
     {
         using var layout = new StagingCheckLayout();
@@ -1516,6 +1635,14 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
 
             Stub("railway", Record + """
                 arg() { local want="$1"; shift; while [[ $# -gt 0 ]]; do [[ "$1" == "$want" ]] && { echo "$2"; return; }; shift; done; }
+                # A synthetic secret in the CLI's raw diagnostics on the metadata and worker boundaries: it must never
+                # reach the script's output or files.
+                if [[ -n "${STUB_CLI_STDERR_CANARY:-}" ]]; then
+                  case "$1 $2" in
+                    "status --json"|"service list"|"deployment list"|"ssh "*)
+                      printf 'ERROR: synthetic railway diagnostic carrying %s\n' "$STUB_CLI_STDERR_CANARY" >&2 ;;
+                  esac
+                fi
                 case "$1 $2" in
                   "whoami "*) exit 0 ;;
                   "status --json") cat "$STUB_STATE/project.json" ;;
@@ -1530,7 +1657,14 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
                       exit 0
                     fi
                     cat "$STUB_VARS/postgres-staging.json" ;;
-                  "deployment list") cat "$STUB_STATE/deployments-$(arg --service "$@").json" ;;
+                  "deployment list")
+                    svc="$(arg --service "$@")"
+                    if [[ -f "$STUB_STATE/create-$svc-on-list" ]]; then
+                      rm -f "$STUB_STATE/create-$svc-on-list"
+                      node -e 'const fs=require("fs");const p=process.argv[1];const j=JSON.parse(fs.readFileSync(p,"utf8"));j.push({id:"dep-startup",status:"BUILDING",createdAt:new Date(Date.now()+100).toISOString(),meta:{commitHash:j[0].meta.commitHash}});fs.writeFileSync(p,JSON.stringify(j));' "$STUB_STATE/deployments-$svc.json"
+                      sleep 0.4
+                    fi
+                    cat "$STUB_STATE/deployments-$svc.json" ;;
                   "connect postgres")
                     echo "Tunnel listening on 127.0.0.1:${STUB_TUNNEL_PORT:-54329}"
                     exec sleep 30 ;;
@@ -1615,6 +1749,12 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
 
         public void SetWrongProject() => File.WriteAllText(Path.Combine(_stubState, "project.json"), """{"name":"another-project"}""");
 
+        /// <summary>Raw content for the linked-project response, e.g. a malformed body carrying a synthetic secret.</summary>
+        public void SetProjectJson(string json) => File.WriteAllText(Path.Combine(_stubState, "project.json"), json);
+
+        /// <summary>Raw content for the service-list response, e.g. a malformed body carrying a synthetic secret.</summary>
+        public void SetServicesJson(string json) => File.WriteAllText(Path.Combine(_stubState, "services.json"), json);
+
         public void RemoveService(string name) =>
             File.WriteAllText(Path.Combine(_stubState, "services.json"),
                 "[" + string.Join(',', StagingServices.Where(s => s != name).Select(s => $$"""{"name":"{{s}}"}""")) + "]");
@@ -1625,6 +1765,14 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
         /// <summary>A deployment list that lands while the restore runs: the psql stub swaps it in on restore.sql.</summary>
         public void SetDeploymentsAfterRestore(string service, string json) =>
             File.WriteAllText(Path.Combine(_stubState, $"deployments-{service}-after-restore.json"), json);
+
+        /// <summary>
+        /// A deployment created during startup: the railway stub appends a BUILDING record (createdAt just after the
+        /// first list call) on the service's first deployment list, then pauses briefly, so the record lands after the
+        /// history cutoff but before a start time recorded only after the preflight. The active id stays unchanged.
+        /// </summary>
+        public void CreateDeploymentOnFirstList(string service) =>
+            File.WriteAllText(Path.Combine(_stubState, $"create-{service}-on-list"), string.Empty);
 
         public void SetStatusOverride(string output) =>
             File.WriteAllText(Path.Combine(_stubState, "status-override"), output);
