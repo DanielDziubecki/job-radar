@@ -38,8 +38,9 @@ public sealed partial class AskModel(IMarketQuestionService questions, ILogger<A
     /// <summary>What the page shows.</summary>
     public AskPageState State { get; private set; }
 
-    /// <summary>The question in the box: empty on GET, the submitted question after a POST.</summary>
+    /// <summary>The question in the box: empty on GET, the submitted question after a POST. Bound from the form body only, never the query string.</summary>
     [BindProperty]
+    [FromForm]
     public string? Question { get; set; }
 
     /// <summary>The answer the service gave, or null when none was asked.</summary>
