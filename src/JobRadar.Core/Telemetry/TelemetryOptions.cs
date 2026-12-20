@@ -45,15 +45,15 @@ public sealed class TelemetryOptions
 
     private (Uri? Endpoint, string? Authorization) ResolveLangfuse(List<TelemetryNote> notes)
     {
-        var hasPublic = !string.IsNullOrWhiteSpace(Langfuse.PublicKey);
-        var hasSecret = !string.IsNullOrWhiteSpace(Langfuse.SecretKey);
-        if (!hasPublic && !hasSecret)
+        var publicKey = Langfuse.PublicKey;
+        var secretKey = Langfuse.SecretKey;
+        if (string.IsNullOrWhiteSpace(publicKey) && string.IsNullOrWhiteSpace(secretKey))
         {
             notes.Add(TelemetryNote.Disabled("Langfuse", "not configured"));
             return (null, null);
         }
 
-        if (!hasPublic || !hasSecret)
+        if (string.IsNullOrWhiteSpace(publicKey) || string.IsNullOrWhiteSpace(secretKey))
         {
             notes.Add(TelemetryNote.Incomplete());
             return (null, null);
@@ -68,8 +68,7 @@ public sealed class TelemetryOptions
         }
 
         notes.Add(TelemetryNote.Enabled("Langfuse", endpoint));
-        var credentials = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{Langfuse.PublicKey}:{Langfuse.SecretKey}"));
-        return (endpoint, $"Basic {credentials}");
+        return (endpoint, LangfuseCredentials.BasicAuthorization(publicKey, secretKey));
     }
 
     private Uri? ResolveOtlp(List<TelemetryNote> notes)
@@ -145,6 +144,17 @@ public sealed class TelemetryOptions
         var end = absoluteUri.IndexOfAny(['/', '?', '#'], start);
         return end < 0 ? absoluteUri[start..] : absoluteUri[start..end];
     }
+}
+
+/// <summary>
+/// Builds the Langfuse API Basic authorization value from the key pair alone. Shared by the telemetry exporter and
+/// the prompt provider, so an invalid <c>Telemetry:Langfuse:Endpoint</c> disables only the exporter, never prompts.
+/// </summary>
+public static class LangfuseCredentials
+{
+    /// <summary>The <c>Authorization</c> header value for the Langfuse public API.</summary>
+    public static string BasicAuthorization(string publicKey, string secretKey) =>
+        "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes($"{publicKey}:{secretKey}"));
 }
 
 /// <summary>Settings under <c>Telemetry:Langfuse</c>.</summary>

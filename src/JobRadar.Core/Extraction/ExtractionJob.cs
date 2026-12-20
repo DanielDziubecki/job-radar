@@ -41,7 +41,8 @@ public sealed record ExtractionRunSummary(
 
 /// <summary>
 /// Sends each due raw offer (no <see cref="OfferExtraction"/> row, or one for another content hash) to the
-/// <see cref="IChatClient"/> keyed <see cref="LlmSteps.Extraction"/> with the embedded extraction prompt and a
+/// <see cref="IChatClient"/> keyed <see cref="LlmSteps.Extraction"/> with the extraction prompt resolved once per run
+/// through <see cref="IPromptProvider"/> (Langfuse, or the embedded extraction.md fallback) and a
 /// JSON-schema response format. An answer that is not valid JSON or fails validation is retried up to
 /// <see cref="ExtractionOptions.MaxAttempts"/> calls in total, then recorded as Failed. A valid answer is stored as
 /// the raw offer's <see cref="Offer"/> with its salary ranges, together with a Succeeded outcome, in one transaction.
@@ -53,6 +54,7 @@ public sealed record ExtractionRunSummary(
 public sealed partial class ExtractionJob(
     IServiceScopeFactory scopes,
     IOptions<ExtractionOptions> options,
+    IPromptProvider promptProvider,
     TimeProvider timeProvider,
     ILogger<ExtractionJob> logger) : IExtractionJob
 {
@@ -100,13 +102,15 @@ public sealed partial class ExtractionJob(
         }
 
         tally.Skipped = total - due.Count;
+        // One prompt resolution per run: every offer in this run is extracted with the same text and version.
+        var prompt = await promptProvider.GetAsync(EmbeddedPrompts.Extraction, cancellationToken).ConfigureAwait(false);
         var clientScope = scopes.CreateAsyncScope();
         await using (clientScope.ConfigureAwait(false))
         {
             var client = clientScope.ServiceProvider.GetRequiredKeyedService<IChatClient>(LlmSteps.Extraction);
             foreach (var offer in due)
             {
-                await ExtractAsync(client, offer, maxAttempts, tally, cancellationToken).ConfigureAwait(false);
+                await ExtractAsync(client, prompt, offer, maxAttempts, tally, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -119,15 +123,16 @@ public sealed partial class ExtractionJob(
         return summary;
     }
 
-    private async Task ExtractAsync(IChatClient client, DueOffer offer, int maxAttempts, Tally tally, CancellationToken cancellationToken)
+    private async Task ExtractAsync(IChatClient client, PromptResolution prompt, DueOffer offer, int maxAttempts, Tally tally, CancellationToken cancellationToken)
     {
         using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
         activity?.SetTag("jobradar.raw_offer.id", offer.Id);
+        prompt.SetTags(activity);
         decimal? offerCost = null;
         var attempts = 0;
         string? failureReason = null;
         ExtractedOffer? extracted = null;
-        var messages = Messages(offer.Payload);
+        var messages = Messages(offer.Payload, prompt.Text);
         var chatOptions = new ChatOptions { ResponseFormat = ExtractedOfferParser.ResponseFormat };
         while (attempts < maxAttempts)
         {
@@ -256,9 +261,9 @@ public sealed partial class ExtractionJob(
         }
     }
 
-    private static List<ChatMessage> Messages(string payload) =>
+    private static List<ChatMessage> Messages(string payload, string systemPrompt) =>
     [
-        new(ChatRole.System, SystemPrompt),
+        new(ChatRole.System, systemPrompt),
         new(ChatRole.User, $"{PayloadStart}\n{payload}\n{PayloadEnd}"),
     ];
 

@@ -1,3 +1,4 @@
+using JobRadar.Core.Llm;
 using JobRadar.Core.PrivateData;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -29,6 +30,7 @@ public static class RankingServiceCollectionExtensions
         services.AddJobRadarPrivateDataGuard();
         services.TryAddSingleton<OfferScreen>();
         services.TryAddSingleton<IRankingJob, RankingJob>();
+        services.AddJobRadarPrompts(configuration);
         return services;
     }
 }
