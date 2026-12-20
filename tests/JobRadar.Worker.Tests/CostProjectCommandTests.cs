@@ -445,6 +445,47 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         ("CostProjection:Prices:3:Coverage", "all-charges"),
     ];
 
+    // ---- M1-T4 AC16: turning the cascade on voids an approval recorded with it off ------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnApprovalRecordedWithTheCascadeOffHoldsUntilOnlyTheCascadeIsTurnedOn()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var settings = WithScreeningSettings("false");
+
+        var run = await RunAsync(db, settings);
+
+        Assert.Equal(0, run.ExitCode);
+        var row = Assert.Single(await ApprovalsAsync(db));
+        Assert.Equal(row.Id, (await FindValidAsync(db, settings, Environment, T))?.Id);
+
+        var on = new Dictionary<string, string?>(settings) { ["Ranking:Cascade:Enabled"] = "true" };
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(on).Build();
+        var projected = JobRadar.Core.Cost.CostProjection.Evaluate(configuration);
+        Assert.True(projected.Approved, projected.Reason);
+        Assert.NotEqual(row.AssumptionsHash, projected.AssumptionsHash);
+        Assert.Null(await FindValidAsync(db, on, Environment, T));
+    }
+
+    /// <summary>Approvable plus the screening model, both screening limits and the screening price entry (Prices:3).</summary>
+    private static Dictionary<string, string?> WithScreeningSettings(string cascadeEnabled)
+    {
+        var settings = Approvable();
+        settings["Ranking:Cascade:Enabled"] = cascadeEnabled;
+        settings["Llm:Steps:Screening:Model"] = "vendor-d/screen-1";
+        settings["Llm:Limits:Screening:MaxInputTokens"] = "20000";
+        settings["Llm:Limits:Screening:MaxOutputTokens"] = "50";
+        settings["CostProjection:Prices:3:Model"] = "vendor-d/screen-1";
+        settings["CostProjection:Prices:3:InputUsdPerMillionTokens"] = "0.1";
+        settings["CostProjection:Prices:3:OutputUsdPerMillionTokens"] = "0.4";
+        settings["CostProjection:Prices:3:RequestOverheadTokens"] = "100";
+        settings["CostProjection:Prices:3:RequestUsd"] = "0";
+        settings["CostProjection:Prices:3:TokenBound"] = "utf8-bytes";
+        settings["CostProjection:Prices:3:Coverage"] = "all-charges";
+        return settings;
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------
 
     private static Dictionary<string, string?> With(params (string Key, string Value)[] changes)
