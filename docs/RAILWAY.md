@@ -39,7 +39,7 @@ Every other variable on these services is owned by the file too, except the ones
 secrets `Llm__ApiKey` and `Digest__LinkSigningKey`, the api's Google sign-in settings `Auth__*` and
 its proxy networks `ForwardedHeaders__*` (see "Google sign-in" below), the optional
 `Telemetry__*` and `Profile__Path`, `PrivateData__*` (see "Private data" below), and the worker's LLM and cost settings `Llm__Steps__*`,
-`Llm__Embeddings__*`, `Llm__Limits__*`, `CostProjection__*` and `Ranking__Cascade__*` ("Cost approval" below). Those live only in Railway. A variable added by hand in Railway and not ignored
+`Llm__Embeddings__*`, `Llm__Limits__*`, `CostProjection__*` and `Ranking__Cascade__*` ("Cost approval" below), and the worker's prompt settings `Prompts__*` ("Prompts" below). Those live only in Railway. A variable added by hand in Railway and not ignored
 shows up in the next plan as a removal.
 
 Not in the file, because Railway's IaC does not cover them yet: the environments themselves, the
@@ -427,6 +427,46 @@ intermediate rounding, fractional overheads included), so a total of exactly $30
 it gives `over_budget`; a reported amount that a decimal
 can't hold exactly is rounded up, never down. Measured costs stay
 where they were (`gen_ai.usage.cost` on each span, and the run summaries).
+
+## Prompts: Langfuse prompt management
+
+The worker's extraction, ranking and screening steps resolve their system prompts from Langfuse prompt management
+(D4): `GET /api/public/v2/prompts/{name}` for `extraction`, `ranking` and `screening`, once per run, cached in memory
+for the TTL. When the keys are missing, the base URL is invalid or the call fails, the step uses the embedded repo
+copy (`extraction.md`, `ranking.md`, `screening.md`) and logs one warning with the prompt name and a reason code or
+status only. Each offer span carries `jobradar.prompt.name`, `jobradar.prompt.version` (the Langfuse integer, or
+`embedded`) and `jobradar.prompt.source` (`langfuse` or `embedded`), never the prompt text.
+
+The settings, all worker variables set by hand in Railway (the config-as-code ignore list keeps `worker/Prompts__*`,
+so a config apply never removes a pin or a label):
+
+- `Prompts__BaseUrl`: the Langfuse prompt API base; default `https://cloud.langfuse.com` (D7). Must be an absolute
+  HTTPS URL with no userinfo, query or fragment; an invalid value sends nothing and falls back to the embedded copy.
+- `Prompts__Versions__extraction`, `Prompts__Versions__ranking`, `Prompts__Versions__screening`: a pinned version
+  (a positive integer) adds `?version=N` to the fetch. A version wins over a label.
+- `Prompts__Labels__extraction`, `Prompts__Labels__ranking`, `Prompts__Labels__screening`: a label adds `?label=X`
+  when no version is pinned. With neither, Langfuse serves its `production` label.
+- `Prompts__CacheTtl` (default `00:05:00`) and `Prompts__Timeout` (default `00:00:05`). Only successful Langfuse
+  answers are cached; a fallback is retried on the next run.
+
+The keys are the same `Telemetry__Langfuse__PublicKey` and `Telemetry__Langfuse__SecretKey` the exporter uses; the
+prompt API's Basic auth is built from the key pair alone, so an invalid `Telemetry__Langfuse__Endpoint` disables only
+the exporter, never prompts.
+
+**Uploading the repo copies** (one-shot, from the worker's Railway shell):
+
+```bash
+dotnet JobRadar.Worker.dll push-prompts
+```
+
+It POSTs one text-prompt create per name with the embedded text and **no labels**, and logs the name and the returned
+version only. Exit codes: `0` all three created; `2` the keys are missing (nothing sent); `1` an invalid
+`Prompts__BaseUrl` or any non-2xx or transport failure.
+
+A push without labels leaves the `production` label alone, but Langfuse still advances its built-in `latest` label
+to the new version. A worker fetching `latest` (an explicit `Prompts__Labels__<name>=latest`) therefore picks up a
+push without any manual promotion; the default fetch (`production`) does not. When a push must not change the served
+prompt, pin the version (`Prompts__Versions__<name>`) or promote a label by hand in Langfuse and fetch that label.
 
 ## Postgres image cutover
 
