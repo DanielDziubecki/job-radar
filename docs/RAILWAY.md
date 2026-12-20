@@ -292,6 +292,188 @@ For production, list the worker's variable names in Railway (never their values)
 `Ingestion__Sources__fixture__*`, `PrivateData__*`, `Llm__Steps__*` or `Llm__Embeddings__*` setting exists, and that
 `/health` answers 200.
 
+## Final staging check (M1)
+
+The milestone ends with one proof on **one staging build, with the scheduler paused**: CV-backed ranking under a
+cost approval, a stored 👍, and a hard filter that removes an offer from the would-be top N of the **same
+unpublished batch**. Run it after #66 (M1-T7), #67 (M1-T8), #68 (M1-T9) and #71 (M1-T12) have merged and deployed,
+and after #101's worker evidence contracts have landed: `scheduler status` (paused/running, run in progress, last
+scheduled run start), the run's `input_mode` (CV-backed or fallback) and the publishing run's hard-filter rejection
+ids. The helper and this checklist are gated on those contracts: `start` fails before any pause or write when
+`scheduler status` is unavailable, and the preflight below fails when the deployed SHA lacks a dependency. The live
+rehearsal is a post-deploy manual test (the factory cannot run real staging); production promotion stays as the
+factory does it (ADR-062).
+
+The helper is `scripts/staging-check.sh`, with its SQL in `scripts/staging-check/`. `start` verifies the target,
+prints the active api and worker deployment ids and commit SHAs, writes a state file (start time, ids, commits,
+last scheduled run start) to a 0700 directory outside the repository
+(`${XDG_STATE_HOME:-~/.local/state}/job-radar/staging-check`), copies `owner_profile` and `owner_cv` into the
+ad-hoc `staging_check_owner_profile` and `staging_check_owner_cv` tables **inside the staging database** (no EF
+migration, nothing private on disk), then runs `scheduler pause` and confirms paused with no run in progress.
+`finish` verifies the target again, records the deployments and scheduler status **before** the restore and again
+**after** it, immediately before resuming (so a deployment that lands during the restore still fails the check),
+restores the owner rows in one transaction (deleting a row that did not exist before), drops the backup tables, runs
+`scheduler resume`, confirms running and prints one PASS/FAIL evidence line. It never touches `digests`,
+`digest_items` or `digest_feedback`: earlier digests and ratings are kept. It resumes the scheduler in every case,
+including a failed step, and raw database diagnostics (which can carry a failing row) never reach its output or
+files, and the restore transaction keeps them out of the Postgres server logs too: only ids, commits, dates, row
+counts and PASS/FAIL. Deployment evidence comes from the Railway deployment list itself: each record's `id`,
+`status` and `meta.commitHash` (the CLI's real SHA field); a record missing any of them makes the list unusable.
+
+Needs: Railway CLI 5.91.2+ (logged in, this checkout linked to `job-radar`), node, bash and `psql` on the operator
+machine. Every Railway call the helper makes names `--environment staging`.
+
+### The connection: a tunnel the helper opens and verifies
+
+The staging postgres URL is private-network (`.railway/railway.ts`): it is **not reachable from a checkout**. The
+helper opens its own authenticated tunnel, `railway connect postgres --environment staging --ssh --tunnel-only`
+(psql through an SSH tunnel authenticated by your Railway login against the linked project's staging `postgres`
+service; never `railway connect` without `--ssh`), reads the local port from the tunnel's own output, and closes the
+tunnel on exit. It never uses an operator-supplied or ambient port, so a stale or unrelated listener cannot receive
+a write. You do not open a tunnel by hand.
+
+The helper reads `PGUSER`, `PGPASSWORD` and `PGDATABASE` from the staging `postgres` service through the Railway
+CLI (never printed), clears **every** inherited `PG*` variable first (`PGHOSTADDR`, `PGSERVICE`, `PGOPTIONS`, an
+exported `PGPASSWORD`, …; see [DATABASE.md](DATABASE.md)), then exports only the verified values with
+`PGHOST=127.0.0.1` and the tunnel port, and runs `psql --no-psqlrc` so no startup file overrides them. Before any
+write or pause it proves the connection read-only (`SELECT 'probe=1'`) **and verifies the database identity**:
+`current_database()` and `current_user` must equal the staging service's `PGDATABASE` and `PGUSER`. A reachable but
+unrelated database is refused (`database identity mismatch`), before any backup, restore or pause. Backup, restore
+and recovery all use this same verified connection.
+
+### Preflight (before `start`)
+
+1. **One build with every dependency.** Record the active api and worker commit SHAs (the helper prints them at
+   `start`; Railway → service → Deployments shows them too). They must be equal. Matching SHAs alone do not prove
+   the build: for each of the four dependency merges (#66, #67, #68, #71) and #101, take its merge commit SHA from
+   the PR page and check `git fetch origin && git merge-base --is-ancestor <merge-sha> <deployed-sha>`. Any missing
+   ancestry, or missing evidence, is a **failed preflight**: do not start.
+2. **The worker evidence contracts (#101).** The deployed worker must print all three, and the current `main`
+   worker does not yet: it only has `scheduler pause|resume`. Verify before starting:
+   - `dotnet JobRadar.Worker.dll scheduler status` prints `scheduler=` (paused/running), `run_in_progress=` and
+     `last_scheduled_run_start=`. A refusal (`refused=bad_arguments`) means the build lacks #101: stop. `start`
+     checks this too and fails before any pause or write.
+   - `run-pipeline` prints the run's `input_mode` (CV-backed or fallback). Steps 5 and 7 below read it; a build
+     that does not print it cannot prove CV-backed ranking: stop.
+   - the publishing run prints its hard-filter rejection ids (count and ids, before scoring). Step 7 reads them;
+     a build that does not print them cannot prove the top-N removal: stop.
+   Missing evidence is a **failed preflight**, never a reason to substitute an unchanged digest id.
+3. **Timing.** Do not start within an hour of `Pipeline:RunAt`, and the whole check must not span `RunAt`: the
+   scheduler fires once a day at that time, and the pause is the only thing keeping it from firing mid-check.
+4. **Private baseline** (off the issue, never posted): note every digest id listed on `/digests`, even when the
+   archive is empty, and open an earlier digest (`/digests/<id>`) that has a rated item if one exists; note which
+   item and its vote. If no earlier item is rated, mark the vote comparison **not applicable** — do not rate one to
+   make the check pass, and do not block the check on empty staging. An empty archive is a valid baseline: you
+   compare against it in step 10 below (every baseline digest still listed; the earlier vote unchanged where one
+   existed), **before** choosing `finish --result pass`.
+
+### The checklist (in order)
+
+Run the worker commands inside the deployed staging worker container (`railway ssh --service worker
+--environment staging`, then `cd /app`; see "Where to run the commands"). From here on, `finish` is **mandatory**,
+whatever happens, including an early abort.
+
+1. `bash scripts/staging-check.sh start` — must exit 0. It refuses a wrong project, a missing staging service,
+   differing api/worker commits, a missing or malformed active deployment record (id, 40-hex `meta.commitHash` or
+   createdAt absent), an unreachable or unrelated database, or existing `staging_check_*` tables (`unfinished
+   check: run finish --result fail`), without pausing or writing and without replacing an existing state file. If
+   the pause cannot be confirmed it resumes itself; when it cannot confirm the resume it prints `scheduler not
+   resumed` and the recovery commands below.
+2. `dotnet JobRadar.Worker.dll cost-project` with the deployed pinned settings — **approval required** (exit 0,
+   "Cost approval" above). No approval: fail, go to `finish --result fail`.
+3. On `/profile`: save **fictional** preferences containing a made-up canary word 1 (note it privately), and
+   **clear all hard filters**.
+4. On `/cv`: upload a **fictional** CV containing a second made-up canary word 2.
+5. `dotnet JobRadar.Worker.dll run-pipeline --rehearsal --preview` — it must print the **CV-backed** input mode
+   (`input_mode`; a fallback mode, or no input mode at all, fails the check), the batch id (`rehearsal_id`) and the
+   would-be top N (`preview_offer_ids`). Pick one offer **from that list**, preferably one whose company is unique
+   in the batch.
+6. On `/profile`: save exactly **one Company hard filter** for that offer's company (everything else stays
+   cleared).
+7. Publish the **same, still unpublished batch**: `dotnet JobRadar.Worker.dll run-pipeline --batch <rehearsal_id>`.
+   It must not print the fallback input mode, and its hard-filter rejection report must name **exactly the chosen
+   offer id** (count 1) among the rejections **before scoring**: the offer was in the preview's top N and the
+   filter removed it. No rejection report at all fails the check (#101 missing). Note the `digest_id`.
+8. Read the digest back by id, signed in as the owner: `/digests/<digest_id>`. The chosen offer is **absent**; every
+   item shows title, company, salary, reason and gaps.
+9. Rate one item 👍 and reload the page: the vote stays.
+10. **Compare the baseline** (preflight step 4): every baseline digest is still listed on `/digests`, and the
+    baseline rated item still shows the same vote where one existed (otherwise not applicable). Any mismatch:
+    `finish --result fail`, never `--result pass`.
+11. **Search for both canaries** in the Railway logs of **both** services (`api` and `worker`, staging) and in the
+    Langfuse traces: neither canary may appear. A hit is a private-data leak: fail.
+12. `bash scripts/staging-check.sh finish --digest <digest_id> --result pass` — it records the deployments and
+    scheduler status before the restore and again after it, immediately before resuming, restores the owner rows,
+    resumes, confirms running and prints the evidence line. PASS only when everything held **and** a numeric digest
+    id was given; `--result pass` without a digest id still restores and resumes but reads FAIL
+    (`reason=missing_digest`).
+
+**After any failed step, still run `finish`**: `bash scripts/staging-check.sh finish --result fail` (add
+`--digest <id>` when you have one). It restores and resumes even without a digest id, and even when the local state
+file is lost (the backup lives in the staging database). The original profile and CV are back afterwards; the
+fictional rows, the test filter and the canaries are gone.
+
+### Fail conditions
+
+The check **fails** (evidence FAIL, `finish --result fail`) when any of these holds:
+
+- the api and worker commits differ, or a deployment id or commit changes during the check (including while the
+  restore runs), or a new api or worker deployment is created after `start`;
+- the deployed SHA lacks one of the four dependency merges or #101, or any worker evidence contract is unavailable
+  (`scheduler status`, the run's `input_mode`, the publishing run's rejection ids);
+- `cost-project` gives no approval;
+- a run prints the fallback input mode;
+- the chosen offer is not in the preview's top N;
+- a scheduled run executes between preview and publication: the status was not paused with no run in progress, the
+  last scheduled run start changed between `start` and `finish`, or the check spanned `Pipeline:RunAt`;
+- the publishing run does not print the chosen offer as rejected before scoring (rejection ids not exactly the
+  chosen id);
+- the chosen offer appears in the published digest;
+- the 👍 is not stored after a reload;
+- a baseline digest is missing from `/digests`, or an earlier vote that existed changed;
+- a canary appears in a staging log or a Langfuse trace;
+- `--result pass` is given without a numeric digest id;
+- the restore fails, or the scheduler cannot be confirmed running after the resume.
+
+### The evidence line
+
+`finish` prints one line, content-free, naming all four service-specific SHAs so a worker-only change is visible:
+
+```text
+staging-check date=<UTC> start=<start UTC> api_start=<id> api_finish=<id> worker_start=<id> worker_finish=<id> api_commit_start=<sha> api_commit_finish=<sha> worker_commit_start=<sha> worker_commit_finish=<sha> digest=<id|none> result=<PASS|FAIL> reason=<code>
+```
+
+`reason` is `ok` on PASS; on FAIL it names the cause (`deployment_changed`, `commit_changed`, `new_deployment`,
+`not_paused`, `run_in_progress`, `scheduled_run_changed`, `status_unavailable`, `deployments_unreadable`, `missing_digest`, `result_fail`,
+`restore_failed`, `connection_failed`, `state_missing`, `state_update_failed`, `scheduler_not_resumed`,
+`target_check_failed`). Post the line on the issue with the yes/no checks (CV-backed mode, rejection ids exactly the
+chosen id, offer absent, vote survived the reload, baseline kept or not applicable, canaries absent). Never post
+offer text, the profile, the CV, filter values, the canaries, logs or screenshots.
+
+### Manual recovery
+
+**Resume the scheduler** (when `finish` printed `scheduler not resumed`, or the helper cannot run):
+
+```bash
+railway ssh --service worker --environment staging
+cd /app
+dotnet JobRadar.Worker.dll scheduler resume   # repeat until it prints scheduler=resumed
+```
+
+**Restore the owner rows**: always through the helper — `bash scripts/staging-check.sh finish --result fail`. It
+verifies the linked project, opens and verifies its own staging tunnel, restores in one transaction with raw
+database diagnostics withheld, and resumes; it works without a digest id and without a local state file (the backup
+lives in the staging database). **Never run `scripts/staging-check/restore.sql` with raw `psql`**: a constraint
+failure prints the failing row, which can carry the original profile or CV, and an ambient `PGHOSTADDR` can send the
+write to another server. The restore transaction also sets `log_error_verbosity = 'terse'` so a failing row's text
+cannot reach the **Postgres server logs** either; only a superuser can set that, so if the staging postgres role
+cannot apply the protection the restore refuses before touching a row (Railway's staging `PGUSER` is the superuser
+`postgres` role). If the helper itself cannot run, fix its prerequisites (Railway login and a checkout linked
+to `job-radar`, node, psql, bash) and run it again; the backup tables stay in the staging database until a verified
+restore. The restore is one transaction: on any error it rolls back whole, the owner rows and the backup tables stay
+as they were, and `finish` prints the retry command. After a verified restore, confirm the scheduler is running
+(above) and re-check `/profile` and `/cv` in the app.
+
 ## Google sign-in (the api)
 
 The api has a single owner, who signs in with Google (OpenID Connect, authorization code with PKCE).
