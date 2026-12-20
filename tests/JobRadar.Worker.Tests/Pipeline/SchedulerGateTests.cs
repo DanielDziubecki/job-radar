@@ -162,6 +162,19 @@ public sealed class SchedulerGateTests(PostgresContainerFixture postgres) : ICla
         Assert.Equal(FirstRunAt, Assert.Single(scheduled.Calls));
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ASchedulerCommandWithAnExtraArgumentExitsTwoAndLeavesThePausedFlagUnchanged()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        Assert.Equal(0, await RunCommandAsync(["scheduler", "pause"], database));
+
+        var exitCode = await RunCommandAsync(["scheduler", "resume", "--preview"], database);
+
+        Assert.Equal(2, exitCode);
+        Assert.True(await PausedAsync(database));
+    }
+
     // ---- helpers ----------------------------------------------------------------------------------------------------
 
     private static bool IsPausedSkip(CapturedLogEntry entry) =>

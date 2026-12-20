@@ -118,14 +118,15 @@ public static class WorkerHost
 
         if (args.Length > 0 && args[0] == SchedulerCommand.Name)
         {
-            var builder = Host.CreateApplicationBuilder(args.Length > 2 ? args[2..] : []);
+            // Exactly one action: anything after it is refused as bad arguments, never read as host configuration.
+            var builder = Host.CreateApplicationBuilder([]);
             builder.Services.AddJobRadarDatabase();
             builder.Services.TryAddSingleton<IPipelineRunGate, PostgresPipelineRunGate>();
             builder.Services.AddJobRadarContentFreeConsole();
             LogToStandardError(builder);
             configure?.Invoke(builder);
             using var host = builder.Build();
-            return await SchedulerCommand.RunAsync(host.Services, args.Length > 1 ? args[1] : null, Console.Out, CancellationToken.None).ConfigureAwait(false);
+            return await SchedulerCommand.RunAsync(host.Services, args.Length == 2 ? args[1] : null, Console.Out, CancellationToken.None).ConfigureAwait(false);
         }
 
         var workerBuilder = CreateBuilder(args);
