@@ -310,6 +310,12 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
         Assert.Equal("/digests/latest#o1", post.Headers.Location?.OriginalString);
         Assert.Equal([Row(item, "Up", T1)], await FeedbackRowsAsync(db));
 
+        // The score is posted while the request is still running. Wait for this POST's own finished server span,
+        // then flush, so the score is matched to that specific span rather than to any span in the export batch.
+        await spans.WaitForAsync(s => s.Activity.Kind == ActivityKind.Server && s.Tag("url.path") == RatingPath(item) && s.Tag("http.response.status_code") == "303");
+        var serverTraceId = Assert.Single(spans.Spans, s => s.Activity.Kind == ActivityKind.Server && s.Tag("url.path") == RatingPath(item) && s.Tag("http.response.status_code") == "303").Activity.TraceId.ToString();
+        factory.Services.GetRequiredService<TracerProvider>().ForceFlush();
+
         var score = Assert.Single(langfuse.On("/api/public/scores"));
         Assert.Equal(HttpStatusCode.OK, score.Answered);
         Assert.Equal("POST", score.Method);
@@ -325,13 +331,12 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
         Assert.Single(metadata.EnumerateObject());
         var traceId = root.GetProperty("traceId").GetString() ?? string.Empty;
         Assert.Matches("^[0-9a-f]{32}$", traceId);
+        Assert.Equal(serverTraceId, traceId);
 
-        await spans.WaitForAsync(s => s.Tag("url.path") == RatingPath(item) && s.Tag("http.response.status_code") == "303");
-        factory.Services.GetRequiredService<TracerProvider>().ForceFlush();
         Assert.True(
             await langfuse.WaitUntilAsync(r => Otlp.Spans(r.Where(x => x.Path == "/api/public/otel/v1/traces"))
-                .Any(s => s.TraceId == traceId && s.Kind == Otlp.SpanKindServer && s.Attributes.GetValueOrDefault("url.path") == RatingPath(item))),
-            "the rating request's own trace was not exported to Langfuse");
+                .Any(s => s.TraceId == serverTraceId && s.Kind == Otlp.SpanKindServer && s.Attributes.GetValueOrDefault("url.path") == RatingPath(item))),
+            "the rating request's own server span was not exported to Langfuse");
     }
 
     // ---- #118 AC2: changing the vote updates the same score id on the new request's trace --------------------
@@ -384,9 +389,10 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
             await langfuse.WaitUntilAsync(r =>
             {
                 var exported = Otlp.Spans(r.Where(x => x.Path == "/api/public/otel/v1/traces")).ToList();
-                return exported.Any(s => s.TraceId == firstTraceId) && exported.Any(s => s.TraceId == secondTraceId);
+                return exported.Any(s => s.TraceId == firstTraceId && s.Kind == Otlp.SpanKindServer && s.Attributes.GetValueOrDefault("url.path") == RatingPath(item))
+                    && exported.Any(s => s.TraceId == secondTraceId && s.Kind == Otlp.SpanKindServer && s.Attributes.GetValueOrDefault("url.path") == RatingPath(item));
             }),
-            "both rating requests' traces were not exported to Langfuse");
+            "both rating requests' server spans were not exported to Langfuse");
     }
 
     // ---- #118 AC3: no comment, canary, secret or credentials in any score body or log ------------------------
