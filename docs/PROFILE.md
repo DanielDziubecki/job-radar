@@ -82,8 +82,9 @@ takes a `SHARE` lock on `owner_profile`, `cost_approvals` and `owner_cv`, so wri
 run-start instant (`TimeProvider` now) and fixes the database snapshot all three reads see: no commit can land between
 the lock, the instant and the snapshot. An approval valid at that instant holds for the whole run, even if it expires
 while the snapshot is fixed. A row, approval or CV committed after the cutoff, whatever its `created_at`, is invisible
-to the run and applies from the next run. The settings the approval is checked against are copied once when the read begins, so a
-configuration reload during startup applies from the next run too:
+to the run and applies from the next run. The settings the approval is checked against are copied once at the same cutoff, after the
+lock is held and right before the start instant, so a configuration reload before the cutoff is judged as the run's
+settings and one after it applies from the next run:
 
 - **The cost approval**: `CostApprovals.FindValidAsync` for the current settings and environment (docs/DATABASE.md,
   `cost_approvals`), recorded at or before the run-start instant and unexpired at it. A preset model (`@…`), a setting

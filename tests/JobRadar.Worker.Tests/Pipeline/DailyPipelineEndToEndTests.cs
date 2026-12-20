@@ -1536,6 +1536,68 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
 
     [Fact]
     [Trait("Category", "Integration")]
+    public async Task ASettingsReloadToAnUnapprovedVolumeBeforeTheStartupLockIsAcquiredSendsNoCvInThatRun()
+    {
+        var cv = FictionalCv($"cv-{Guid.NewGuid():N}");
+        var hook = new BeforeStartupLock();
+        var run = await ArrangeAsync(
+            profileFile: ProfileFileKind.None, savedPreferences: "Fictional preferences.", approvable: true, cv: cv, interceptor: hook);
+        var configuration = run.Host.Services.GetRequiredService<IConfiguration>();
+        await ApproveAsync(run, DateTimeOffset.UtcNow);
+        // The run begins on the approved settings; right before its startup lock is requested, the configuration reloads
+        // to a ranking volume no approval covers.
+        hook.Then = () =>
+        {
+            configuration[CostProjection.Volumes.RankedOffersPerDay] = "11";
+            return Task.CompletedTask;
+        };
+        var ownerVersion = await SavedVersionAsync(run.Database);
+
+        var first = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        var calls = run.Ranking.Calls.ToList();
+        var (scores, digests) = await VersionsAsync(run.Database);
+
+        Assert.Equal(1, hook.Fired);
+        Assert.Equal(RankingInputMode.Fallback, first.RankingInputMode);
+        Assert.Equal(3, calls.Count);
+        Assert.All(calls, c => Assert.Equal(string.Empty, CvSent(c)));
+        Assert.All(calls, c => Assert.DoesNotContain(CvFirstLine, Assert.Single(c.Messages, m => m.Role == ChatRole.User).Text, StringComparison.Ordinal));
+        Assert.Equal(3, scores.Count);
+        Assert.All(scores, v => Assert.Equal(ownerVersion, v));
+        Assert.Equal([ownerVersion], digests);
+    }
+
+    /// <summary>
+    /// Runs <see cref="Then"/> once, right before the host's first <c>LOCK TABLE</c> statement is sent: the run-start
+    /// reader's startup lock on the input tables.
+    /// </summary>
+    private sealed class BeforeStartupLock : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        private int _fired;
+
+        public Func<Task>? Then { get; set; }
+
+        public int Fired => Volatile.Read(ref _fired);
+
+        public override async ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> NonQueryExecutingAsync(
+            System.Data.Common.DbCommand command,
+            Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Then is { } then
+                && command.CommandText.TrimStart().StartsWith("LOCK TABLE", StringComparison.Ordinal)
+                && Interlocked.CompareExchange(ref _fired, 1, 0) == 0)
+            {
+                await then();
+            }
+
+            return result;
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
     public async Task AnApprovalExpiringWhileTheStartupSnapshotIsFixedStillHoldsForThatRunAndNotForTheNext()
     {
         var start = DateTimeOffset.UtcNow;

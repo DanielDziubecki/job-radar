@@ -144,7 +144,7 @@ public interface IRunStartInputsReader
     /// The <c>owner_profile</c> row, the cost approval and the CV, read from one database snapshot. The run's start is
     /// the moment that snapshot is established, with writes to the inputs held off from just before the start instant is
     /// sampled from <paramref name="clock"/> until the reads end; the approval must be unexpired at it and recorded by it. The settings the approval is checked against are frozen
-    /// once, when the read begins. So a row, an approval or a CV committed after the run
+    /// once, after the lock is held and right before the start instant is sampled. So a row, an approval or a CV committed after the run
     /// started (whatever its timestamps) applies from the next run only. The CV is not read without a row and a valid
     /// approval. Checks the private-data guard against the database it uses.
     /// </summary>
@@ -171,15 +171,6 @@ public sealed class RunStartInputsReader(
     public async Task<RunStartInputs> ReadAsync(TimeProvider clock, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(clock);
-        // The settings are frozen once, here: the hash comparison, the approval lookup and its environment all read this
-        // copy, so a configuration reload while the run starts can't make an approval match for this run.
-        using var frozen = (ConfigurationRoot)new ConfigurationBuilder().AddInMemoryCollection(configuration.AsEnumerable()).Build();
-        // Fail closed: the settings in use must project, and hash, exactly as the live ones do.
-        using var inUse = effective.Over(frozen);
-        var live = CostProjection.Evaluate(frozen);
-        var used = CostProjection.Evaluate(inUse);
-        var settingsMatch = live.AssumptionsHash is { } liveHash && used.AssumptionsHash is { } usedHash && string.Equals(liveHash, usedHash, StringComparison.Ordinal);
-
         var scope = scopes.CreateAsyncScope();
         await using (scope.ConfigureAwait(false))
         {
@@ -195,8 +186,17 @@ public sealed class RunStartInputsReader(
                 // is valid for the run even if it expires while the snapshot is fixed.
                 await context.Database.ExecuteSqlRawAsync(
                     "LOCK TABLE owner_profile, cost_approvals, owner_cv IN SHARE MODE", cancellationToken).ConfigureAwait(false);
+                // The settings are frozen once, here, at the same cutoff as the start instant: the hash comparison, the
+                // approval lookup and its environment all read this copy, so a configuration reload before or during
+                // startup is judged at the run's start, and one after it applies from the next run.
+                using var frozen = (ConfigurationRoot)new ConfigurationBuilder().AddInMemoryCollection(configuration.AsEnumerable()).Build();
                 var runStart = clock.GetUtcNow();
                 await context.Database.ExecuteSqlRawAsync("SELECT 1", cancellationToken).ConfigureAwait(false);
+                // Fail closed: the settings in use must project, and hash, exactly as the frozen ones do.
+                using var inUse = effective.Over(frozen);
+                var live = CostProjection.Evaluate(frozen);
+                var used = CostProjection.Evaluate(inUse);
+                var settingsMatch = live.AssumptionsHash is { } liveHash && used.AssumptionsHash is { } usedHash && string.Equals(liveHash, usedHash, StringComparison.Ordinal);
                 var row = await OwnerProfileStore.FindAsync(context, cancellationToken).ConfigureAwait(false);
                 if (row is null || !settingsMatch)
                 {
