@@ -57,6 +57,9 @@ export default defineRailway(() => {
     env: {
       ConnectionStrings__JobRadar: { value: connectionString },
       Digest__FeedbackBaseUrl: { value: feedbackBaseUrl },
+      // /Ask reads the same OpenRouter key the worker uses, resolved per environment from the
+      // worker's secret; no key value is in this file (docs/RAILWAY.md, "/Ask on the api").
+      Llm__ApiKey: { value: "${{worker.Llm__ApiKey}}" },
     },
   });
 
@@ -83,6 +86,14 @@ export default defineRailway(() => {
         "worker/Extraction__MaxAttempts",
         "worker/Ranking__MaxAttempts",
         "worker/Ranking__Cascade__*",
+        // the api's /Ask market models, embedding model and limits, set by hand in Railway
+        // (docs/RAILWAY.md, "/Ask on the api"); the embedding model must equal the worker's
+        "api/Llm__Steps__MarketClassify__Model",
+        "api/Llm__Steps__MarketFilters__Model",
+        "api/Llm__Steps__MarketRerank__Model",
+        "api/Llm__Steps__MarketAnswer__Model",
+        "api/Llm__Embeddings__Model",
+        "api/Llm__Limits__*",
         // prompt pins, labels and the Langfuse prompt API base, set by hand in Railway (docs/RAILWAY.md, "Prompts")
         "worker/Prompts__*",
         // set by hand in staging only, never in production (docs/RAILWAY.md, "Private data")
