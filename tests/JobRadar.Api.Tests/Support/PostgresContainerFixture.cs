@@ -14,7 +14,12 @@ namespace JobRadar.Api.Tests.Support;
 /// </summary>
 public sealed class PostgresContainerFixture : IAsyncLifetime
 {
-    private readonly PostgreSqlContainer _container = new PostgreSqlBuilder(PostgresImage.Name).Build();
+    // max_connections=300: with the pgvector plugin each options build can get its own connection pool, and
+    // the parallel test classes together exhaust the server's default 100 ("too many clients already").
+    // Test containers only; approved for #115 (Daniel's /pick 1).
+    private readonly PostgreSqlContainer _container = new PostgreSqlBuilder(PostgresImage.Name)
+        .WithCommand("-c", "max_connections=300")
+        .Build();
     private readonly Lazy<Task> _started;
 
     public PostgresContainerFixture() => _started = new Lazy<Task>(() => _container.StartAsync());
@@ -42,6 +47,7 @@ public sealed class PostgresContainerFixture : IAsyncLifetime
         var connectionString = await CreateEmptyDatabaseAsync();
         await using var context = NewContext(connectionString);
         await context.Database.MigrateAsync();
+        await ReloadTypesAsync(context);
         return connectionString;
     }
 
@@ -51,7 +57,24 @@ public sealed class PostgresContainerFixture : IAsyncLifetime
         var connectionString = await CreateEmptyDatabaseAsync();
         await using var context = NewContext(connectionString);
         await context.GetService<IMigrator>().MigrateAsync(targetMigration);
+        await ReloadTypesAsync(context);
         return connectionString;
+    }
+
+    /// <summary>
+    /// The context's data source cached the database's types when the empty database was created, before the
+    /// migrations ran CREATE EXTENSION vector; without a reload, writing a Pgvector.Vector parameter fails
+    /// with "datatype was not found in the current database info". In production the extension exists before
+    /// the app first connects (the worker's migrate runs in its own process), so this is a test-container
+    /// concern only. The reload goes through the context's own connection, so it reaches the data source EF
+    /// caches for this connection string.
+    /// </summary>
+    private static async Task ReloadTypesAsync(OfferDbContext context)
+    {
+        var connection = (NpgsqlConnection)context.Database.GetDbConnection();
+        await connection.OpenAsync();
+        await connection.ReloadTypesAsync();
+        await connection.CloseAsync();
     }
 
     /// <summary>A new DbContext on the given database, configured like the app's.</summary>

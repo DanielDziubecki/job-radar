@@ -112,9 +112,9 @@ public sealed class HealthEndpointTests(PostgresContainerFixture postgres) : ICl
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task HealthTurns200WithoutRestartOnceAddOfferSearchIndexesIsApplied()
+    public async Task HealthTurns200WithoutRestartOnceAddPgvectorStorageIsApplied()
     {
-        var db = await postgres.CreateDatabaseMigratedToAsync("AddPipelineScheduler");
+        var db = await postgres.CreateDatabaseMigratedToAsync("AddOfferSearchIndexes");
         var logs = new CollectingLoggerProvider();
         await using var factory = CreateFactory(db, logs);
         using var client = factory.CreateClient();
