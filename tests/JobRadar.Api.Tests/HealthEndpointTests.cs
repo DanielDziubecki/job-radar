@@ -9,6 +9,8 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -132,6 +134,33 @@ public sealed class HealthEndpointTests(PostgresContainerFixture postgres) : ICl
         using var after = await client.GetAsync(HealthUri);
         Assert.Equal(HttpStatusCode.OK, after.StatusCode);
         Assert.Equal(AllHealthy, await after.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task HealthTurns200WithoutRestartOnceAddOwnerMaterialIsApplied()
+    {
+        // #136 AC14: the database is at AddPipelineSchedulerLastRun, so only AddOwnerMaterial is pending; applying it
+        // turns /health from 503 to 200 on the same running host.
+        var db = await postgres.CreateDatabaseMigratedToAsync("AddPipelineSchedulerLastRun");
+        var logs = new CollectingLoggerProvider();
+        await using var factory = CreateFactory(db, logs);
+        using var client = factory.CreateClient();
+        using (var before = await client.GetAsync(HealthUri))
+        {
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, before.StatusCode);
+            Assert.Equal(SchemaPending, await before.Content.ReadAsStringAsync());
+        }
+
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            await context.GetService<IMigrator>().MigrateAsync("AddOwnerMaterial");
+        }
+
+        using var after = await client.GetAsync(HealthUri);
+        Assert.Equal(HttpStatusCode.OK, after.StatusCode);
+        Assert.Equal(AllHealthy, await after.Content.ReadAsStringAsync());
+        AssertNoProbeLeaks(logs, ContainerForbidden(db));
     }
 
     [Fact]

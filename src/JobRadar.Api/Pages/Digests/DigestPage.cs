@@ -24,6 +24,9 @@ public enum DigestNav
     /// <summary>/cv, the current CV and its upload.</summary>
     Cv,
 
+    /// <summary>/material, the owner's projects and notes.</summary>
+    Material,
+
     /// <summary>/ask, the market question box.</summary>
     Ask,
 }
