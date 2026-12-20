@@ -11,12 +11,15 @@ public enum ScoreStatus
 
     /// <summary>The cheap screening model rejected the offer as an obvious misfit; it never reached the strong model.</summary>
     Rejected,
+
+    /// <summary>The vector prefilter cut the offer before scoring; it never reached a chat model.</summary>
+    Cut,
 }
 
 /// <summary>
 /// The last ranking outcome of one offer for one profile version (the SHA-256 of the profile file), for the raw
 /// offer's content hash it was scored from. An offer is due for scoring when it has no row for the current profile
-/// version or the row's content hash differs from the raw offer's current one. Failed and Rejected rows count as done.
+/// version or the row's content hash differs from the raw offer's current one. Failed, Rejected and Cut rows count as done.
 /// </summary>
 public sealed class OfferScore
 {
@@ -94,7 +97,7 @@ public sealed class OfferScore
         DateTimeOffset scoredAt)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(contentHash);
-        ArgumentOutOfRangeException.ThrowIfLessThan(attempts, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(attempts, status == ScoreStatus.Cut ? 0 : 1);
         if (scoredAt.Offset != TimeSpan.Zero)
         {
             throw new ArgumentException("The scoring time must be in UTC.", nameof(scoredAt));
@@ -113,6 +116,11 @@ public sealed class OfferScore
         if (status == ScoreStatus.Rejected && (score is not null || reason is not null || gaps is not null || failureReason is not null))
         {
             throw new ArgumentException("A rejected score needs no score, reason, gaps or failure reason.", nameof(status));
+        }
+
+        if (status == ScoreStatus.Cut && (score is not null || reason is not null || gaps is not null || failureReason is not null || costUsd is not null || attempts != 0))
+        {
+            throw new ArgumentException("A cut score needs no score, reason, gaps, failure reason or cost, and no attempts.", nameof(status));
         }
 
         ContentHash = contentHash;

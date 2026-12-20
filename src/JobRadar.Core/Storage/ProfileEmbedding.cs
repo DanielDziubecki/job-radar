@@ -42,4 +42,21 @@ public sealed class ProfileEmbedding
 
     /// <summary>When the vector was made, in UTC.</summary>
     public DateTimeOffset EmbeddedAt { get; private set; }
+
+    /// <summary>Replaces the vector with a new embedding of the same profile version.</summary>
+    public void Replace(string model, string textHash, Vector embedding, DateTimeOffset embeddedAt)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        ArgumentException.ThrowIfNullOrWhiteSpace(textHash);
+        ArgumentNullException.ThrowIfNull(embedding);
+        if (embeddedAt.Offset != TimeSpan.Zero)
+        {
+            throw new ArgumentException("The embedding time must be in UTC.", nameof(embeddedAt));
+        }
+
+        Model = model;
+        TextHash = textHash;
+        Embedding = embedding;
+        EmbeddedAt = embeddedAt;
+    }
 }
