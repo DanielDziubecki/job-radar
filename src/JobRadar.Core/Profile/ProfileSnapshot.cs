@@ -129,85 +129,80 @@ public sealed class ProfileSnapshot
     }
 }
 
-/// <summary>Reads the saved <c>owner_profile</c> row: the database seam of the snapshot source.</summary>
-public interface IOwnerProfileReader
-{
-    /// <summary>The saved row, or null when there is none. Checks the private-data guard against the database it uses.</summary>
-    Task<OwnerProfile?> FindAsync(CancellationToken cancellationToken);
-}
+/// <summary>What a run starts from: the saved <c>owner_profile</c> row and the CV text its cost approval admits.</summary>
+/// <param name="Profile">The saved row, or null when there is none.</param>
+/// <param name="ApprovedCv">
+/// The extracted text of the uploaded CV when a row exists, a cost approval for the settings in use is valid at the run's
+/// start and was recorded by then, and a CV is stored; otherwise null.
+/// </param>
+public sealed record RunStartInputs(OwnerProfile? Profile, string? ApprovedCv);
 
-/// <summary>Reads <c>owner_profile</c> through a new <see cref="OfferDbContext"/> scope.</summary>
-public sealed class OwnerProfileReader(PrivateDataGuard guard, IServiceScopeFactory scopes) : IOwnerProfileReader
-{
-    /// <inheritdoc />
-    public async Task<OwnerProfile?> FindAsync(CancellationToken cancellationToken)
-    {
-        var scope = scopes.CreateAsyncScope();
-        await using (scope.ConfigureAwait(false))
-        {
-            var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
-            guard.EnsureOpenFor(context);
-            return await OwnerProfileStore.FindAsync(context, cancellationToken).ConfigureAwait(false);
-        }
-    }
-}
-
-/// <summary>Reads the CV text a CV-backed run may use: the database seam of the approval gate.</summary>
-public interface IApprovedCvReader
+/// <summary>Reads a run's starting inputs: the database seam of the snapshot source.</summary>
+public interface IRunStartInputsReader
 {
     /// <summary>
-    /// The extracted text of the uploaded CV when a cost approval for the current settings and environment is valid at
-    /// <paramref name="now"/> (<see cref="CostApprovals.FindValidAsync"/>) and was recorded by then, and a CV is stored;
-    /// otherwise null. The CV is not read without a valid approval. Checks the private-data guard against the database
-    /// it uses.
+    /// The <c>owner_profile</c> row, the cost approval and the CV, read from one database snapshot, so a row, an approval
+    /// or a CV committed after that snapshot is established (whatever its timestamps) applies from the next run only.
+    /// The CV is not read without a row and a valid approval. Checks the private-data guard against the database it uses.
     /// </summary>
-    Task<string?> FindAsync(DateTimeOffset now, CancellationToken cancellationToken);
+    Task<RunStartInputs> ReadAsync(DateTimeOffset runStart, CancellationToken cancellationToken);
 }
 
 /// <summary>
-/// Reads the approval and <c>owner_cv</c> through a new <see cref="OfferDbContext"/> scope. The approval is checked
-/// against the settings the LLM clients actually send with (<paramref name="effective"/>: the <see cref="LlmOptions"/>
-/// and retry counts the process bound when it built them), not only against the live configuration: when the two give
-/// different assumptions (a configuration reload the clients don't follow), there is no valid approval.
+/// Reads the run's inputs in one repeatable-read transaction of a new <see cref="OfferDbContext"/> scope: Postgres fixes
+/// the transaction's snapshot at its first query (the <c>owner_profile</c> read), and the approval and CV queries see
+/// that same snapshot. The approval is checked against the settings the LLM clients actually send with
+/// (<paramref name="effective"/>: the <see cref="LlmOptions"/> and retry counts the process bound when it built them), not
+/// only against the live configuration: when the two give different assumptions (a configuration reload the clients
+/// don't follow), there is no valid approval.
 /// </summary>
-public sealed class ApprovedCvReader(
+public sealed class RunStartInputsReader(
     PrivateDataGuard guard,
     IServiceScopeFactory scopes,
     IConfiguration configuration,
     IHostEnvironment environment,
     EffectiveLlmSettings effective)
-    : IApprovedCvReader
+    : IRunStartInputsReader
 {
     /// <inheritdoc />
-    public async Task<string?> FindAsync(DateTimeOffset now, CancellationToken cancellationToken)
+    public async Task<RunStartInputs> ReadAsync(DateTimeOffset runStart, CancellationToken cancellationToken)
     {
         // Fail closed: the settings in use must project, and hash, exactly as the live ones do.
         using var inUse = effective.Over(configuration);
         var live = CostProjection.Evaluate(configuration);
         var used = CostProjection.Evaluate(inUse);
-        if (live.AssumptionsHash is not { } liveHash || used.AssumptionsHash is not { } usedHash || !string.Equals(liveHash, usedHash, StringComparison.Ordinal))
-        {
-            return null;
-        }
+        var settingsMatch = live.AssumptionsHash is { } liveHash && used.AssumptionsHash is { } usedHash && string.Equals(liveHash, usedHash, StringComparison.Ordinal);
 
         var scope = scopes.CreateAsyncScope();
         await using (scope.ConfigureAwait(false))
         {
             var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
             guard.EnsureOpenFor(context);
-            var approval = await CostApprovals.FindValidAsync(
-                context, inUse, CostApprovals.EnvironmentOf(configuration, environment.EnvironmentName), now, cancellationToken).ConfigureAwait(false);
-            // An approval recorded after the run started (while its first reads were in flight) applies from the next
-            // run. Fail closed: when the newest valid approval is that late one, this run is fallback.
-            if (approval is null || approval.CreatedAt > now.ToUniversalTime())
+            var transaction = await context.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
+            await using (transaction.ConfigureAwait(false))
             {
-                return null;
-            }
+                // The first query fixes the snapshot every later read of this run's inputs sees.
+                var row = await OwnerProfileStore.FindAsync(context, cancellationToken).ConfigureAwait(false);
+                if (row is null || !settingsMatch)
+                {
+                    return new RunStartInputs(row, null);
+                }
 
-            return await context.OwnerCvs.AsNoTracking()
-                .Where(c => c.Id == OwnerCv.SingletonId)
-                .Select(c => c.ExtractedText)
-                .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+                var approval = await CostApprovals.FindValidAsync(
+                    context, inUse, CostApprovals.EnvironmentOf(configuration, environment.EnvironmentName), runStart, cancellationToken).ConfigureAwait(false);
+                // An approval recorded after the run started applies from the next run. Fail closed: when the newest valid
+                // approval is that late one, this run is fallback.
+                if (approval is null || approval.CreatedAt > runStart.ToUniversalTime())
+                {
+                    return new RunStartInputs(row, null);
+                }
+
+                var cv = await context.OwnerCvs.AsNoTracking()
+                    .Where(c => c.Id == OwnerCv.SingletonId)
+                    .Select(c => c.ExtractedText)
+                    .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+                return new RunStartInputs(row, cv);
+            }
         }
     }
 }
@@ -258,13 +253,12 @@ public interface IProfileSnapshotSource
     Task<ProfileSnapshot?> TakeAsync(CancellationToken cancellationToken);
 }
 
-/// <summary>The <see cref="IProfileSnapshotSource"/> over <see cref="IOwnerProfileReader"/> and <see cref="IProfileProvider"/>.</summary>
+/// <summary>The <see cref="IProfileSnapshotSource"/> over <see cref="IRunStartInputsReader"/> and <see cref="IProfileProvider"/>.</summary>
 public sealed partial class ProfileSnapshotSource(
     PrivateDataGuard guard,
-    IOwnerProfileReader database,
+    IRunStartInputsReader database,
     IProfileProvider fileProfile,
     ProfileFile file,
-    IApprovedCvReader cv,
     TimeProvider timeProvider,
     int maxCvTokens,
     ProfileRedactionState? redaction = null,
@@ -278,14 +272,15 @@ public sealed partial class ProfileSnapshotSource(
         // The run's start instant, sampled before any read: the approval must be recorded by it and unexpired at it.
         var runStart = timeProvider.GetUtcNow();
         guard.EnsureOpen();
-        if (await database.FindAsync(cancellationToken).ConfigureAwait(false) is { } row)
+        // The row, the approval and the CV come from one database snapshot taken now: an approval recorded, an expiry or
+        // a CV replacement after it takes effect from the next run.
+        var inputs = await database.ReadAsync(runStart, cancellationToken).ConfigureAwait(false);
+        if (inputs.Profile is { } row)
         {
             // Redacted before anything that carries it (ranking spans, logs) can be emitted.
             redaction?.Add(row.Preferences);
 
-            // The approval is checked once, at the run's start instant: an approval recorded, an expiry or a CV
-            // replacement during the run takes effect from the next run.
-            var cvText = await cv.FindAsync(runStart, cancellationToken).ConfigureAwait(false);
+            var cvText = inputs.ApprovedCv;
             ProfileSnapshot snapshot;
             if (string.IsNullOrEmpty(cvText))
             {

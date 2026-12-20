@@ -43,20 +43,18 @@ public static class ProfileServiceCollectionExtensions
         services.AddSingleton<IProfileProvider>(provider => provider.GetRequiredService<FileProfileProvider>());
 
         // Needs the OfferDbContext (AddJobRadarDatabase); the database row comes first, the file is the fallback.
-        services.TryAddSingleton<IOwnerProfileReader, OwnerProfileReader>();
         // The settings the LLM clients send with (AddJobRadarLlm registers the same LlmOptions; the clients and the gate
         // share its one instance), so an approval of reloaded settings the clients don't use admits no CV.
         services.TryAddSingleton(_ => Llm.LlmOptions.FromConfiguration(configuration));
         services.TryAddSingleton<EffectiveLlmSettings>();
-        services.TryAddSingleton<IApprovedCvReader, ApprovedCvReader>();
+        services.TryAddSingleton<IRunStartInputsReader, RunStartInputsReader>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddOptions();
         services.TryAddSingleton<IProfileSnapshotSource>(provider => new ProfileSnapshotSource(
             provider.GetRequiredService<PrivateDataGuard>(),
-            provider.GetRequiredService<IOwnerProfileReader>(),
+            provider.GetRequiredService<IRunStartInputsReader>(),
             provider.GetRequiredService<IProfileProvider>(),
             provider.GetRequiredService<ProfileFile>(),
-            provider.GetRequiredService<IApprovedCvReader>(),
             provider.GetRequiredService<TimeProvider>(),
             // Ranking:MaxCvTokens, bound and validated by AddJobRadarRanking; its default when ranking isn't registered.
             provider.GetRequiredService<IOptions<RankingOptions>>().Value.MaxCvTokens,
