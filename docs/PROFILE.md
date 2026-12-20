@@ -76,10 +76,12 @@ A configured file that is missing, unreadable or malformed (and no row) fails th
 ### Ranking input mode, the CV cap and the cost-approval gate
 
 With the `owner_profile` row, the snapshot also resolves, once at the start of the run. The row, the approval and the
-CV are read in one repeatable-read transaction (`RunStartInputsReader`). Its first statement fixes the database
-snapshot all three reads see, and only then is the run-start instant sampled (`TimeProvider` now): that one point is
-the run's start for both database visibility and approval validity. A row, approval or CV committed after it,
-whatever its `created_at`, is invisible to the run and applies from the next run:
+CV are read in one repeatable-read transaction (`RunStartInputsReader`). The run-start instant (`TimeProvider` now) is
+sampled right before the transaction's first statement, which fixes the database snapshot all three reads see: an
+approval valid at that instant holds for the whole run, even if it expires while the statement is in flight. A row,
+approval or CV committed after the snapshot is fixed, whatever its `created_at`, is invisible to the run and applies
+from the next run. The settings the approval is checked against are copied once when the read begins, so a
+configuration reload during startup applies from the next run too:
 
 - **The cost approval**: `CostApprovals.FindValidAsync` for the current settings and environment (docs/DATABASE.md,
   `cost_approvals`), recorded at or before the run-start instant and unexpired at it. A preset model (`@…`), a setting

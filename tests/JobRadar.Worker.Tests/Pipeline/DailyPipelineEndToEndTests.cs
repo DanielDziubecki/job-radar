@@ -1487,6 +1487,115 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         Assert.Equal([await OfferIdAsync(run.Database, "004")], await ScoreOffersAsync(run.Database, ExpectedCvVersion(ownerVersion, cv)));
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ASettingsReloadDuringTheStartupProfileReadToApprovedSettingsTakesEffectOnlyFromTheNextRun()
+    {
+        var cv = FictionalCv($"cv-{Guid.NewGuid():N}");
+        var hook = new AfterFirstOwnerProfileRead();
+        var run = await ArrangeAsync(
+            profileFile: ProfileFileKind.None, savedPreferences: "Fictional preferences.", approvable: true, cv: cv, interceptor: hook);
+        var configuration = run.Host.Services.GetRequiredService<IConfiguration>();
+        var approvedVolume = configuration[CostProjection.Volumes.RankedOffersPerDay];
+        await ApproveAsync(run, DateTimeOffset.UtcNow);
+        // The run starts on a volume no approval covers; while its startup owner_profile read is answered, the
+        // configuration reloads back to the approved volume.
+        configuration[CostProjection.Volumes.RankedOffersPerDay] = "11";
+        hook.Then = () =>
+        {
+            configuration[CostProjection.Volumes.RankedOffersPerDay] = approvedVolume;
+            return Task.CompletedTask;
+        };
+        var ownerVersion = await SavedVersionAsync(run.Database);
+
+        var first = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        var firstCalls = run.Ranking.Calls.ToList();
+        var (firstScores, firstDigests) = await VersionsAsync(run.Database);
+        await AddOfferAsync(run, "004", 50);
+        var second = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.Equal(1, hook.Fired);
+        Assert.Equal(RankingInputMode.Fallback, first.RankingInputMode);
+        Assert.Equal(3, firstCalls.Count);
+        Assert.All(firstCalls, c => Assert.Equal(string.Empty, CvSent(c)));
+        Assert.All(firstCalls, c => Assert.DoesNotContain(CvFirstLine, Assert.Single(c.Messages, m => m.Role == ChatRole.User).Text, StringComparison.Ordinal));
+        Assert.All(firstScores, v => Assert.Equal(ownerVersion, v));
+        Assert.Equal([ownerVersion], firstDigests);
+        Assert.Equal(RankingInputMode.CvBacked, second.RankingInputMode);
+        Assert.Equal(cv, CvSent(Assert.Single(run.Ranking.Calls.Skip(firstCalls.Count))));
+        Assert.Equal([await OfferIdAsync(run.Database, "004")], await ScoreOffersAsync(run.Database, ExpectedCvVersion(ownerVersion, cv)));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnApprovalExpiringWhileTheStartupSnapshotIsFixedStillHoldsForThatRunAndNotForTheNext()
+    {
+        var start = DateTimeOffset.UtcNow;
+        var time = new FakeTimeProvider(start);
+        var cv = FictionalCv($"cv-{Guid.NewGuid():N}");
+        var hook = new AfterFirstSnapshotAnchor();
+        var run = await ArrangeAsync(
+            profileFile: ProfileFileKind.None, savedPreferences: "Fictional preferences.", approvable: true, cv: cv, time: time, interceptor: hook);
+        // Valid when the run starts and expires one minute later; the clock moves two minutes on once the statement that
+        // fixes the run's database snapshot has executed, before its result is processed.
+        await ApproveAsync(run, start - CostApproval.Validity + TimeSpan.FromMinutes(1));
+        hook.Then = () =>
+        {
+            time.Advance(TimeSpan.FromMinutes(2));
+            return Task.CompletedTask;
+        };
+        var ownerVersion = await SavedVersionAsync(run.Database);
+        var cvVersion = ExpectedCvVersion(ownerVersion, cv);
+
+        var first = await run.Pipeline.RunAsync(time.GetUtcNow().AddDays(1), CancellationToken.None);
+        var firstCalls = run.Ranking.Calls.ToList();
+        var (firstScores, firstDigests) = await VersionsAsync(run.Database);
+        await AddOfferAsync(run, "004", 50);
+        var second = await run.Pipeline.RunAsync(time.GetUtcNow().AddDays(1), CancellationToken.None);
+
+        Assert.Equal(1, hook.Fired);
+        Assert.Equal(RankingInputMode.CvBacked, first.RankingInputMode);
+        Assert.Equal(3, firstCalls.Count);
+        Assert.All(firstCalls, c => Assert.Equal(cv, CvSent(c)));
+        Assert.Equal(3, firstScores.Count);
+        Assert.All(firstScores, v => Assert.Equal(cvVersion, v));
+        Assert.Equal([cvVersion], firstDigests);
+        Assert.Equal(RankingInputMode.Fallback, second.RankingInputMode);
+        var next = Assert.Single(run.Ranking.Calls.Skip(firstCalls.Count));
+        Assert.Equal(string.Empty, CvSent(next));
+        Assert.DoesNotContain(CvFirstLine, Assert.Single(next.Messages, m => m.Role == ChatRole.User).Text, StringComparison.Ordinal);
+        Assert.Equal([await OfferIdAsync(run.Database, "004")], await ScoreOffersAsync(run.Database, ownerVersion));
+    }
+
+    /// <summary>
+    /// Runs <see cref="Then"/> once, right after the host's first <c>SELECT 1</c> statement has executed: the statement the
+    /// run-start reader sends to fix its database snapshot.
+    /// </summary>
+    private sealed class AfterFirstSnapshotAnchor : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        private int _fired;
+
+        public Func<Task>? Then { get; set; }
+
+        public int Fired => Volatile.Read(ref _fired);
+
+        public override async ValueTask<int> NonQueryExecutedAsync(
+            System.Data.Common.DbCommand command,
+            Microsoft.EntityFrameworkCore.Diagnostics.CommandExecutedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Then is { } then
+                && string.Equals(command.CommandText.Trim(), "SELECT 1", StringComparison.Ordinal)
+                && Interlocked.CompareExchange(ref _fired, 1, 0) == 0)
+            {
+                await then();
+            }
+
+            return result;
+        }
+    }
+
     /// <summary>
     /// Runs <see cref="Then"/> once, right before the host's first owner_profile query is sent: after the run has started,
     /// before its startup profile read. The hook's own writes go through another connection.
