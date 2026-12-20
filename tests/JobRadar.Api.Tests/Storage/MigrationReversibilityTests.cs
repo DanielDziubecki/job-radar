@@ -687,8 +687,9 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
     }
 
     /// <summary>
-    /// Every column of every row of all thirteen tables, the search columns included, so applying and
-    /// reverting AddPgvectorStorage can be shown to keep the complete AddOfferSearchIndexes state.
+    /// Every column of every row of all thirteen tables, the search columns included and minus the scheduler's
+    /// last-run column (added by a later expand-only migration), so applying and reverting AddPgvectorStorage
+    /// can be shown to keep the complete AddOfferSearchIndexes state.
     /// </summary>
     private static async Task<List<string>> EveryRowIncludingSearchColumnsAsync(string connectionString)
     {
@@ -707,7 +708,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             UNION ALL SELECT 'approval ' || to_jsonb(a)::text FROM cost_approvals a
             UNION ALL SELECT 'profile ' || to_jsonb(p)::text FROM owner_profile p
             UNION ALL SELECT 'cv ' || to_jsonb(v)::text FROM owner_cv v
-            UNION ALL SELECT 'scheduler ' || to_jsonb(ps)::text FROM pipeline_scheduler ps
+            UNION ALL SELECT 'scheduler ' || (to_jsonb(ps) - 'last_run_started_at')::text FROM pipeline_scheduler ps
             ORDER BY 1
             """);
         Assert.Equal(16, rows.Count);
@@ -909,8 +910,9 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
     }
 
     /// <summary>
-    /// Every column of every row of all thirteen tables, minus the two search columns, so the same snapshot
-    /// compares the schema before Up, after Down and after Up again.
+    /// Every column of every row of all thirteen tables, minus the two search columns and the scheduler's
+    /// last-run column (each added by a later expand-only migration), so the same snapshot compares the schema
+    /// before Up, after Down and after Up again.
     /// </summary>
     private static async Task<List<string>> OriginalColumnRowsAsync(string connectionString)
     {
@@ -929,7 +931,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             UNION ALL SELECT 'approval ' || to_jsonb(a)::text FROM cost_approvals a
             UNION ALL SELECT 'profile ' || to_jsonb(p)::text FROM owner_profile p
             UNION ALL SELECT 'cv ' || to_jsonb(v)::text FROM owner_cv v
-            UNION ALL SELECT 'scheduler ' || to_jsonb(ps)::text FROM pipeline_scheduler ps
+            UNION ALL SELECT 'scheduler ' || (to_jsonb(ps) - 'last_run_started_at')::text FROM pipeline_scheduler ps
             ORDER BY 1
             """);
         Assert.Equal(16, rows.Count);
