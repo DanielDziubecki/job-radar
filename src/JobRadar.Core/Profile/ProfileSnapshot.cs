@@ -225,7 +225,7 @@ public sealed class RunStartInputsReader(
 /// <summary>
 /// The LLM settings the process's clients and jobs send with: the <see cref="LlmOptions"/> bound when the container was
 /// built (endpoint, models, limits, including the screening step's) and the bound <c>Ranking:MaxAttempts</c>,
-/// <c>Ranking:Cascade:Enabled</c> and <c>Extraction:MaxAttempts</c>.
+/// <c>Ranking:Cascade:Enabled</c>, <c>Ranking:PrefilterTopN</c> and <c>Extraction:MaxAttempts</c>.
 /// </summary>
 public sealed class EffectiveLlmSettings(LlmOptions llm, IOptions<RankingOptions> ranking, IOptions<ExtractionOptions> extraction)
 {
@@ -254,6 +254,7 @@ public sealed class EffectiveLlmSettings(LlmOptions llm, IOptions<RankingOptions
             [RankingOptions.SectionName + ":" + nameof(RankingOptions.MaxAttempts)] =
                 ranking.Value.MaxAttempts.ToString(System.Globalization.CultureInfo.InvariantCulture),
             [CostProjection.CascadeSetting] = ranking.Value.Cascade.Enabled ? "true" : "false",
+            [CostProjection.PrefilterSetting] = ranking.Value.PrefilterTopN.ToString(System.Globalization.CultureInfo.InvariantCulture),
             [ExtractionOptions.SectionName + ":" + nameof(ExtractionOptions.MaxAttempts)] =
                 extraction.Value.MaxAttempts.ToString(System.Globalization.CultureInfo.InvariantCulture),
         };

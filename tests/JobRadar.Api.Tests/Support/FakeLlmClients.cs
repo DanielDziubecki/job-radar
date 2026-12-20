@@ -277,6 +277,7 @@ public sealed class ScriptedEmbeddingGenerator : IEmbeddingGenerator<string, Emb
 {
     public const int DefaultDimensions = 64;
 
+    private readonly int _dimensions;
     private readonly ConcurrentQueue<FakeLlmCall> _calls = new();
     private readonly Dictionary<string, float[]> _scripts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _defaults = new(StringComparer.Ordinal);
@@ -287,6 +288,13 @@ public sealed class ScriptedEmbeddingGenerator : IEmbeddingGenerator<string, Emb
     private double? _costPerCall;
     private readonly Dictionary<int, Func<int, Task>> _beforeCall = [];
     private Func<int, Task>? _beforeEveryCall;
+
+    /// <summary>A generator whose unscripted one-hot vectors have <paramref name="dimensions" /> components.</summary>
+    public ScriptedEmbeddingGenerator(int dimensions = DefaultDimensions)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(dimensions, 1);
+        _dimensions = dimensions;
+    }
 
     public IReadOnlyList<FakeLlmCall> Calls => _calls.ToArray();
 
@@ -415,7 +423,7 @@ public sealed class ScriptedEmbeddingGenerator : IEmbeddingGenerator<string, Emb
         if (!_defaults.TryGetValue(input, out var index))
         {
             index = _defaults.Count;
-            if (index >= DefaultDimensions)
+            if (index >= _dimensions)
             {
                 throw new InvalidOperationException("Too many unscripted inputs for orthogonal default vectors.");
             }
@@ -423,7 +431,7 @@ public sealed class ScriptedEmbeddingGenerator : IEmbeddingGenerator<string, Emb
             _defaults[input] = index;
         }
 
-        var vector = new float[DefaultDimensions];
+        var vector = new float[_dimensions];
         vector[index] = 1f;
         return vector;
     }
