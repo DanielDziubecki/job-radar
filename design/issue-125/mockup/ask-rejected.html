@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ask · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="ask.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, home">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="12" cy="12" r="1.75" fill="currentColor"/>
+        </svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Main">
+        <a href="/digests/latest">Latest</a>
+        <a href="/digests">Archive</a>
+        <a href="/profile">Profile</a>
+        <a href="/cv">CV</a>
+        <a href="/ask" aria-current="page">Ask</a>
+      </nav>
+      <div class="session">
+        <span class="who" title="Signed in as">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Sign out</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>Ask · Not asked</p>
+        <h1>Ask the market <em>a question.</em></h1>
+        <p class="lead">Answers come from the offers the radar has stored, with links to the offers they rest on. When the archive can't back an answer, it says so.</p>
+
+        <div class="notice notice-stop" role="alert">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.5l9.5 16.5h-19z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M12 10v4.5M12 17.2v.1" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+          <p><strong>Nothing was asked.</strong> Shorten the question below and ask again.</p>
+        </div>
+
+        <form class="ask" method="post" action="/ask">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <div class="panel">
+            <label class="field-label" for="question">Your question</label>
+            <p class="field-hint" id="question-hint">
+              <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 7v4.5M8 4.6v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+              <span>Name what matters: stack, contract, rate, city, how recent. The question is not stored and never written to logs or traces.</span>
+            </p>
+            <textarea class="field" id="question" name="Question" rows="6" required aria-invalid="true" aria-describedby="question-error question-hint question-limit">I am a senior .NET engineer moving into AI engineering and I would like to understand the market in Poland before I start applying. Which companies have posted offers in the last two months that combine a .NET backend with real LLM, retrieval or agent work, rather than only mentioning AI in the company description? I am mostly interested in B2B contracts above 200 PLN per hour, either fully remote or hybrid from Warsaw or Kraków, and I would also like to know how those rates compare with permanent contracts at the same seniority, which skills come up most often next to .NET in those offers (Python, LangGraph, Semantic Kernel, vector databases, evaluation), whether the number of such offers is rising or falling month by month, and which of those companies posted more than one such role, because that might mean a team is growing rather than replacing one person who left. Please also tell me whether any of them mention a take-home task.</textarea>
+            <p class="field-error" id="question-error">
+              <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 4.5V9M8 11.4v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+              <span>The question is longer than 1,000 characters.</span>
+            </p>
+            <div class="editor-foot">
+              <span class="count count-over" id="question-limit"><strong>1,036</strong> of 1,000 characters</span>
+              <button class="btn btn-primary" type="submit">Ask</button>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+            <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
+            <line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/>
+            <circle class="blip" cx="24" cy="24" r="2.5"/>
+          </svg>
+          <span class="panel-label" id="usage-title">What a question needs</span>
+        </div>
+        <dl class="facts">
+          <div>
+            <dt>Blank</dt>
+            <dd>"Write a question first." Spaces alone don't count.</dd>
+          </div>
+          <div>
+            <dt>Too long</dt>
+            <dd>"The question is longer than 1,000 characters." Split it into two.</dd>
+          </div>
+          <div>
+            <dt>Nothing sent</dt>
+            <dd>A refused question is <strong>not sent</strong> to the answer service.</dd>
+          </div>
+          <div>
+            <dt>Privacy</dt>
+            <dd>Your question is not stored and never written to logs or traces.</dd>
+          </div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · private, single owner</div>
+  </footer>
+</body>
+</html>
