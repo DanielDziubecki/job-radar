@@ -4,12 +4,15 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Npgsql;
+using Pgvector;
 
 namespace JobRadar.Api.Tests.Storage;
 
 public sealed class MigrationReversibilityTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
-    private static readonly string[] LatestTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_profile", "pipeline_scheduler", "raw_offers"];
+    private static readonly string[] LatestTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
+    private static readonly string[] SchedulerTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_profile", "pipeline_scheduler", "raw_offers"];
+    private static readonly string[] ProfileEmbeddingColumns = ["profile_version bpchar NO", "model text NO", "text_hash bpchar NO", "embedding vector NO", "embedded_at timestamptz NO"];
     private static readonly string[] OwnerCvTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_profile", "raw_offers"];
     private static readonly string[] OwnerProfileTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_profile", "raw_offers"];
     private static readonly string[] CostApprovalTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "raw_offers"];
@@ -54,6 +57,19 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
 
         Assert.Equal(LatestTables, await OfferTablesPresentAsync(connectionString));
         Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(1L, await VectorExtensionCountAsync(connectionString));
+        var schema = await SchemaColumnsAsync(connectionString);
+        Assert.Contains(schema, line => line.StartsWith("offer_embeddings.vector _float4 NO", StringComparison.Ordinal));
+        Assert.Contains(schema, line => line.StartsWith("offer_embeddings.embedding vector YES", StringComparison.Ordinal));
+        Assert.Equal(
+            ProfileEmbeddingColumns,
+            schema.Where(line => line.StartsWith("profile_embeddings.", StringComparison.Ordinal))
+                .Select(line => line["profile_embeddings.".Length..].TrimEnd()).ToList());
+        // udt_name alone cannot tell dimensionless vector from vector(1536): check the declared types.
+        Assert.Equal(["vector"], await RowsAsync(connectionString,
+            "SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'profile_embeddings'::regclass AND attname = 'embedding'"));
+        Assert.Equal([$"vector({OfferEmbedding.SearchDimensions})"], await RowsAsync(connectionString,
+            "SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'offer_embeddings'::regclass AND attname = 'embedding'"));
         await using (var context = PostgresContainerFixture.NewContext(connectionString))
         {
             Assert.Equal(CompiledMigrationCount, (await context.Database.GetAppliedMigrationsAsync()).Count());
@@ -588,7 +604,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         // Scoped to its own target schema: setup and reapply both target AddPipelineScheduler explicitly, so the
         // later search columns never enter the row comparison.
         var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddPipelineScheduler");
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(SchedulerTables, await AllAppTablesAsync(connectionString));
         Assert.Equal(11, await HistoryCountAsync(connectionString));
         Assert.Equal(["1 False"], await SchedulerRowsAsync(connectionString));
         await SeedAllFourTablesAsync(connectionString);
@@ -619,10 +635,133 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
 
         await MigrateToAsync(connectionString, "AddPipelineScheduler");
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(SchedulerTables, await AllAppTablesAsync(connectionString));
         Assert.Equal(11, await HistoryCountAsync(connectionString));
         Assert.Equal(["1 False"], await SchedulerRowsAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryTableButCvRowsAsync(connectionString));
+    }
+
+    // ---- #115 AC1, AC3: AddPgvectorStorage adds and drops only profile_embeddings -------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddPgvectorStorageDropsOnlyProfileEmbeddingsAndReapplyingRecreatesItEmpty()
+    {
+        // Scoped to its own target schema: the database starts at AddOfferSearchIndexes, so applying
+        // AddPgvectorStorage alone must keep the complete existing state — every row with its search
+        // columns, and the offer HNSW index and sync trigger #126 created — and reverting must restore it.
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddOfferSearchIndexes");
+        Assert.Equal(12, await HistoryCountAsync(connectionString));
+        await SeedEveryTableWithSearchEmbeddingsAsync(connectionString);
+        var reference = await postgres.CreateDatabaseMigratedToAsync("AddOfferSearchIndexes");
+        var rowsBefore = await EveryRowIncludingSearchColumnsAsync(connectionString);
+        var machineryBefore = await SearchMachineryAsync(connectionString);
+        Assert.NotEmpty(machineryBefore);
+
+        await MigrateToLatestAsync(connectionString);
+
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Contains("profile_embeddings", await AllAppTablesAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowIncludingSearchColumnsAsync(connectionString));
+        Assert.Equal(machineryBefore, await SearchMachineryAsync(connectionString));
+
+        await SeedProfileEmbeddingAsync(connectionString);
+        Assert.Single(await RowsAsync(connectionString, "SELECT to_jsonb(p)::text FROM profile_embeddings p"));
+
+        await MigrateToAsync(connectionString, "AddOfferSearchIndexes");
+
+        Assert.Equal(12, await HistoryCountAsync(connectionString));
+        Assert.DoesNotContain("profile_embeddings", await AllAppTablesAsync(connectionString));
+        Assert.Equal(await SchemaColumnsAsync(reference), await SchemaColumnsAsync(connectionString));
+        Assert.Equal(1L, await VectorExtensionCountAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowIncludingSearchColumnsAsync(connectionString));
+        Assert.Equal(machineryBefore, await SearchMachineryAsync(connectionString));
+
+        await MigrateToLatestAsync(connectionString);
+
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Empty(await RowsAsync(connectionString, "SELECT to_jsonb(p)::text FROM profile_embeddings p"));
+        await AssertSearchColumnsFilledAsync(connectionString);
+        Assert.Equal(rowsBefore, await EveryRowIncludingSearchColumnsAsync(connectionString));
+        Assert.Equal(machineryBefore, await SearchMachineryAsync(connectionString));
+    }
+
+    /// <summary>
+    /// Every column of every row of all thirteen tables, the search columns included, so applying and
+    /// reverting AddPgvectorStorage can be shown to keep the complete AddOfferSearchIndexes state.
+    /// </summary>
+    private static async Task<List<string>> EveryRowIncludingSearchColumnsAsync(string connectionString)
+    {
+        var rows = await RowsAsync(
+            connectionString,
+            """
+            SELECT 'raw ' || to_jsonb(r)::text FROM raw_offers r
+            UNION ALL SELECT 'offer ' || to_jsonb(o)::text FROM offers o
+            UNION ALL SELECT 'range ' || to_jsonb(s)::text FROM offer_salary_ranges s
+            UNION ALL SELECT 'extraction ' || to_jsonb(e)::text FROM offer_extractions e
+            UNION ALL SELECT 'embedding ' || to_jsonb(m)::text FROM offer_embeddings m
+            UNION ALL SELECT 'score ' || to_jsonb(c)::text FROM offer_scores c
+            UNION ALL SELECT 'digest ' || to_jsonb(d)::text FROM digests d
+            UNION ALL SELECT 'item ' || to_jsonb(i)::text FROM digest_items i
+            UNION ALL SELECT 'feedback ' || to_jsonb(f)::text FROM digest_feedback f
+            UNION ALL SELECT 'approval ' || to_jsonb(a)::text FROM cost_approvals a
+            UNION ALL SELECT 'profile ' || to_jsonb(p)::text FROM owner_profile p
+            UNION ALL SELECT 'cv ' || to_jsonb(v)::text FROM owner_cv v
+            UNION ALL SELECT 'scheduler ' || to_jsonb(ps)::text FROM pipeline_scheduler ps
+            ORDER BY 1
+            """);
+        Assert.Equal(16, rows.Count);
+        return rows;
+    }
+
+    /// <summary>The offer search machinery #126 created: the index definitions, the sync trigger and both functions.</summary>
+    private static Task<List<string>> SearchMachineryAsync(string connectionString) => RowsAsync(
+        connectionString,
+        """
+        SELECT 'index ' || indexname || ' ' || indexdef FROM pg_indexes
+        WHERE schemaname = 'public' AND indexname IN ('IX_offer_embeddings_embedding', 'IX_offers_search_vector')
+        UNION ALL SELECT 'trigger ' || pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = 'offer_embeddings_sync_vector'
+        UNION ALL SELECT 'function ' || proname FROM pg_proc WHERE proname IN ('sync_offer_embedding_vector', 'offer_search_skills_text')
+        ORDER BY 1
+        """);
+
+    private static async Task SeedProfileEmbeddingAsync(string connectionString)
+    {
+        // Dimensionless storage: a short vector is as valid as the pinned model's 1536 elements.
+        float[] vector = [0.5f, 0.25f];
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "INSERT INTO profile_embeddings (profile_version, model, text_hash, embedding, embedded_at) "
+            + "VALUES (repeat('e', 64), 'fake/embed-a', repeat('b', 64), @vector::vector, now());",
+            connection);
+        command.Parameters.AddWithValue("vector", vector);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AProfileEmbeddingSavedThroughTheContextReadsBackWithItsVector()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        // Dimensionless storage: the entity and the column accept any dimension, not only the offer's 1536.
+        float[] vector = [0.5f, 0.25f, 0.125f];
+        var embeddedAt = new DateTimeOffset(2026, 12, 23, 9, 0, 0, TimeSpan.Zero);
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            context.ProfileEmbeddings.Add(new ProfileEmbedding(new string('e', 64), "fake/embed-a", new string('b', 64), new Vector(vector), embeddedAt));
+            await context.SaveChangesAsync();
+        }
+
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var stored = await fresh.ProfileEmbeddings.AsNoTracking().SingleAsync();
+            Assert.Equal(new string('e', 64), stored.ProfileVersion);
+            Assert.Equal("fake/embed-a", stored.Model);
+            Assert.Equal(new string('b', 64), stored.TextHash);
+            Assert.Equal(vector, stored.Embedding.ToArray());
+            Assert.Equal(embeddedAt, stored.EmbeddedAt);
+        }
     }
 
     // ---- #126 AC1, AC8: AddOfferSearchIndexes adds and drops only the search columns -------------------------
