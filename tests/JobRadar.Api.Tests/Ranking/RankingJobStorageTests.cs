@@ -868,6 +868,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
     [InlineData("""{"fit":"no"}""")]
     [InlineData("{\"fit\":\"\\ud800\"}")]
     [InlineData("""{"fit":"reject","fit":"maybe"}""")]
+    [InlineData("""{"fit":"reject","note":"an obvious misfit"}""")]
     [Trait("Category", "Integration")]
     public async Task AnInvalidScreeningAnswerSendsTheOfferToRankingAfterOneScreeningCall(string answer)
     {
@@ -1115,13 +1116,16 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         var profile = WriteProfile();
         var rejected = await SeedReadyAsync(db, "rejected");
         var maybe = await SeedReadyAsync(db, "maybe");
-        var rejectSentinel = $"screen-reject-sentinel-{Guid.NewGuid():N}";
-        var maybeSentinel = $"screen-maybe-sentinel-{Guid.NewGuid():N}";
+        var extra = await SeedReadyAsync(db, "extra");
+        var extraSentinel = $"screen-extra-sentinel-{Guid.NewGuid():N}";
         var reasonSentinel = $"reason-sentinel-{Guid.NewGuid():N}";
         var screening = new ScriptedChatClient()
-            .On(rejected.Marker, ScriptedAnswer.Reply($"{{\"fit\":\"reject\",\"note\":\"{rejectSentinel}\"}}"))
-            .On(maybe.Marker, ScriptedAnswer.Reply($"{{\"fit\":\"maybe\",\"note\":\"{maybeSentinel}\"}}"));
-        var ranking = new ScriptedChatClient().On(maybe.Marker, ScriptedAnswer.Reply(Answer(70, $"Fits well. {reasonSentinel}")));
+            .On(rejected.Marker, ScriptedAnswer.Reply("""{"fit":"reject"}"""))
+            .On(maybe.Marker, ScriptedAnswer.Reply("""{"fit":"maybe"}"""))
+            .On(extra.Marker, ScriptedAnswer.Reply($"{{\"fit\":\"reject\",\"note\":\"{extraSentinel}\"}}"));
+        var ranking = new ScriptedChatClient()
+            .On(maybe.Marker, ScriptedAnswer.Reply(Answer(70, $"Fits well. {reasonSentinel}")))
+            .On(extra.Marker, ScriptedAnswer.Reply(Answer(60, "Fits.")));
         var logs = new CollectingLoggerProvider();
         var activities = new ConcurrentQueue<Activity>();
         using var listener = new ActivityListener
@@ -1135,9 +1139,9 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
 
         var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
 
-        Assert.Equal((1, 1), (summary.ScreenedOut, summary.Scored));
+        Assert.Equal((1, 2), (summary.ScreenedOut, summary.Scored));
         string[] allowlist = [RankingJob.OfferIdTag, RankingJob.ProfileVersionTag, OfferScreen.OutcomeTag];
-        foreach (var (seeded, outcome) in new[] { (rejected, "reject"), (maybe, "maybe") })
+        foreach (var (seeded, outcome) in new[] { (rejected, "reject"), (maybe, "maybe"), (extra, "answer_extra_property") })
         {
             var span = Assert.Single(activities, a => a.OperationName == OfferScreen.SpanName && Equals(a.GetTagItem(RankingJob.OfferIdTag), seeded.OfferId));
             Assert.Subset(allowlist.ToHashSet(), span.TagObjects.Select(t => t.Key).ToHashSet());
@@ -1146,7 +1150,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         }
 
         var forbidden = profile.NonBlankLines
-            .Concat([profile.CvSentinel, profile.MustSentinel, profile.PrefSentinel, rejectSentinel, maybeSentinel, reasonSentinel, rejected.Marker, maybe.Marker])
+            .Concat([profile.CvSentinel, profile.MustSentinel, profile.PrefSentinel, extraSentinel, reasonSentinel, rejected.Marker, maybe.Marker, extra.Marker])
             .ToList();
         var texts = new List<string>();
         foreach (var activity in activities)
