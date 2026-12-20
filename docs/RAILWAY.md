@@ -170,7 +170,9 @@ failed) or 2 (refused, or bad arguments):
   and selects only from that earlier batch, with the same expectation. With either it adds `rehearsal_id=`, `batch_offers=`,
   `batch_embedded=` (offers with a current embedding for the configured model) and `batch_new_groups=` (dedup groups of
   the batch with no member outside it and in no earlier digest). `--preview` ranks and selects but writes no digest
-  and delivers nothing; it adds `preview_offer_ids=` (the would-be digest, in order). Both batch modes refuse with
+  and delivers nothing; it adds `preview_offer_ids=` (the would-be digest, in order). A rehearsal preview also adds
+  `preview_offer_companies=` (each top-N offer's company, comma-separated in the same order), so a Company filter can
+  be saved from the report alone. Both batch modes refuse with
   `refused=guard_closed` while the private-data guard is closed, before any query; `--rehearsal` refuses with
   `refused=folder_missing` without the folder. The guard is checked again once the run lock is held, so a guard that
   closed during the wait still refuses. Any other argument (a misspelled `--preview`, say) refuses with
@@ -227,7 +229,7 @@ see no `/app/Fixtures` and `run-pipeline --rehearsal` refuses with `refused=fold
 5. **Pause** once, for the whole rehearsal: `dotnet JobRadar.Worker.dll scheduler pause`. Wait for
    `scheduler=paused`. From here on, step 10 (resume) is **mandatory**, whatever happens, including an early abort.
 6. **Optional: rehearse with preview**: `dotnet JobRadar.Worker.dll run-pipeline --rehearsal --preview`. Note
-   `rehearsal_id` and `preview_offer_ids`; `digest_id` is `none`. Then publish that batch with
+   `rehearsal_id`, `preview_offer_ids` and `preview_offer_companies`; `digest_id` is `none`. Then publish that batch with
    `dotnet JobRadar.Worker.dll run-pipeline --batch <rehearsal_id>` (the quoted id); its digest is expected to list
    exactly `preview_offer_ids`, in order. This pair is a debugging aid, not part of the release-candidate check.
 7. **Release-candidate run 1**: `dotnet JobRadar.Worker.dll run-pipeline --rehearsal`. It passes when it exits 0 and
@@ -307,7 +309,8 @@ cost approval, a stored 👍, and a hard filter that removes an offer from the w
 unpublished batch**. Run it after #66 (M1-T7), #67 (M1-T8), #68 (M1-T9) and #71 (M1-T12) have merged and deployed,
 on a build that also carries this checklist's own worker evidence contracts (the part of #101 it ships):
 `scheduler status` (paused/running, run in progress, last scheduled run start), the run's `input_mode` (CV-backed or
-fallback) and the publishing run's hard-filter rejection ids. The helper and this checklist are gated on those
+fallback), the publishing run's hard-filter rejection ids and the rehearsal preview's offer-to-company mapping
+(`preview_offer_companies`). The helper and this checklist are gated on those
 contracts: `start` fails before any pause or write when `scheduler status` is unavailable, and the preflight below
 fails when the deployed SHA lacks a dependency. The live rehearsal is a post-deploy manual test (the factory cannot
 run real staging); production promotion stays as the factory does it (ADR-062).
@@ -315,7 +318,8 @@ run real staging); production promotion stays as the factory does it (ADR-062).
 The helper is `scripts/staging-check.sh`, with its SQL in `scripts/staging-check/`. `start` verifies the target,
 prints the active api and worker deployment ids and commit SHAs, writes a state file (start time, ids, commits,
 last scheduled run start) to a 0700 directory outside the repository
-(`${XDG_STATE_HOME:-~/.local/state}/job-radar/staging-check`), copies `owner_profile` and `owner_cv` into the
+(`${XDG_STATE_HOME:-~/.local/state}/job-radar/staging-check`; an `XDG_STATE_HOME` inside the checkout is refused),
+copies `owner_profile` and `owner_cv` into the
 ad-hoc `staging_check_owner_profile` and `staging_check_owner_cv` tables **inside the staging database** (no EF
 migration, nothing private on disk), then runs `scheduler pause` and confirms paused with no run in progress.
 `finish` verifies the target again, records the deployments and scheduler status **before** the restore and again
@@ -326,9 +330,12 @@ restores the owner rows in one transaction (deleting a row that did not exist be
 including a failed step, and raw database diagnostics (which can carry a failing row) never reach its output or
 files, and the restore transaction keeps them out of the Postgres server logs too: only ids, commits, dates, row
 counts and PASS/FAIL. Deployment evidence comes from the Railway deployment list itself: every history record's
-`id` and `createdAt`, and the selected active (newest SUCCESS) record's `meta.commitHash` (the CLI's real SHA
-field); a history record missing its id or createdAt, or an active record without a full 40-hex SHA, makes the list
-unusable. An older non-Git deployment without commit metadata is normal history and does not refuse the check.
+UUID `id` and `createdAt`, and the selected active (newest SUCCESS) record's `meta.commitHash` (the CLI's real SHA
+field); a history record missing its id or createdAt, an id that is not a Railway UUID, or an active record without
+a full 40-hex SHA, makes the list unusable. The scheduler's last scheduled run start must be a UTC timestamp (or
+`none`); any other value is refused as unavailable status. The wrong-project refusal is a fixed message: unexpected
+metadata values never reach the output or the state files. An older non-Git deployment without commit metadata is
+normal history and does not refuse the check.
 `start` records its time **before** the first deployment snapshot, so a deployment created during startup (while the
 worker SSH, the tunnel and the probe run) is newer than that cutoff and fails the check at `finish` even when the
 active id never changes.
@@ -368,7 +375,8 @@ and recovery all use this same verified connection.
      `last_scheduled_run_start=`. A refusal (`refused=bad_arguments`) means the build lacks the contracts: stop.
      `start` checks this too and fails before any pause or write.
    - `run-pipeline` prints the run's `input_mode` (CV-backed or fallback). Steps 5 and 7 below read it; a build
-     that does not print it cannot prove CV-backed ranking: stop.
+     that does not print it cannot prove CV-backed ranking: stop. A rehearsal preview also prints
+     `preview_offer_companies` beside `preview_offer_ids`; step 6 needs it to save the exact Company filter.
    - the publishing run prints its hard-filter rejection ids (count and ids, before scoring). Step 7 reads them;
      a build that does not print them cannot prove the top-N removal: stop.
    Missing evidence is a **failed preflight**, never a reason to substitute an unchanged digest id.
@@ -388,21 +396,24 @@ Run the worker commands inside the deployed staging worker container (`railway s
 whatever happens, including an early abort.
 
 1. `bash scripts/staging-check.sh start` — must exit 0. It refuses a wrong project, a missing staging service,
-   differing api/worker commits, an unusable deployment list (a history record without an id or createdAt, or an
-   active record without a full 40-hex `meta.commitHash`), an unreachable or unrelated database, or existing
-   `staging_check_*` tables (`unfinished check: run finish --result fail`), without pausing or writing and without
-   replacing an existing state file. If the pause cannot be confirmed it resumes itself; when it cannot confirm the
-   resume it prints `scheduler not resumed` and the recovery commands below.
+   differing api/worker commits, an unusable deployment list (a history record without a UUID id or createdAt, or
+   an active record without a full 40-hex `meta.commitHash`), a state directory inside the checkout, an unreachable
+   or unrelated database, or existing `staging_check_*` tables (`unfinished check: run finish --result fail`),
+   without pausing or writing and without replacing an existing state file. If the pause cannot be confirmed it
+   resumes itself; when it cannot confirm the resume it prints `scheduler not resumed` and the recovery commands
+   below.
 2. `dotnet JobRadar.Worker.dll cost-project` with the deployed pinned settings — **approval required** (exit 0,
    "Cost approval" above). No approval: fail, go to `finish --result fail`.
 3. On `/profile`: save **fictional** preferences containing a made-up canary word 1 (note it privately), and
    **clear all hard filters**.
 4. On `/cv`: upload a **fictional** CV containing a second made-up canary word 2.
 5. `dotnet JobRadar.Worker.dll run-pipeline --rehearsal --preview` — it must print the **CV-backed** input mode
-   (`input_mode`; a fallback mode, or no input mode at all, fails the check), the batch id (`rehearsal_id`) and the
-   would-be top N (`preview_offer_ids`). Pick one offer **from that list**, preferably one whose company is unique
-   in the batch.
-6. On `/profile`: save exactly **one Company hard filter** for that offer's company (everything else stays
+   (`input_mode`; a fallback mode, or no input mode at all, fails the check), the batch id (`rehearsal_id`), the
+   would-be top N (`preview_offer_ids`) and each top-N offer's company (`preview_offer_companies`, comma-separated
+   in the same order as the ids). Pick one offer **from that list**, preferably one whose company is unique in the
+   batch; note its id and the company printed at the same position.
+6. On `/profile`: save exactly **one Company hard filter** with the company printed for the chosen id in step 5 —
+   the exact value from `preview_offer_companies`, never a guess from a fixture name (everything else stays
    cleared).
 7. Publish the **same, still unpublished batch**: `dotnet JobRadar.Worker.dll run-pipeline --batch <rehearsal_id>`.
    It must not print the fallback input mode, and its hard-filter rejection report must name **exactly the chosen
@@ -414,8 +425,12 @@ whatever happens, including an early abort.
 10. **Compare the baseline** (preflight step 4): every baseline digest is still listed on `/digests`, and the
     baseline rated item still shows the same vote where one existed (otherwise not applicable). Any mismatch:
     `finish --result fail`, never `--result pass`.
-11. **Search for both canaries** in the Railway logs of **both** services (`api` and `worker`, staging) and in the
-    Langfuse traces: neither canary may appear. A hit is a private-data leak: fail.
+11. **Find the rehearsal traces, then search for both canaries.** In Langfuse (project `job-radar`), first find
+    the trace of the preview run and the trace of the publishing run (service `job-radar-worker`, around the times
+    you ran them; the one-shot command exports them without the scheduler running). If either trace is missing,
+    an empty canary search proves nothing: fail. Then search for both canaries in the Railway logs of **both**
+    services (`api` and `worker`, staging) and in the Langfuse traces: neither canary may appear. A hit is a
+    private-data leak: fail.
 12. `bash scripts/staging-check.sh finish --digest <digest_id> --result pass` — it records the deployments and
     scheduler status before the restore and again after it, immediately before resuming, restores the owner rows,
     resumes, confirms running and prints the evidence line. PASS only when everything held **and** a numeric digest
@@ -447,7 +462,8 @@ The check **fails** (evidence FAIL, `finish --result fail`) when any of these ho
 - the chosen offer appears in the published digest;
 - the 👍 is not stored after a reload;
 - a baseline digest is missing from `/digests`, or an earlier vote that existed changed;
-- a canary appears in a staging log or a Langfuse trace;
+- a canary appears in a staging log or a Langfuse trace, or a rehearsal trace (the preview or the publishing run)
+  is missing from Langfuse, so the canary search proves nothing;
 - `--result pass` is given without a numeric digest id;
 - the restore fails, or the scheduler cannot be confirmed running after the resume.
 
