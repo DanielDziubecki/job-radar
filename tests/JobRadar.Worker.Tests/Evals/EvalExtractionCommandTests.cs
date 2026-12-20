@@ -214,6 +214,33 @@ public sealed class EvalExtractionCommandTests : IDisposable
 
     [Fact]
     [Trait("Category", "Integration")]
+    public async Task AMeanRequiredSkillsF1OfExactly09FromPartialMatchesPassesTheInclusiveThreshold()
+    {
+        // Two partial matches: 17 of 20 skills shared (F1 = 17/20) and 19 of 20 (F1 = 19/20). The mathematical
+        // mean is exactly 0.9, but a double sum and division yields 0.8999999999999999; the gate must still pass.
+        var expected = Enumerable.Range(1, 20).Select(i => $"skill-{i}").ToArray();
+        var seventeenShared = new JsonArray(expected.Take(17).Select(s => (JsonNode)s).Append("other-a").Append("other-b").Append("other-c").ToArray());
+        var nineteenShared = new JsonArray(expected.Take(19).Select(s => (JsonNode)s).Append("other-a").ToArray());
+        var dataset = NewDataset(
+            Case("case-1", skills: new JsonArray(expected.Select(s => (JsonNode)s).ToArray())),
+            Case("case-2", skills: new JsonArray(expected.Select(s => (JsonNode)s).ToArray())));
+        var outFile = OutFile();
+        var client = Client(
+            ("case-1", ScriptedAnswer.Reply(Answer("case-1", skills: seventeenShared))),
+            ("case-2", ScriptedAnswer.Reply(Answer("case-2", skills: nineteenShared))));
+
+        var run = await RunAsync(["eval", "extraction", "--dataset", dataset, "--out", outFile], client);
+
+        Assert.Equal(0, run.ExitCode);
+        using var metrics = Metrics(outFile);
+        Assert.Equal(100m, metrics.RootElement.GetProperty("salaryExactPercent").GetDecimal());
+        Assert.Equal(0.9d, metrics.RootElement.GetProperty("requiredSkillsF1").GetDouble());
+        Assert.True(metrics.RootElement.GetProperty("passed").GetBoolean());
+        Assert.Equal("status=passed", run.Lines[^1]);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
     public async Task ARequiredSkillsF1JustBelow09ThatRoundsUpTo09StillExitsOne()
     {
         // Seventeen perfect cases, two with F1 = 0, and one with 1023 of 1024 skills shared on each side
@@ -243,8 +270,12 @@ public sealed class EvalExtractionCommandTests : IDisposable
         Assert.Equal(1, run.ExitCode);
         using var metrics = Metrics(outFile);
         Assert.Equal(100m, metrics.RootElement.GetProperty("salaryExactPercent").GetDecimal());
-        Assert.Equal(0.9d, metrics.RootElement.GetProperty("requiredSkillsF1").GetDouble());
+        // The JSON holds the measured score the gate used, below the threshold; only stdout rounds for display.
+        var storedF1 = metrics.RootElement.GetProperty("requiredSkillsF1").GetDouble();
+        Assert.Equal(0.899951171875d, storedF1);
+        Assert.True(storedF1 < 0.9d);
         Assert.False(metrics.RootElement.GetProperty("passed").GetBoolean());
+        Assert.Contains("required_skills_f1=0.9", run.Lines);
         Assert.Equal("status=below_threshold", run.Lines[^1]);
     }
 
@@ -282,9 +313,13 @@ public sealed class EvalExtractionCommandTests : IDisposable
         using var metrics = Metrics(outFile);
         var root = metrics.RootElement;
         Assert.Equal(20000, root.GetProperty("cases").GetInt32());
-        Assert.Equal(95m, root.GetProperty("salaryExactPercent").GetDecimal());
+        // The JSON holds the measured score the gate used, below the threshold; only stdout rounds for display.
+        var storedSalary = root.GetProperty("salaryExactPercent").GetDecimal();
+        Assert.Equal(94.995m, storedSalary);
+        Assert.True(storedSalary < 95m);
         Assert.Equal(1d, root.GetProperty("requiredSkillsF1").GetDouble());
         Assert.False(root.GetProperty("passed").GetBoolean());
+        Assert.Contains("salary_exact_percent=95.00", run.Lines);
         Assert.Equal("status=below_threshold", run.Lines[^1]);
     }
 
@@ -313,8 +348,9 @@ public sealed class EvalExtractionCommandTests : IDisposable
         Assert.Equal(2, root.GetProperty("failures").GetInt32());
         Assert.Equal(1, root.GetProperty("failureReasons").GetProperty("answer_not_json").GetInt32());
         Assert.Equal(1, root.GetProperty("failureReasons").GetProperty("request_failed").GetInt32());
-        Assert.Equal(33.33m, root.GetProperty("salaryExactPercent").GetDecimal());
-        Assert.Equal(0.3333d, root.GetProperty("requiredSkillsF1").GetDouble());
+        // One of three cases exact and one of three F1 = 1: the measured thirds, not display-rounded values.
+        Assert.InRange(root.GetProperty("salaryExactPercent").GetDecimal(), 33.3333m, 33.3334m);
+        Assert.InRange(root.GetProperty("requiredSkillsF1").GetDouble(), 0.33333d, 0.33334d);
         Assert.Equal(0.005m, root.GetProperty("costUsd").GetDecimal());
         Assert.Equal(0, root.GetProperty("callsWithoutReportedCost").GetInt32());
     }
@@ -558,6 +594,56 @@ public sealed class EvalExtractionCommandTests : IDisposable
         }
 
         Assert.Empty(client.Calls);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task BlankOrFlagOptionValuesAreRefusedBeforeAnyHostIsBuilt()
+    {
+        var dataset = NewDataset(Case("case-1"));
+        var outFile = OutFile();
+        var client = Client(("case-1", ScriptedAnswer.Reply(Answer("case-1"))));
+        string[][] invocations =
+        [
+            ["eval", "extraction", "--dataset", dataset, "--out", ""],
+            ["eval", "extraction", "--dataset", dataset, "--out", "   "],
+            ["eval", "extraction", "--dataset", dataset, "--out", "--model", "vendor-x/model-1"],
+            ["eval", "extraction", "--dataset", "", "--out", outFile],
+            ["eval", "extraction", "--dataset", "--out", outFile],
+            ["eval", "extraction", "--dataset", dataset, "--out"],
+        ];
+
+        foreach (var args in invocations)
+        {
+            var hookCalled = false;
+            var run = await RunAsync(args, client, _ => hookCalled = true);
+
+            Assert.Equal(2, run.ExitCode);
+            Assert.Contains("refused=bad_arguments", run.Lines);
+            Assert.False(hookCalled);
+        }
+
+        Assert.Empty(client.Calls);
+        Assert.False(File.Exists(outFile));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ADatasetReadFailureExitsThreeWithATypeOnlyDiagnostic()
+    {
+        // A dangling symlink is enumerated as a case file but cannot be read: an I/O failure before any host
+        // is built must exit 3 with a type-only diagnostic, never a runtime crash carrying the local path.
+        var directory = Directory.CreateDirectory(Path.Combine(_root, Guid.NewGuid().ToString("N"))).FullName;
+        File.CreateSymbolicLink(Path.Combine(directory, "cases.jsonl"), "missing-target.jsonl");
+        var client = Client(("case-1", ScriptedAnswer.Reply(Answer("case-1"))));
+
+        var run = await RunAsync(["eval", "extraction", "--dataset", directory, "--out", OutFile()], client);
+
+        Assert.Equal(3, run.ExitCode);
+        Assert.Contains("status=failed", run.Lines);
+        Assert.Contains(nameof(FileNotFoundException), run.StandardError);
+        Assert.Empty(client.Calls);
+        AssertNoContent(run, directory);
     }
 
     // ---- AC9: host-setting overrides never reach configuration ------------------------------------------------------------

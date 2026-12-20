@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using JobRadar.Core.Extraction;
@@ -32,8 +33,12 @@ internal static partial class EvalExtractionCommand
     /// <summary>The plan's quality bar: salary fields exactly correct on at least 95% of cases.</summary>
     public const decimal SalaryExactPercentThreshold = 95m;
 
-    /// <summary>The plan's quality bar: mean required-skills F1 at least 0.9.</summary>
-    public const double RequiredSkillsF1Threshold = 0.9;
+    /// <summary>The plan's quality bar: mean required-skills F1 at least 0.9, compared as the exact fraction 9/10.</summary>
+    public const double RequiredSkillsF1Threshold = (double)F1ThresholdNumerator / F1ThresholdDenominator;
+
+    private const long F1ThresholdNumerator = 9;
+
+    private const long F1ThresholdDenominator = 10;
 
     private const string LoggerCategory = "JobRadar.Worker.Evals." + nameof(EvalExtractionCommand);
 
@@ -70,20 +75,16 @@ internal static partial class EvalExtractionCommand
             switch (args[i])
             {
                 case "--dataset":
-                    valid &= dataset is null && i + 1 < args.Length;
-                    dataset = i + 1 < args.Length ? args[++i] : string.Empty;
+                    TakeValue(args, ref i, ref valid, ref dataset);
                     break;
                 case "--out":
-                    valid &= outFile is null && i + 1 < args.Length;
-                    outFile = i + 1 < args.Length ? args[++i] : string.Empty;
+                    TakeValue(args, ref i, ref valid, ref outFile);
                     break;
                 case "--prompt":
-                    valid &= prompt is null && i + 1 < args.Length;
-                    prompt = i + 1 < args.Length ? args[++i] : string.Empty;
+                    TakeValue(args, ref i, ref valid, ref prompt);
                     break;
                 case "--model":
-                    valid &= model is null && i + 1 < args.Length;
-                    model = i + 1 < args.Length ? args[++i] : string.Empty;
+                    TakeValue(args, ref i, ref valid, ref model);
                     break;
                 default:
                     // Unknown, repeated and Key=Value arguments (including --Llm:*) are never read as host configuration.
@@ -92,7 +93,8 @@ internal static partial class EvalExtractionCommand
             }
         }
 
-        valid &= dataset is not null && outFile is not null;
+        valid &= dataset is not null && outFile is not null
+            && !string.IsNullOrWhiteSpace(dataset) && !string.IsNullOrWhiteSpace(outFile);
         if (!valid || dataset is null || outFile is null)
         {
             return Invalid("bad_arguments");
@@ -174,7 +176,8 @@ internal static partial class EvalExtractionCommand
             var chatOptions = new ChatOptions { ResponseFormat = ExtractedOfferParser.ResponseFormat, ModelId = arguments.Model };
             var exact = 0;
             var failures = 0;
-            var f1Sum = 0d;
+            var f1Numerator = BigInteger.Zero;
+            var f1Denominator = BigInteger.One;
             var cost = 0m;
             var callsWithoutCost = 0;
             var reasons = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -235,17 +238,19 @@ internal static partial class EvalExtractionCommand
                     exact++;
                 }
 
-                f1Sum += SkillsF1(extracted.RequiredSkills, evalCase.RequiredSkills);
+                var (numerator, denominator) = SkillsF1(extracted.RequiredSkills, evalCase.RequiredSkills);
+                AddF1(ref f1Numerator, ref f1Denominator, numerator, denominator);
             }
 
             var total = arguments.Cases.Count;
-            // The gate reads the unrounded scores; rounding is for display only, so a score just below a cutoff
-            // can never round up into a pass.
-            var salaryExactPercentRaw = exact * 100m / total;
-            var requiredSkillsF1Raw = f1Sum / total;
-            var passed = salaryExactPercentRaw >= SalaryExactPercentThreshold && requiredSkillsF1Raw >= RequiredSkillsF1Threshold;
-            var salaryExactPercent = Math.Round(salaryExactPercentRaw, 2);
-            var requiredSkillsF1 = Math.Round(requiredSkillsF1Raw, 4);
+            // The gate reads the measured scores: the salary rate as decimal, the mean F1 as an exact rational, so
+            // a mathematical mean of exactly 0.9 passes even when a double sum lands at 0.8999999999999999. The JSON
+            // holds these unrounded scores; rounding is for the human-readable stdout report only.
+            var salaryExactPercent = exact * 100m / total;
+            var f1DenominatorTotal = f1Denominator * total;
+            var requiredSkillsF1 = (double)f1Numerator / (double)f1DenominatorTotal;
+            var passed = salaryExactPercent >= SalaryExactPercentThreshold
+                && f1Numerator * F1ThresholdDenominator >= f1DenominatorTotal * F1ThresholdNumerator;
             var failureReasons = new JsonObject();
             foreach (var (reason, count) in reasons.OrderBy(pair => pair.Key, StringComparer.Ordinal))
             {
@@ -276,8 +281,8 @@ internal static partial class EvalExtractionCommand
             var report = new List<string>
             {
                 string.Create(CultureInfo.InvariantCulture, $"cases={total}"),
-                string.Create(CultureInfo.InvariantCulture, $"salary_exact_percent={salaryExactPercent}"),
-                string.Create(CultureInfo.InvariantCulture, $"required_skills_f1={requiredSkillsF1}"),
+                string.Create(CultureInfo.InvariantCulture, $"salary_exact_percent={Math.Round(salaryExactPercent, 2)}"),
+                string.Create(CultureInfo.InvariantCulture, $"required_skills_f1={Math.Round(requiredSkillsF1, 4)}"),
                 string.Create(CultureInfo.InvariantCulture, $"failures={failures}"),
                 string.Create(CultureInfo.InvariantCulture, $"cost_usd={cost}"),
                 string.Create(CultureInfo.InvariantCulture, $"calls_without_reported_cost={callsWithoutCost}"),
@@ -301,6 +306,21 @@ internal static partial class EvalExtractionCommand
     }
 
     private static Arguments Invalid(string reason) => new(false, reason, string.Empty, string.Empty, 0, null, []);
+
+    /// <summary>
+    /// Takes the next argument as an option value only when it exists and is not another flag. A missing value or a
+    /// flag in value position refuses the invocation, so a blank --out can never reach a paid call or the file write.
+    /// </summary>
+    private static void TakeValue(string[] args, ref int index, ref bool valid, ref string? target)
+    {
+        if (target is not null || index + 1 >= args.Length || args[index + 1].StartsWith("--", StringComparison.Ordinal))
+        {
+            valid = false;
+            return;
+        }
+
+        target = args[++index];
+    }
 
     /// <summary>Reads one JSONL case; any malformed shape is a refusal, never a thrown parse error with case text.</summary>
     private static bool TryReadCase(string line, out EvalCase evalCase)
@@ -449,18 +469,34 @@ internal static partial class EvalExtractionCommand
         return true;
     }
 
-    /// <summary>F1 over trimmed, ordinal-ignore-case sets; both empty scores 1, one empty scores 0.</summary>
-    private static double SkillsF1(IReadOnlyList<string> extracted, IReadOnlyList<string> expected)
+    /// <summary>
+    /// F1 over trimmed, ordinal-ignore-case sets as the exact fraction 2·shared/(extracted+expected); both empty
+    /// scores 1, one empty scores 0. The fraction keeps the mean exact at the inclusive cutoff.
+    /// </summary>
+    private static (long Numerator, long Denominator) SkillsF1(IReadOnlyList<string> extracted, IReadOnlyList<string> expected)
     {
         var extractedSet = extracted.Select(skill => skill.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var expectedSet = expected.Select(skill => skill.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (extractedSet.Count == 0 && expectedSet.Count == 0)
         {
-            return 1d;
+            return (1, 1);
         }
 
         var shared = extractedSet.Count(expectedSet.Contains);
-        return 2d * shared / (extractedSet.Count + expectedSet.Count);
+        return (2L * shared, extractedSet.Count + expectedSet.Count);
+    }
+
+    /// <summary>Adds one case's exact F1 fraction to the running sum, reduced so the denominators stay small.</summary>
+    private static void AddF1(ref BigInteger numerator, ref BigInteger denominator, long caseNumerator, long caseDenominator)
+    {
+        numerator = numerator * caseDenominator + caseNumerator * denominator;
+        denominator *= caseDenominator;
+        var gcd = BigInteger.GreatestCommonDivisor(numerator, denominator);
+        if (gcd > BigInteger.One)
+        {
+            numerator /= gcd;
+            denominator /= gcd;
+        }
     }
 
     /// <summary>The cost OpenRouter reported on a response, read the way <see cref="ExtractionJob"/> reads it.</summary>
