@@ -423,23 +423,36 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
     public async Task AOneShotRehearsalPreviewEmitsThePipelineRunSpanWithNoCanaryInAnySpan()
     {
         var database = await postgres.CreateMigratedDatabaseAsync();
-        await SaveProfileAsync(database);
-        var canary = TelemetryCanary.Create();
+        var preferencesCanary = TelemetryCanary.Create();
+        var cvCanary = TelemetryCanary.Create();
+        await SaveProfileAsync(database, $"Fictional preferences for a rehearsal {preferencesCanary}.");
+        await SaveCvAsync(database, $"Fictional CV of Ottoline Fenwick {cvCanary}.\nTen years of made-up .NET work on invented search products.");
+        var settings = CvBackedSettings();
+        await ApproveCostAsync(database, settings);
+        var ranking = Ranking();
         var spans = new InMemorySpans();
 
-        var run = await RunAsync(["run-pipeline", "--rehearsal", "--preview"], database, fixtures: ShippedFixturesWithCanaryTemplate(canary), spans: spans);
+        var run = await RunAsync(["run-pipeline", "--rehearsal", "--preview"], database, fixtures: ShippedFixtures(), ranking: ranking, settings: settings, spans: spans);
 
         Assert.Equal(0, run.ExitCode);
+        // CV-backed mode under the approval, and the ranking calls really carried the canary-bearing CV: the canary
+        // search below proves redaction on the traced command, not an empty run that never touched the private text.
+        Assert.Equal("cv", run.Report["input_mode"]);
+        Assert.Contains(ranking.Calls, c => c.Messages.Any(m => m.Role == ChatRole.User && m.Text.Contains(cvCanary.Value, StringComparison.Ordinal)));
+
         // The command builds its host without starting it: it must initialize tracing itself, or no rehearsal span
         // reaches Langfuse and an empty canary search there proves nothing.
         Assert.Contains(spans.Spans, s => s.Activity.DisplayName == DailyPipeline.RunSpanName);
         Assert.All(spans.Spans, s => Assert.Equal(TelemetryServiceCollectionExtensions.WorkerServiceName, s.ServiceName));
         foreach (var span in spans.Spans)
         {
-            Assert.All(span.Activity.TagObjects, tag => Assert.DoesNotContain(canary.Value, tag.Value?.ToString() ?? string.Empty, StringComparison.Ordinal));
-            foreach (var ev in span.Activity.Events)
+            foreach (var canary in new[] { preferencesCanary, cvCanary })
             {
-                Assert.All(ev.Tags, tag => Assert.DoesNotContain(canary.Value, tag.Value?.ToString() ?? string.Empty, StringComparison.Ordinal));
+                Assert.All(span.Activity.TagObjects, tag => Assert.DoesNotContain(canary.Value, tag.Value?.ToString() ?? string.Empty, StringComparison.Ordinal));
+                foreach (var ev in span.Activity.Events)
+                {
+                    Assert.All(ev.Tags, tag => Assert.DoesNotContain(canary.Value, tag.Value?.ToString() ?? string.Empty, StringComparison.Ordinal));
+                }
             }
         }
     }
@@ -697,10 +710,10 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         return folder;
     }
 
-    private static async Task SaveProfileAsync(string database)
+    private static async Task SaveProfileAsync(string database, string preferences = "Fictional preferences for a rehearsal.")
     {
         await using var context = PostgresContainerFixture.NewContext(database);
-        await OwnerProfileStore.SaveAsync(context, "Fictional preferences for a rehearsal.", DateTimeOffset.UtcNow, CancellationToken.None);
+        await OwnerProfileStore.SaveAsync(context, preferences, DateTimeOffset.UtcNow, CancellationToken.None);
     }
 
     /// <summary>An extracted, scored, unpublished offer of a public source that ranks above every rehearsal offer.</summary>
