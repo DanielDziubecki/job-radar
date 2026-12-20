@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ask · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="ask.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, home">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="12" cy="12" r="1.75" fill="currentColor"/>
+        </svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Main">
+        <a href="/digests/latest">Latest</a>
+        <a href="/digests">Archive</a>
+        <a href="/profile">Profile</a>
+        <a href="/cv">CV</a>
+        <a href="/ask" aria-current="page">Ask</a>
+      </nav>
+      <div class="session">
+        <span class="who" title="Signed in as">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Sign out</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Ask · Answered</p>
+        <h1>Ask the market <em>a question.</em></h1>
+        <p class="lead">Answers come from the offers the radar has stored, with links to the offers they rest on. When the archive can't back an answer, it says so.</p>
+
+        <form class="ask" method="post" action="/ask">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <div class="panel">
+            <label class="field-label" for="question">Your question</label>
+            <p class="field-hint" id="question-hint">
+              <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 7v4.5M8 4.6v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+              <span>Name what matters: stack, contract, rate, city, how recent. The question is not stored and never written to logs or traces.</span>
+            </p>
+            <textarea class="field" id="question" name="Question" rows="4" maxlength="1000" required aria-describedby="question-hint question-limit">Which companies hire .NET engineers for AI work on B2B above 200 PLN per hour in Warsaw?</textarea>
+            <div class="editor-foot">
+              <span class="count" id="question-limit"><strong>88</strong> of 1,000 characters</span>
+              <button class="btn btn-primary" type="submit">Ask again</button>
+            </div>
+          </div>
+        </form>
+
+        <section class="answer" aria-labelledby="answer-title">
+          <p class="answer-head" id="answer-title">Answer</p>
+          <p class="answer-text">Three companies posted offers in the last 30 days that match: a .NET backend with LLM or retrieval work, B2B, at least 200 PLN per hour, Warsaw or hybrid from Warsaw. Northwind Analytics pays the most, up to 260 PLN per hour. The rates below come from the archive, not from an estimate.</p>
+
+          <h2 id="sources-title">Sources</h2>
+          <ol class="sources" aria-labelledby="sources-title">
+            <li>
+              <div>
+                <a class="source-title" href="https://jobs.example.test/offers/northwind-senior-dotnet-ai-platform-engineer">Senior .NET Engineer, AI Platform and Retrieval Services (hybrid, Warsaw) · Northwind Analytics</a>
+                <span class="source-url">jobs.example.test/offers/northwind-senior-dotnet-ai-platform-engineer</span>
+              </div>
+            </li>
+            <li>
+              <div>
+                <a class="source-title" href="https://jobs.example.test/offers/contoso-llm-backend-dotnet">LLM Backend Developer (.NET) · Contoso Labs</a>
+                <span class="source-url">jobs.example.test/offers/contoso-llm-backend-dotnet</span>
+              </div>
+            </li>
+            <li class="unlinked">
+              <div>
+                <span class="source-title">Lead Engineer, Applied AI · Fabrikam Systems</span><span class="unlinked-tag">no link</span>
+                <span class="source-url">ftp://files.example.test/fabrikam-lead-applied-ai</span>
+              </div>
+            </li>
+          </ol>
+
+          <h2>Computed from the archive</h2>
+          <figure class="result">
+            <div class="result-scroll" role="region" aria-labelledby="result-1" tabindex="0">
+              <table>
+                <caption id="result-1">B2B rates per hour, .NET + AI, Warsaw, last 30 days</caption>
+                <thead>
+                  <tr><th scope="col">Company</th><th scope="col">Offers</th><th scope="col">Min PLN/h</th><th scope="col">Max PLN/h</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td>Northwind Analytics</td><td>2</td><td>210</td><td>260</td></tr>
+                  <tr><td>Contoso Labs</td><td>1</td><td>200</td><td>240</td></tr>
+                  <tr><td>Fabrikam Systems</td><td>1</td><td>205</td><td>230</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </figure>
+        </section>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+            <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
+            <line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/>
+            <circle class="blip" cx="24" cy="24" r="2.5"/>
+          </svg>
+          <span class="panel-label" id="usage-title">How answers work</span>
+        </div>
+        <dl class="facts">
+          <div>
+            <dt>Sources</dt>
+            <dd>Every claim links to <strong>the offers</strong> it comes from. A source without a web address is listed, not linked.</dd>
+          </div>
+          <div>
+            <dt>Numbers</dt>
+            <dd>Counts and medians are computed from the archive, shown as a table, never estimated.</dd>
+          </div>
+          <div>
+            <dt>No guess</dt>
+            <dd>When the archive holds too little, the answer is <strong>Not enough data</strong>.</dd>
+          </div>
+          <div>
+            <dt>Privacy</dt>
+            <dd>Your question is not stored and never written to logs or traces.</dd>
+          </div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · private, single owner</div>
+  </footer>
+</body>
+</html>

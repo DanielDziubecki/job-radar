@@ -1,0 +1,94 @@
+using JobRadar.Core.Market;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.RazorPages;
+
+namespace JobRadar.Api.Pages;
+
+/// <summary>What /ask shows.</summary>
+public enum AskPageState
+{
+    /// <summary>The empty question form (GET).</summary>
+    Empty,
+
+    /// <summary>The form with the question again and the answer below it.</summary>
+    Answered,
+
+    /// <summary>The form re-rendered with the submitted question and a validation message; nothing was asked.</summary>
+    Rejected,
+}
+
+/// <summary>
+/// GET and POST /ask, owner only (the fallback policy): one market question to <see cref="IMarketQuestionService"/>.
+/// The question is posted with the form's antiforgery token, never in a query string, and is validated on the server
+/// (1–1,000 characters after trimming). A refused question re-renders the form with 200 and a fixed message; a valid
+/// one shows the answer. Each POST logs one content-free event (the answer's status, or the refusal reason, and the
+/// length), never the question text. Market questions read the offer archive, so no private-data guard applies.
+/// </summary>
+public sealed partial class AskModel(IMarketQuestionService questions, ILogger<AskModel> logger) : PageModel
+{
+    /// <summary>The most characters a question may hold after trimming.</summary>
+    public const int MaxQuestionLength = 1000;
+
+    /// <summary>The message of a blank question.</summary>
+    public const string BlankMessage = "Write a question first.";
+
+    /// <summary>The message of a too-long question.</summary>
+    public const string TooLongMessage = "The question is longer than 1,000 characters.";
+
+    /// <summary>What the page shows.</summary>
+    public AskPageState State { get; private set; }
+
+    /// <summary>The question in the box: empty on GET, the submitted question after a POST. Bound from the form body only, never the query string.</summary>
+    [BindProperty]
+    [FromForm]
+    public string? Question { get; set; }
+
+    /// <summary>The answer the service gave, or null when none was asked.</summary>
+    public MarketAnswer? Answer { get; private set; }
+
+    /// <summary>The validation message of a refused question.</summary>
+    public string? Error { get; private set; }
+
+    /// <summary>The length the counter shows (after trimming).</summary>
+    public int Length { get; private set; }
+
+    /// <summary>Shows the empty question form.</summary>
+    public void OnGet()
+    {
+        State = AskPageState.Empty;
+    }
+
+    /// <summary>Asks the question, or re-renders the form with the reason it was refused.</summary>
+    public async Task<IActionResult> OnPostAsync(CancellationToken cancellationToken)
+    {
+        var trimmed = (Question ?? string.Empty).Trim();
+        Length = trimmed.Length;
+        if (trimmed.Length == 0)
+        {
+            LogQuestionRejected(logger, "blank", Length);
+            State = AskPageState.Rejected;
+            Error = BlankMessage;
+            return Page();
+        }
+
+        if (trimmed.Length > MaxQuestionLength)
+        {
+            LogQuestionRejected(logger, "too_long", Length);
+            State = AskPageState.Rejected;
+            Error = TooLongMessage;
+            return Page();
+        }
+
+        Answer = await questions.AskAsync(trimmed, cancellationToken);
+        var status = Answer.Status.ToString();
+        LogQuestionAnswered(logger, status, Length);
+        State = AskPageState.Answered;
+        return Page();
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "market question answered: {Status}, length {Length}")]
+    private static partial void LogQuestionAnswered(ILogger logger, string status, int length);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "market question rejected: {Reason}, length {Length}")]
+    private static partial void LogQuestionRejected(ILogger logger, string reason, int length);
+}
