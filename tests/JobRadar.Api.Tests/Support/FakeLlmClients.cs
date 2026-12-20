@@ -166,6 +166,14 @@ public sealed class RecordingHttpHandler : HttpMessageHandler
     }
 }
 
+/// <summary>Canned Langfuse prompt-API answers for a fake "Langfuse" handler (M1-T7).</summary>
+public static class FakeLangfuse
+{
+    /// <summary>A text-prompt body as GET /api/public/v2/prompts/{name} returns it.</summary>
+    public static HttpResponseMessage TextPrompt(string name, int version, string text) =>
+        RecordingHttpHandler.Json(HttpStatusCode.OK, System.Text.Json.JsonSerializer.Serialize(new { name, version, type = "text", prompt = text }));
+}
+
 /// <summary>One scripted answer of the <see cref="ScriptedChatClient"/>: a text with an optional reported cost, or an exception.</summary>
 public sealed record ScriptedAnswer(string? Text, double? Cost, Exception? Exception)
 {
