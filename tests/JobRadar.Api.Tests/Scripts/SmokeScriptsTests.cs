@@ -108,6 +108,87 @@ public sealed partial class SmokeScriptsTests
     }
 
     [Fact]
+    public void TheRailwayIaCGivesTheApiTheWorkersOpenRouterKeyByReference()
+    {
+        var railway = File.ReadAllText(Path.Combine(ScriptLayout.FindRepoRoot(), ".railway", "railway.ts"));
+
+        // #132 AC1: the api takes the worker's OpenRouter key by Railway reference, never a key value,
+        // and keeps its two existing variables with their shared expressions.
+        var api = ApiServiceBlock().Match(railway);
+        Assert.True(api.Success, "no api service block in .railway/railway.ts");
+        Assert.Contains("Llm__ApiKey: { value: \"${{worker.Llm__ApiKey}}\" }", api.Value, StringComparison.Ordinal);
+        Assert.Contains("ConnectionStrings__JobRadar: { value: connectionString }", api.Value, StringComparison.Ordinal);
+        Assert.Contains("Digest__FeedbackBaseUrl: { value: feedbackBaseUrl }", api.Value, StringComparison.Ordinal);
+
+        // #132 AC4: exactly one managed key in the whole file, on the api; the worker's stays in Railway.
+        var managed = ManagedVariable().Matches(railway).Select(m => m.Groups[1].Value).ToList();
+        Assert.Single(managed, name => name == "Llm__ApiKey");
+        var worker = WorkerServiceBlock().Match(railway);
+        Assert.True(worker.Success, "no worker service block in .railway/railway.ts");
+        Assert.DoesNotContain(ManagedVariable().Matches(worker.Value), m => m.Groups[1].Value == "Llm__ApiKey");
+        foreach (var prefix in new[] { "Llm__Steps__", "Llm__Embeddings__", "Llm__Limits__" })
+        {
+            Assert.DoesNotContain(managed, name => name.StartsWith(prefix, StringComparison.Ordinal));
+        }
+        Assert.DoesNotContain("sk-" + "or-", railway, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheRailwayIaCKeepsTheApisMarketModelSettingsInRailway()
+    {
+        var railway = File.ReadAllText(Path.Combine(ScriptLayout.FindRepoRoot(), ".railway", "railway.ts"));
+        var ignore = IgnoreList().Match(railway);
+        Assert.True(ignore.Success, "no ignore list in .railway/railway.ts");
+
+        // #132 AC2: the api's market models, embedding model and limits live only in Railway.
+        foreach (var entry in new[]
+        {
+            "api/Llm__Steps__MarketClassify__Model",
+            "api/Llm__Steps__MarketFilters__Model",
+            "api/Llm__Steps__MarketRerank__Model",
+            "api/Llm__Steps__MarketAnswer__Model",
+            "api/Llm__Embeddings__Model",
+            "api/Llm__Limits__*",
+        })
+        {
+            Assert.Contains($"\"{entry}\"", ignore.Value, StringComparison.Ordinal);
+        }
+
+        // #132 AC3: every entry the ignore list has on main stays.
+        foreach (var entry in new[]
+        {
+            "RAILWAY_*",
+            "worker/Llm__ApiKey",
+            "Digest__LinkSigningKey",
+            "Auth__*",
+            "ForwardedHeaders__*",
+            "Telemetry__*",
+            "worker/Profile__Path",
+            "worker/Llm__Steps__*",
+            "worker/Llm__Embeddings__*",
+            "worker/Llm__Limits__*",
+            "worker/CostProjection__*",
+            "worker/Extraction__MaxAttempts",
+            "worker/Ranking__MaxAttempts",
+            "worker/Ranking__Cascade__*",
+            "worker/Prompts__*",
+            "PrivateData__*",
+            "worker/Ingestion__Sources__fixture__*",
+        })
+        {
+            Assert.Contains($"\"{entry}\"", ignore.Value, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>The <c>const api = service("api", …);</c> call, up to its closing <c>});</c>.</summary>
+    [GeneratedRegex(@"const api = service\(""api"",[\s\S]*?\n  \}\);")]
+    private static partial Regex ApiServiceBlock();
+
+    /// <summary>The <c>const worker = service("worker", …);</c> call, up to its closing <c>});</c>.</summary>
+    [GeneratedRegex(@"const worker = service\(""worker"",[\s\S]*?\n  \}\);")]
+    private static partial Regex WorkerServiceBlock();
+
+    [Fact]
     public void TheRailwayIaCDeclaresTheOnePostgresResourceFromThePinnedPgvectorImage()
     {
         var root = ScriptLayout.FindRepoRoot();
