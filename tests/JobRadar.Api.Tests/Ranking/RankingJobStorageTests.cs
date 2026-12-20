@@ -1348,25 +1348,39 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         var profile = WriteProfile();
         var offers = await SeedTenAsync(db);
         var fake = RankingForAll(offers);
-        var embeddings = PrefilterEmbeddings(profile, offers);
+        // The three nearest sit at non-consecutive ids and include the last-seeded (highest-id) offer, so a job
+        // that kept the three lowest ids regardless of similarity would fail this test.
+        var nearest = new[] { offers[1], offers[4], offers[9] };
+        var embeddings = new ScriptedEmbeddingGenerator(OfferEmbedding.SearchDimensions)
+            .On(profile.PrefSentinel, Unit(0))
+            .On(offers[1].Marker, Unit(0))
+            .On(offers[4].Marker, Near(1f))
+            .On(offers[9].Marker, Near(2f));
+        var axis = 2;
+        foreach (var offer in offers.Except(nearest))
+        {
+            embeddings.On(offer.Marker, Unit(axis++));
+        }
+
         await using var services = BuildServices(db, profile, fake, prefilterTopN: 3, embeddings: embeddings);
 
         var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.Equal(3, fake.Calls.Count);
-        foreach (var kept in offers.Take(3))
+        foreach (var kept in nearest)
         {
             Assert.Single(fake.CallsFor(kept.Marker));
         }
 
-        foreach (var cut in offers.Skip(3))
+        foreach (var cut in offers.Except(nearest))
         {
             Assert.Empty(fake.CallsFor(cut.Marker));
         }
 
         Assert.Equal((3, 3, 7), (summary.Processed, summary.Scored, summary.Prefiltered));
         await using var context = PostgresContainerFixture.NewContext(db);
-        Assert.Equal(3, await context.OfferScores.CountAsync(s => s.Status == ScoreStatus.Succeeded));
+        var succeededIds = await context.OfferScores.Where(s => s.Status == ScoreStatus.Succeeded).Select(s => s.OfferId).OrderBy(id => id).ToListAsync();
+        Assert.Equal(nearest.Select(o => o.OfferId).OrderBy(id => id).ToList(), succeededIds);
     }
 
     // ---- M1-T3 AC2: the cut rows survive a PostgreSQL write ----------------------------------------------
@@ -1573,7 +1587,17 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
             Assert.Single(embeddings.InputsFor(offers[i].Marker));
         }
 
-        Assert.All(embeddings.Calls.Where(c => !c.ProfileData), c => Assert.False(c.ProfileData));
+        Assert.All(embeddings.Calls.Where(c => !c.ProfileData), c => Assert.All(c.Inputs, i => Assert.DoesNotContain(profile.PrefSentinel, i, StringComparison.Ordinal)));
+        // Each offer-embedding call is identified by its own offer's marker and must be unmarked; the profile call
+        // is identified independently by the profile sentinel and must be marked.
+        for (var i = 3; i < 10; i++)
+        {
+            var offerCall = Assert.Single(embeddings.Calls, c => c.Inputs.Any(input => input.Contains(offers[i].Marker, StringComparison.Ordinal)));
+            Assert.False(offerCall.ProfileData);
+        }
+
+        var profileCall = Assert.Single(embeddings.Calls, c => c.Inputs.Any(input => input.Contains(profile.PrefSentinel, StringComparison.Ordinal)));
+        Assert.True(profileCall.ProfileData);
         await using var context = PostgresContainerFixture.NewContext(db);
         var rows = await context.OfferEmbeddings.AsNoTracking().ToDictionaryAsync(e => e.OfferId);
         Assert.Equal(10, rows.Count);
@@ -1619,11 +1643,27 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         var profile = WriteProfile();
         var offers = await SeedTenAsync(db);
         var recorder = new CommandTextRecorder();
-        await using var services = BuildServices(db, profile, RankingForAll(offers), prefilterTopN: 3, embeddings: PrefilterEmbeddings(profile, offers), interceptor: recorder);
+        // The nearest three are non-consecutive ids, so the assertion below also proves the query's result is used.
+        var nearest = new[] { offers[1], offers[4], offers[9] };
+        var embeddings = new ScriptedEmbeddingGenerator(OfferEmbedding.SearchDimensions)
+            .On(profile.PrefSentinel, Unit(0))
+            .On(offers[1].Marker, Unit(0))
+            .On(offers[4].Marker, Near(1f))
+            .On(offers[9].Marker, Near(2f));
+        var axis = 2;
+        foreach (var offer in offers.Except(nearest))
+        {
+            embeddings.On(offer.Marker, Unit(axis++));
+        }
+
+        await using var services = BuildServices(db, profile, RankingForAll(offers), prefilterTopN: 3, embeddings: embeddings, interceptor: recorder);
 
         await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.Contains(recorder.Commands, c => c.Contains("<=>", StringComparison.Ordinal) && c.Contains("ORDER BY", StringComparison.Ordinal));
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var succeededIds = await context.OfferScores.Where(s => s.Status == ScoreStatus.Succeeded).Select(s => s.OfferId).OrderBy(id => id).ToListAsync();
+        Assert.Equal(nearest.Select(o => o.OfferId).OrderBy(id => id).ToList(), succeededIds);
     }
 
     // ---- M1-T3 AC10: spans and logs stay content-free with the prefilter on -------------------------------
@@ -1825,6 +1865,104 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         Assert.Single(embeddings.Calls);
         await using var context = PostgresContainerFixture.NewContext(db);
         Assert.False(await context.OfferScores.AnyAsync(s => s.Status == ScoreStatus.Cut));
+    }
+
+    // ---- M1-T3 review: a stale vector on an oversized offer cannot take a slot ---------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AOversizedOfferWithAStaleCloseVectorCannotDisplaceAComparableOfferFromTheKeptSlots()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        // The oversized offer's current canonical text is over the embedding limit, but it keeps an old, very close
+        // vector for the pinned model. The comparable offer's fresh vector is a little farther from the profile.
+        var staleBig = await SeedReadyAsync(db, "stale-big", filler: new string('x', 800));
+        var comparable = await SeedReadyAsync(db, "comparable");
+        var far = await SeedReadyAsync(db, "far");
+        await SeedEmbeddingAsync(db, staleBig, EmbedModel, new string('f', 64), Unit(0));
+        var offers = new List<Seeded> { staleBig, comparable, far };
+        var fake = RankingForAll(offers);
+        var embeddings = new ScriptedEmbeddingGenerator(OfferEmbedding.SearchDimensions)
+            .On(profile.PrefSentinel, Unit(0))
+            .On(comparable.Marker, Near(1f))
+            .On(far.Marker, Unit(5));
+        await using var services = BuildServices(db, profile, fake, prefilterTopN: 1, embeddings: embeddings,
+            extraSettings: new Dictionary<string, string?> { ["Llm:Limits:Embeddings:MaxInputTokens"] = "512" });
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Equal((1, 2), (summary.Scored, summary.Prefiltered));
+        Assert.Single(fake.CallsFor(comparable.Marker));
+        Assert.Empty(fake.CallsFor(staleBig.Marker));
+        Assert.Empty(fake.CallsFor(far.Marker));
+        // The oversized offer is never embedded, and its stale vector does not take the slot.
+        Assert.Empty(embeddings.InputsFor(staleBig.Marker));
+        await using var context = PostgresContainerFixture.NewContext(db);
+        Assert.Equal(ScoreStatus.Succeeded, (await context.OfferScores.SingleAsync(s => s.OfferId == comparable.OfferId)).Status);
+        Assert.Equal(ScoreStatus.Cut, (await context.OfferScores.SingleAsync(s => s.OfferId == staleBig.OfferId)).Status);
+        Assert.Equal(ScoreStatus.Cut, (await context.OfferScores.SingleAsync(s => s.OfferId == far.OfferId)).Status);
+    }
+
+    // ---- M1-T3 review: a cached profile vector cannot bypass the embedding limit -------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ACachedProfileVectorOverALoweredEmbeddingLimitSkipsThePrefilterAndRanksEveryOffer()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var prefSentinel = $"pref-sentinel-{Guid.NewGuid():N}";
+        var preferences = $"Teams of five to nine engineers {prefSentinel} " + new string('ż', 300);
+        OwnerProfile row;
+        await using (var seed = PostgresContainerFixture.NewContext(db))
+        {
+            row = OwnerProfile.Create(preferences, DateTimeOffset.UtcNow);
+            seed.OwnerProfiles.Add(row);
+            await seed.SaveChangesAsync();
+        }
+
+        var snapshot = ProfileSnapshot.FromDatabase(row);
+        var first = new List<Seeded> { await SeedReadyAsync(db, "a"), await SeedReadyAsync(db, "b"), await SeedReadyAsync(db, "c") };
+        var firstEmbeddings = new ScriptedEmbeddingGenerator(OfferEmbedding.SearchDimensions)
+            .On(prefSentinel, Unit(0))
+            .On(first[0].Marker, Unit(0))
+            .On(first[1].Marker, Near(1f))
+            .On(first[2].Marker, Unit(5));
+        await using (var services = BuildServices(db, WriteProfile(), RankingForAll(first), prefilterTopN: 1, embeddings: firstEmbeddings))
+        {
+            await services.GetRequiredService<IRankingJob>().RunAsync(snapshot, CancellationToken.None);
+        }
+
+        // The profile vector is now cached for this version.
+        Assert.Single(firstEmbeddings.InputsFor(prefSentinel));
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            Assert.True(await context.ProfileEmbeddings.AnyAsync(p => p.ProfileVersion == snapshot.Version));
+        }
+
+        // A later run lowers the embedding limit below the persisted profile's byte length and has new due offers.
+        var fresh = new List<Seeded> { await SeedReadyAsync(db, "d"), await SeedReadyAsync(db, "e"), await SeedReadyAsync(db, "f") };
+        var fake = RankingForAll(fresh);
+        var embeddings = new ScriptedEmbeddingGenerator(OfferEmbedding.SearchDimensions)
+            .On(prefSentinel, Unit(0))
+            .On(fresh[0].Marker, Unit(0))
+            .On(fresh[1].Marker, Near(1f))
+            .On(fresh[2].Marker, Unit(5));
+        var logs = new CollectingLoggerProvider();
+        await using var run = BuildServices(db, WriteProfile(), fake, logs: logs, prefilterTopN: 1, embeddings: embeddings,
+            extraSettings: new Dictionary<string, string?> { ["Llm:Limits:Embeddings:MaxInputTokens"] = "512" });
+
+        var summary = await run.GetRequiredService<IRankingJob>().RunAsync(snapshot, CancellationToken.None);
+
+        Assert.Equal((3, 0), (summary.Scored, summary.Prefiltered));
+        Assert.Equal(3, fake.Calls.Count);
+        Assert.Empty(embeddings.InputsFor(prefSentinel));
+        var reason = Assert.Single(logs.Entries, e => e.State.Any(p => p.Key == "Reason" && Equals(p.Value, "profile_too_large")));
+        Assert.DoesNotContain(preferences, string.Join('\n', reason.AllText()), StringComparison.Ordinal);
+        await using var after = PostgresContainerFixture.NewContext(db);
+        // Only the two Cut rows from the first run exist; the cached profile row is untouched.
+        Assert.Equal(2, await after.OfferScores.CountAsync(s => s.Status == ScoreStatus.Cut));
+        Assert.Equal(1, await after.ProfileEmbeddings.CountAsync(p => p.ProfileVersion == snapshot.Version));
     }
 
     // ---- helpers ----------------------------------------------------------------------------------------
@@ -2131,11 +2269,12 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         string[]? requiredSkills = null,
         SalaryRange? salary = null,
         Guid? group = null,
-        bool setGroup = true)
+        bool setGroup = true,
+        string filler = "")
     {
         var externalId = $"{label}-{Guid.NewGuid():N}";
         var marker = $"marker-{Guid.NewGuid():N}";
-        var payload = Payload(externalId, marker);
+        var payload = Payload(externalId, marker, filler);
         var hash = Hash(payload);
         var title = $"Synthetic Engineer {label}";
         await using var context = PostgresContainerFixture.NewContext(connectionString);
@@ -2226,8 +2365,8 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         return updated;
     }
 
-    private static string Payload(string externalId, string marker) =>
-        $$"""{ "externalId": "{{externalId}}", "content": "Made-up offer for tests {{marker}}." }""";
+    private static string Payload(string externalId, string marker, string filler = "") =>
+        $$"""{ "externalId": "{{externalId}}", "content": "Made-up offer for tests {{marker}}.{{filler}}" }""";
 
     private static string Hash(string payload) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
 
