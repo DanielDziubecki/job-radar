@@ -800,7 +800,9 @@ public sealed partial class CvUploadEndpointTests(PostgresContainerFixture postg
                     }
                 });
             });
-            factory.UseKestrel(0);
+            // UseKestrel(0) leaves Kestrel's default localhost:5000 endpoint, a fixed port shared with any
+            // concurrent test run; an explicit 127.0.0.1:0 binds a truly dynamic loopback port.
+            factory.UseKestrel(options => options.Listen(IPAddress.Loopback, 0));
             factory.StartServer();
             using var probe = factory.CreateClient();
             var client = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false })
