@@ -1,3 +1,4 @@
+using JobRadar.Core.Llm;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -22,6 +23,7 @@ public static class ExtractionServiceCollectionExtensions
             .Bind(configuration.GetSection(ExtractionOptions.SectionName))
             .ValidateOnStart();
         services.TryAddSingleton<IExtractionJob, ExtractionJob>();
+        services.AddJobRadarPrompts(configuration);
         return services;
     }
 }
