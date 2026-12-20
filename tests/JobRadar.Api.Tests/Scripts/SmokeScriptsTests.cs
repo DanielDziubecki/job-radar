@@ -799,13 +799,17 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
         var workerDeployments = IndexOf(calls, "railway deployment list --service worker");
         var connect = IndexOf(calls, "railway connect postgres --environment staging --ssh --tunnel-only");
         var probe = IndexOf(calls, "SELECT 'probe=1'");
+        var identity = IndexOf(calls, "current_database()");
         var backup = IndexOf(calls, "backup.sql");
         var pause = IndexOf(calls, "scheduler pause");
         var statusAfterPause = LastIndexOf(calls, "scheduler status");
         Assert.True(
             target >= 0 && target < apiDeployments && apiDeployments < workerDeployments && workerDeployments < connect
-            && connect < probe && probe < backup && backup < pause && pause < statusAfterPause,
+            && connect < probe && probe < identity && identity < backup && backup < pause && pause < statusAfterPause,
             Describe(run));
+        // The identity call itself must ask for the user too: the stub answers dbuser whenever current_database()
+        // appears, so a query without current_user would pass the mismatch tests without ever verifying the user.
+        Assert.Contains("current_user", calls[identity], StringComparison.Ordinal);
         Assert.Contains($"api deployment=11111111-1111-4111-8111-111111111111 commit={StagingCheckLayout.Commit}", run.StandardOutput, StringComparison.Ordinal);
         Assert.Contains($"worker deployment=22222222-2222-4222-8222-222222222222 commit={StagingCheckLayout.Commit}", run.StandardOutput, StringComparison.Ordinal);
         var state = layout.ReadStateFile();
@@ -1303,10 +1307,18 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
         using var layout = new StagingCheckLayout();
 
         // The psql stub exits 3 unless the inherited PGHOSTADDR/PGHOST/PGPORT/PGPASSWORD/PGSERVICE/PGOPTIONS are
-        // cleared and the verified staging credentials are exported: both steps must still succeed.
-        var start = layout.Run("start", ambientLibpq: true);
+        // cleared and the verified staging credentials are exported: both steps must still succeed. The three
+        // libpq file settings are set here too (the fixture strips inherited PG*), so the stub's check that they
+        // are cleared is exercised rather than passing vacuously.
+        var ambientFiles = new Dictionary<string, string>
+        {
+            ["PGSERVICEFILE"] = Path.Combine(layout.Root, "ambient-pgservice-file"),
+            ["PGSYSCONFDIR"] = Path.Combine(layout.Root, "ambient-sysconf-dir"),
+            ["PGPASSFILE"] = Path.Combine(layout.Root, "ambient-pgpass-file"),
+        };
+        var start = layout.Run("start", ambientLibpq: true, extraEnv: ambientFiles);
         Assert.Equal(0, start.ExitCode);
-        var finish = layout.Run("finish --digest 42 --result pass", ambientLibpq: true);
+        var finish = layout.Run("finish --digest 42 --result pass", ambientLibpq: true, extraEnv: ambientFiles);
         Assert.Equal(0, finish.ExitCode);
         Assert.Contains("result=PASS", finish.StandardOutput, StringComparison.Ordinal);
     }
@@ -1700,6 +1712,21 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
     }
 
     [BashNodeFact]
+    public void StartStopsBeforeBackupOrPauseWhenTheTunnelReachesADifferentUser()
+    {
+        using var layout = new StagingCheckLayout();
+
+        // The database name matches, but the connected user is not the staging service's PGUSER: the identity
+        // probe must refuse on the user alone, before any write or pause.
+        var run = layout.Run("start", extraEnv: new Dictionary<string, string> { ["STUB_DB_USER"] = "another-user" });
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("database identity", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "backup.sql") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
     public void StartStopsBeforeBackupOrPauseWhenTheDatabaseIsUnreachable()
     {
         using var layout = new StagingCheckLayout();
@@ -1710,6 +1737,50 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
         Assert.Contains("not reachable", run.StandardError, StringComparison.Ordinal);
         Assert.True(IndexOf(run.Calls, "backup.sql") < 0, Describe(run));
         Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void FinishStopsBeforeRestoreWhenTheTunnelReachesAnotherDatabase()
+    {
+        using var layout = new StagingCheckLayout();
+        var start = layout.Run("start");
+        Assert.Equal(0, start.ExitCode);
+
+        // The tunnel now reaches a reachable database that is not the staging service: finish must refuse the
+        // restore on the identity mismatch, print FAIL with reason=connection_failed, and still resume.
+        var run = layout.Run("finish --result fail", extraEnv: new Dictionary<string, string> { ["STUB_DB_NAME"] = "unrelated-db" });
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("database identity", run.StandardError, StringComparison.Ordinal);
+        var evidence = run.StandardOutput.Split('\n').Where(line => line.StartsWith("staging-check date=", StringComparison.Ordinal)).ToList();
+        var line = Assert.Single(evidence);
+        Assert.Contains("result=FAIL", line, StringComparison.Ordinal);
+        Assert.Contains("reason=connection_failed", line, StringComparison.Ordinal);
+        var calls = run.Calls.Skip(start.Calls.Count).ToList();
+        Assert.True(IndexOf(calls, "restore.sql") < 0, Describe(run));
+        Assert.True(IndexOf(calls, "scheduler resume") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void FinishStopsBeforeRestoreWhenTheDatabaseIsUnreachable()
+    {
+        using var layout = new StagingCheckLayout();
+        var start = layout.Run("start");
+        Assert.Equal(0, start.ExitCode);
+
+        // The staging database is no longer reachable through the tunnel: finish must refuse the restore, print
+        // FAIL with reason=connection_failed, and still resume the scheduler.
+        var run = layout.Run("finish --result fail", extraEnv: new Dictionary<string, string> { ["STUB_PROBE_EXIT"] = "1" });
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("not reachable", run.StandardError, StringComparison.Ordinal);
+        var evidence = run.StandardOutput.Split('\n').Where(line => line.StartsWith("staging-check date=", StringComparison.Ordinal)).ToList();
+        var line = Assert.Single(evidence);
+        Assert.Contains("result=FAIL", line, StringComparison.Ordinal);
+        Assert.Contains("reason=connection_failed", line, StringComparison.Ordinal);
+        var calls = run.Calls.Skip(start.Calls.Count).ToList();
+        Assert.True(IndexOf(calls, "restore.sql") < 0, Describe(run));
+        Assert.True(IndexOf(calls, "scheduler resume") >= 0, Describe(run));
     }
 
     [BashNodeFact]
