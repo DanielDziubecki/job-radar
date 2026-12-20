@@ -148,6 +148,58 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         Assert.DoesNotContain(x.Title, second.HtmlBody, StringComparison.Ordinal);
     }
 
+    // ---- M1-T12 AC3, AC4: a shown group's repost is not republished; an undated new offer is -----------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ARepostJoiningAPublishedOffersGroupIsNotListedWhileANewOfferWithNoPostedDateIs()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var group = Guid.NewGuid();
+        var shown = await SeedAsync(db, "shown", group: group);
+        await ScoreAsync(db, shown, profile.Version, 80);
+        await using var services = BuildServices(db, profile);
+        var composer = services.GetRequiredService<IDigestComposer>();
+        var first = await composer.ComposeAsync(profile.Snapshot, CancellationToken.None);
+        Assert.Equal([shown.OfferId], first.Items.Select(i => i.OfferId));
+        var repost = await SeedAsync(db, "repost", group: group);
+        await ScoreAsync(db, repost, profile.Version, 99);
+        var undated = await SeedAsync(db, "undated");
+        await ScoreAsync(db, undated, profile.Version, 40);
+
+        var second = await composer.ComposeAsync(profile.Snapshot, CancellationToken.None);
+
+        await using var context = PostgresContainerFixture.NewContext(db);
+        Assert.Null((await context.Offers.AsNoTracking().SingleAsync(o => o.Id == undated.OfferId)).PostedDate);
+        Assert.Equal([undated.OfferId], second.Items.Select(i => i.OfferId));
+        Assert.DoesNotContain(repost.Title, second.HtmlBody, StringComparison.Ordinal);
+        Assert.DoesNotContain(shown.Title, second.HtmlBody, StringComparison.Ordinal);
+    }
+
+    // ---- M1-T12 AC5: scores of a run whose digest was never published stay eligible ------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task OffersScoredForADigestThatFailedBeforeItsCommitAreListedByTheNextCompose()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var offer = await SeedAsync(db, "unpublished");
+        await ScoreAsync(db, offer, profile.Version, 80);
+        await using (var failing = BuildServices(db, profile, interceptor: new FailingCommitInterceptor()))
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(
+                () => failing.GetRequiredService<IDigestComposer>().ComposeAsync(profile.Snapshot, CancellationToken.None));
+        }
+
+        await using var services = BuildServices(db, profile);
+
+        var next = await services.GetRequiredService<IDigestComposer>().ComposeAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Equal([offer.OfferId], next.Items.Select(i => i.OfferId));
+    }
+
     // ---- AC4: every field and both links per offer -----------------------------------------------------
 
     [Fact]

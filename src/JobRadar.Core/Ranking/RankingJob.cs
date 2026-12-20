@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
-using JobRadar.Core.Deduplication;
 using JobRadar.Core.Llm;
 using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
@@ -34,8 +33,9 @@ public interface IRankingJob
 /// <summary>
 /// The outcome of one run. <see cref="Processed"/> = <see cref="Scored"/> + <see cref="Failed"/>.
 /// <see cref="Deferred"/> offers hit an LLM request failure and are tried again next run. <see cref="Rejected"/>
-/// offers failed a deal-breaker and were not sent. <see cref="Ineligible"/> canonical offers have no Succeeded
-/// extraction for their raw offer's current content. <see cref="Skipped"/> offers already have a row for their
+/// offers failed a deal-breaker and were not sent. <see cref="Ineligible"/> canonical offers of a group never shown
+/// have no Succeeded extraction for their raw offer's current content. Offers whose dedup group was already shown in a
+/// published digest are not candidates (<see cref="PreScoreCandidates"/>) and are in no count. <see cref="Skipped"/> offers already have a row for their
 /// current content and this profile version. <see cref="TotalCostUsd"/> sums every cost the model reported
 /// (deferred offers included); <see cref="CallsWithoutReportedCost"/> counts responses without one.
 /// <see cref="CostPerThousandOffersUsd"/> is the total cost per 1,000 processed offers, null when none was processed.
@@ -60,8 +60,8 @@ public sealed record RankingRunSummary(
 }
 
 /// <summary>
-/// Takes each canonical offer (<see cref="DedupGroupQueries.CanonicalOffers"/>) whose raw offer was extracted
-/// successfully for its current content, applies <see cref="HardFilter"/>, and sends the offers that pass to the
+/// Takes each pre-score candidate (<see cref="PreScoreCandidates.Of"/>: canonical, dedup group never in a published
+/// digest, raw offer extracted successfully for its current content, no date cutoff), applies <see cref="HardFilter"/>, and sends the offers that pass to the
 /// <see cref="IChatClient"/> keyed <see cref="LlmSteps.Ranking"/> with the embedded ranking prompt, a JSON-schema
 /// response format and the profile-data marker. A valid answer is stored in <c>offer_scores</c> for the offer and
 /// the snapshot's profile version (<see cref="ProfileSnapshot.Version"/>); an answer that stays invalid after
@@ -153,26 +153,24 @@ public sealed partial class RankingJob(
             // Both queries read one snapshot; it ends before any model call.
             var snapshot = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
             await using var snapshotScope = snapshot.ConfigureAwait(false);
-            var canonical = await DedupGroupQueries.CanonicalOffers(context)
+            // Offers in a group already shown in a published digest are not candidates and fall outside every counter.
+            var canonical = await PreScoreCandidates.NeverShown(context)
                 .AsNoTracking()
                 .Include(o => o.SalaryRanges)
                 .OrderBy(o => o.Id)
                 .ToListAsync(cancellationToken).ConfigureAwait(false);
+            var candidates = (await PreScoreCandidates.Of(context).Select(o => o.Id).ToListAsync(cancellationToken).ConfigureAwait(false)).ToHashSet();
             var ids = canonical.Select(o => o.Id).ToList();
             var states = await (
                 from offer in context.Offers
                 where ids.Contains(offer.Id)
                 join raw in context.RawOffers on offer.RawOfferId equals raw.Id
-                join extraction in context.OfferExtractions on raw.Id equals extraction.RawOfferId into extractions
-                from extraction in extractions.DefaultIfEmpty()
                 join score in context.OfferScores.Where(s => s.ProfileVersion == profileVersion) on offer.Id equals score.OfferId into scores
                 from score in scores.DefaultIfEmpty()
                 select new OfferState(
                     offer.Id,
                     raw.Payload,
                     raw.ContentHash,
-                    extraction == null ? null : extraction.Status,
-                    extraction == null ? null : extraction.ContentHash,
                     score == null ? null : score.ContentHash))
                 .ToDictionaryAsync(s => s.OfferId, cancellationToken).ConfigureAwait(false);
             await snapshot.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -180,8 +178,9 @@ public sealed partial class RankingJob(
             foreach (var offer in canonical)
             {
                 var state = states[offer.Id];
-                if (state.ExtractionStatus != ExtractionStatus.Succeeded || state.ExtractionHash != state.ContentHash)
+                if (!candidates.Contains(offer.Id))
                 {
+                    // Canonical and never shown, but not extracted successfully for its current content.
                     tally.Ineligible++;
                 }
                 else if (state.ScoreHash == state.ContentHash)
@@ -355,8 +354,8 @@ public sealed partial class RankingJob(
 
     /// <summary>
     /// The system message is exactly the prompt; the user message holds the profile (without deal-breakers) and
-    /// the offer, each part between fixed delimiter lines. A database snapshot has an empty CV summary and must-haves,
-    /// and its saved text as the preferences.
+    /// the offer, each part between fixed delimiter lines. A database snapshot has empty must-haves and its saved text
+    /// as the preferences; its CV summary is the capped CV in CV-backed mode and empty on fallback.
     /// </summary>
     private static List<ChatMessage> Messages(ProfileSnapshot snapshot, DueOffer offer)
     {
@@ -426,8 +425,7 @@ public sealed partial class RankingJob(
         return reader.ReadToEnd();
     }
 
-    private sealed record OfferState(
-        long OfferId, string Payload, string ContentHash, ExtractionStatus? ExtractionStatus, string? ExtractionHash, string? ScoreHash);
+    private sealed record OfferState(long OfferId, string Payload, string ContentHash, string? ScoreHash);
 
     private sealed record DueOffer(Offer Offer, string Payload, string ContentHash);
 

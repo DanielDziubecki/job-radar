@@ -1,7 +1,7 @@
 using System.Data;
-using JobRadar.Core.Deduplication;
 using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
+using JobRadar.Core.Ranking;
 using JobRadar.Core.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -52,9 +52,9 @@ public sealed record ComposedDigest(
 }
 
 /// <summary>
-/// Picks qualifying canonical offers (<see cref="DedupGroupQueries.CanonicalOffers"/>) with a Succeeded
-/// <c>offer_scores</c> row for the snapshot's profile version whose content hash equals the raw offer's current one,
-/// and whose dedup group has no member in an earlier digest. Takes the top <see cref="DigestOptions.MaxOffers"/>
+/// Picks the pre-score candidates (<see cref="PreScoreCandidates.Of"/>: canonical, extracted for the current content,
+/// dedup group never in a published digest) with a Succeeded <c>offer_scores</c> row for the snapshot's profile version
+/// whose content hash equals the raw offer's current one. Takes the top <see cref="DigestOptions.MaxOffers"/>
 /// by score (ties: lowest <c>offers.id</c>), records the digest and its items (with each item's immutable snapshot of
 /// title, company, URL, salary ranges, reason and gaps) in one transaction, and renders both bodies. The bodies carry
 /// signed 👍/👎 links (<see cref="DigestLinkToken"/>) only when <see cref="DigestOptions.LinkSigningKey"/> and
@@ -162,14 +162,12 @@ public sealed partial class DigestComposer(
             ? context.RawOffers.Where(r => r.Source != Pipeline.RehearsalBatch.SourceName)
             : context.RawOffers.Where(r => r.Source == Pipeline.RehearsalBatch.SourceName && r.ExternalId.StartsWith(Pipeline.RehearsalBatch.ExternalIdPrefix(batch)));
         var rows = await (
-            from offer in DedupGroupQueries.CanonicalOffers(context)
+            from offer in PreScoreCandidates.Of(context)
             join raw in raws on offer.RawOfferId equals raw.Id
             join score in context.OfferScores on offer.Id equals score.OfferId
             where score.ProfileVersion == profileVersion
                 && score.Status == ScoreStatus.Succeeded
                 && score.ContentHash == raw.ContentHash
-                && !context.DigestItems.Any(shown => context.Offers.Any(member =>
-                    member.Id == shown.OfferId && member.DedupGroupId == offer.DedupGroupId))
             orderby score.Score descending, offer.Id
             select new { offer.Id, score.Score, score.Reason, score.Gaps })
             .Take(maxOffers)
