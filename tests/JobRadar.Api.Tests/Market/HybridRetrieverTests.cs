@@ -77,14 +77,20 @@ public sealed class HybridRetrieverTests(PostgresContainerFixture postgres) : IC
             new SalaryRange("B2B", 220m, 260m, "PLN", SalaryPeriod.Hour),
             new SalaryRange("B2B", 230m, 280m, "PLN", SalaryPeriod.Hour),
         ]);
+        var single = await SeedOfferAsync(db, "LangGraph Single", vector: Unit(0), salaryRanges:
+        [
+            new SalaryRange("B2B", 210m, 240m, "PLN", SalaryPeriod.Hour),
+        ]);
         await SeedOfferAsync(db, "LangGraph NoSalary", vector: Unit(0));
         await using var context = PostgresContainerFixture.NewContext(db);
-        var retriever = new HybridRetriever(context, NewGenerator(), Options());
+        // K=2 with the multi-range offer first in both legs: a salary join that let duplicate rows
+        // consume leg slots before the cutoff would drop the second qualifying offer.
+        var retriever = new HybridRetriever(context, NewGenerator(), Options(), topKPerLeg: 2);
 
         var result = await retriever.RetrieveAsync(Query, new OfferSearchFilters(salaryFloor: new SalaryFloor(200m, "PLN", SalaryPeriod.Hour)), 20, CancellationToken.None);
 
         var ids = result.Select(r => r.OfferId).ToList();
-        Assert.Equal([multi], ids);
+        Assert.Equal([multi, single], ids);
         Assert.Equal(ids.Count, ids.Distinct().Count());
     }
 
@@ -161,19 +167,62 @@ public sealed class HybridRetrieverTests(PostgresContainerFixture postgres) : IC
     public async Task AnOfferMatchedByBothLegsOutranksSingleLegOffersAndEqualScoresSortById()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
-        // Seeded so the vector-only offer has the lower id: vector rank 1, no text match.
+        // The text-first offer is seeded first so it has the lower id: text rank 1 (the term sits in the
+        // title, weight A) and no embedding row at all, a true single-leg candidate. The equal-score tie
+        // must be broken by id, not by which leg happened to be fused first.
+        var textFirst = await SeedOfferAsync(db, "LangGraph Text Only");
+        // The vector-only offer: vector rank 1, no text match, the higher id of the tied pair.
         var vectorFirst = await SeedOfferAsync(db, "Vector Only Developer", vector: Unit(0));
         // The shared offer: vector rank 2 (slightly off the query), text rank 2 (the term sits in skills, weight C).
         var shared = await SeedOfferAsync(db, "Shared Engineer", vector: Sum(Unit(0), Scaled(Unit(1), 0.1f)), requiredSkills: [Query]);
-        // The text-first offer: text rank 1 (the term sits in the title, weight A) and no embedding row at all,
-        // so it is a true single-leg candidate.
-        var textFirst = await SeedOfferAsync(db, "LangGraph Text Only");
         await using var context = PostgresContainerFixture.NewContext(db);
         var retriever = new HybridRetriever(context, NewGenerator(), Options());
 
         var result = await retriever.RetrieveAsync(Query, new OfferSearchFilters(), 20, CancellationToken.None);
 
-        Assert.Equal([shared, vectorFirst, textFirst], result.Select(r => r.OfferId));
+        Assert.Equal([shared, textFirst, vectorFirst], result.Select(r => r.OfferId));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task MathematicallyEqualFusedScoresFromDifferentRankPairsSortByAscendingId()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        // Text ranks 1-38: the term in the title (weight A), tied and ordered by ascending id.
+        for (var i = 0; i < 38; i++)
+        {
+            await SeedOfferAsync(db, $"LangGraph Title Filler {i}");
+        }
+
+        // Text ranks 40-49: the term only in skills (weight C), below every title match.
+        for (var i = 0; i < 10; i++)
+        {
+            await SeedOfferAsync(db, $"Backend Skills Filler {i}", requiredSkills: [Query]);
+        }
+
+        // The lower-id offer: vector rank 30 (distance index 29) and text rank 50 (last of the skills tie).
+        var lowId = await SeedOfferAsync(db, "Backend Developer Low Id", vector: AtDistanceIndex(29), requiredSkills: [Query]);
+        // The higher-id offer: vector rank 39 (distance index 38) and text rank 39 (last of the title tie).
+        var highId = await SeedOfferAsync(db, "LangGraph High Id", vector: AtDistanceIndex(38));
+        // 48 more embedded offers fill the vector leg's other ranks; none matches the text query.
+        for (var i = 0; i < 50; i++)
+        {
+            if (i is 29 or 38)
+            {
+                continue;
+            }
+
+            await SeedOfferAsync(db, $"Backend Vector Filler {i}", vector: AtDistanceIndex(i));
+        }
+
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var retriever = new HybridRetriever(context, NewGenerator(), Options());
+
+        var result = await retriever.RetrieveAsync(Query, new OfferSearchFilters(), 20, CancellationToken.None);
+
+        // The two offers' fused scores are exactly equal: 1/90 + 1/110 = 2/99 = 1/99 + 1/99.
+        // Double addition rounds the (30, 50) pair lower, so only an exact comparison keeps the lower id first.
+        Assert.Equal([lowId, highId], result.Take(2).Select(r => r.OfferId));
     }
 
     // ---- AC9: only the pinned model's embeddings take part in the vector leg ----------------------------------
@@ -405,6 +454,9 @@ public sealed class HybridRetrieverTests(PostgresContainerFixture postgres) : IC
     private static float[] Scaled(float[] vector, float factor) => vector.Select(x => x * factor).ToArray();
 
     private static float[] Sum(float[] a, float[] b) => a.Zip(b, (x, y) => x + y).ToArray();
+
+    /// <summary>A vector whose cosine distance to the query grows strictly with the index, fixing its vector-leg rank.</summary>
+    private static float[] AtDistanceIndex(int index) => Sum(Unit(0), Scaled(Unit(1), index * 0.01f));
 
     /// <summary>
     /// Five offers that all match the query by both legs but differ in every filtered field. Offer E's only range
