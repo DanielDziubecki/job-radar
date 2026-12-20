@@ -35,6 +35,9 @@ public static class CostRejection
     /// <summary>One of the six <c>Llm:Limits</c> settings is unset, malformed or below 1.</summary>
     public const string InvalidLimit = "invalid_limit";
 
+    /// <summary><c>Ranking:Cascade:Enabled</c> is set but not a boolean.</summary>
+    public const string InvalidCascade = "invalid_cascade";
+
     /// <summary>A volume is missing, malformed or out of range.</summary>
     public const string InvalidVolume = "invalid_volume";
 
@@ -83,7 +86,9 @@ public sealed record CostProjectionResult(
 /// <c>Coverage = all-charges</c> (the rates and <c>RequestUsd</c> cover every charge on every route, failed attempts
 /// included). Each chat attempt is priced at the enforced <c>Llm:Limits</c> in full, × MaxAttempts; rescoring after CV
 /// replacements likewise; embeddings at <c>ceil(inputs / MaxBatchSize)</c> requests per snapshot attempt, each with
-/// overhead and RequestUsd, × <see cref="DeduplicationJob.MaxSnapshotAttempts"/>. A month is 31 days.
+/// overhead and RequestUsd, × <see cref="DeduplicationJob.MaxSnapshotAttempts"/>. While <c>Ranking:Cascade:Enabled</c>
+/// is true, screening adds one call per ranked and per rescored offer (never retried) at the screening model and
+/// limits, and the flag, model and limits join the hash; the worst case assumes every offer falls through. A month is 31 days.
 /// </summary>
 public static partial class CostProjection
 {
@@ -122,6 +127,12 @@ public static partial class CostProjection
 
     /// <summary>The step name of embeddings in the breakdown.</summary>
     public const string EmbeddingsStep = "embeddings";
+
+    /// <summary>The step name of the cascade's cheap screening in the breakdown.</summary>
+    public const string ScreeningStep = "screening";
+
+    /// <summary>The cascade switch: absent means off; a non-boolean value gives <see cref="CostRejection.InvalidCascade"/>.</summary>
+    public const string CascadeSetting = RankingOptions.SectionName + ":Cascade:Enabled";
 
     /// <summary>The volume settings, each an upper bound on paid work with backlog and retries included.</summary>
     public static class Volumes
@@ -173,6 +184,15 @@ public static partial class CostProjection
             throw new Rejected(CostRejection.UnsupportedEndpoint, LlmOptions.BaseUrlSetting);
         }
 
+        // Absent means off; only an explicit boolean turns the cascade on. While it is off, the screening model and
+        // limit settings are not read at all, so the steps and the hash stay exactly those of the four base steps.
+        var cascadeRaw = configuration[CascadeSetting];
+        var cascade = false;
+        if (cascadeRaw is not null && !bool.TryParse(cascadeRaw.Trim(), out cascade))
+        {
+            throw new Rejected(CostRejection.InvalidCascade, CascadeSetting);
+        }
+
         var limits = LlmLimits.AllSettings.ToDictionary(s => s, s => RequiredLimit(configuration, s), StringComparer.Ordinal);
         var extraction = new LlmChatLimits(
             limits[LlmLimits.MaxInputTokensSetting(LlmSteps.Extraction)], limits[LlmLimits.MaxOutputTokensSetting(LlmSteps.Extraction)]);
@@ -197,6 +217,25 @@ public static partial class CostProjection
         var rankingPrice = PriceOf(prices, rankingModel, chat: true);
         var embeddingPrice = PriceOf(prices, embeddingModel, chat: false);
 
+        // With the cascade on, the worst case assumes every offer falls through: one screening call per ranked and
+        // per rescored offer, never retried, priced at the screening model and limits.
+        var screeningModel = string.Empty;
+        var screeningInputSetting = LlmLimits.MaxInputTokensSetting(LlmSteps.Screening);
+        var screeningOutputSetting = LlmLimits.MaxOutputTokensSetting(LlmSteps.Screening);
+        var screeningInput = 0;
+        var screeningOutput = 0;
+        long screeningRequests = 0;
+        BigInteger screeningUnits = BigInteger.Zero;
+        if (cascade)
+        {
+            screeningModel = PinnedModel(configuration, LlmOptions.StepModelSetting(LlmSteps.Screening));
+            screeningInput = RequiredLimit(configuration, screeningInputSetting);
+            screeningOutput = RequiredLimit(configuration, screeningOutputSetting);
+            var screeningPrice = PriceOf(prices, screeningModel, chat: true);
+            screeningRequests = (rankedPerDay * DaysPerMonth) + (cvReplacements * rescoredPerReplacement);
+            screeningUnits = screeningRequests * ChatRequestUnits(new LlmChatLimits(screeningInput, screeningOutput), screeningPrice);
+        }
+
         // Every amount is summed exactly, in units of 1e-62 USD (a token count has at most 28 decimal places, a rate 28
         // more and is per million tokens), so no charge is rounded, up or down, before the budget comparison.
         var extractionRequests = extractedPerDay * DaysPerMonth * extractionAttempts;
@@ -216,13 +255,16 @@ public static partial class CostProjection
             (RescoringStep, rescoringRequests, rescoringRequests * ChatRequestUnits(ranking, rankingPrice)),
             (EmbeddingsStep, embeddingRequestsPerAttempt * embeddingAttempts, embeddingUsdPerAttempt * embeddingAttempts),
         };
-        var totalUnits = exactSteps.Aggregate(BigInteger.Zero, (sum, step) => sum + step.Units);
+        var allSteps = cascade
+            ? exactSteps.Append((Step: ScreeningStep, Requests: screeningRequests, Units: screeningUnits)).ToArray()
+            : exactSteps;
+        var totalUnits = allSteps.Aggregate(BigInteger.Zero, (sum, step) => sum + step.Units);
 
         List<CostStepProjection> steps;
         decimal total;
         try
         {
-            steps = exactSteps.Select(s => new CostStepProjection(s.Step, s.Requests, RoundedUp(s.Units))).ToList();
+            steps = allSteps.Select(s => new CostStepProjection(s.Step, s.Requests, RoundedUp(s.Units))).ToList();
             total = RoundedUp(totalUnits);
         }
         catch (OverflowException)
@@ -247,7 +289,15 @@ public static partial class CostProjection
                 (Volumes.CvReplacementsPerMonth, cvReplacements),
                 (Volumes.OffersRescoredPerCvReplacement, rescoredPerReplacement),
             ],
-            prices);
+            prices,
+            cascade
+                ? [
+                    $"cascade.{CascadeSetting}=true",
+                    $"model.{LlmSteps.Screening}={screeningModel}",
+                    $"limit.{screeningInputSetting}={screeningInput.ToString(CultureInfo.InvariantCulture)}",
+                    $"limit.{screeningOutputSetting}={screeningOutput.ToString(CultureInfo.InvariantCulture)}",
+                ]
+                : []);
         return new CostProjectionResult(null, null, steps, total, hash);
     }
 
@@ -564,7 +614,8 @@ public static partial class CostProjection
         Dictionary<string, int> limits,
         IEnumerable<(string Key, int Value)> attempts,
         IEnumerable<(string Key, long Value)> volumes,
-        Dictionary<string, List<PriceDeclaration>> prices)
+        Dictionary<string, List<PriceDeclaration>> prices,
+        IEnumerable<string> cascadeLines)
     {
         var lines = new List<string>
         {
@@ -596,6 +647,9 @@ public static partial class CostProjection
                 .Order(StringComparer.Ordinal);
             lines.AddRange(declarations.Select(d => $"price.{model}={d}"));
         }
+
+        // The cascade's own assumptions, only while it is on: with it off the lines above are exactly main's.
+        lines.AddRange(cascadeLines);
 
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', lines))));
     }
