@@ -10,7 +10,8 @@ namespace JobRadar.Api.Tests.Storage;
 
 public sealed class MigrationReversibilityTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
-    private static readonly string[] LatestTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
+    private static readonly string[] LatestTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_material", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
+    private static readonly string[] PgvectorTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
     private static readonly string[] SchedulerTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_profile", "pipeline_scheduler", "raw_offers"];
     private static readonly string[] ProfileEmbeddingColumns = ["profile_version bpchar NO", "model text NO", "text_hash bpchar NO", "embedding vector NO", "embedded_at timestamptz NO"];
     private static readonly string[] OwnerCvTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_profile", "raw_offers"];
@@ -715,6 +716,98 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         return rows;
     }
 
+    // ---- #136 AC1, AC2: AddOwnerMaterial adds and drops only owner_material ------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddOwnerMaterialDropsOnlyItsTableAndReapplyingRecreatesItEmpty()
+    {
+        // Scoped to its own target schema: the predecessor (AddPipelineSchedulerLastRun) is seeded and snapshotted
+        // before Up, so a change Up itself made to an existing table would show. The full scheduler and profile
+        // embedding rows are compared too. AddPipelineSchedulerLastRun adds only a column, so the table set is
+        // still PgvectorTables.
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddPipelineSchedulerLastRun");
+        Assert.Equal(PgvectorTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(14, await HistoryCountAsync(connectionString));
+        await SeedEveryTableWithSearchEmbeddingsAsync(connectionString);
+        await SeedProfileEmbeddingAsync(connectionString);
+        await ExecuteAsync(connectionString, "UPDATE pipeline_scheduler SET paused = true;");
+        var rowsBefore = await EveryTableRowSnapshotAsync(connectionString);
+        var schemaBefore = await SchemaColumnsAsync(connectionString);
+
+        await MigrateToAsync(connectionString, "AddOwnerMaterial");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryTableRowSnapshotAsync(connectionString));
+        var addedColumns = (await SchemaColumnsAsync(connectionString)).Except(schemaBefore).ToList();
+        Assert.Equal(5, addedColumns.Count);
+        Assert.All(addedColumns, column => Assert.StartsWith("owner_material.", column, StringComparison.Ordinal));
+        Assert.Equal(schemaBefore, (await SchemaColumnsAsync(connectionString)).Where(c => !c.StartsWith("owner_material.", StringComparison.Ordinal)).ToList());
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO owner_material (kind, title, body, updated_at) VALUES ('Project', 'Fictional project.', 'Fictional project body.', now());");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO owner_material (kind, title, body, updated_at) VALUES ('Note', 'Fictional note.', 'Fictional note body.', now());");
+        Assert.Equal(2L, await OwnerMaterialCountAsync(connectionString));
+
+        await MigrateToAsync(connectionString, "AddPipelineSchedulerLastRun");
+
+        Assert.Equal(PgvectorTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(14, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryTableRowSnapshotAsync(connectionString));
+
+        await MigrateToAsync(connectionString, "AddOwnerMaterial");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(0L, await OwnerMaterialCountAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryTableRowSnapshotAsync(connectionString));
+        Assert.Equal(schemaBefore, (await SchemaColumnsAsync(connectionString)).Where(c => !c.StartsWith("owner_material.", StringComparison.Ordinal)).ToList());
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnOwnerMaterialRowWithAnotherKindIsRejectedByTheCheck()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(
+            connectionString,
+            "INSERT INTO owner_material (kind, title, body, updated_at) VALUES ('Other', 'Fictional title.', 'Fictional body.', now());"));
+
+        Assert.Equal(PostgresErrorCodes.CheckViolation, error.SqlState);
+        Assert.Equal(0L, await OwnerMaterialCountAsync(connectionString));
+    }
+
+    /// <summary>Every column of every row of the fourteen tables AddOwnerMaterial must keep, the full scheduler and profile embedding rows included.</summary>
+    private static async Task<List<string>> EveryTableRowSnapshotAsync(string connectionString)
+    {
+        var rows = await RowsAsync(
+            connectionString,
+            """
+            SELECT 'raw ' || to_jsonb(r)::text FROM raw_offers r
+            UNION ALL SELECT 'offer ' || to_jsonb(o)::text FROM offers o
+            UNION ALL SELECT 'range ' || to_jsonb(s)::text FROM offer_salary_ranges s
+            UNION ALL SELECT 'extraction ' || to_jsonb(e)::text FROM offer_extractions e
+            UNION ALL SELECT 'embedding ' || to_jsonb(m)::text FROM offer_embeddings m
+            UNION ALL SELECT 'score ' || to_jsonb(c)::text FROM offer_scores c
+            UNION ALL SELECT 'digest ' || to_jsonb(d)::text FROM digests d
+            UNION ALL SELECT 'item ' || to_jsonb(i)::text FROM digest_items i
+            UNION ALL SELECT 'feedback ' || to_jsonb(f)::text FROM digest_feedback f
+            UNION ALL SELECT 'approval ' || to_jsonb(a)::text FROM cost_approvals a
+            UNION ALL SELECT 'profile ' || to_jsonb(p)::text FROM owner_profile p
+            UNION ALL SELECT 'cv ' || to_jsonb(v)::text FROM owner_cv v
+            UNION ALL SELECT 'scheduler ' || to_jsonb(ps)::text FROM pipeline_scheduler ps
+            UNION ALL SELECT 'profile_embedding ' || to_jsonb(pe)::text FROM profile_embeddings pe
+            ORDER BY 1
+            """);
+        Assert.Equal(17, rows.Count);
+        return rows;
+    }
+
     /// <summary>The offer search machinery #126 created: the index definitions, the sync trigger and both functions.</summary>
     private static Task<List<string>> SearchMachineryAsync(string connectionString) => RowsAsync(
         connectionString,
@@ -763,6 +856,14 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             Assert.Equal(vector, stored.Embedding.ToArray());
             Assert.Equal(embeddedAt, stored.EmbeddedAt);
         }
+    }
+
+    private static async Task<long> OwnerMaterialCountAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT count(*) FROM owner_material", connection);
+        return Assert.IsType<long>(await command.ExecuteScalarAsync());
     }
 
     // ---- #126 AC1, AC8: AddOfferSearchIndexes adds and drops only the search columns -------------------------

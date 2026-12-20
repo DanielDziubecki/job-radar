@@ -1,0 +1,310 @@
+@page "/material"
+@model MaterialModel
+@using System.Globalization
+@using JobRadar.Core.Storage
+@{
+    ViewData["Title"] = "Material";
+    ViewData["Nav"] = JobRadar.Api.Pages.Digests.DigestNav.Material;
+    var culture = CultureInfo.InvariantCulture;
+    string Stamp(DateTimeOffset at) => at.UtcDateTime.ToString("d MMM yyyy, HH:mm", culture) + " UTC";
+    var projectIcon = Html.Raw("<svg viewBox=\"0 0 16 16\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M2 4.5h4l1.5 1.5H14v7H2z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.25\" stroke-linejoin=\"round\"/></svg>");
+    var noteIcon = Html.Raw("<svg viewBox=\"0 0 16 16\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3.5 2.5h9v11h-9z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.25\" stroke-linejoin=\"round\"/><path d=\"M5.5 6h5M5.5 8.5h5M5.5 11h3\" stroke=\"currentColor\" stroke-width=\"1.25\" stroke-linecap=\"round\"/></svg>");
+    var editIcon = Html.Raw("<svg viewBox=\"0 0 16 16\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.25\" stroke-linejoin=\"round\"/></svg>");
+    var deleteIcon = Html.Raw("<svg viewBox=\"0 0 16 16\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.25\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/></svg>");
+    var errorIcon = Html.Raw("<svg viewBox=\"0 0 16 16\" aria-hidden=\"true\" focusable=\"false\"><circle cx=\"8\" cy=\"8\" r=\"6.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.25\"/><path d=\"M8 4.5V9M8 11.4v.1\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\"/></svg>");
+}
+@if (Model.State == MaterialPageState.Locked)
+{
+  <div>
+    <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Material · Not available</p>
+    <h1>@MaterialModel.LockedHeadline</h1>
+    <p class="lead">Private data is read and written only in local Development or in opted-in staging. Here, nothing stored is shown and saves are refused.</p>
+
+    <section class="panel" aria-labelledby="locked-title">
+      <div class="lock-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" focusable="false"><rect x="5" y="10.5" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="15.5" r="1.25" fill="currentColor"/></svg>
+      </div>
+      <span class="panel-label">Projects and notes</span>
+      <h2 id="locked-title">Not shown here.</h2>
+      <p>The page did not read your material, so it lists nothing, and a save or delete from here is refused. Open /material where private data is enabled.</p>
+      <div class="locked-box">Material hidden · saves and deletes refused</div>
+    </section>
+
+    <div class="actions">
+      <a class="btn btn-quiet" href="/">Back to home</a>
+    </div>
+  </div>
+
+  <aside class="usage" aria-labelledby="usage-title">
+    <div class="usage-head">
+      <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+        <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+        <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
+        <circle cx="24" cy="24" r="2.5" fill="currentColor"/>
+      </svg>
+      <span class="panel-label" id="usage-title">Why it's locked</span>
+    </div>
+    <dl class="facts">
+      <div><dt>Where it opens</dt><dd>Local Development, and staging when it is opted in.</dd></div>
+      <div><dt>Production</dt><dd>Stays locked until private data is encrypted at rest.</dd></div>
+    </dl>
+  </aside>
+}
+else
+{
+  var rejected = Model.State == MaterialPageState.Rejected;
+  var editing = Model.EditingId is not null;
+  var editingNote = editing && Model.Kind == "note";
+  var titleRejected = Model.Rejection is OwnerMaterialRejection.BlankTitle or OwnerMaterialRejection.TitleTooLong;
+  var bodyRejected = Model.Rejection is OwnerMaterialRejection.BlankBody or OwnerMaterialRejection.BodyTooLong;
+  var titleOver = Model.Rejection == OwnerMaterialRejection.TitleTooLong;
+  var bodyOver = Model.Rejection == OwnerMaterialRejection.BodyTooLong;
+  var kindChecked = Model.Rejection == OwnerMaterialRejection.UnknownKind ? null : Model.Kind == "note" ? "note" : "project";
+  <div>
+    @if (rejected)
+    {
+      <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>Material · Not saved</p>
+    }
+    else if (Model.State == MaterialPageState.Empty)
+    {
+      <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Material · Nothing yet</p>
+    }
+    else if (editing)
+    {
+      <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Material · Editing a @(editingNote ? "note" : "project")</p>
+    }
+    else
+    {
+      <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Material · @Model.Items.Count @(Model.Items.Count == 1 ? "item" : "items")</p>
+    }
+    @if (Model.State == MaterialPageState.Empty)
+    {
+      <h1>Tell the radar <em>what you've built.</em></h1>
+    }
+    else
+    {
+      <h1>What you've built, <em>in your words.</em></h1>
+    }
+    <p class="lead">Projects and notes the application helper may cite, next to your CV. Add what the CV leaves out.</p>
+
+    @if (Model.Saved)
+    {
+      <div class="notice" role="status">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <p><strong>Saved.</strong> The list below shows your stored material.</p>
+      </div>
+    }
+    @if (rejected)
+    {
+      <div class="notice notice-stop" role="alert">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 7v6.5M12 16.6v.1" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+        <p><strong>Nothing was saved.</strong> Fix the field marked below and save again. Your stored items are unchanged.</p>
+      </div>
+    }
+
+    <form class="material-form" id="editor" method="post" action="/material" asp-antiforgery="true">
+      @if (Model.Id is { } formId)
+      {
+        <input type="hidden" name="Id" value="@formId">
+      }
+      <div class="panel">
+        <div class="form-head">
+          <h2 class="form-title">@(editing ? (editingNote ? "Edit note" : "Edit project") : "Add material")</h2>
+          @if (editing && Model.EditingSavedAt is { } editingSavedAt)
+          {
+            <span class="editing-tag">Last saved @editingSavedAt.UtcDateTime.ToString("d MMM yyyy", culture)</span>
+          }
+          else
+          {
+            <span class="panel-label">New item</span>
+          }
+        </div>
+
+        <fieldset class="kind">
+          <legend>Kind</legend>
+          <div class="kind-options">
+            <label>
+              <input type="radio" name="Kind" value="project" checked="@(kindChecked == "project")">
+              <span>@projectIcon Project</span>
+            </label>
+            <label>
+              <input type="radio" name="Kind" value="note" checked="@(kindChecked == "note")">
+              <span>@noteIcon Note</span>
+            </label>
+          </div>
+        </fieldset>
+
+        <div class="input-row">
+          <label class="input-label" for="title">Title</label>
+          @if (titleRejected)
+          {
+            <input class="field input-title" id="title" name="Title" type="text" maxlength="200" required aria-invalid="true" aria-describedby="title-error title-limit">
+            <p class="field-error" id="title-error">
+              @errorIcon
+              <span>@Model.Error</span>
+            </p>
+          }
+          else
+          {
+            <input class="field input-title" id="title" name="Title" type="text" maxlength="200" required value="@Model.Title" placeholder="e.g. Offer deduplication service" aria-describedby="title-limit">
+          }
+          <div class="input-meta">
+            @if (titleRejected)
+            {
+              <span class="@(titleOver ? "count count-over" : "count")" id="title-limit"><strong>@Model.TitleLength.ToString("N0", culture)</strong> of 200 characters sent</span>
+            }
+            else if (Model.Title is { Length: > 0 })
+            {
+              <span class="count" id="title-limit"><strong>@Model.Title.Length.ToString("N0", culture)</strong> of 200 characters</span>
+            }
+            else
+            {
+              <span class="count" id="title-limit">Up to <strong>200</strong> characters</span>
+            }
+          </div>
+        </div>
+
+        <div class="input-row">
+          <label class="input-label" for="body">Description</label>
+          @if (bodyRejected)
+          {
+            <textarea class="field" id="body" name="Body" rows="6" maxlength="20000" required aria-invalid="true" aria-describedby="body-error body-limit"></textarea>
+            <p class="field-error" id="body-error">
+              @errorIcon
+              <span>@Model.Error</span>
+            </p>
+          }
+          else
+          {
+            <textarea class="field" id="body" name="Body" rows="@(editing ? 10 : 8)" maxlength="20000" required placeholder="What it was, what you did, the stack, and what changed because of it." aria-describedby="body-limit">@Model.Body</textarea>
+          }
+          <div class="input-meta">
+            @if (bodyRejected)
+            {
+              <span class="@(bodyOver ? "count count-over" : "count")" id="body-limit"><strong>@Model.BodyLength.ToString("N0", culture)</strong> of 20,000 characters sent</span>
+            }
+            else if (Model.Body is { Length: > 0 })
+            {
+              <span class="count" id="body-limit"><strong>@Model.Body.Length.ToString("N0", culture)</strong> of 20,000 characters</span>
+            }
+            else
+            {
+              <span class="count" id="body-limit">Up to <strong>20,000</strong> characters</span>
+            }
+          </div>
+        </div>
+
+        <div class="editor-foot">
+          <span class="count">@(editing ? "Saving replaces this item · same id" : "Stored in your database · never logged")</span>
+          <div class="form-actions">
+            @if (editing)
+            {
+              <a class="btn btn-quiet" href="/material">Cancel</a>
+              <button class="btn btn-primary" type="submit">Save changes</button>
+            }
+            else
+            {
+              <button class="btn btn-primary" type="submit">Add item</button>
+            }
+          </div>
+        </div>
+      </div>
+    </form>
+
+    <section class="shelf" aria-labelledby="shelf-title">
+      <h2 class="shelf-head" id="shelf-title">Your material · <strong>@Model.Items.Count</strong></h2>
+      @if (Model.Items.Count == 0)
+      {
+        <div class="shelf-empty">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+            <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor" stroke-dasharray="2 3"/>
+            <circle cx="24" cy="24" r="2.5" fill="currentColor"/>
+          </svg>
+          <div>
+            <h3>No projects or notes yet.</h3>
+            <p>Start with the project you'd most like to talk about in an interview. Each item you add appears here, newest first.</p>
+          </div>
+        </div>
+      }
+      else
+      {
+        <ul class="items">
+          @foreach (var item in Model.Items)
+          {
+            var isProject = item.Kind == OwnerMaterialKind.Project;
+            var kindName = isProject ? "project" : "note";
+            var rowEditing = Model.EditingId == item.Id;
+            <li class="item @(isProject ? "item-project" : "item-note")@(rowEditing ? " item-editing" : string.Empty)" aria-current="@(rowEditing ? "true" : null)">
+              <span class="item-mark" aria-hidden="true">@(isProject ? projectIcon : noteIcon)</span>
+              <div>
+                <span class="item-kind">@(isProject ? "Project" : "Note")@(rowEditing ? " · editing above" : string.Empty)</span>
+                <h3 class="item-title">@item.Title</h3>
+                <p class="item-meta">Updated <time datetime="@(item.UpdatedAt.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss", culture) + "Z")">@Stamp(item.UpdatedAt)</time> · @item.Body.Length.ToString("N0", culture) characters</p>
+              </div>
+              <div class="item-actions">
+                @if (!rowEditing)
+                {
+                  <a class="link-btn" href="/material?edit=@item.Id#editor" aria-label="Edit @kindName: @item.Title">@editIcon Edit</a>
+                }
+                <form method="post" action="/material?handler=Delete" asp-antiforgery="true">
+                  <input type="hidden" name="Id" value="@item.Id">
+                  <button class="link-btn link-delete" type="submit" aria-label="Delete @kindName: @item.Title">@deleteIcon Delete</button>
+                </form>
+              </div>
+            </li>
+          }
+        </ul>
+      }
+    </section>
+  </div>
+
+  <aside class="usage" aria-labelledby="usage-title">
+    <div class="usage-head">
+      <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+        <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+        <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
+        <line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/>
+        <circle class="blip" cx="24" cy="24" r="2.5"/>
+      </svg>
+      @if (rejected)
+      {
+        <span class="panel-label" id="usage-title">What a save needs</span>
+      }
+      else if (editing)
+      {
+        <span class="panel-label" id="usage-title">Editing</span>
+      }
+      else
+      {
+        <span class="panel-label" id="usage-title">What material is for</span>
+      }
+    </div>
+    @if (rejected)
+    {
+      <dl class="facts">
+        <div><dt>Title</dt><dd>"Write a title." Up to 200 characters.</dd></div>
+        <div><dt>Description</dt><dd>"Write a description." Up to 20,000 characters.</dd></div>
+        <div><dt>Kind</dt><dd>"Choose project or note."</dd></div>
+        <div><dt>Nothing saved</dt><dd>A refused save changes <strong>no</strong> stored item, and its text is never logged.</dd></div>
+      </dl>
+    }
+    else if (editing)
+    {
+      <dl class="facts">
+        <div><dt>Same item</dt><dd>Saving updates this @(editingNote ? "note" : "project") in place; it does not add a copy.</dd></div>
+        <div><dt>Good material</dt><dd>The problem, <strong>your</strong> part, the stack, and a result you can stand behind.</dd></div>
+        <div><dt>Privacy</dt><dd>Stored in your database only. <strong>Never</strong> written to logs or traces.</dd></div>
+      </dl>
+    }
+    else
+    {
+      <dl class="facts">
+        <div><dt>Project</dt><dd>Something you built or led: the problem, your part, the stack, the result.</dd></div>
+        <div><dt>Note</dt><dd>Anything else worth citing: motivation, mentoring, talks, constraints.</dd></div>
+        <div><dt>Used by</dt><dd>The application helper, which may only claim what your CV and this material say.</dd></div>
+        <div><dt>Privacy</dt><dd>Stored in your database only. <strong>Never</strong> written to logs or traces.</dd></div>
+      </dl>
+    }
+  </aside>
+}

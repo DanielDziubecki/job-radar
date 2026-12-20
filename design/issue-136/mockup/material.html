@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Material · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="material.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, home">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="12" cy="12" r="1.75" fill="currentColor"/>
+        </svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Main">
+        <a href="/digests/latest">Latest</a>
+        <a href="/digests">Archive</a>
+        <a href="/profile">Profile</a>
+        <a href="/cv">CV</a>
+        <a href="/material" aria-current="page">Material</a>
+        <a href="/ask">Ask</a>
+      </nav>
+      <div class="session">
+        <span class="who" title="Signed in as">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Sign out</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Material · 4 items</p>
+        <h1>What you've built, <em>in your words.</em></h1>
+        <p class="lead">Projects and notes the application helper may cite, next to your CV. Add what the CV leaves out.</p>
+
+        <div class="notice" role="status">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <p><strong>Saved.</strong> The note is at the top of the list.</p>
+        </div>
+
+        <form class="material-form" id="editor" method="post" action="/material">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <div class="panel">
+            <div class="form-head">
+              <h2 class="form-title">Add material</h2>
+              <span class="panel-label">New item</span>
+            </div>
+
+            <fieldset class="kind">
+              <legend>Kind</legend>
+              <div class="kind-options">
+                <label>
+                  <input type="radio" name="Kind" value="project" checked>
+                  <span><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2 4.5h4l1.5 1.5H14v7H2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Project</span>
+                </label>
+                <label>
+                  <input type="radio" name="Kind" value="note">
+                  <span><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 2.5h9v11h-9z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>Note</span>
+                </label>
+              </div>
+            </fieldset>
+
+            <div class="input-row">
+              <label class="input-label" for="title">Title</label>
+              <input class="field input-title" id="title" name="Title" type="text" maxlength="200" required placeholder="e.g. Offer deduplication service" aria-describedby="title-limit">
+              <div class="input-meta"><span class="count" id="title-limit">Up to <strong>200</strong> characters</span></div>
+            </div>
+
+            <div class="input-row">
+              <label class="input-label" for="body">Description</label>
+              <textarea class="field" id="body" name="Body" rows="8" maxlength="20000" required placeholder="What it was, what you did, the stack, and what changed because of it." aria-describedby="body-limit"></textarea>
+              <div class="input-meta"><span class="count" id="body-limit">Up to <strong>20,000</strong> characters</span></div>
+            </div>
+
+            <div class="editor-foot">
+              <span class="count">Stored in your database · never logged</span>
+              <div class="form-actions">
+                <button class="btn btn-primary" type="submit">Add item</button>
+              </div>
+            </div>
+          </div>
+        </form>
+
+        <section class="shelf" aria-labelledby="shelf-title">
+          <h2 class="shelf-head" id="shelf-title">Your material · <strong>4</strong></h2>
+          <ul class="items">
+            <li class="item item-note">
+              <span class="item-mark" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><path d="M3.5 2.5h9v11h-9z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg></span>
+              <div>
+                <span class="item-kind">Note</span>
+                <h3 class="item-title">Why I'm moving from .NET backends to AI engineering</h3>
+                <p class="item-meta">Updated <time datetime="2026-12-20T08:14:00Z">20 Dec 2026, 08:14 UTC</time> · 1,284 characters</p>
+              </div>
+              <div class="item-actions">
+                <a class="link-btn" href="/material?edit=7#editor" aria-label="Edit note: Why I'm moving from .NET backends to AI engineering">
+                  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+                <form method="post" action="/material?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="7">
+                  <button class="link-btn link-delete" type="submit" aria-label="Delete note: Why I'm moving from .NET backends to AI engineering">
+                    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Delete</button>
+                </form>
+              </div>
+            </li>
+            <li class="item item-project">
+              <span class="item-mark" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><path d="M2 4.5h4l1.5 1.5H14v7H2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg></span>
+              <div>
+                <span class="item-kind">Project</span>
+                <h3 class="item-title">Retrieval-augmented support assistant for a fictional logistics company: ingestion, hybrid search over 40,000 tickets, evaluation harness and a cost dashboard</h3>
+                <p class="item-meta">Updated <time datetime="2026-12-18T17:02:00Z">18 Dec 2026, 17:02 UTC</time> · 6,912 characters</p>
+              </div>
+              <div class="item-actions">
+                <a class="link-btn" href="/material?edit=5#editor" aria-label="Edit project: Retrieval-augmented support assistant">
+                  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+                <form method="post" action="/material?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="5">
+                  <button class="link-btn link-delete" type="submit" aria-label="Delete project: Retrieval-augmented support assistant">
+                    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Delete</button>
+                </form>
+              </div>
+            </li>
+            <li class="item item-project">
+              <span class="item-mark" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><path d="M2 4.5h4l1.5 1.5H14v7H2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg></span>
+              <div>
+                <span class="item-kind">Project</span>
+                <h3 class="item-title">Payments reconciliation worker</h3>
+                <p class="item-meta">Updated <time datetime="2026-12-11T10:30:00Z">11 Dec 2026, 10:30 UTC</time> · 2,431 characters</p>
+              </div>
+              <div class="item-actions">
+                <a class="link-btn" href="/material?edit=3#editor" aria-label="Edit project: Payments reconciliation worker">
+                  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+                <form method="post" action="/material?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="3">
+                  <button class="link-btn link-delete" type="submit" aria-label="Delete project: Payments reconciliation worker">
+                    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Delete</button>
+                </form>
+              </div>
+            </li>
+            <li class="item item-note">
+              <span class="item-mark" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><path d="M3.5 2.5h9v11h-9z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg></span>
+              <div>
+                <span class="item-kind">Note</span>
+                <h3 class="item-title">Mentoring two junior developers</h3>
+                <p class="item-meta">Updated <time datetime="2026-12-02T19:45:00Z">2 Dec 2026, 19:45 UTC</time> · 540 characters</p>
+              </div>
+              <div class="item-actions">
+                <a class="link-btn" href="/material?edit=1#editor" aria-label="Edit note: Mentoring two junior developers">
+                  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+                <form method="post" action="/material?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="1">
+                  <button class="link-btn link-delete" type="submit" aria-label="Delete note: Mentoring two junior developers">
+                    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Delete</button>
+                </form>
+              </div>
+            </li>
+          </ul>
+        </section>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+            <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
+            <line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/>
+            <circle class="blip" cx="24" cy="24" r="2.5"/>
+          </svg>
+          <span class="panel-label" id="usage-title">What material is for</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Project</dt><dd>Something you built or led: the problem, your part, the stack, the result.</dd></div>
+          <div><dt>Note</dt><dd>Anything else worth citing: motivation, mentoring, talks, constraints.</dd></div>
+          <div><dt>Used by</dt><dd>The application helper, which may only claim what your CV and this material say.</dd></div>
+          <div><dt>Privacy</dt><dd>Stored in your database only. <strong>Never</strong> written to logs or traces.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · private, single owner</div>
+  </footer>
+</body>
+</html>

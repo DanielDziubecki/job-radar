@@ -8,7 +8,7 @@ namespace JobRadar.Core.Storage;
 /// <summary>
 /// The offer tables (raw_offers, offers, offer_salary_ranges, offer_extractions, offer_embeddings and offer_scores),
 /// the digest tables (digests, digest_items and digest_feedback), cost_approvals, owner_profile, owner_cv,
-/// pipeline_scheduler and profile_embeddings.
+/// owner_material, pipeline_scheduler and profile_embeddings.
 /// </summary>
 public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : DbContext(options)
 {
@@ -63,6 +63,9 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
 
     /// <summary>The owner's current CV: at most one row.</summary>
     public DbSet<OwnerCv> OwnerCvs => Set<OwnerCv>();
+
+    /// <summary>The owner's projects and notes.</summary>
+    public DbSet<OwnerMaterial> OwnerMaterials => Set<OwnerMaterial>();
 
     /// <summary>The daily pipeline's scheduler state: at most one row.</summary>
     public DbSet<PipelineScheduler> PipelineSchedulers => Set<PipelineScheduler>();
@@ -266,6 +269,16 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             cv.Property(c => c.ContentType).HasConversion<string>().HasMaxLength(10);
             cv.Property(c => c.Sha256).HasMaxLength(64).IsFixedLength();
             cv.Property(c => c.UploadedAt).HasColumnType("timestamp with time zone");
+        });
+
+        modelBuilder.Entity<OwnerMaterial>(material =>
+        {
+            material.ToTable("owner_material", table => table.HasCheckConstraint("CK_owner_material_kind", "kind IN ('Project', 'Note')"));
+            material.HasKey(m => m.Id);
+            material.Property(m => m.Kind).HasConversion<string>().HasMaxLength(10);
+            material.Property(m => m.Title).HasMaxLength(OwnerMaterial.MaxTitleLength);
+            material.Property(m => m.Body).HasColumnType("text");
+            material.Property(m => m.UpdatedAt).HasColumnType("timestamp with time zone");
         });
 
         modelBuilder.Entity<PipelineScheduler>(scheduler =>

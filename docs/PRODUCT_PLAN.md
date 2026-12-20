@@ -101,7 +101,8 @@ what I have seen, and has no archive of offers to answer market questions from.
 
 ### M4 — Grounded application helper
 - RAG over my own material: the CV (stored in Postgres since M1), project descriptions and
-  notes. Where project descriptions and notes are stored is decided when M4 is planned.
+  notes. Project descriptions and notes live in Postgres (`owner_material`, #136) behind
+  PrivateDataGuard, locked in production like the profile and CV.
 - For a chosen offer: fit summary, talking points, optional cover letter.
 - Every claim cites a source chunk from my material; ungrounded claims are removed.
 - Eval: share of claims traceable to sources (target 100%), LLM-judge for relevance.
@@ -152,7 +153,7 @@ This repository is public. Nothing personal is committed to it, not even as an e
 | --- | --- | --- |
 | Profile (free-text preferences, hard filters) and CV | Postgres on Railway (staging only while production private data stays locked until the encryption idea ships); locally the Development database | the public repo, logs, traces, issues, PRs |
 | `profile.md` (legacy file profile, until the DB profile replaces it) | A file outside the repo (`Profile__Path`, see `docs/PROFILE.md`); locally in `private/` (git-ignored) | the public repo, logs, traces, issues, PRs |
-| Project descriptions, notes (M4 material) | Not decided yet; decided when M4 is planned | the public repo, logs, traces, issues, PRs |
+| Project descriptions, notes (M4 material) | Postgres on Railway (`owner_material`, behind PrivateDataGuard; staging only while production private data stays locked until the encryption idea ships); locally the Development database | the public repo, logs, traces, issues, PRs |
 | Eval answer keys and my labelled offers (👍/👎 ranking set, hand-checked extraction set, market-question answers) | Private repo `job-radar-evals`, no agent access | the public repo, agent sandboxes |
 | Secrets (OpenRouter key, Langfuse keys, Google sign-in credentials, link-signing key, database password) | Railway variables only | the repo, logs, agent-visible files, agent sandboxes |
 | The OpenRouter key the eval workflow uses | a GitHub Environment limited to `main` | the repo, PR workflows, agent sandboxes |
@@ -206,8 +207,8 @@ Every bug fix starts with a failing test; every prompt change runs the eval sets
 4. ~~Hosting the app~~: decided, Railway (`docs/RAILWAY.md`): the factory deploys staging
    then production there.
 5. ~~Location and backup of `profile.md` and the M4 material~~: superseded; the profile and CV
-   live in Postgres (M1), so they share the database's location and backups. Storage of the
-   other M4 material is decided when M4 is planned.
+   live in Postgres (M1), so they share the database's location and backups. The other M4 material
+   (projects, notes) lives in Postgres too (`owner_material`, #136), behind PrivateDataGuard.
 
 ## Follow-up ideas (not in M1)
 - CV tailoring: a tailored CV for an offer I rate 👍, with grounding, gap questions, confirmed
