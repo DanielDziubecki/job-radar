@@ -325,7 +325,8 @@ public sealed class PipelineHostTests(PostgresContainerFixture postgres) : IClas
         await host.StartAsync();
         await Task.Delay(Settle);
         await AdvanceTo(time, new DateTimeOffset(2027, 6, 1, 4, 0, 0, TimeSpan.Zero));
-        await WaitFor(() => logs.Entries.Any(e => e.Message.Contains(DailyPipeline.NoProfileReason, StringComparison.Ordinal)), "the run never reported its no-profile skip");
+        // The pipeline's own skip message: the snapshot source logs its "no profile" at the run's start, before ingestion.
+        await WaitFor(() => logs.Entries.Any(e => e.Message == $"Pipeline run skipped ranking, digest and delivery: {DailyPipeline.NoProfileReason}"), "the run never reported its no-profile skip");
         await host.StopAsync();
 
         var pipelineLogs = logs.Entries.Where(e => e.Category == typeof(DailyPipeline).FullName).ToList();
