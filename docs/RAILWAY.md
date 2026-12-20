@@ -11,8 +11,11 @@ lockfile.
 
 ## What the file owns
 
-- `postgres`: Railway's Postgres image. Job Radar keeps embeddings in `real[]` columns, so no
-  extension is needed.
+- `postgres`: the `pgvector/pgvector:0.8.1-pg17` image, the same string as the `image:` in
+  `docker-compose.yml` and `PostgresImage.Name` in
+  `tests/JobRadar.Api.Tests/Support/PostgresImage.cs`; the three must stay equal. It ships the
+  `vector` extension that M1-T2 (#115) creates. Changing this image touches the live data volume:
+  it goes through "Postgres image cutover" below, never the plain plan-and-apply.
 - `worker`: built from `src/JobRadar.Worker/Dockerfile`. Its pre-deploy command,
   `dotnet JobRadar.Worker.dll migrate`, applies the migrations before the new code runs; a failed
   migration stops the deploy. No public domain.
@@ -402,6 +405,113 @@ it gives `over_budget`; a reported amount that a decimal
 can't hold exactly is rounded up, never down. Measured costs stay
 where they were (`gen_ai.usage.cost` on each span, and the run summaries).
 
+## Postgres image cutover
+
+The `postgres` resource runs `pgvector/pgvector:0.8.1-pg17` so M1-T2 (#115)'s migration can run
+`CREATE EXTENSION vector`. One declaration in `.railway/railway.ts` covers both environments.
+Nothing here is applied automatically: Daniel runs every Railway step by hand, **staging first**,
+production only after staging is cut over and verified, and both verified before #115 deploys.
+`scripts/railway-bootstrap.sh` (production first) is **not** the upgrade path.
+
+The dump below holds private data (profile, CV, ratings). Keep it on your own machine outside the
+repository; never attach it to an issue or PR. Record every check result privately and post only
+content-free results (which check passed or failed) on the issue.
+
+**Every SQL session and the dump use an authenticated private path.** Use
+`railway connect postgres --environment <env> --ssh` (psql through an SSH tunnel authenticated by
+your Railway login), or `railway ssh --service postgres --environment <env>` and `psql` inside the
+container. Never `railway connect` without `--ssh` (and never `--no-ssh`): the public TCP proxy
+with libpq's default `sslmode=prefer` can send the database credentials unencrypted. This needs a
+CLI whose `railway connect --help` lists `--ssh` and `--tunnel-only` (verified with 5.91.2). If
+neither private path is available, stop.
+
+### Before any apply: the checks (record the results privately)
+
+Run all four in the environment, before any `config apply` there:
+
+- **(a) Major version.** In a private SQL session: `SHOW server_version;` must give major version
+  **17**. The pgvector image is pg17 and cannot open a cluster of another major (the SDK's default
+  image, `postgres-ssl:18`, is Postgres 18). Any other major: stop.
+- **(b) Live inventory.** Record `SHOW data_directory;`, the volume mount path of `postgres` in
+  Railway, the `PGDATA` variable on `postgres` in Railway (if set), and the **exact current image**
+  of `postgres` (the rollback target).
+- **(c) Plan.** `railway config plan --environment <env>` must show the `postgres` change as an
+  image change on the **existing** service: no removal, recreation or detach of the volume, and no
+  change or removal of any `PG*`, `POSTGRES_*` or `DATABASE_URL` variable and no
+  `ConnectionStrings__JobRadar` on `worker` or `api`.
+- **(d) Data directory match.** The `PGDATA` the new image will use must equal the live
+  `data_directory` from (b) and lie on the same volume mount. The pgvector image is based on the
+  official postgres image, whose default `PGDATA` is the mount root `/var/lib/postgresql/data`;
+  a `PGDATA` variable set on `postgres` in Railway (recorded in (b)) overrides it. The pinned SDK's
+  database helper takes no variables, so `railway.ts` cannot pin `PGDATA`; if the live cluster sits
+  in a subdirectory (for example `…/data/pgdata`), the new image would not open it and this check
+  fails.
+
+**Stop rule:** if any check fails or cannot be confirmed, do **not** apply in that environment.
+Report on the issue which check failed. A dump-and-restore onto a new pgvector service is the
+fallback, and happens only after Daniel approves it there; this runbook does not write that
+procedure.
+
+### The cutover (one environment, after every check passed)
+
+1. **Freeze writes.** In the worker container (`railway ssh --service worker --environment <env>`,
+   then `cd /app`): `dotnet JobRadar.Worker.dll scheduler pause`, and wait for `scheduler=paused`.
+   Run no `run-pipeline` or `cost-project`, and make no profile, CV or rating edits in the API,
+   until step 7.
+2. **Dump.** In one terminal: `railway connect postgres --environment <env> --ssh --tunnel-only`;
+   note the local host and port it prints. In another, on your machine, with a `pg_dump` of major
+   version 17 and the password via `PGPASSWORD` or `~/.pgpass` (never on the command line):
+   ```bash
+   (umask 077 && pg_dump --format=custom --no-owner \
+     --host=127.0.0.1 --port=<tunnel port> --username=<PGUSER> --dbname=<PGDATABASE> \
+     --file="$HOME/jobradar-backups/jobradar-before-pgvector-<env>.dump")
+   ```
+   Continue only if it exits 0 and the file is not empty. The custom format is what
+   [DATABASE.md](DATABASE.md) "Restoring the data" restores. Then, in a private SQL session, note
+   the row counts: `SELECT (SELECT count(*) FROM offers), (SELECT count(*) FROM digests),
+   (SELECT count(*) FROM owner_profile);`. Stop the tunnel (Ctrl+C) when the dump is done.
+3. `railway config apply --environment <env>`.
+4. **Redeploy `postgres`** so the new image runs; `apply` alone does not deploy (dashboard →
+   `postgres` → Redeploy, or `railway redeploy --service postgres --environment <env> --yes`).
+5. In a private SQL session again: `SHOW data_directory;` and the three row counts must equal the
+   values noted before.
+6. Run the extension check below.
+7. In the worker container: `dotnet JobRadar.Worker.dll scheduler resume`, and wait for
+   `scheduler=resumed`.
+
+If step 5 or step 6 fails, go to the rollback below **before** resuming.
+
+### Verifying the vector extension
+
+In a private SQL session to that environment's `postgres`
+(`railway connect postgres --environment <env> --ssh`):
+
+```sql
+SELECT version();
+SELECT name, default_version FROM pg_available_extensions WHERE name = 'vector';  -- one row
+BEGIN;
+CREATE EXTENSION IF NOT EXISTS vector;
+SELECT extversion FROM pg_extension WHERE extname = 'vector';
+ROLLBACK;
+```
+
+The `BEGIN; … ROLLBACK;` leaves nothing behind: the check proves the extension can be created,
+and #115's migration creates it for real.
+
+### Rollback
+
+Restore the previous declaration in `railway.ts`: set `postgres` back to the **exact image
+recorded in check (b)** (same name, `DATABASE_URL` output and mount path). Apply it, redeploy
+`postgres`, and check `data_directory` and the row counts against the recorded values. Restore the
+pre-cutover dump only if the volume is unusable, with the whole-database restore in
+[DATABASE.md](DATABASE.md) "Restoring the data"; never overwrite writes made after the dump
+without a recovery plan agreed with Daniel. Writes reopen (`scheduler resume`) only after a
+verified cutover or a verified rollback.
+
+**Warning:** once #115's migration has created the extension and its vector columns, an image
+without pgvector breaks them. Revert that migration first (its revert path in
+[DATABASE.md](DATABASE.md)) before returning to an image without pgvector.
+
 ## Changing it
 
 A change to `.railway/` is a PR like any other. After the merge, from a checkout linked to the
@@ -417,3 +527,7 @@ railway config apply --environment production
 
 `apply` changes settings only; it does not deploy. The next deploy picks the change up. Run the
 plan after any change made by hand in Railway: what it wants to undo is drift.
+
+A change to the `postgres` **image** does not follow this sequence: it goes through "Postgres
+image cutover" above — staging cut over and verified first, production only after that, and both
+verified before #115 deploys.
