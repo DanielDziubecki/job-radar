@@ -1,4 +1,5 @@
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -584,7 +585,9 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
     [Trait("Category", "Integration")]
     public async Task RevertingAddPipelineSchedulerDropsOnlyItsTableAndReapplyingCreatesItWithTheSeedRow()
     {
-        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        // Scoped to its own target schema: setup and reapply both target AddPipelineScheduler explicitly, so the
+        // later search columns never enter the row comparison.
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddPipelineScheduler");
         Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
         Assert.Equal(11, await HistoryCountAsync(connectionString));
         Assert.Equal(["1 False"], await SchedulerRowsAsync(connectionString));
@@ -614,15 +617,194 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         Assert.Equal(rowsBefore, await EveryTableButCvRowsAsync(connectionString));
         Assert.Equal(cvBefore, await RowsAsync(connectionString, "SELECT to_jsonb(c)::text FROM owner_cv c"));
 
-        await using (var context = PostgresContainerFixture.NewContext(connectionString))
-        {
-            await context.Database.MigrateAsync();
-        }
+        await MigrateToAsync(connectionString, "AddPipelineScheduler");
 
         Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
         Assert.Equal(11, await HistoryCountAsync(connectionString));
         Assert.Equal(["1 False"], await SchedulerRowsAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryTableButCvRowsAsync(connectionString));
+    }
+
+    // ---- #126 AC1, AC8: AddOfferSearchIndexes adds and drops only the search columns -------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddOfferSearchIndexesDropsOnlyTheSearchColumnsAndKeepsEveryRow()
+    {
+        // Scoped to its own target schema: the database starts at AddPipelineScheduler, not at the latest migration.
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddPipelineScheduler");
+        Assert.Equal(11, await HistoryCountAsync(connectionString));
+        await SeedEveryTableWithSearchEmbeddingsAsync(connectionString);
+        var schemaBefore = await SchemaColumnsAsync(connectionString);
+        var rowsBefore = await OriginalColumnRowsAsync(connectionString);
+
+        await MigrateToLatestAsync(connectionString);
+
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        await AssertSearchColumnsFilledAsync(connectionString);
+        Assert.Equal(rowsBefore, await OriginalColumnRowsAsync(connectionString));
+
+        await MigrateToAsync(connectionString, "AddPipelineScheduler");
+
+        Assert.Equal(11, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await OriginalColumnRowsAsync(connectionString));
+        Assert.Equal(1L, await VectorExtensionCountAsync(connectionString));
+        Assert.Empty(await RowsAsync(connectionString,
+            "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexname IN ('IX_offer_embeddings_embedding', 'IX_offers_search_vector')"));
+        Assert.Empty(await RowsAsync(connectionString,
+            "SELECT tgname FROM pg_trigger WHERE tgname = 'offer_embeddings_sync_vector'"));
+        Assert.Empty(await RowsAsync(connectionString,
+            "SELECT proname FROM pg_proc WHERE proname IN ('sync_offer_embedding_vector', 'offer_search_skills_text')"));
+
+        await MigrateToLatestAsync(connectionString);
+
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        await AssertSearchColumnsFilledAsync(connectionString);
+        Assert.Equal(rowsBefore, await OriginalColumnRowsAsync(connectionString));
+    }
+
+    // ---- #126 AC9: a preinstalled vector extension survives Up and Down ------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AddOfferSearchIndexesKeepsAPreinstalledVectorExtensionOnRevert()
+    {
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddPipelineScheduler");
+        await ExecuteAsync(connectionString, "CREATE EXTENSION vector;");
+        var versionBefore = await RowsAsync(connectionString, "SELECT extversion FROM pg_extension WHERE extname = 'vector'");
+        Assert.Single(versionBefore);
+        await SeedAllFourTablesAsync(connectionString);
+        await SeedEmbeddingOfLengthAsync(connectionString, offerId: 1, OfferEmbedding.SearchDimensions);
+
+        await MigrateToLatestAsync(connectionString);
+
+        Assert.Equal(["1 equal"], await EmbeddingMatchRowsAsync(connectionString));
+
+        await MigrateToAsync(connectionString, "AddPipelineScheduler");
+
+        Assert.Equal(versionBefore, await RowsAsync(connectionString, "SELECT extversion FROM pg_extension WHERE extname = 'vector'"));
+    }
+
+    // ---- #126 AC10: the model matches the migrations --------------------------------------------------------
+
+    [Fact]
+    public void TheModelHasNoPendingChangesAgainstTheMigrations()
+    {
+        using var context = PostgresContainerFixture.NewContext("Host=localhost;Database=unused");
+        Assert.False(context.Database.HasPendingModelChanges());
+    }
+
+    /// <summary>AC1: the extension, the vector(1536) column, the backfill and the generated search vectors.</summary>
+    private static async Task AssertSearchColumnsFilledAsync(string connectionString)
+    {
+        Assert.Equal(1L, await VectorExtensionCountAsync(connectionString));
+        Assert.Equal([$"vector({OfferEmbedding.SearchDimensions})"], await RowsAsync(connectionString,
+            "SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'offer_embeddings'::regclass AND attname = 'embedding'"));
+        Assert.Equal(["1 equal", "2 null"], await EmbeddingMatchRowsAsync(connectionString));
+        Assert.Equal(0L, await SearchVectorNullCountAsync(connectionString));
+    }
+
+    /// <summary>Per embedding row: equal to the real[] cast for 1536-element vectors, NULL for any other length.</summary>
+    private static Task<List<string>> EmbeddingMatchRowsAsync(string connectionString) => RowsAsync(
+        connectionString,
+        """
+        SELECT offer_id || ' ' ||
+            CASE WHEN cardinality(vector) = 1536
+                THEN CASE WHEN embedding = vector::vector THEN 'equal' ELSE 'different' END
+                ELSE CASE WHEN embedding IS NULL THEN 'null' ELSE 'not-null' END
+            END
+        FROM offer_embeddings ORDER BY offer_id
+        """);
+
+    private static async Task<long> SearchVectorNullCountAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT count(*) FROM offers WHERE search_vector IS NULL", connection);
+        return Assert.IsType<long>(await command.ExecuteScalarAsync());
+    }
+
+    private static async Task<long> VectorExtensionCountAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT count(*) FROM pg_extension WHERE extname = 'vector'", connection);
+        return Assert.IsType<long>(await command.ExecuteScalarAsync());
+    }
+
+    /// <summary>
+    /// Every column of every row of all thirteen tables, minus the two search columns, so the same snapshot
+    /// compares the schema before Up, after Down and after Up again.
+    /// </summary>
+    private static async Task<List<string>> OriginalColumnRowsAsync(string connectionString)
+    {
+        var rows = await RowsAsync(
+            connectionString,
+            """
+            SELECT 'raw ' || to_jsonb(r)::text FROM raw_offers r
+            UNION ALL SELECT 'offer ' || (to_jsonb(o) - 'search_vector')::text FROM offers o
+            UNION ALL SELECT 'range ' || to_jsonb(s)::text FROM offer_salary_ranges s
+            UNION ALL SELECT 'extraction ' || to_jsonb(e)::text FROM offer_extractions e
+            UNION ALL SELECT 'embedding ' || (to_jsonb(m) - 'embedding')::text FROM offer_embeddings m
+            UNION ALL SELECT 'score ' || to_jsonb(c)::text FROM offer_scores c
+            UNION ALL SELECT 'digest ' || to_jsonb(d)::text FROM digests d
+            UNION ALL SELECT 'item ' || to_jsonb(i)::text FROM digest_items i
+            UNION ALL SELECT 'feedback ' || to_jsonb(f)::text FROM digest_feedback f
+            UNION ALL SELECT 'approval ' || to_jsonb(a)::text FROM cost_approvals a
+            UNION ALL SELECT 'profile ' || to_jsonb(p)::text FROM owner_profile p
+            UNION ALL SELECT 'cv ' || to_jsonb(v)::text FROM owner_cv v
+            UNION ALL SELECT 'scheduler ' || to_jsonb(ps)::text FROM pipeline_scheduler ps
+            ORDER BY 1
+            """);
+        Assert.Equal(16, rows.Count);
+        return rows;
+    }
+
+    /// <summary>Every table the revert must keep, with a 1536-element and a 16-element embedding.</summary>
+    private static async Task SeedEveryTableWithSearchEmbeddingsAsync(string connectionString)
+    {
+        await SeedAllFourTablesAsync(connectionString);
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO raw_offers (id, source, external_id, fetched_at, payload, content_hash) "
+            + "VALUES (2, 'fixture', 'x-2', now(), 'Made-up offer https://example.test/2', repeat('a', 64));");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO offers (id, raw_offer_id, title, url, contract_types, locations, required_skills, nice_to_have_skills) "
+            + "VALUES (2, 2, 'Designer', 'https://example.test/2', '{B2B}', '{}', '{Figma}', '{}');");
+        await SeedEmbeddingOfLengthAsync(connectionString, offerId: 1, OfferEmbedding.SearchDimensions);
+        await SeedEmbeddingOfLengthAsync(connectionString, offerId: 2, 16);
+        await SeedScoreAsync(connectionString, 'c');
+        await SeedDigestAsync(connectionString, digestId: 1, position: 1);
+        await SeedFeedbackAsync(connectionString, digestItemId: 1, vote: "Up");
+        await SeedCostApprovalAsync(connectionString);
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO owner_profile (id, preferences, version, updated_at) VALUES (1, 'Small fictional teams.', repeat('e', 64), now());");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO owner_cv (id, content, file_name, extracted_text, content_type, size_bytes, sha256, uploaded_at) "
+            + "VALUES (1, '\\x255044462d', 'fictional.pdf', 'Fictional text.', 'Pdf', 5, repeat('f', 64), now());");
+    }
+
+    private static async Task SeedEmbeddingOfLengthAsync(string connectionString, long offerId, int length)
+    {
+        var vector = Enumerable.Range(0, length).Select(i => i == 0 ? 0.5f : 0.25f).ToArray();
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "INSERT INTO offer_embeddings (offer_id, model, text_hash, vector, embedded_at) VALUES (@id, 'fake/embed-a', repeat('b', 64), @vector, now());",
+            connection);
+        command.Parameters.AddWithValue("id", offerId);
+        command.Parameters.AddWithValue("vector", vector);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task MigrateToLatestAsync(string connectionString)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        await context.Database.MigrateAsync();
     }
 
     [Fact]

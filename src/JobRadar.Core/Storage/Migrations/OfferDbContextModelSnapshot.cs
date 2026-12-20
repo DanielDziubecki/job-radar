@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
+using NpgsqlTypes;
 
 #nullable disable
 
@@ -21,6 +22,8 @@ namespace JobRadar.Core.Storage.Migrations
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
+
+            NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "vector");
 
             modelBuilder.Entity("JobRadar.Core.Storage.CostApproval", b =>
                 {
@@ -226,6 +229,12 @@ namespace JobRadar.Core.Storage.Migrations
                         .HasColumnType("text[]")
                         .HasColumnName("required_skills");
 
+                    b.Property<NpgsqlTsVector>("SearchVector")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("tsvector")
+                        .HasColumnName("search_vector")
+                        .HasComputedColumnSql("setweight(to_tsvector('simple', coalesce(title, '')), 'A') || setweight(to_tsvector('simple', coalesce(company, '')), 'B') || setweight(to_tsvector('simple', coalesce(offer_search_skills_text(required_skills), '')), 'C') || setweight(to_tsvector('simple', coalesce(offer_search_skills_text(nice_to_have_skills), '')), 'C')", true);
+
                     b.Property<string>("Seniority")
                         .HasColumnType("text")
                         .HasColumnName("seniority");
@@ -250,6 +259,8 @@ namespace JobRadar.Core.Storage.Migrations
 
                     b.HasIndex("RawOfferId")
                         .IsUnique();
+
+                    NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex("SearchVector"), "gin");
 
                     b.ToTable("offers", (string)null);
                 });

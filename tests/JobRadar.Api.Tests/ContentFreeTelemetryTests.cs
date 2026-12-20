@@ -463,7 +463,9 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
                 testServices?.Invoke(services);
             });
         });
-        factory.UseKestrel(0);
+        // UseKestrel(0) leaves Kestrel's default localhost:5000 endpoint, a fixed port shared with any
+        // concurrent test run; an explicit 127.0.0.1:0 binds a truly dynamic loopback port.
+        factory.UseKestrel(options => options.Listen(IPAddress.Loopback, 0));
         return factory;
     }
 
