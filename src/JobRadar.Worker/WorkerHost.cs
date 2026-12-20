@@ -1,3 +1,4 @@
+using System.Globalization;
 using JobRadar.Core.Database;
 using JobRadar.Core.Deduplication;
 using JobRadar.Core.Digest;
@@ -8,6 +9,7 @@ using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
 using JobRadar.Core.Ranking;
 using JobRadar.Core.Telemetry;
+using JobRadar.Worker.Evals;
 using JobRadar.Worker.Ingestion;
 using JobRadar.Worker.Pipeline;
 using Microsoft.Extensions.Configuration;
@@ -75,8 +77,9 @@ public static class WorkerHost
     /// Runs the worker and returns the process exit code. With <c>migrate</c> as the first argument
     /// it applies the database migrations and exits (0 on success); with <c>cost-project</c> it projects the
     /// worst-case monthly LLM cost and records an approval (0 approved, 2 not approved, 1 failed); with
-    /// <c>push-prompts</c> it uploads the embedded prompts to Langfuse (0 pushed, 2 no keys, 1 failed);
-    /// otherwise it runs the scheduled jobs until stopped. Plain startup never applies migrations.
+    /// <c>push-prompts</c> it uploads the embedded prompts to Langfuse (0 pushed, 2 no keys, 1 failed); with
+    /// <c>eval extraction</c> it runs the extraction eval (0 thresholds met, 1 below, 2 refused, 3 operational
+    /// failure); otherwise it runs the scheduled jobs until stopped. Plain startup never applies migrations.
     /// </summary>
     public static async Task<int> RunAsync(string[] args, Action<HostApplicationBuilder>? configure = null)
     {
@@ -127,6 +130,45 @@ public static class WorkerHost
             configure?.Invoke(builder);
             using var host = builder.Build();
             return await RunPipelineCommand.RunAsync(host.Services, arguments, Console.Out, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        if (args.Length > 0 && args[0] == EvalExtractionCommand.Name)
+        {
+            // The whole invocation is parsed and refused before any host is built, so no argument ever reaches
+            // host configuration. A valid run gets an isolated host with only the two documented settings added.
+            EvalExtractionCommand.Arguments arguments;
+            try
+            {
+                arguments = EvalExtractionCommand.Parse(args[1..]);
+            }
+            catch (Exception exception)
+            {
+                // An I/O failure reading the dataset, prompt or config before the host exists: exit 3 with a
+                // type-only diagnostic, never a runtime crash carrying a local path.
+                await Console.Out.WriteLineAsync("status=failed").ConfigureAwait(false);
+                await Console.Error.WriteLineAsync("Eval extraction failed (" + exception.GetType().Name + ")").ConfigureAwait(false);
+                return EvalExtractionCommand.OperationalFailure;
+            }
+
+            if (!arguments.Valid)
+            {
+                await Console.Out.WriteLineAsync("refused=" + arguments.RefusalReason).ConfigureAwait(false);
+                return EvalExtractionCommand.Refused;
+            }
+
+            var builder = Host.CreateApplicationBuilder([]);
+            builder.Services.AddJobRadarLlm(builder.Configuration);
+            builder.Services.AddJobRadarContentFreeConsole();
+            LogToStandardError(builder);
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [LlmOptions.StepModelSetting(LlmSteps.Extraction)] = arguments.Model,
+                [ExtractionOptions.SectionName + ":" + nameof(ExtractionOptions.MaxAttempts)] =
+                    arguments.MaxAttempts.ToString(CultureInfo.InvariantCulture),
+            });
+            configure?.Invoke(builder);
+            using var host = builder.Build();
+            return await EvalExtractionCommand.RunAsync(host.Services, arguments, Console.Out, CancellationToken.None).ConfigureAwait(false);
         }
 
         if (args.Length > 0 && args[0] == SchedulerCommand.Name)
