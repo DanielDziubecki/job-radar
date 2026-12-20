@@ -76,7 +76,9 @@ A configured file that is missing, unreadable or malformed (and no row) fails th
 ### Ranking input mode, the CV cap and the cost-approval gate
 
 With the `owner_profile` row, the snapshot also resolves, once at the start of the run (the run-start instant is
-`TimeProvider` now, sampled before the snapshot reads anything):
+`TimeProvider` now, sampled before the snapshot reads anything). The row, the approval and the CV are read in one
+repeatable-read transaction (`RunStartInputsReader`), so all three come from the one database snapshot Postgres fixes
+at its first query; a row, approval or CV committed after that, whatever its `created_at`, is invisible to the run:
 
 - **The cost approval**: `CostApprovals.FindValidAsync` for the current settings and environment (docs/DATABASE.md,
   `cost_approvals`), recorded at or before the run-start instant and unexpired at it. A preset model (`@…`), a setting

@@ -1362,13 +1362,108 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         Assert.Equal([await OfferIdAsync(run.Database, "004")], await ScoreOffersAsync(run.Database, ExpectedCvVersion(ownerVersion, cv)));
     }
 
-    /// <summary>The real owner_profile reader with a hook that runs before each read.</summary>
-    private sealed class HookedOwnerProfileReader(IOwnerProfileReader inner, Func<Task> beforeRead) : IOwnerProfileReader
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ACvReplacementCommittedBetweenTheStartupProfileReadAndTheCvReadTakesEffectOnlyFromTheNextRun()
     {
-        public async Task<OwnerProfile?> FindAsync(CancellationToken cancellationToken)
+        var cv1 = FictionalCv($"cv1-{Guid.NewGuid():N}");
+        var cv2 = FictionalCv($"cv2-{Guid.NewGuid():N}");
+        var hook = new AfterFirstOwnerProfileRead();
+        var run = await ArrangeAsync(
+            profileFile: ProfileFileKind.None, savedPreferences: "Fictional preferences.", approvable: true, cv: cv1, interceptor: hook);
+        await ApproveAsync(run, DateTimeOffset.UtcNow);
+        // Committed on another connection once the run's startup owner_profile query has returned, before its CV query.
+        hook.Then = () => SaveCvAsync(run.Database, cv2);
+        var ownerVersion = await SavedVersionAsync(run.Database);
+        var v1 = ExpectedCvVersion(ownerVersion, cv1);
+        var v2 = ExpectedCvVersion(ownerVersion, cv2);
+
+        var first = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        var firstCalls = run.Ranking.Calls.ToList();
+        var (firstScores, firstDigests) = await VersionsAsync(run.Database);
+        await AddOfferAsync(run, "004", 50);
+        var second = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.Equal(1, hook.Fired);
+        Assert.Equal(RankingInputMode.CvBacked, first.RankingInputMode);
+        Assert.Equal(3, firstCalls.Count);
+        Assert.All(firstCalls, c => Assert.Equal(cv1, CvSent(c)));
+        Assert.Equal(3, firstScores.Count);
+        Assert.All(firstScores, v => Assert.Equal(v1, v));
+        Assert.Equal([v1], firstDigests);
+        Assert.Equal(RankingInputMode.CvBacked, second.RankingInputMode);
+        Assert.Equal(cv2, CvSent(Assert.Single(run.Ranking.Calls.Skip(firstCalls.Count))));
+        Assert.Equal([await OfferIdAsync(run.Database, "004")], await ScoreOffersAsync(run.Database, v2));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnApprovalTimestampedBeforeTheRunStartedButCommittedAfterItsStartupProfileReadTakesEffectOnlyFromTheNextRun()
+    {
+        var cv = FictionalCv($"cv-{Guid.NewGuid():N}");
+        var hook = new AfterFirstOwnerProfileRead();
+        var run = await ArrangeAsync(
+            profileFile: ProfileFileKind.None, savedPreferences: "Fictional preferences.", approvable: true, cv: cv, interceptor: hook);
+        // Its CreatedAt is sampled before the run starts (as cost-project does before saving); the commit comes after the
+        // run's startup owner_profile query has returned, before its approval query.
+        var createdAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        hook.Then = () => ApproveAsync(run, createdAt);
+        var ownerVersion = await SavedVersionAsync(run.Database);
+
+        var first = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        var firstCalls = run.Ranking.Calls.ToList();
+        var (firstScores, firstDigests) = await VersionsAsync(run.Database);
+        await AddOfferAsync(run, "004", 50);
+        var second = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.Equal(1, hook.Fired);
+        Assert.Equal(RankingInputMode.Fallback, first.RankingInputMode);
+        Assert.Equal(3, firstCalls.Count);
+        Assert.All(firstCalls, c => Assert.Equal(string.Empty, CvSent(c)));
+        Assert.All(firstCalls, c => Assert.DoesNotContain(CvFirstLine, Assert.Single(c.Messages, m => m.Role == ChatRole.User).Text, StringComparison.Ordinal));
+        Assert.All(firstScores, v => Assert.Equal(ownerVersion, v));
+        Assert.Equal([ownerVersion], firstDigests);
+        Assert.Equal(RankingInputMode.CvBacked, second.RankingInputMode);
+        Assert.Equal(cv, CvSent(Assert.Single(run.Ranking.Calls.Skip(firstCalls.Count))));
+        Assert.Equal([await OfferIdAsync(run.Database, "004")], await ScoreOffersAsync(run.Database, ExpectedCvVersion(ownerVersion, cv)));
+    }
+
+    /// <summary>
+    /// Runs <see cref="Then"/> once, right after the host's first owner_profile query has returned its rows: the run's
+    /// startup read. The hook's own writes go through another connection.
+    /// </summary>
+    private sealed class AfterFirstOwnerProfileRead : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        private int _fired;
+
+        public Func<Task>? Then { get; set; }
+
+        public int Fired => Volatile.Read(ref _fired);
+
+        public override async ValueTask<System.Data.Common.DbDataReader> ReaderExecutedAsync(
+            System.Data.Common.DbCommand command,
+            Microsoft.EntityFrameworkCore.Diagnostics.CommandExecutedEventData eventData,
+            System.Data.Common.DbDataReader result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Then is { } then
+                && command.CommandText.Contains("FROM owner_profile", StringComparison.Ordinal)
+                && Interlocked.CompareExchange(ref _fired, 1, 0) == 0)
+            {
+                await then();
+            }
+
+            return result;
+        }
+    }
+
+    /// <summary>The real run-start reader with a hook that runs before each read.</summary>
+    private sealed class HookedRunStartInputsReader(IRunStartInputsReader inner, Func<Task> beforeRead) : IRunStartInputsReader
+    {
+        public async Task<RunStartInputs> ReadAsync(DateTimeOffset runStart, CancellationToken cancellationToken)
         {
             await beforeRead();
-            return await inner.FindAsync(cancellationToken);
+            return await inner.ReadAsync(runStart, cancellationToken);
         }
     }
 
@@ -1800,8 +1895,8 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
 
         if (beforeProfileRead is not null)
         {
-            builder.Services.AddSingleton<IOwnerProfileReader>(provider => new HookedOwnerProfileReader(
-                new OwnerProfileReader(provider.GetRequiredService<PrivateDataGuard>(), provider.GetRequiredService<IServiceScopeFactory>()),
+            builder.Services.AddSingleton<IRunStartInputsReader>(provider => new HookedRunStartInputsReader(
+                ActivatorUtilities.CreateInstance<RunStartInputsReader>(provider),
                 beforeProfileRead));
         }
 
