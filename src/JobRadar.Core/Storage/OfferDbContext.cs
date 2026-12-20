@@ -10,6 +10,19 @@ namespace JobRadar.Core.Storage;
 /// </summary>
 public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : DbContext(options)
 {
+    /// <summary>
+    /// The stored generated expression of <c>offers.search_vector</c>: title (weight A), company (B) and the
+    /// required plus nice-to-have skills (C), in the 'simple' configuration (no stemming, lowercased), because
+    /// offers mix Polish and English. <c>offer_search_skills_text</c> is the migration's IMMUTABLE helper that
+    /// joins a text[] column; array_to_string itself is not immutable. AddOfferSearchIndexes keeps a frozen copy
+    /// of this expression; changing it here requires a new migration that rebuilds the column.
+    /// </summary>
+    public const string SearchVectorSql =
+        "setweight(to_tsvector('simple', coalesce(title, '')), 'A') || "
+        + "setweight(to_tsvector('simple', coalesce(company, '')), 'B') || "
+        + "setweight(to_tsvector('simple', coalesce(offer_search_skills_text(required_skills), '')), 'C') || "
+        + "setweight(to_tsvector('simple', coalesce(offer_search_skills_text(nice_to_have_skills), '')), 'C')";
+
     /// <summary>Raw offers as fetched.</summary>
     public DbSet<RawOffer> RawOffers => Set<RawOffer>();
 
@@ -68,6 +81,8 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
     {
         ArgumentNullException.ThrowIfNull(modelBuilder);
 
+        modelBuilder.HasPostgresExtension("vector");
+
         modelBuilder.Entity<RawOffer>(raw =>
         {
             raw.ToTable("raw_offers");
@@ -92,6 +107,8 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             offer.PrimitiveCollection(o => o.NiceToHaveSkills).HasColumnType("text[]");
             offer.HasOne<RawOffer>().WithOne().HasForeignKey<Offer>(o => o.RawOfferId).OnDelete(DeleteBehavior.Restrict);
             offer.HasIndex(o => o.DedupGroupId);
+            offer.Property(o => o.SearchVector).HasColumnType("tsvector").HasComputedColumnSql(SearchVectorSql, stored: true);
+            offer.HasIndex(o => o.SearchVector).HasMethod("gin");
             offer.HasMany(o => o.SalaryRanges).WithOne().HasForeignKey(r => r.OfferId).OnDelete(DeleteBehavior.Cascade);
             offer.Navigation(o => o.SalaryRanges).UsePropertyAccessMode(PropertyAccessMode.Property);
         });

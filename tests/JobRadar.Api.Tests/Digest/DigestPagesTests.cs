@@ -241,7 +241,7 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
     {
         var db = await postgres.CreateDatabaseMigratedToAsync("AddOwnerProfile");
         var canary = TelemetryCanary.Create();
-        var offer = await SeedOfferAsync(db, "legacy", company: "Legacy Company",
+        var offer = await SeedOfferBeforeSearchIndexesAsync(db, "legacy", company: "Legacy Company",
             salaries: [new SalaryRange("B2B", 150m, null, "PLN", SalaryPeriod.Hour), new SalaryRange("UoP", 20000m, 25000m, "PLN", SalaryPeriod.Month)]);
         await ScoreAsync(db, offer, $"Legacy reason {canary}", [$"legacy-gap-{canary}"]);
         long digestId;
@@ -296,7 +296,7 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
     public async Task WithTheGuardClosedAPreMigrationItemShowsTheRatingButtonsAndAVoteForItIsStoredWithoutNamingReasonOrGaps()
     {
         var db = await postgres.CreateDatabaseMigratedToAsync("AddOwnerProfile");
-        var offer = await SeedOfferAsync(db, "legacy", company: "Legacy Company",
+        var offer = await SeedOfferBeforeSearchIndexesAsync(db, "legacy", company: "Legacy Company",
             salaries: [new SalaryRange("B2B", 150m, null, "PLN", SalaryPeriod.Hour)]);
         long digestId;
         long itemId;
@@ -552,6 +552,56 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
         await using var context = PostgresContainerFixture.NewContext(db);
         context.OfferScores.Add(new OfferScore(offer.Id, Version, offer.ContentHash, ScoreStatus.Succeeded, 80, reason, gaps, 1, null, 0.001m, DateTimeOffset.UtcNow));
         await context.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// Seeds an offer on a schema before AddOfferSearchIndexes, where the EF model's generated search_vector
+    /// column does not exist yet: the offer and its salary ranges go in through SQL, the rest as SeedOfferAsync.
+    /// </summary>
+    private static async Task<SeededOffer> SeedOfferBeforeSearchIndexesAsync(
+        string db, string label, string? company, SalaryRange[] salaries)
+    {
+        var externalId = $"{label}-{Guid.NewGuid():N}";
+        var payload = $$"""{ "externalId": "{{externalId}}", "content": "Made-up offer for tests." }""";
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
+        var title = $"Synthetic Engineer {label} {Guid.NewGuid():N}";
+        var url = $"https://example.test/offers/{externalId}";
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var raw = new RawOffer("fixture", externalId, DateTimeOffset.UtcNow, payload, hash);
+        await new RawOfferStore(context).SaveAsync(raw, CancellationToken.None);
+        context.OfferExtractions.Add(new OfferExtraction(raw.Id, hash, ExtractionStatus.Succeeded, 1, null, 0.001m, DateTimeOffset.UtcNow));
+        await context.SaveChangesAsync();
+
+        await using var connection = new NpgsqlConnection(db);
+        await connection.OpenAsync();
+        await using var insert = new NpgsqlCommand(
+            """
+            INSERT INTO offers (raw_offer_id, title, url, company, contract_types, locations, required_skills, nice_to_have_skills, dedup_group_id)
+            VALUES (@raw, @title, @url, @company, '{}', '{}', '{}', '{}', @group) RETURNING id;
+            """,
+            connection);
+        insert.Parameters.AddWithValue("raw", raw.Id);
+        insert.Parameters.AddWithValue("title", title);
+        insert.Parameters.AddWithValue("url", url);
+        insert.Parameters.AddWithValue("company", (object?)company ?? DBNull.Value);
+        insert.Parameters.AddWithValue("group", Guid.NewGuid());
+        var offerId = Assert.IsType<long>(await insert.ExecuteScalarAsync());
+        for (var i = 0; i < salaries.Length; i++)
+        {
+            await using var range = new NpgsqlCommand(
+                "INSERT INTO offer_salary_ranges (offer_id, position, contract_type, min, max, currency, period) VALUES (@offer, @position, @contract, @min, @max, @currency, @period);",
+                connection);
+            range.Parameters.AddWithValue("offer", offerId);
+            range.Parameters.AddWithValue("position", i);
+            range.Parameters.AddWithValue("contract", salaries[i].ContractType);
+            range.Parameters.AddWithValue("min", salaries[i].Min);
+            range.Parameters.AddWithValue("max", (object?)salaries[i].Max ?? DBNull.Value);
+            range.Parameters.AddWithValue("currency", salaries[i].Currency);
+            range.Parameters.AddWithValue("period", salaries[i].Period.ToString());
+            await range.ExecuteNonQueryAsync();
+        }
+
+        return new SeededOffer(offerId, title, url, hash);
     }
 
     /// <summary>Records a digest with snapshot items, as the composer stores them; returns its id.</summary>
