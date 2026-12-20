@@ -14,7 +14,9 @@ public static class RankingServiceCollectionExtensions
     /// needs the <see cref="Storage.OfferDbContext"/> and the <c>IChatClient</c> keyed <see cref="Llm.LlmSteps.Ranking"/>,
     /// registered by the database and LLM registrations (the profile comes with each run, as a
     /// <see cref="Profile.ProfileSnapshot"/>), and the <see cref="PrivateDataGuard"/>, added here
-    /// unless registered (it needs the host's configuration and environment). Nothing schedules it here.
+    /// unless registered (it needs the host's configuration and environment). While <see cref="RankingCascadeOptions.Enabled"/>
+    /// is true the job also resolves the <c>IChatClient</c> keyed <see cref="Llm.LlmSteps.Screening"/> and screens
+    /// through <see cref="OfferScreen"/>, added here. Nothing schedules it here.
     /// </summary>
     public static IServiceCollection AddJobRadarRanking(this IServiceCollection services, IConfiguration configuration)
     {
@@ -25,6 +27,7 @@ public static class RankingServiceCollectionExtensions
             .Bind(configuration.GetSection(RankingOptions.SectionName))
             .ValidateOnStart();
         services.AddJobRadarPrivateDataGuard();
+        services.TryAddSingleton<OfferScreen>();
         services.TryAddSingleton<IRankingJob, RankingJob>();
         return services;
     }

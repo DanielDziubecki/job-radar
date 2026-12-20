@@ -31,13 +31,16 @@ public interface IRankingJob
 }
 
 /// <summary>
-/// The outcome of one run. <see cref="Processed"/> = <see cref="Scored"/> + <see cref="Failed"/>.
+/// The outcome of one run. <see cref="Processed"/> = <see cref="Scored"/> + <see cref="Failed"/> + <see cref="ScreenedOut"/>.
 /// <see cref="Deferred"/> offers hit an LLM request failure and are tried again next run. <see cref="Rejected"/>
-/// offers failed a deal-breaker and were not sent. <see cref="Ineligible"/> canonical offers of a group never shown
+/// offers failed a deal-breaker and were not sent. <see cref="ScreenedOut"/> offers the cheap screening model
+/// rejected as obvious misfits (the cascade, <see cref="RankingCascadeOptions.Enabled"/>); they have a Rejected row
+/// and never reached the strong model. <see cref="Ineligible"/> canonical offers of a group never shown
 /// have no Succeeded extraction for their raw offer's current content. Offers whose dedup group was already shown in a
 /// published digest are not candidates (<see cref="PreScoreCandidates"/>) and are in no count. <see cref="Skipped"/> offers already have a row for their
-/// current content and this profile version. <see cref="TotalCostUsd"/> sums every cost the model reported
-/// (deferred offers included); <see cref="CallsWithoutReportedCost"/> counts responses without one.
+/// current content and this profile version. <see cref="TotalCostUsd"/> sums every cost the models reported
+/// (deferred offers and screening included); <see cref="ScreeningCostUsd"/> is the screening share of it;
+/// <see cref="CallsWithoutReportedCost"/> counts responses without one.
 /// <see cref="CostPerThousandOffersUsd"/> is the total cost per 1,000 processed offers, null when none was processed.
 /// </summary>
 public sealed record RankingRunSummary(
@@ -50,6 +53,8 @@ public sealed record RankingRunSummary(
     int Skipped,
     decimal TotalCostUsd,
     int CallsWithoutReportedCost,
+    int ScreenedOut,
+    decimal ScreeningCostUsd,
     decimal? CostPerThousandOffersUsd)
 {
     /// <summary>
@@ -57,11 +62,17 @@ public sealed record RankingRunSummary(
     /// skipped and ineligible offers are not listed.
     /// </summary>
     public IReadOnlyList<long> RejectedOfferIds { get; init; } = [];
+
+    /// <summary>The ids of the <see cref="ScreenedOut"/> offers, ascending; empty while the cascade is off.</summary>
+    public IReadOnlyList<long> ScreenedOutOfferIds { get; init; } = [];
 }
 
 /// <summary>
 /// Takes each pre-score candidate (<see cref="PreScoreCandidates.Of"/>: canonical, dedup group never in a published
-/// digest, raw offer extracted successfully for its current content, no date cutoff), applies <see cref="HardFilter"/>, and sends the offers that pass to the
+/// digest, raw offer extracted successfully for its current content, no date cutoff), applies <see cref="HardFilter"/>, and,
+/// while the cascade is on (<see cref="RankingCascadeOptions.Enabled"/>), screens each passing offer with
+/// <see cref="OfferScreen"/>: a reject is stored as a Rejected row and never sent to the strong model, every other
+/// outcome falls through. The offers that reach strong ranking go to the
 /// <see cref="IChatClient"/> keyed <see cref="LlmSteps.Ranking"/> with the embedded ranking prompt, a JSON-schema
 /// response format and the profile-data marker. A valid answer is stored in <c>offer_scores</c> for the offer and
 /// the snapshot's profile version (<see cref="ProfileSnapshot.Version"/>); an answer that stays invalid after
@@ -76,6 +87,7 @@ public sealed partial class RankingJob(
     PrivateDataGuard guard,
     IServiceScopeFactory scopes,
     IOptions<RankingOptions> options,
+    OfferScreen offerScreen,
     TimeProvider timeProvider,
     ILogger<RankingJob> logger) : IRankingJob
 {
@@ -205,24 +217,67 @@ public sealed partial class RankingJob(
             await using (clientScope.ConfigureAwait(false))
             {
                 var client = clientScope.ServiceProvider.GetRequiredKeyedService<IChatClient>(LlmSteps.Ranking);
+                // The screening client is resolved only while the cascade is on.
+                var screeningClient = options.Value.Cascade.Enabled
+                    ? clientScope.ServiceProvider.GetRequiredKeyedService<IChatClient>(LlmSteps.Screening)
+                    : null;
                 foreach (var offer in due)
                 {
+                    if (screeningClient is not null
+                        && await ScreenAsync(screeningClient, profile, profileVersion, offer, tally, cancellationToken).ConfigureAwait(false))
+                    {
+                        continue;
+                    }
+
                     await ScoreAsync(client, profile, profileVersion, offer, maxAttempts, tally, cancellationToken).ConfigureAwait(false);
                 }
             }
         }
 
-        var processed = tally.Scored + tally.Failed;
+        var processed = tally.Scored + tally.Failed + tally.ScreenedOut;
         decimal? perThousand = processed == 0 ? null : tally.TotalCost / processed * 1000m;
         var summary = new RankingRunSummary(
             processed, tally.Scored, tally.Failed, tally.Deferred, tally.Rejected, tally.Ineligible, tally.Skipped,
-            tally.TotalCost, tally.CallsWithoutCost, perThousand)
+            tally.TotalCost, tally.CallsWithoutCost, tally.ScreenedOut, tally.ScreeningCost, perThousand)
         {
             RejectedOfferIds = tally.RejectedOfferIds.Order().ToList().AsReadOnly(),
+            ScreenedOutOfferIds = tally.ScreenedOutOfferIds.Order().ToList().AsReadOnly(),
         };
-        LogRunSummary(logger, summary.Processed, summary.Scored, summary.Failed, summary.Deferred, summary.Rejected, summary.Ineligible,
-            summary.Skipped, summary.TotalCostUsd, summary.CostPerThousandOffersUsd, summary.CallsWithoutReportedCost);
+        LogRunSummary(logger, summary.Processed, summary.Scored, summary.Failed, summary.ScreenedOut, summary.Deferred, summary.Rejected, summary.Ineligible,
+            summary.Skipped, summary.TotalCostUsd, summary.ScreeningCostUsd, summary.CostPerThousandOffersUsd, summary.CallsWithoutReportedCost);
         return summary;
+    }
+
+    /// <summary>Screens one offer; true when it was rejected and stored, so it never reaches the strong model.</summary>
+    private async Task<bool> ScreenAsync(
+        IChatClient screeningClient, ProfileSnapshot profile, string profileVersion, DueOffer offer, Tally tally, CancellationToken cancellationToken)
+    {
+        var result = await offerScreen.ScreenAsync(
+            screeningClient, Messages(profile, offer, OfferScreen.SystemPrompt), offer.Offer.Id, profileVersion, cancellationToken).ConfigureAwait(false);
+        if (result.ResponseReceived)
+        {
+            if (result.CostUsd is { } cost)
+            {
+                tally.TotalCost += cost;
+                tally.ScreeningCost += cost;
+            }
+            else
+            {
+                tally.CallsWithoutCost++;
+            }
+        }
+
+        if (result.Fit != ScreeningFit.Reject)
+        {
+            return false;
+        }
+
+        var scoredAt = timeProvider.GetUtcNow().ToUniversalTime();
+        await SaveAsync(offer.Offer.Id, profileVersion, offer.ContentHash, ScoreStatus.Rejected, null, 1, null, result.CostUsd, scoredAt, cancellationToken)
+            .ConfigureAwait(false);
+        tally.ScreenedOut++;
+        tally.ScreenedOutOfferIds.Add(offer.Offer.Id);
+        return true;
     }
 
     private async Task ScoreAsync(
@@ -236,7 +291,7 @@ public sealed partial class RankingJob(
         var attempts = 0;
         string? failureReason = null;
         RankingAnswer? answer = null;
-        var messages = Messages(profile, offer);
+        var messages = Messages(profile, offer, SystemPrompt);
         while (attempts < maxAttempts)
         {
             attempts++;
@@ -353,11 +408,12 @@ public sealed partial class RankingJob(
     }
 
     /// <summary>
-    /// The system message is exactly the prompt; the user message holds the profile (without deal-breakers) and
-    /// the offer, each part between fixed delimiter lines. A database snapshot has empty must-haves and its saved text
+    /// The system message is exactly <paramref name="systemPrompt"/> (ranking or screening); the user message holds the
+    /// profile (without deal-breakers) and the offer, each part between fixed delimiter lines, and is shared by both
+    /// steps. A database snapshot has empty must-haves and its saved text
     /// as the preferences; its CV summary is the capped CV in CV-backed mode and empty on fallback.
     /// </summary>
-    private static List<ChatMessage> Messages(ProfileSnapshot snapshot, DueOffer offer)
+    private static List<ChatMessage> Messages(ProfileSnapshot snapshot, DueOffer offer, string systemPrompt)
     {
         var profile = snapshot.Profile;
         var user = new StringBuilder()
@@ -369,7 +425,7 @@ public sealed partial class RankingJob(
             .ToString();
         return
         [
-            new(ChatRole.System, SystemPrompt),
+            new(ChatRole.System, systemPrompt),
             new(ChatRole.User, user),
         ];
     }
@@ -401,7 +457,7 @@ public sealed partial class RankingJob(
         },
         FieldsJson);
 
-    private static decimal? ReportedCost(ChatResponse response)
+    internal static decimal? ReportedCost(ChatResponse response)
     {
         if (response.AdditionalProperties is null || !response.AdditionalProperties.TryGetValue(LlmUsage.CostKey, out var value))
         {
@@ -445,7 +501,13 @@ public sealed partial class RankingJob(
 
         public int Skipped { get; set; }
 
+        public int ScreenedOut { get; set; }
+
+        public List<long> ScreenedOutOfferIds { get; } = [];
+
         public decimal TotalCost { get; set; }
+
+        public decimal ScreeningCost { get; set; }
 
         public int CallsWithoutCost { get; set; }
     }
@@ -459,8 +521,8 @@ public sealed partial class RankingJob(
     [LoggerMessage(Level = LogLevel.Warning, Message = "Ranking of offer {OfferId} deferred: the LLM request failed on attempt {Attempt} (HTTP status {Status})")]
     private static partial void LogDeferred(ILogger logger, long offerId, int attempt, int? status);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Ranking run: {Processed} processed ({Scored} scored, {Failed} failed), {Deferred} deferred, {Rejected} rejected, {Ineligible} ineligible, {Skipped} skipped; total cost {TotalCostUsd} USD, {CostPerThousandOffersUsd} USD per 1,000 offers, {CallsWithoutReportedCost} calls without reported cost")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "Ranking run: {Processed} processed ({Scored} scored, {Failed} failed, {ScreenedOut} screened out), {Deferred} deferred, {Rejected} rejected, {Ineligible} ineligible, {Skipped} skipped; total cost {TotalCostUsd} USD (screening {ScreeningCostUsd} USD), {CostPerThousandOffersUsd} USD per 1,000 offers, {CallsWithoutReportedCost} calls without reported cost")]
     private static partial void LogRunSummary(
-        ILogger logger, int processed, int scored, int failed, int deferred, int rejected, int ineligible, int skipped,
-        decimal totalCostUsd, decimal? costPerThousandOffersUsd, int callsWithoutReportedCost);
+        ILogger logger, int processed, int scored, int failed, int screenedOut, int deferred, int rejected, int ineligible, int skipped,
+        decimal totalCostUsd, decimal screeningCostUsd, decimal? costPerThousandOffersUsd, int callsWithoutReportedCost);
 }

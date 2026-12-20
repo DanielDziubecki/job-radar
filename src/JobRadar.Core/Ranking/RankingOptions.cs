@@ -25,6 +25,19 @@ public sealed class RankingOptions
     /// cost projection's <c>utf8-bytes</c> token bound); at least 1. Defaults to 4000.
     /// </summary>
     public int MaxCvTokens { get; set; } = 4000;
+
+    /// <summary>The optional cheap-model screening before strong ranking (<c>Ranking:Cascade</c>).</summary>
+    public RankingCascadeOptions Cascade { get; set; } = new();
+}
+
+/// <summary>Settings under <c>Ranking:Cascade</c>: the cheap-model screening step before strong ranking.</summary>
+public sealed class RankingCascadeOptions
+{
+    /// <summary>
+    /// Whether every offer that passes the hard filter is screened by the cheap model keyed
+    /// <see cref="Llm.LlmSteps.Screening"/> before strong ranking. Defaults to false: nothing changes while it is off.
+    /// </summary>
+    public bool Enabled { get; set; }
 }
 
 /// <summary>Rejects invalid ranking settings at startup, naming the setting.</summary>

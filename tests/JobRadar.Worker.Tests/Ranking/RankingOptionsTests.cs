@@ -76,6 +76,24 @@ public sealed class RankingOptionsTests
         Assert.Equal(cv, CvCap.Apply(cv, cap));
     }
 
+    // ---- M1-T4 AC7: the cascade switch ------------------------------------------------------------------------
+
+    [Fact]
+    public void TheCascadeIsOffWhenRankingCascadeEnabledIsAbsent()
+    {
+        using var host = BuildHost([]);
+
+        Assert.False(host.Services.GetRequiredService<IOptions<RankingOptions>>().Value.Cascade.Enabled);
+    }
+
+    [Fact]
+    public void TheCascadeIsOnWhenRankingCascadeEnabledIsTrue()
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["Ranking:Cascade:Enabled"] = "true" });
+
+        Assert.True(host.Services.GetRequiredService<IOptions<RankingOptions>>().Value.Cascade.Enabled);
+    }
+
     [Fact]
     public void TheWorkerHostRegistersTheRankingJob()
     {
