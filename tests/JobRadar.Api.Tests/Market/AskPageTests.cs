@@ -33,13 +33,18 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
         await using var factory = CreateFactory(db, google);
 
         var service = factory.Services.GetRequiredService<IMarketQuestionService>();
-        var answer = await service.AskAsync("Which companies hire .NET engineers for AI work on B2B in Warsaw?", CancellationToken.None);
-
         Assert.IsType<NotEnoughDataMarketQuestionService>(service);
-        Assert.Equal(MarketAnswerStatus.NotEnoughData, answer.Status);
-        Assert.False(string.IsNullOrWhiteSpace(answer.Text));
-        Assert.Empty(answer.Citations);
-        Assert.Empty(answer.SqlResults);
+
+        var first = await service.AskAsync("Which companies hire .NET engineers for AI work on B2B in Warsaw?", CancellationToken.None);
+        var second = await service.AskAsync("What is the median B2B rate for Python developers in Kraków?", CancellationToken.None);
+
+        foreach (var answer in new[] { first, second })
+        {
+            Assert.Equal(MarketAnswerStatus.NotEnoughData, answer.Status);
+            Assert.Equal("The archive doesn't hold enough offers to answer this yet, so no answer is given rather than a guess.", answer.Text);
+            Assert.Empty(answer.Citations);
+            Assert.Empty(answer.SqlResults);
+        }
     }
 
     // ---- AC1: the owner's GET shows the form with its own token and the current Ask link --------------------------
@@ -190,12 +195,23 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
         Assert.Contains("<a class=\"source-title\" href=\"https://jobs.example.test/offers/contoso-llm-dotnet\">LLM Backend Developer (.NET) &#xB7; Contoso Labs</a>", page, StringComparison.Ordinal);
         Assert.Contains("Lead Engineer, Applied AI &#xB7; Fabrikam Systems", page, StringComparison.Ordinal);
         Assert.False(JavascriptHref().IsMatch(page), "a href on the page carries a javascript: URL");
-        Assert.Contains("<caption id=\"result-1\">B2B rates per hour, .NET &#x2B; AI, Warsaw, last 30 days</caption>", page, StringComparison.Ordinal);
-        Assert.Contains("<th scope=\"col\">Company</th>", page, StringComparison.Ordinal);
-        Assert.Contains("<th scope=\"col\">Min PLN/h</th>", page, StringComparison.Ordinal);
-        Assert.Contains("<td>Northwind Analytics</td>", page, StringComparison.Ordinal);
-        Assert.Contains("<td>260</td>", page, StringComparison.Ordinal);
-        Assert.Contains("<td>Contoso Labs</td>", page, StringComparison.Ordinal);
+
+        // Exactly the two https citations are anchors; the javascript: citation is plain text outside any anchor.
+        var sources = SourcesList().Match(page);
+        Assert.True(sources.Success, "the answer has no sources list");
+        Assert.Equal(2, AnchorTag().Count(sources.Value));
+        Assert.Contains("<span class=\"source-title\">Lead Engineer, Applied AI &#xB7; Fabrikam Systems</span>", sources.Value, StringComparison.Ordinal);
+        Assert.Contains("<span class=\"source-url\">javascript:alert(1)</span>", sources.Value, StringComparison.Ordinal);
+
+        // The one table carries every supplied header and cell, in order, and nothing else.
+        var table = Assert.Single(ResultTable().Matches(page));
+        Assert.Contains("<caption id=\"result-1\">B2B rates per hour, .NET &#x2B; AI, Warsaw, last 30 days</caption>", table.Value, StringComparison.Ordinal);
+        Assert.Equal(
+            ["Company", "Offers", "Min PLN/h", "Max PLN/h"],
+            HeaderCell().Matches(table.Value).Select(m => WebUtility.HtmlDecode(m.Groups["text"].Value)));
+        Assert.Equal(
+            ["Northwind Analytics", "2", "210", "260", "Contoso Labs", "1", "200", "240"],
+            BodyCell().Matches(table.Value).Select(m => WebUtility.HtmlDecode(m.Groups["text"].Value)));
         Assert.DoesNotContain("id=\"nodata-title\"", page, StringComparison.Ordinal);
         Assert.Equal(1, stub.Calls);
     }
@@ -218,15 +234,46 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
         using var tooLong = await browser.PostFormAsync("/ask", [new("__RequestVerificationToken", token), new("Question", new string('q', 1001))]);
         var blankPage = await blank.Content.ReadAsStringAsync();
         var tooLongPage = await tooLong.Content.ReadAsStringAsync();
+        var blankForm = AskForm().Match(blankPage).Groups["body"].Value;
+        var tooLongForm = AskForm().Match(tooLongPage).Groups["body"].Value;
 
         Assert.Equal(HttpStatusCode.OK, blank.StatusCode);
         Assert.Contains("Nothing was asked.", blankPage, StringComparison.Ordinal);
-        Assert.Contains("Write a question first.", blankPage, StringComparison.Ordinal);
+        Assert.Contains("<p class=\"field-error\" id=\"question-error\">", blankForm, StringComparison.Ordinal);
+        Assert.Contains("<span>Write a question first.</span>", blankForm, StringComparison.Ordinal);
+        Assert.DoesNotContain("The question is longer than 1,000 characters.", blankForm, StringComparison.Ordinal);
         Assert.DoesNotContain("class=\"answer\"", blankPage, StringComparison.Ordinal);
         Assert.Equal(HttpStatusCode.OK, tooLong.StatusCode);
         Assert.Contains("Nothing was asked.", tooLongPage, StringComparison.Ordinal);
-        Assert.Contains("The question is longer than 1,000 characters.", tooLongPage, StringComparison.Ordinal);
+        Assert.Contains("<p class=\"field-error\" id=\"question-error\">", tooLongForm, StringComparison.Ordinal);
+        Assert.Contains("<span>The question is longer than 1,000 characters.</span>", tooLongForm, StringComparison.Ordinal);
+        Assert.DoesNotContain("Write a question first.", tooLongForm, StringComparison.Ordinal);
         Assert.DoesNotContain("class=\"answer\"", tooLongPage, StringComparison.Ordinal);
+        Assert.Equal(0, counting.Calls);
+    }
+
+    // ---- AC5: a question sent only in the query string is not a form question ------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AQuestionSentOnlyInTheQueryStringIsRefusedAsBlankAndNeverCallsTheService()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var counting = new CountingMarketQuestionService();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, service: counting);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var post = await browser.PostFormAsync(
+            "/ask?Question=" + Uri.EscapeDataString("Which companies hire .NET engineers for AI work?"),
+            [new("__RequestVerificationToken", await AskFormTokenAsync(browser))]);
+        var page = await post.Content.ReadAsStringAsync();
+        var form = AskForm().Match(page).Groups["body"].Value;
+
+        Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+        Assert.Contains("<span>Write a question first.</span>", form, StringComparison.Ordinal);
+        Assert.DoesNotContain("class=\"answer\"", page, StringComparison.Ordinal);
         Assert.Equal(0, counting.Calls);
     }
 
@@ -322,6 +369,21 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
 
     [GeneratedRegex("href=\"[^\"]*javascript:[^\"]*\"")]
     private static partial Regex JavascriptHref();
+
+    [GeneratedRegex("<ol class=\"sources\"[^>]*>.*?</ol>", RegexOptions.Singleline)]
+    private static partial Regex SourcesList();
+
+    [GeneratedRegex("<a\\s")]
+    private static partial Regex AnchorTag();
+
+    [GeneratedRegex("<table>.*?</table>", RegexOptions.Singleline)]
+    private static partial Regex ResultTable();
+
+    [GeneratedRegex("<th scope=\"col\">(?<text>.*?)</th>", RegexOptions.Singleline)]
+    private static partial Regex HeaderCell();
+
+    [GeneratedRegex("<td>(?<text>.*?)</td>", RegexOptions.Singleline)]
+    private static partial Regex BodyCell();
 
     /// <summary>A question service that counts every call and answers with a canned <see cref="Answer"/>.</summary>
     private sealed class CountingMarketQuestionService : IMarketQuestionService
