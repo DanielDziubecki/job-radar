@@ -87,7 +87,8 @@ output.
 ## The daily pipeline
 
 `src/JobRadar.Worker/Pipeline/PipelineHostedService.cs` is the worker's only job scheduler. Once a day it runs
-`IDailyPipeline`: ingestion, extraction, deduplication, ranking (hard filter, then scoring), digest (compose and
+`IDailyPipeline`: ingestion, extraction, deduplication, ranking (hard filter, then optional cheap-model
+screening behind `Ranking:Cascade:Enabled` (default false), then scoring), digest (compose and
 record) and delivery, in that order, one run at a time. The digest is **published in the app** (the owner's
 `/digests/latest`, `/digests` and `/digests/{id}` pages, docs/PROFILE.md) when the Digest stage's transaction commits.
 File delivery is opt-in (`Digest:Delivery:Enabled`, default `false`): while it is off, Delivery is `Skipped` with the
