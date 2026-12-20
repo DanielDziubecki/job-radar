@@ -125,7 +125,6 @@ public sealed partial class LangfusePromptProvider(
                 || type.GetString() != "text"
                 || !root.TryGetProperty("prompt", out var prompt)
                 || prompt.ValueKind != JsonValueKind.String
-                || string.IsNullOrWhiteSpace(prompt.GetString())
                 || !root.TryGetProperty("version", out var versionElement)
                 || !versionElement.TryGetInt32(out var version)
                 || version < 1)
@@ -133,7 +132,13 @@ public sealed partial class LangfusePromptProvider(
                 return null;
             }
 
-            return (prompt.GetString()!, version);
+            var text = prompt.GetString();
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return null;
+            }
+
+            return (text, version);
         }
         catch (JsonException)
         {
