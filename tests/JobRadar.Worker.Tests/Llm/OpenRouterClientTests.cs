@@ -781,7 +781,7 @@ public sealed class OpenRouterClientTests
     // ---- AC22: shipped settings ---------------------------------------------------------------------
 
     [Fact]
-    public void TheShippedSettingsPointAtOpenRouterWithBlankModelsAndNoKey()
+    public void TheShippedSettingsPointAtOpenRouterWithThePinnedEmbeddingModelBlankStepModelsAndNoKey()
     {
         var configuration = new ConfigurationBuilder()
             .AddJsonFile(Path.Combine(AppContext.BaseDirectory, "appsettings.json"), optional: false)
@@ -790,10 +790,77 @@ public sealed class OpenRouterClientTests
         Assert.Equal("https://openrouter.ai/api/v1", configuration["Llm:BaseUrl"]);
         Assert.Equal(string.Empty, configuration["Llm:Steps:Extraction:Model"]);
         Assert.Equal(string.Empty, configuration["Llm:Steps:Ranking:Model"]);
-        Assert.Equal(string.Empty, configuration["Llm:Embeddings:Model"]);
+        Assert.Equal("openai/text-embedding-3-small", configuration["Llm:Embeddings:Model"]);
         Assert.DoesNotContain(
             configuration.GetSection("Llm").GetChildren(),
             c => string.Equals(c.Key, "ApiKey", StringComparison.OrdinalIgnoreCase));
+    }
+
+    // ---- #126 AC12: the shipped pin in the worker host, and the environment override ---------------------
+
+    [Fact]
+    public async Task TheWorkerHostOnTheShippedSettingsLogsThePinnedEmbeddingModelAtStartup()
+    {
+        var previous = Environment.GetEnvironmentVariable(EmbeddingModelVariable);
+        Environment.SetEnvironmentVariable(EmbeddingModelVariable, null);
+        try
+        {
+            var logs = new CollectingLoggerProvider();
+            using var host = await StartShippedSettingsHostAsync(logs);
+            await host.StopAsync();
+
+            var entry = Assert.Single(logs.Entries, e => e.Template == PinnedTemplate);
+            Assert.Equal(LogLevel.Information, entry.Level);
+            Assert.Contains(entry.State, p => p.Key == "EmbeddingModel" && Equals(p.Value, "openai/text-embedding-3-small"));
+            Assert.DoesNotContain(logs.Entries, e => e.Template == NotConfiguredTemplate);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EmbeddingModelVariable, previous);
+        }
+    }
+
+    [Fact]
+    public async Task AnLlmEmbeddingsModelEnvironmentVariableOverridesTheShippedPinAtStartup()
+    {
+        var overrideModel = $"test/override-{Guid.NewGuid():N}";
+        var previous = Environment.GetEnvironmentVariable(EmbeddingModelVariable);
+        Environment.SetEnvironmentVariable(EmbeddingModelVariable, overrideModel);
+        try
+        {
+            var logs = new CollectingLoggerProvider();
+            using var host = await StartShippedSettingsHostAsync(logs);
+            await host.StopAsync();
+
+            var entry = Assert.Single(logs.Entries, e => e.Template == PinnedTemplate);
+            Assert.Contains(entry.State, p => p.Key == "EmbeddingModel" && Equals(p.Value, overrideModel));
+            Assert.DoesNotContain(logs.Entries, e => e.Template == NotConfiguredTemplate);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EmbeddingModelVariable, previous);
+        }
+    }
+
+    private const string EmbeddingModelVariable = "Llm__Embeddings__Model";
+
+    /// <summary>
+    /// The real worker host over the shipped appsettings.json with telemetry isolated but the shipped
+    /// Llm:Embeddings:Model pin left in place, so the startup log shows what a deployment without an
+    /// Llm__Embeddings__Model variable logs. No database and no ingestion.
+    /// </summary>
+    private static async Task<IHost> StartShippedSettingsHostAsync(CollectingLoggerProvider logs)
+    {
+        var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory, "--environment", "Production"]);
+        var isolated = TelemetryTestSettings.Isolated();
+        isolated.Remove(TelemetryTestSettings.LlmEmbeddingModel);
+        builder.Configuration.AddInMemoryCollection(isolated);
+        builder.Services.AddSingleton<IIngestionJob>(new NoOpIngestionJob());
+        LlmHost.IsolateIngestionOptions(builder.Services);
+        builder.Logging.ClearProviders().AddProvider(logs).SetMinimumLevel(LogLevel.Trace);
+        var host = builder.Build();
+        await host.StartAsync();
+        return host;
     }
 
     // ---- M1-T11 AC2: the complete body is checked against the step's input limit ----------------------
@@ -1183,7 +1250,7 @@ public sealed class OpenRouterClientTests
         /// Replaces the binding of the Ingestion section with a fixed, valid configuration and no sources, so
         /// nothing in appsettings, environment variables or user secrets reaches the ingestion binder or validator.
         /// </summary>
-        private static void IsolateIngestionOptions(IServiceCollection services)
+        internal static void IsolateIngestionOptions(IServiceCollection services)
         {
             var bindings = services
                 .Where(d => d.ServiceType == typeof(IConfigureOptions<IngestionOptions>)

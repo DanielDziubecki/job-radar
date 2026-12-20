@@ -9,8 +9,6 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -114,9 +112,9 @@ public sealed class HealthEndpointTests(PostgresContainerFixture postgres) : ICl
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task HealthTurns200WithoutRestartOnceAddPipelineSchedulerIsApplied()
+    public async Task HealthTurns200WithoutRestartOnceAddOfferSearchIndexesIsApplied()
     {
-        var db = await postgres.CreateDatabaseMigratedToAsync("AddOwnerCv");
+        var db = await postgres.CreateDatabaseMigratedToAsync("AddPipelineScheduler");
         var logs = new CollectingLoggerProvider();
         await using var factory = CreateFactory(db, logs);
         using var client = factory.CreateClient();
@@ -128,7 +126,7 @@ public sealed class HealthEndpointTests(PostgresContainerFixture postgres) : ICl
 
         await using (var context = PostgresContainerFixture.NewContext(db))
         {
-            await context.GetService<IMigrator>().MigrateAsync("AddPipelineScheduler");
+            await context.Database.MigrateAsync();
         }
 
         using var after = await client.GetAsync(HealthUri);
