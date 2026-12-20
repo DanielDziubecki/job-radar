@@ -20,6 +20,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Console;
 using Microsoft.Extensions.Options;
+using OpenTelemetry.Trace;
 
 namespace JobRadar.Worker;
 
@@ -146,6 +147,10 @@ public static class WorkerHost
             LogToStandardError(builder);
             configure?.Invoke(builder);
             using var host = builder.Build();
+            // This host is never started, so the tracer provider is resolved here: without it no rehearsal span is
+            // recorded or exported, and an empty Langfuse canary search would prove nothing. Disposing the host
+            // flushes and shuts down the export processors, without ever starting the scheduler.
+            _ = host.Services.GetRequiredService<TracerProvider>();
             return await RunPipelineCommand.RunAsync(host.Services, arguments, Console.Out, CancellationToken.None).ConfigureAwait(false);
         }
 

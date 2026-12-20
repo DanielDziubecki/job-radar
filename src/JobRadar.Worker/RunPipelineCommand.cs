@@ -3,8 +3,10 @@ using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Pipeline;
 using JobRadar.Core.PrivateData;
+using JobRadar.Core.Profile;
 using JobRadar.Core.Storage;
 using JobRadar.Worker.Pipeline;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -17,7 +19,12 @@ namespace JobRadar.Worker;
 /// run lock it shares with the scheduler (whatever the paused flag says) and prints a content-free key=value report on
 /// stdout. <c>--rehearsal</c> first ingests a fresh rehearsal batch (<see cref="RehearsalBatch"/>) from the fixture folder
 /// and publishes only that batch; <c>--batch &lt;id&gt;</c> publishes only an earlier batch, ingesting nothing; and
-/// <c>--preview</c> ranks and selects but records no digest. <c>--rehearsal</c> and <c>--batch</c> refuse (exit 2,
+/// <c>--preview</c> ranks and selects but records no digest; a rehearsal preview also names each top-N offer's company
+/// (<c>preview_offer_companies</c>, in <c>preview_offer_ids</c> order) so the staging check reads the exact Company filter
+/// value from the report. Every run reports its ranking input mode (<c>input_mode</c>,
+/// cv/fallback, or none when Ranking did not complete) and its hard-filter rejections before scoring
+/// (<c>hard_filter_rejections</c> count and <c>hard_filter_rejection_ids</c>), the staging check's evidence (#72).
+/// <c>--rehearsal</c> and <c>--batch</c> refuse (exit 2,
 /// <c>refused=guard_closed</c>) before any database query while the private-data guard is closed; <c>--rehearsal</c> also
 /// refuses (<c>refused=folder_missing</c>) when <see cref="FixtureDirectorySetting"/> is blank or missing. Exits 0 when no
 /// stage failed and 1 on a failed stage or an operational failure; logs go to stderr with exception types only.
@@ -147,9 +154,31 @@ internal static partial class RunPipelineCommand
                     report.Add(string.Create(CultureInfo.InvariantCulture, $"batch_new_groups={counts.NewGroups}"));
                 }
 
+                report.Add("input_mode=" + (summary.RankingInputMode is { } mode
+                    ? mode == RankingInputMode.CvBacked ? "cv" : "fallback"
+                    : "none"));
+                report.Add("hard_filter_rejections=" + summary.HardFilterRejections.Count.ToString(CultureInfo.InvariantCulture));
+                report.Add("hard_filter_rejection_ids=" + string.Join(',', summary.HardFilterRejections.OfferIds.Select(id => id.ToString(CultureInfo.InvariantCulture))));
+
                 if (arguments.Preview)
                 {
                     report.Add("preview_offer_ids=" + string.Join(',', summary.PreviewOfferIds.Select(id => id.ToString(CultureInfo.InvariantCulture))));
+                    if (arguments.Rehearsal)
+                    {
+                        // The staging check saves a Company filter for one chosen id, so the rehearsal preview (synthetic
+                        // offers only) names each top-N offer's company beside the ids, in the same order: the operator
+                        // reads the exact filter value from the report, with no database lookup.
+                        var previewIds = summary.PreviewOfferIds.ToList();
+                        await using var scope = services.CreateAsyncScope();
+                        var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
+                        services.GetRequiredService<PrivateDataGuard>().EnsureOpenFor(context);
+                        var companies = await context.Offers
+                            .Where(o => previewIds.Contains(o.Id))
+                            .Select(o => new { o.Id, o.Company })
+                            .ToListAsync(cancellationToken).ConfigureAwait(false);
+                        var byId = companies.ToDictionary(o => o.Id, o => o.Company ?? string.Empty);
+                        report.Add("preview_offer_companies=" + string.Join(',', previewIds.Select(id => byId.TryGetValue(id, out var company) ? company : string.Empty)));
+                    }
                 }
 
                 report.Add("status=" + (failed ? "failed" : "succeeded"));

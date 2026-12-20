@@ -11,8 +11,8 @@ namespace JobRadar.Worker.Pipeline;
 /// (<see cref="PipelineOptions.Deadline"/> on the run's local date, or the next one when it is not later than RunAt).
 /// A run that throws is logged at Error and the schedule goes on; a run that overruns the next RunAt is not caught up.
 /// Each due run first takes the run lock (<see cref="IPipelineRunGate"/>, shared with <c>run-pipeline</c>), waiting as long
-/// as another run holds it, then reads the paused flag: while the scheduler is paused the run is skipped and logged at
-/// Information, and the pipeline is not called.
+/// as another run holds it, records its start for <c>scheduler status</c>, then reads the paused flag: while the scheduler
+/// is paused the run is skipped and logged at Information, and the pipeline is not called.
 /// </summary>
 public sealed partial class PipelineHostedService(
     IDailyPipeline pipeline,
@@ -72,6 +72,9 @@ public sealed partial class PipelineHostedService(
             var lease = await gate.AcquireAsync(stoppingToken).ConfigureAwait(false);
             await using (lease.ConfigureAwait(false))
             {
+                // Recorded before the paused flag is read: even a due run skipped while paused is scheduled activity,
+                // and the staging check (#72) compares this instant to prove no scheduled run happened during it.
+                await gate.RecordScheduledRunStartAsync(timeProvider.GetUtcNow(), stoppingToken).ConfigureAwait(false);
                 if (await gate.IsPausedAsync(stoppingToken).ConfigureAwait(false))
                 {
                     LogSkippedWhilePaused(logger, deadline);

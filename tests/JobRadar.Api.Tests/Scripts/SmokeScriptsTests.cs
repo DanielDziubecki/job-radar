@@ -1,14 +1,17 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 using JobRadar.Api.Tests.Support;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace JobRadar.Api.Tests.Scripts;
 
 /// <summary>
 /// The local smoke scripts (scripts/compose-smoke.sh, scripts/e2e.sh) run copies of themselves in a temporary repo
 /// layout against stub docker, dotnet, curl, npm and npx executables that record their argv and cwd. No Docker needed.
+/// The staging-check SQL round trips run against the shared Testcontainers Postgres.
 /// </summary>
-public sealed partial class SmokeScriptsTests
+public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
     [BashFact]
     public void ComposeSmokeMigratesAfterComposeUpAndBeforeStartingTheApi()
@@ -777,6 +780,1489 @@ public sealed partial class SmokeScriptsTests
             File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
     }
+
+    // scripts/staging-check.sh, against stub railway and psql executables that record their argv and answer with
+    // canned project, service, deployment, variable and scheduler JSON. The psql stub verifies the connection the
+    // script must build (loopback tunnel, the staging credentials, no inherited libpq routing) without logging values.
+
+    [BashNodeFact]
+    public void StartBacksUpTheOwnerRowsPausesTheSchedulerAndExitsZero()
+    {
+        using var layout = new StagingCheckLayout();
+
+        var run = layout.Run("start");
+
+        Assert.Equal(0, run.ExitCode);
+        var calls = run.Calls;
+        var target = IndexOf(calls, "railway status --json");
+        var apiDeployments = IndexOf(calls, "railway deployment list --service api");
+        var workerDeployments = IndexOf(calls, "railway deployment list --service worker");
+        var connect = IndexOf(calls, "railway connect postgres --environment staging --ssh --tunnel-only");
+        var probe = IndexOf(calls, "SELECT 'probe=1'");
+        var backup = IndexOf(calls, "backup.sql");
+        var pause = IndexOf(calls, "scheduler pause");
+        var statusAfterPause = LastIndexOf(calls, "scheduler status");
+        Assert.True(
+            target >= 0 && target < apiDeployments && apiDeployments < workerDeployments && workerDeployments < connect
+            && connect < probe && probe < backup && backup < pause && pause < statusAfterPause,
+            Describe(run));
+        Assert.Contains($"api deployment=11111111-1111-4111-8111-111111111111 commit={StagingCheckLayout.Commit}", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains($"worker deployment=22222222-2222-4222-8222-222222222222 commit={StagingCheckLayout.Commit}", run.StandardOutput, StringComparison.Ordinal);
+        var state = layout.ReadStateFile();
+        Assert.Contains("start_iso=", state, StringComparison.Ordinal);
+        Assert.Contains("api_deployment=11111111-1111-4111-8111-111111111111", state, StringComparison.Ordinal);
+        Assert.Contains($"api_commit={StagingCheckLayout.Commit}", state, StringComparison.Ordinal);
+        Assert.Contains("worker_deployment=22222222-2222-4222-8222-222222222222", state, StringComparison.Ordinal);
+        Assert.Contains($"worker_commit={StagingCheckLayout.Commit}", state, StringComparison.Ordinal);
+        Assert.Contains("last_scheduled_run_start=2026-01-01T06:00:00Z", state, StringComparison.Ordinal);
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(layout.StateDir));
+        }
+
+        // AC1: the state directory lives outside the checkout, not merely under an operator-chosen root.
+        Assert.False(layout.StateDir.StartsWith(layout.Root, StringComparison.Ordinal), "the state directory must be outside the checkout");
+    }
+
+    [BashNodeFact]
+    public void StartRefusesAStateDirectoryInsideTheCheckout()
+    {
+        using var layout = new StagingCheckLayout();
+
+        var run = layout.Run("start", extraEnv: new Dictionary<string, string> { ["XDG_STATE_HOME"] = Path.Combine(layout.Root, "state-home") });
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("outside the repository checkout", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartRefusesAStateDirectoryThatResolvesIntoTheCheckoutThroughAnAlias()
+    {
+        using var layout = new StagingCheckLayout();
+
+        // A symlink outside the checkout whose target is inside it: the physical destination decides, not the
+        // spelling.
+        var alias = Path.Combine(Path.GetTempPath(), $"staging-check-alias-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(layout.Root, "state-home"));
+        Directory.CreateSymbolicLink(alias, Path.Combine(layout.Root, "state-home"));
+        try
+        {
+            var run = layout.Run("start", extraEnv: new Dictionary<string, string> { ["XDG_STATE_HOME"] = alias });
+
+            Assert.NotEqual(0, run.ExitCode);
+            Assert.Contains("outside the repository checkout", run.StandardError, StringComparison.Ordinal);
+            Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+            Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+        }
+        finally
+        {
+            Directory.Delete(alias);
+        }
+
+        // A parent segment that lands back inside the checkout is the same alias in another spelling.
+        var viaParent = Path.Combine(layout.Root, "sub", "..", "state-home");
+        var parentRun = layout.Run("start", extraEnv: new Dictionary<string, string> { ["XDG_STATE_HOME"] = viaParent });
+
+        Assert.NotEqual(0, parentRun.ExitCode);
+        Assert.Contains("outside the repository checkout", parentRun.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(parentRun.Calls, "scheduler pause") < 0, Describe(parentRun));
+        Assert.True(IndexOf(parentRun.Calls, "psql") < 0, Describe(parentRun));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithoutPauseOrDatabaseWriteWhenTheLinkedProjectIsWrong()
+    {
+        using var layout = new StagingCheckLayout();
+        layout.SetWrongProject();
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("wrong project", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithAFixedMessageWhenTheWrongProjectNameCarriesASyntheticValue()
+    {
+        using var layout = new StagingCheckLayout();
+        // Parseable metadata, wrong name: the refusal must not echo the unexpected value it was handed.
+        layout.SetProjectJson($$"""{"name":"{{layout.CanarySecret}}"}""");
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("wrong project", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain(layout.CanarySecret, run.StandardOutput + run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithoutPauseOrDatabaseWriteWhenAStagingServiceIsMissing()
+    {
+        using var layout = new StagingCheckLayout();
+        layout.RemoveService("worker");
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("missing service", run.StandardError, StringComparison.Ordinal);
+        Assert.Contains("worker", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithoutPauseOrDatabaseWriteWhenTheApiAndWorkerCommitsDiffer()
+    {
+        using var layout = new StagingCheckLayout();
+        layout.SetDeployments("worker", """[{"id":"22222222-2222-4222-8222-222222222222","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"ffffffffffffffffffffffffffffffffffffffff"}}]""");
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("commits differ", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithoutPauseOrDatabaseWriteWhenAServiceHasNoActiveDeployment()
+    {
+        using var layout = new StagingCheckLayout();
+        layout.SetDeployments("api", """[{"id":"33333333-3333-4333-8333-333333333333","status":"FAILED","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}}]""");
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("no active deployment", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithoutOverwritingAnExistingBackupAndSaysToRunFinish()
+    {
+        using var layout = new StagingCheckLayout();
+
+        var run = layout.Run("start", extraEnv: new Dictionary<string, string> { ["STUB_BACKUP_TABLES"] = "1" });
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("unfinished check: run finish --result fail", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "backup.sql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithoutPauseOrDatabaseWriteWhenTheSchedulerStatusContractIsUnavailable()
+    {
+        using var layout = new StagingCheckLayout();
+
+        // A worker without the evidence contracts refuses `scheduler status` (exit 2): the check must fail preflight, not guess.
+        var run = layout.Run("start", extraEnv: new Dictionary<string, string> { ["STUB_STATUS_EXIT"] = "2" });
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("scheduler status unavailable", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithoutPauseOrDatabaseWriteWhenTheLastRunStartIsNotATimestamp()
+    {
+        using var layout = new StagingCheckLayout();
+        // Parseable status output, unexpected last-run value: it must never be printed or persisted.
+        layout.SetLastRun(layout.CanarySecret);
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("scheduler status unavailable", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain(layout.CanarySecret, run.StandardOutput + run.StandardError, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(layout.StateDir, "state.env")), "no state file may hold the unexpected value");
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartResumesAndExitsNonZeroWhenTheStatusAfterThePauseIsNotPaused()
+    {
+        using var layout = new StagingCheckLayout();
+        layout.SetStatusOverride("scheduler=running\nrun_in_progress=false\nlast_scheduled_run_start=2026-01-01T06:00:00Z");
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("check did not start", run.StandardError, StringComparison.Ordinal);
+        var pause = IndexOf(run.Calls, "scheduler pause");
+        var resume = IndexOf(run.Calls, "scheduler resume");
+        Assert.True(pause >= 0 && pause < resume, Describe(run));
+        // The backup tables stay for finish --result fail: no restore ran.
+        Assert.True(IndexOf(run.Calls, "restore.sql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartPrintsTheRecoveryCommandWhenTheResumeFails()
+    {
+        using var layout = new StagingCheckLayout();
+        layout.SetStatusOverride("scheduler=running\nrun_in_progress=false\nlast_scheduled_run_start=2026-01-01T06:00:00Z");
+
+        var run = layout.Run("start", extraEnv: new Dictionary<string, string> { ["STUB_RESUME_EXIT"] = "1" });
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("scheduler not resumed", run.StandardError, StringComparison.Ordinal);
+        Assert.Contains("railway ssh --service worker --environment staging", run.StandardError, StringComparison.Ordinal);
+        Assert.Contains("dotnet JobRadar.Worker.dll scheduler resume", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "restore.sql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartPrintsTheRecoveryCommandWhenTheResumeSucceedsButTheStatusStillReportsPaused()
+    {
+        using var layout = new StagingCheckLayout();
+        // The pause command claims success, but the status reports a run in progress; the resume exits 0 and the
+        // status still does not report running afterwards.
+        layout.SetStatusOverride("scheduler=paused\nrun_in_progress=true\nlast_scheduled_run_start=2026-01-01T06:00:00Z");
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("scheduler not resumed", run.StandardError, StringComparison.Ordinal);
+        Assert.Contains("dotnet JobRadar.Worker.dll scheduler resume", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "restore.sql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void FinishRestoresTheOwnerRowsResumesTheSchedulerAndPrintsOnePassEvidenceLine()
+    {
+        using var layout = new StagingCheckLayout();
+        var start = layout.Run("start");
+        Assert.Equal(0, start.ExitCode);
+
+        var run = layout.Run("finish --digest 42 --result pass");
+
+        Assert.Equal(0, run.ExitCode);
+        var calls = run.Calls.Skip(start.Calls.Count).ToList();
+        var deployments = IndexOf(calls, "railway deployment list --service api");
+        var status = IndexOf(calls, "scheduler status");
+        var restore = IndexOf(calls, "restore.sql");
+        var resume = IndexOf(calls, "scheduler resume");
+        var statusAfterResume = LastIndexOf(calls, "scheduler status");
+        Assert.True(deployments >= 0 && deployments < restore && status >= 0 && status < restore && restore < resume && resume < statusAfterResume, Describe(run));
+        var evidence = run.StandardOutput.Split('\n').Where(line => line.StartsWith("staging-check date=", StringComparison.Ordinal)).ToList();
+        var line = Assert.Single(evidence);
+        Assert.Contains("result=PASS", line, StringComparison.Ordinal);
+        Assert.Contains("reason=ok", line, StringComparison.Ordinal);
+        Assert.Contains("digest=42", line, StringComparison.Ordinal);
+        Assert.Contains($"commit_start={StagingCheckLayout.Commit}", line, StringComparison.Ordinal);
+        Assert.Contains($"commit_finish={StagingCheckLayout.Commit}", line, StringComparison.Ordinal);
+        Assert.Contains("api_start=11111111-1111-4111-8111-111111111111", line, StringComparison.Ordinal);
+        Assert.Contains("worker_start=22222222-2222-4222-8222-222222222222", line, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(layout.StateDir, "finish.env")), "the finish record is written");
+    }
+
+    [BashNodeFact]
+    public void FinishPrintsFailWhenTheWorkerCommitChangedSinceTheStart()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+        layout.SetDeployments("worker", """[{"id":"22222222-2222-4222-8222-222222222222","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"ffffffffffffffffffffffffffffffffffffffff"}}]""");
+
+        var run = layout.Run("finish --digest 42 --result pass");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("result=FAIL", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("reason=commit_changed", run.StandardOutput, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "restore.sql") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void FinishPrintsFailWhenANewDeploymentWasCreatedAfterTheStart()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+        layout.SetDeployments("api", """
+            [{"id":"11111111-1111-4111-8111-111111111111","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}},
+             {"id":"33333333-3333-4333-8333-333333333333","status":"BUILDING","createdAt":"2999-01-01T00:00:00.000Z","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}}]
+            """);
+
+        var run = layout.Run("finish --digest 42 --result pass");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("reason=new_deployment", run.StandardOutput, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void FinishPrintsFailWhenADeploymentChangesDuringTheRestore()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+        // The new deployment lands while the restore runs, after finish's first snapshot: the verdict must still
+        // see it, because the evidence is refreshed after the restore and immediately before the resume.
+        layout.SetDeploymentsAfterRestore("api", """[{"id":"33333333-3333-4333-8333-333333333333","status":"SUCCESS","createdAt":"2999-01-01T00:00:00.000Z","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}}]""");
+
+        var run = layout.Run("finish --digest 42 --result pass");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("result=FAIL", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("reason=deployment_changed", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("api_finish=33333333-3333-4333-8333-333333333333", run.StandardOutput, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "restore.sql") >= 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void FinishPrintsFailWhenTheSchedulerWasNotPausedBeforeTheResume()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+        layout.SetStatusOverride("scheduler=running\nrun_in_progress=false\nlast_scheduled_run_start=2026-01-01T06:00:00Z");
+
+        var run = layout.Run("finish --digest 42 --result pass");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("reason=not_paused", run.StandardOutput, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "restore.sql") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void FinishPrintsFailWhenTheLastScheduledRunStartChanged()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+        layout.SetLastRun("2026-02-02T06:00:00Z");
+
+        var run = layout.Run("finish --digest 42 --result pass");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("reason=scheduled_run_changed", run.StandardOutput, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void FinishWithResultFailStillRestoresAndResumesAndPrintsFail()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+
+        var run = layout.Run("finish --result fail");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("result=FAIL", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("reason=result_fail", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("digest=none", run.StandardOutput, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "restore.sql") >= 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void FinishPrintsFailAndAUsableRetryCommandWhenTheRestoreFailsWithoutADigest()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+
+        var run = layout.Run("finish --result fail", extraEnv: new Dictionary<string, string> { ["STUB_RESTORE_EXIT"] = "1" });
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("reason=restore_failed", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("retry: bash scripts/staging-check.sh finish --result fail", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain("--digest none", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
+
+        // The exact printed retry command works once the restore can succeed again.
+        var retry = layout.Run("finish --result fail");
+        Assert.True(IndexOf(retry.Calls.Skip(run.Calls.Count).ToList(), "restore.sql") >= 0, Describe(retry));
+        Assert.True(IndexOf(retry.Calls.Skip(run.Calls.Count).ToList(), "scheduler resume") >= 0, Describe(retry));
+    }
+
+    [BashNodeFact]
+    public void FinishKeepsTheDigestInTheRetryCommandWhenOneWasGiven()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+
+        var run = layout.Run("finish --digest 42 --result pass", extraEnv: new Dictionary<string, string> { ["STUB_RESTORE_EXIT"] = "1" });
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("retry: bash scripts/staging-check.sh finish --result fail --digest 42", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void FinishPrintsFailAndTheRecoveryCommandWhenTheResumeFails()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+
+        var run = layout.Run("finish --digest 42 --result pass", extraEnv: new Dictionary<string, string> { ["STUB_RESUME_EXIT"] = "1" });
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("result=FAIL", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("reason=scheduler_not_resumed", run.StandardOutput, StringComparison.Ordinal);
+        Assert.DoesNotContain("result=PASS", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("scheduler not resumed", run.StandardError, StringComparison.Ordinal);
+        Assert.Contains("railway ssh --service worker --environment staging", run.StandardError, StringComparison.Ordinal);
+        Assert.Contains("dotnet JobRadar.Worker.dll scheduler resume", run.StandardError, StringComparison.Ordinal);
+    }
+
+    [BashNodeFact]
+    public void FinishRecordHoldsTheFinalVerdictWhenTheResumeFails()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+
+        var run = layout.Run("finish --digest 42 --result pass", extraEnv: new Dictionary<string, string> { ["STUB_RESUME_EXIT"] = "1" });
+
+        Assert.NotEqual(0, run.ExitCode);
+        // The local record is written only after the resume is verified: it can never claim the requested pass
+        // while the evidence line reads FAIL.
+        var record = File.ReadAllText(Path.Combine(layout.StateDir, "finish.env"));
+        Assert.Contains("result=FAIL", record, StringComparison.Ordinal);
+        Assert.Contains("reason=scheduler_not_resumed", record, StringComparison.Ordinal);
+        Assert.DoesNotContain("result=pass", record, StringComparison.Ordinal);
+    }
+
+    [BashNodeFact]
+    public void FinishPrintsFailWhenTheStatusAfterTheResumeIsNotRunning()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+        // The resume exits 0, but the status still reports paused afterwards.
+        layout.SetStatusOverride("scheduler=paused\nrun_in_progress=false\nlast_scheduled_run_start=2026-01-01T06:00:00Z");
+
+        var run = layout.Run("finish --digest 42 --result pass");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("reason=scheduler_not_resumed", run.StandardOutput, StringComparison.Ordinal);
+        Assert.DoesNotContain("result=PASS", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("scheduler not resumed", run.StandardError, StringComparison.Ordinal);
+        Assert.Contains("dotnet JobRadar.Worker.dll scheduler resume", run.StandardError, StringComparison.Ordinal);
+    }
+
+    [BashNodeFact]
+    public void FinishStopsBeforeAnyDatabaseWriteWhenTheLinkedProjectIsWrong()
+    {
+        using var layout = new StagingCheckLayout();
+        var start = layout.Run("start");
+        Assert.Equal(0, start.ExitCode);
+        layout.SetWrongProject();
+
+        var run = layout.Run("finish --digest 42 --result pass");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("wrong project", run.StandardError, StringComparison.Ordinal);
+        var calls = run.Calls.Skip(start.Calls.Count).ToList();
+        Assert.True(IndexOf(calls, "psql") < 0, Describe(run));
+        Assert.True(IndexOf(calls, "scheduler resume") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void FinishStillResumesAndPrintsFailWhenTheFinishRecordCannotBeWrittenAfterARestore()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+        layout.BlockFinishRecord();
+
+        var run = layout.Run("finish --digest 42 --result pass");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("result=FAIL", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("reason=state_update_failed", run.StandardOutput, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
+        // The restore already committed: the guidance must not assume the backup tables remain.
+        Assert.Contains("restore already committed", run.StandardError, StringComparison.Ordinal);
+        Assert.Contains("backup tables are dropped", run.StandardError, StringComparison.Ordinal);
+    }
+
+    [BashNodeFact]
+    public void FinishRestoresAndResumesEvenWithoutTheLocalStateFile()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+        File.Delete(Path.Combine(layout.StateDir, "state.env"));
+
+        var run = layout.Run("finish --result fail");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("reason=state_missing", run.StandardOutput, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "restore.sql") >= 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void AmbientLibpqSettingsCannotRedirectTheStagingCheck()
+    {
+        using var layout = new StagingCheckLayout();
+
+        // The psql stub exits 3 unless the inherited PGHOSTADDR/PGHOST/PGPORT/PGPASSWORD/PGSERVICE/PGOPTIONS are
+        // cleared and the verified staging credentials are exported: both steps must still succeed.
+        var start = layout.Run("start", ambientLibpq: true);
+        Assert.Equal(0, start.ExitCode);
+        var finish = layout.Run("finish --digest 42 --result pass", ambientLibpq: true);
+        Assert.Equal(0, finish.ExitCode);
+        Assert.Contains("result=PASS", finish.StandardOutput, StringComparison.Ordinal);
+    }
+
+    [BashNodeFact]
+    public void StagingCheckNeverPrintsPrivateValuesOrTheDatabaseUrl()
+    {
+        using var layout = new StagingCheckLayout();
+
+        var start = layout.Run("start", ambientLibpq: true);
+        Assert.Equal(0, start.ExitCode);
+        // The failing restore emits a synthetic private-row diagnostic on psql's stderr; it must reach nothing.
+        var finish = layout.Run("finish --digest 42 --result pass", ambientLibpq: true, extraEnv: new Dictionary<string, string> { ["STUB_RESTORE_EXIT"] = "1" });
+        Assert.NotEqual(0, finish.ExitCode);
+
+        string[] privateValues = [layout.Password, layout.CanaryPreferences, layout.CanaryCv, layout.CanaryFilter, layout.CanarySecret, "10.99.99.99", "db.ambient.invalid", "ambient-service", "jobradar-staging"];
+        foreach (var output in new[] { start.StandardOutput, start.StandardError, finish.StandardOutput, finish.StandardError })
+        {
+            Assert.All(privateValues, value => Assert.DoesNotContain(value, output, StringComparison.Ordinal));
+        }
+
+        foreach (var file in Directory.GetFiles(layout.StateHome, "*", SearchOption.AllDirectories))
+        {
+            var content = File.ReadAllText(file);
+            Assert.All(privateValues, value => Assert.DoesNotContain(value, content, StringComparison.Ordinal));
+        }
+    }
+
+    [BashNodeFact]
+    public void StagingCheckNeverPrintsPrivateValuesEvenWithShellTracingEnabled()
+    {
+        using var layout = new StagingCheckLayout();
+
+        // Tracing enabled for troubleshooting (bash -x): the credential fetch and export in start must not be traced.
+        var start = layout.Run("start", ambientLibpq: true, tracing: true);
+        Assert.Equal(0, start.ExitCode);
+
+        // Tracing inherited at startup (an exported SHELLOPTS): the failing-row diagnostic the restore captures must
+        // not be traced either.
+        var finish = layout.Run("finish --digest 42 --result pass", ambientLibpq: true, extraEnv: new Dictionary<string, string>
+        {
+            ["STUB_RESTORE_EXIT"] = "1",
+            ["SHELLOPTS"] = "xtrace",
+        });
+        Assert.NotEqual(0, finish.ExitCode);
+
+        string[] privateValues = [layout.Password, layout.CanaryPreferences, layout.CanaryCv, layout.CanaryFilter, layout.CanarySecret, "10.99.99.99", "db.ambient.invalid", "ambient-service", "jobradar-staging"];
+        foreach (var output in new[] { start.StandardOutput, start.StandardError, finish.StandardOutput, finish.StandardError })
+        {
+            Assert.All(privateValues, value => Assert.DoesNotContain(value, output, StringComparison.Ordinal));
+        }
+
+        foreach (var file in Directory.GetFiles(layout.StateHome, "*", SearchOption.AllDirectories))
+        {
+            var content = File.ReadAllText(file);
+            Assert.All(privateValues, value => Assert.DoesNotContain(value, content, StringComparison.Ordinal));
+        }
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithAFixedMessageWhenTheCredentialFetchFails()
+    {
+        using var layout = new StagingCheckLayout();
+
+        // The failing CLI call carries a synthetic secret in its stderr diagnostics; none of it may be forwarded.
+        var run = layout.Run("start", extraEnv: new Dictionary<string, string> { ["STUB_VARS_EXIT"] = "1" });
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("cannot read the staging postgres variables", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain(layout.CanarySecret, run.StandardOutput + run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithAFixedMessageWhenTheCredentialJsonIsMalformed()
+    {
+        using var layout = new StagingCheckLayout();
+
+        // Truncated credential JSON carrying a synthetic secret: the parser must not echo any excerpt of it.
+        var run = layout.Run("start", extraEnv: new Dictionary<string, string> { ["STUB_VARS_MALFORMED"] = "1" });
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("staging postgres variables", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain(layout.CanarySecret, run.StandardOutput + run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithoutPauseOrDatabaseWriteWhenBothDeploymentsLackACommitSha()
+    {
+        using var layout = new StagingCheckLayout();
+        layout.SetDeployments("api", """[{"id":"11111111-1111-4111-8111-111111111111","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z"}]""");
+        layout.SetDeployments("worker", """[{"id":"22222222-2222-4222-8222-222222222222","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z"}]""");
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("deployment missing", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithoutPauseOrDatabaseWriteWhenADeploymentCommitIsMalformed()
+    {
+        using var layout = new StagingCheckLayout();
+        layout.SetDeployments("api", """[{"id":"11111111-1111-4111-8111-111111111111","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"abc123"}}]""");
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("deployment missing", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithoutPauseOrDatabaseWriteWhenADeploymentCreatedAtIsMissing()
+    {
+        using var layout = new StagingCheckLayout();
+        layout.SetDeployments("worker", """[{"id":"22222222-2222-4222-8222-222222222222","status":"SUCCESS","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}}]""");
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("deployment missing", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithoutPauseOrDatabaseWriteWhenADeploymentIdIsNotAUuid()
+    {
+        using var layout = new StagingCheckLayout();
+        // Parseable deployment metadata whose id is not a Railway UUID: it must never be printed or persisted.
+        layout.SetDeployments("api", $$$"""[{"id":"{{{layout.CanarySecret}}}","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}}]""");
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("deployment missing", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain(layout.CanarySecret, run.StandardOutput + run.StandardError, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(layout.StateDir, "state.env")), "no state file may hold the unexpected value");
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartBacksUpAndPausesWhenAnOlderDeploymentRecordHasNoCommitSha()
+    {
+        using var layout = new StagingCheckLayout();
+        // The active Git deployment is valid; an older non-Git record carries no commit metadata. Only the active
+        // record's SHA is evidence, so the history without one must not refuse the check.
+        layout.SetDeployments("api", $$$"""
+            [{"id":"11111111-1111-4111-8111-111111111111","status":"SUCCESS","createdAt":"2020-01-02T00:00:00.000Z","meta":{"commitHash":"{{{StagingCheckLayout.Commit}}}"}},
+             {"id":"44444444-4444-4444-8444-444444444444","status":"REMOVED","createdAt":"2020-01-01T00:00:00.000Z"}]
+            """);
+
+        var run = layout.Run("start");
+
+        Assert.Equal(0, run.ExitCode);
+        Assert.Contains($"api deployment=11111111-1111-4111-8111-111111111111 commit={StagingCheckLayout.Commit}", run.StandardOutput, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithoutPauseOrDatabaseWriteWhenTheActiveDeploymentLacksACommitSha()
+    {
+        using var layout = new StagingCheckLayout();
+        // The history is well-formed, but the selected active record has no Git SHA: there is no commit evidence.
+        layout.SetDeployments("api", $$$"""
+            [{"id":"11111111-1111-4111-8111-111111111111","status":"SUCCESS","createdAt":"2020-01-02T00:00:00.000Z"},
+             {"id":"44444444-4444-4444-8444-444444444444","status":"REMOVED","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"{{{StagingCheckLayout.Commit}}}"}}]
+            """);
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("deployment missing", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void FinishPrintsFailWhenADeploymentWasCreatedDuringStartup()
+    {
+        using var layout = new StagingCheckLayout();
+        // A deployment lands after the history cutoff but while start is still running its preflight; the active id
+        // never changes. The cutoff must precede the first snapshot, so finish still sees the newer record.
+        layout.CreateDeploymentOnFirstList("api");
+        Assert.Equal(0, layout.Run("start").ExitCode);
+
+        var run = layout.Run("finish --digest 42 --result pass");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("result=FAIL", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("reason=new_deployment", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("api_start=11111111-1111-4111-8111-111111111111 api_finish=11111111-1111-4111-8111-111111111111", run.StandardOutput, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithAFixedMessageWhenTheProjectResponseIsMalformed()
+    {
+        using var layout = new StagingCheckLayout();
+        layout.SetProjectJson($$"""{"name":"job-radar","truncated":"{{layout.CanarySecret}}""");
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("cannot read the linked Railway project", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain(layout.CanarySecret, run.StandardOutput + run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithAFixedMessageWhenTheServiceListResponseIsMalformed()
+    {
+        using var layout = new StagingCheckLayout();
+        layout.SetServicesJson($$"""[{"name":"postgres"},{"name":"{{layout.CanarySecret}}""");
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("cannot list the services", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain(layout.CanarySecret, run.StandardOutput + run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithAFixedMessageWhenTheDeploymentResponseIsMalformed()
+    {
+        using var layout = new StagingCheckLayout();
+        layout.SetDeployments("api", $$"""[{"id":"11111111-1111-4111-8111-111111111111","status":"SUCCESS","commit":"{{layout.CanarySecret}}""");
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("deployment missing", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain(layout.CanarySecret, run.StandardOutput + run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void RailwayCommandDiagnosticsNeverReachTheOutputOrTheStateFiles()
+    {
+        using var layout = new StagingCheckLayout();
+        var canaryEnv = new Dictionary<string, string> { ["STUB_CLI_STDERR_CANARY"] = layout.CanarySecret };
+
+        // Every metadata and worker boundary answers with a synthetic secret on stderr while the check runs normally.
+        var start = layout.Run("start", extraEnv: canaryEnv);
+        Assert.Equal(0, start.ExitCode);
+        var finish = layout.Run("finish --digest 42 --result pass", extraEnv: canaryEnv);
+        Assert.Equal(0, finish.ExitCode);
+
+        var output = start.StandardOutput + start.StandardError + finish.StandardOutput + finish.StandardError;
+        Assert.DoesNotContain(layout.CanarySecret, output, StringComparison.Ordinal);
+        foreach (var file in Directory.GetFiles(layout.StateHome, "*", SearchOption.AllDirectories))
+        {
+            Assert.DoesNotContain(layout.CanarySecret, File.ReadAllText(file), StringComparison.Ordinal);
+        }
+    }
+
+    [BashNodeFact]
+    public void StartKeepsTheOriginalBaselineWhenASecondStartIsRefused()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+        var stateBefore = layout.ReadStateFile();
+        // A scheduled run fired during the first rehearsal (the last scheduled run start moved). A second start
+        // must refuse on the existing backup without replacing the comparison baseline with the new last-run.
+        layout.SetLastRun("2026-02-02T06:00:00Z");
+
+        var second = layout.Run("start", extraEnv: new Dictionary<string, string> { ["STUB_BACKUP_TABLES"] = "1" });
+
+        Assert.NotEqual(0, second.ExitCode);
+        Assert.Contains("unfinished check: run finish --result fail", second.StandardError, StringComparison.Ordinal);
+        Assert.Equal(stateBefore, layout.ReadStateFile());
+
+        var finish = layout.Run("finish --digest 42 --result pass");
+        Assert.NotEqual(0, finish.ExitCode);
+        Assert.Contains("result=FAIL", finish.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("reason=scheduled_run_changed", finish.StandardOutput, StringComparison.Ordinal);
+    }
+
+    [BashNodeFact]
+    public void FinishPrintsFailWhenTheDeploymentIdChangedWithTheSameCommit()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+        layout.SetDeployments("api", """[{"id":"33333333-3333-4333-8333-333333333333","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}}]""");
+
+        var run = layout.Run("finish --digest 42 --result pass");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("reason=deployment_changed", run.StandardOutput, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "restore.sql") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void FinishPrintsFailWithoutLeakingAnInvalidDeploymentId()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+        // A parseable list whose id is not a UUID: the verdict names the cause, never the unexpected value.
+        layout.SetDeployments("api", $$$"""[{"id":"{{{layout.CanarySecret}}}","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}}]""");
+
+        var run = layout.Run("finish --digest 42 --result pass");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("result=FAIL", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("reason=deployments_unreadable", run.StandardOutput, StringComparison.Ordinal);
+        Assert.DoesNotContain(layout.CanarySecret, run.StandardOutput + run.StandardError, StringComparison.Ordinal);
+        foreach (var file in Directory.GetFiles(layout.StateHome, "*", SearchOption.AllDirectories))
+        {
+            Assert.DoesNotContain(layout.CanarySecret, File.ReadAllText(file), StringComparison.Ordinal);
+        }
+
+        Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void FinishEvidenceNamesAllFourServiceCommits()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+
+        var run = layout.Run("finish --digest 42 --result pass");
+
+        Assert.Equal(0, run.ExitCode);
+        var line = Assert.Single(run.StandardOutput.Split('\n'), l => l.StartsWith("staging-check date=", StringComparison.Ordinal));
+        Assert.Contains($"api_commit_start={StagingCheckLayout.Commit}", line, StringComparison.Ordinal);
+        Assert.Contains($"api_commit_finish={StagingCheckLayout.Commit}", line, StringComparison.Ordinal);
+        Assert.Contains($"worker_commit_start={StagingCheckLayout.Commit}", line, StringComparison.Ordinal);
+        Assert.Contains($"worker_commit_finish={StagingCheckLayout.Commit}", line, StringComparison.Ordinal);
+    }
+
+    [BashNodeFact]
+    public void FinishPrintsFailWhenOnlyTheWorkerCommitChangedAndTheEvidenceShowsIt()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+        layout.SetDeployments("worker", """[{"id":"22222222-2222-4222-8222-222222222222","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"ffffffffffffffffffffffffffffffffffffffff"}}]""");
+
+        var run = layout.Run("finish --digest 42 --result pass");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("reason=commit_changed", run.StandardOutput, StringComparison.Ordinal);
+        var line = Assert.Single(run.StandardOutput.Split('\n'), l => l.StartsWith("staging-check date=", StringComparison.Ordinal));
+        Assert.Contains($"api_commit_start={StagingCheckLayout.Commit}", line, StringComparison.Ordinal);
+        Assert.Contains($"api_commit_finish={StagingCheckLayout.Commit}", line, StringComparison.Ordinal);
+        Assert.Contains($"worker_commit_start={StagingCheckLayout.Commit}", line, StringComparison.Ordinal);
+        Assert.Contains("worker_commit_finish=ffffffffffffffffffffffffffffffffffffffff", line, StringComparison.Ordinal);
+    }
+
+    [BashNodeFact]
+    public void FinishWithResultPassWithoutADigestRestoresResumesAndPrintsFail()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+
+        var run = layout.Run("finish --result pass");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("result=FAIL", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("reason=missing_digest", run.StandardOutput, StringComparison.Ordinal);
+        Assert.DoesNotContain("result=PASS", run.StandardOutput, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "restore.sql") >= 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsBeforeBackupOrPauseWhenTheTunnelReachesAnotherDatabase()
+    {
+        using var layout = new StagingCheckLayout();
+
+        // A reachable listener that is not the staging postgres service: its database name differs from the
+        // verified staging PGDATABASE, so the identity probe must refuse before any write or pause.
+        var run = layout.Run("start", extraEnv: new Dictionary<string, string> { ["STUB_DB_NAME"] = "unrelated-db" });
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("database identity", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "backup.sql") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsBeforeBackupOrPauseWhenTheDatabaseIsUnreachable()
+    {
+        using var layout = new StagingCheckLayout();
+
+        var run = layout.Run("start", extraEnv: new Dictionary<string, string> { ["STUB_PROBE_EXIT"] = "1" });
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("not reachable", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "backup.sql") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartOpensItsOwnAuthenticatedTunnelAndIgnoresAnAmbientPort()
+    {
+        using var layout = new StagingCheckLayout();
+
+        // No operator-supplied port: the helper opens its own authenticated tunnel to the staging postgres service.
+        // An ambient STAGING_CHECK_TUNNEL_PORT pointing elsewhere must not be used.
+        var run = layout.Run("start", extraEnv: new Dictionary<string, string> { ["STAGING_CHECK_TUNNEL_PORT"] = "1" });
+
+        Assert.Equal(0, run.ExitCode);
+        Assert.Contains("railway connect postgres --environment staging --ssh --tunnel-only", string.Join('\n', run.Calls), StringComparison.Ordinal);
+        var connect = IndexOf(run.Calls, "railway connect postgres");
+        var probe = IndexOf(run.Calls, "SELECT 'probe=1'");
+        Assert.True(connect >= 0 && connect < probe, Describe(run));
+    }
+
+    private static int LastIndexOf(IReadOnlyList<string> calls, string fragment)
+    {
+        for (var i = calls.Count - 1; i >= 0; i--)
+        {
+            if (calls[i].Contains(fragment, StringComparison.Ordinal))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private static string Describe(StagingCheckRun run) =>
+        $"exit {run.ExitCode}; calls:\n{string.Join('\n', run.Calls)}\nstdout:\n{run.StandardOutput}\nstderr:\n{run.StandardError}";
+
+    private sealed record StagingCheckRun(int ExitCode, IReadOnlyList<string> Calls, string StandardOutput, string StandardError);
+
+    /// <summary>
+    /// A throwaway repo with a copy of scripts/staging-check.sh and its SQL, and stub railway and psql first on PATH.
+    /// The railway stub answers as the linked job-radar project with staging's postgres, api and worker; deployments,
+    /// scheduler status and the psql answers come from files and settings the test controls. The psql stub checks the
+    /// connection (loopback tunnel port, the staging credentials from the variable list, no inherited PG routing,
+    /// --no-psqlrc) and exits 3 when any of it is wrong; it never logs a credential or a diagnostic value.
+    /// </summary>
+    private sealed class StagingCheckLayout : IDisposable
+    {
+        public const string Commit = "0123456789abcdef0123456789abcdef01234567";
+        // The stubs stand for binaries (the Railway CLI, psql): they are never traced, even when an exported
+        // SHELLOPTS turns tracing on for every bash that starts, so each disables it before doing anything.
+        private const string Record = "set +x +v\necho \"$(basename \"$0\") $* | cwd=$PWD\" >> \"$STUB_LOG\"\n";
+        private const string TunnelPort = "54329";
+
+        private readonly string _bin;
+        private readonly string _log;
+        private readonly string _stubState;
+        private readonly string _vars;
+        private readonly string _stateHome;
+
+        public StagingCheckLayout()
+        {
+            Root = Path.Combine(Path.GetTempPath(), $"staging-check-{Guid.NewGuid():N}");
+            Password = $"pw-{Guid.NewGuid():N}";
+            CanaryPreferences = $"canary-preferences-{Guid.NewGuid():N}";
+            CanaryCv = $"canary-cv-{Guid.NewGuid():N}";
+            CanaryFilter = $"canary-filter-{Guid.NewGuid():N}";
+            CanarySecret = $"canary-secret-{Guid.NewGuid():N}";
+            var repo = ScriptLayout.FindRepoRoot();
+            Directory.CreateDirectory(Path.Combine(Root, "scripts", "staging-check"));
+            File.Copy(Path.Combine(repo, "scripts", "staging-check.sh"), Path.Combine(Root, "scripts", "staging-check.sh"));
+            foreach (var sql in new[] { "backup.sql", "restore.sql" })
+            {
+                File.Copy(Path.Combine(repo, "scripts", "staging-check", sql), Path.Combine(Root, "scripts", "staging-check", sql));
+            }
+
+            _bin = Path.Combine(Root, ".stub-bin");
+            _log = Path.Combine(Root, ".stub-calls.log");
+            _stubState = Path.Combine(Root, ".stub-state");
+            _vars = Path.Combine(Root, ".stub-vars");
+            // The state home lives outside the throwaway checkout, as the helper requires of the real one.
+            _stateHome = Path.Combine(Path.GetTempPath(), $"staging-check-state-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(_bin);
+            Directory.CreateDirectory(_stubState);
+            Directory.CreateDirectory(_vars);
+            File.WriteAllText(_log, string.Empty);
+            File.WriteAllText(Path.Combine(_stubState, "project.json"), """{"name":"job-radar"}""");
+            File.WriteAllText(Path.Combine(_stubState, "services.json"), """[{"name":"postgres"},{"name":"api"},{"name":"worker"}]""");
+            // Sanitized Railway CLI deployment-list records: ids are UUIDs, the Git SHA lives in meta.commitHash.
+            foreach (var (service, id) in new[] { ("api", "11111111-1111-4111-8111-111111111111"), ("worker", "22222222-2222-4222-8222-222222222222") })
+            {
+                SetDeployments(service, $$"""[{"id":"{{id}}","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{ "commitHash":"{{Commit}}" } }]""");
+            }
+
+            File.WriteAllText(Path.Combine(_stubState, "scheduler"), "running");
+            File.WriteAllText(Path.Combine(_stubState, "last-run"), "2026-01-01T06:00:00Z");
+            File.WriteAllText(Path.Combine(_vars, "postgres-staging.json"),
+                $$"""{"PGUSER":"jobradar-staging","PGPASSWORD":"{{Password}}","PGDATABASE":"jobradar-staging"}""");
+
+            Stub("railway", Record + """
+                arg() { local want="$1"; shift; while [[ $# -gt 0 ]]; do [[ "$1" == "$want" ]] && { echo "$2"; return; }; shift; done; }
+                # A synthetic secret in the CLI's raw diagnostics on the metadata and worker boundaries: it must never
+                # reach the script's output or files.
+                if [[ -n "${STUB_CLI_STDERR_CANARY:-}" ]]; then
+                  case "$1 $2" in
+                    "status --json"|"service list"|"deployment list"|"ssh "*)
+                      printf 'ERROR: synthetic railway diagnostic carrying %s\n' "$STUB_CLI_STDERR_CANARY" >&2 ;;
+                  esac
+                fi
+                case "$1 $2" in
+                  "whoami "*) exit 0 ;;
+                  "status --json") cat "$STUB_STATE/project.json" ;;
+                  "service list") cat "$STUB_STATE/services.json" ;;
+                  "variable list")
+                    if [[ "${STUB_VARS_EXIT:-0}" != 0 ]]; then
+                      printf 'ERROR: synthetic railway failure carrying token %s\n' "${STUB_CANARY_SECRET:-}" >&2
+                      exit "$STUB_VARS_EXIT"
+                    fi
+                    if [[ "${STUB_VARS_MALFORMED:-0}" != 0 ]]; then
+                      printf '{"PGUSER":"jobradar-staging","PGPASSWORD":"%s","PGDATABASE":' "${STUB_CANARY_SECRET:-}"
+                      exit 0
+                    fi
+                    cat "$STUB_VARS/postgres-staging.json" ;;
+                  "deployment list")
+                    svc="$(arg --service "$@")"
+                    if [[ -f "$STUB_STATE/create-$svc-on-list" ]]; then
+                      rm -f "$STUB_STATE/create-$svc-on-list"
+                      node -e 'const fs=require("fs");const p=process.argv[1];const j=JSON.parse(fs.readFileSync(p,"utf8"));j.push({id:"55555555-5555-4555-8555-555555555555",status:"BUILDING",createdAt:new Date(Date.now()+100).toISOString(),meta:{commitHash:j[0].meta.commitHash}});fs.writeFileSync(p,JSON.stringify(j));' "$STUB_STATE/deployments-$svc.json"
+                      sleep 0.4
+                    fi
+                    cat "$STUB_STATE/deployments-$svc.json" ;;
+                  "connect postgres")
+                    echo "Tunnel listening on 127.0.0.1:${STUB_TUNNEL_PORT:-54329}"
+                    exec sleep 30 ;;
+                  "ssh "*)
+                    action="${@: -1}"
+                    case "$action" in
+                      pause)
+                        if [[ "${STUB_PAUSE_EXIT:-0}" != 0 ]]; then exit "$STUB_PAUSE_EXIT"; fi
+                        echo paused > "$STUB_STATE/scheduler"; echo "scheduler=paused" ;;
+                      resume)
+                        if [[ "${STUB_RESUME_EXIT:-0}" != 0 ]]; then exit "$STUB_RESUME_EXIT"; fi
+                        echo running > "$STUB_STATE/scheduler"; echo "scheduler=resumed" ;;
+                      status)
+                        if [[ "${STUB_STATUS_EXIT:-0}" != 0 ]]; then echo "refused=bad_arguments"; exit "$STUB_STATUS_EXIT"; fi
+                        if [[ -f "$STUB_STATE/status-override" ]]; then cat "$STUB_STATE/status-override"; exit 0; fi
+                        echo "scheduler=$(cat "$STUB_STATE/scheduler")"
+                        echo "run_in_progress=${STUB_RUN_IN_PROGRESS:-false}"
+                        echo "last_scheduled_run_start=$(cat "$STUB_STATE/last-run")" ;;
+                      *) exit 2 ;;
+                    esac ;;
+                  *) exit 0 ;;
+                esac
+                """);
+            Stub("psql", Record + """
+                # The verified staging connection: loopback tunnel, the staging credentials, no inherited routing.
+                [[ "${PGHOST:-}" == "127.0.0.1" ]] || exit 3
+                [[ "${PGPORT:-}" == "${STUB_TUNNEL_PORT:-}" ]] || exit 3
+                [[ "${PGUSER:-}" == "${STUB_PGUSER:-}" ]] || exit 3
+                [[ "${PGPASSWORD:-}" == "${STUB_PGPASSWORD:-}" ]] || exit 3
+                [[ "${PGDATABASE:-}" == "${STUB_PGDATABASE:-}" ]] || exit 3
+                for name in PGHOSTADDR PGSERVICE PGSERVICEFILE PGSYSCONFDIR PGOPTIONS PGPASSFILE; do
+                  [[ -z "${!name:-}" ]] || exit 3
+                done
+                [[ "$*" == *"--no-psqlrc"* ]] || exit 3
+                case "$*" in
+                  *"SELECT 'probe=1'"*)
+                    if [[ "${STUB_PROBE_EXIT:-0}" != 0 ]]; then exit "$STUB_PROBE_EXIT"; fi
+                    echo "probe=1" ;;
+                  *"current_database()"*)
+                    echo "db=${STUB_DB_NAME:-jobradar-staging}"
+                    echo "dbuser=${STUB_DB_USER:-jobradar-staging}" ;;
+                  *"backup_tables="*) echo "backup_tables=${STUB_BACKUP_TABLES:-0}" ;;
+                  *"backup.sql"*)
+                    if [[ "${STUB_BACKUP_EXIT:-0}" != 0 ]]; then echo "ERROR: synthetic backup failure" >&2; exit "$STUB_BACKUP_EXIT"; fi
+                    echo "backup_profile_rows=1"; echo "backup_cv_rows=1" ;;
+                  *"restore.sql"*)
+                    if [[ "${STUB_RESTORE_EXIT:-0}" != 0 ]]; then
+                      printf 'ERROR: new row for relation "owner_profile" violates check constraint\nDETAIL: Failing row contains (1, %s, [%s]).\nERROR: owner_cv failing row: %s\n' "${STUB_CANARY_PREFERENCES:-}" "${STUB_CANARY_FILTER:-}" "${STUB_CANARY_CV:-}" >&2
+                      exit "$STUB_RESTORE_EXIT"
+                    fi
+                    for svc in api worker; do
+                      if [[ -f "$STUB_STATE/deployments-$svc-after-restore.json" ]]; then
+                        mv "$STUB_STATE/deployments-$svc-after-restore.json" "$STUB_STATE/deployments-$svc.json"
+                      fi
+                    done
+                    echo "restored_profile_rows=1"; echo "restored_cv_rows=1" ;;
+                  *) exit 4 ;;
+                esac
+                """);
+        }
+
+        public string Root { get; }
+
+        public string StateDir => Path.Combine(_stateHome, "job-radar", "staging-check");
+
+        /// <summary>The XDG state root the helper writes to; it lives outside the throwaway checkout.</summary>
+        public string StateHome => _stateHome;
+
+        /// <summary>The synthetic staging password the variable list hands out; never a real secret.</summary>
+        public string Password { get; }
+
+        /// <summary>A synthetic private value the failing-restore diagnostic carries; it must never be printed.</summary>
+        public string CanaryPreferences { get; }
+
+        /// <summary>A synthetic CV value the failing-restore diagnostic carries; it must never be printed.</summary>
+        public string CanaryCv { get; }
+
+        /// <summary>A synthetic hard-filter value the failing-restore diagnostic carries; it must never be printed.</summary>
+        public string CanaryFilter { get; }
+
+        /// <summary>A synthetic secret a failing or malformed credential response carries; it must never be printed.</summary>
+        public string CanarySecret { get; }
+
+        private static readonly string[] StagingServices = ["postgres", "api", "worker"];
+
+        public void SetWrongProject() => File.WriteAllText(Path.Combine(_stubState, "project.json"), """{"name":"another-project"}""");
+
+        /// <summary>Raw content for the linked-project response, e.g. a malformed body carrying a synthetic secret.</summary>
+        public void SetProjectJson(string json) => File.WriteAllText(Path.Combine(_stubState, "project.json"), json);
+
+        /// <summary>Raw content for the service-list response, e.g. a malformed body carrying a synthetic secret.</summary>
+        public void SetServicesJson(string json) => File.WriteAllText(Path.Combine(_stubState, "services.json"), json);
+
+        public void RemoveService(string name) =>
+            File.WriteAllText(Path.Combine(_stubState, "services.json"),
+                "[" + string.Join(',', StagingServices.Where(s => s != name).Select(s => $$"""{"name":"{{s}}"}""")) + "]");
+
+        public void SetDeployments(string service, string json) =>
+            File.WriteAllText(Path.Combine(_stubState, $"deployments-{service}.json"), json);
+
+        /// <summary>A deployment list that lands while the restore runs: the psql stub swaps it in on restore.sql.</summary>
+        public void SetDeploymentsAfterRestore(string service, string json) =>
+            File.WriteAllText(Path.Combine(_stubState, $"deployments-{service}-after-restore.json"), json);
+
+        /// <summary>
+        /// A deployment created during startup: the railway stub appends a BUILDING record (createdAt just after the
+        /// first list call) on the service's first deployment list, then pauses briefly, so the record lands after the
+        /// history cutoff but before a start time recorded only after the preflight. The active id stays unchanged.
+        /// </summary>
+        public void CreateDeploymentOnFirstList(string service) =>
+            File.WriteAllText(Path.Combine(_stubState, $"create-{service}-on-list"), string.Empty);
+
+        public void SetStatusOverride(string output) =>
+            File.WriteAllText(Path.Combine(_stubState, "status-override"), output);
+
+        public void SetLastRun(string value) =>
+            File.WriteAllText(Path.Combine(_stubState, "last-run"), value);
+
+        /// <summary>Makes the finish record unwritable (a directory stands where the file would go).</summary>
+        public void BlockFinishRecord() => Directory.CreateDirectory(Path.Combine(StateDir, "finish.env"));
+
+        public string ReadStateFile() => File.ReadAllText(Path.Combine(StateDir, "state.env"));
+
+        public StagingCheckRun Run(string command, Dictionary<string, string>? extraEnv = null, bool ambientLibpq = false, bool tracing = false)
+        {
+            var arguments = new List<string>();
+            if (tracing)
+            {
+                arguments.Add("-x");
+            }
+
+            arguments.Add(Path.Combine("scripts", "staging-check.sh"));
+            arguments.AddRange(command.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+            var start = new ProcessStartInfo("bash", arguments)
+            {
+                WorkingDirectory = Root,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            start.Environment["PATH"] = $"{_bin}:{Environment.GetEnvironmentVariable("PATH")}";
+            start.Environment["STUB_LOG"] = _log;
+            start.Environment["STUB_STATE"] = _stubState;
+            start.Environment["STUB_VARS"] = _vars;
+            start.Environment["STUB_TUNNEL_PORT"] = TunnelPort;
+            start.Environment["STUB_PGUSER"] = "jobradar-staging";
+            start.Environment["STUB_PGPASSWORD"] = Password;
+            start.Environment["STUB_PGDATABASE"] = "jobradar-staging";
+            start.Environment["STUB_CANARY_PREFERENCES"] = CanaryPreferences;
+            start.Environment["STUB_CANARY_CV"] = CanaryCv;
+            start.Environment["STUB_CANARY_FILTER"] = CanaryFilter;
+            start.Environment["STUB_CANARY_SECRET"] = CanarySecret;
+            start.Environment["XDG_STATE_HOME"] = _stateHome;
+            foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("PG", StringComparison.Ordinal)).ToList())
+            {
+                start.Environment.Remove(key);
+            }
+
+            if (ambientLibpq)
+            {
+                start.Environment["PGHOSTADDR"] = "10.99.99.99";
+                start.Environment["PGHOST"] = "db.ambient.invalid";
+                start.Environment["PGPORT"] = "65432";
+                start.Environment["PGPASSWORD"] = $"ambient-{Guid.NewGuid():N}";
+                start.Environment["PGSERVICE"] = "ambient-service";
+                start.Environment["PGOPTIONS"] = "-c statement_timeout=1";
+                start.Environment["DATABASE_URL"] = $"postgres://jobradar:{Password}@db.ambient.invalid:65432/jobradar-staging";
+            }
+
+            if (extraEnv is not null)
+            {
+                foreach (var (key, value) in extraEnv)
+                {
+                    start.Environment[key] = value;
+                }
+            }
+
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("bash did not start");
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(TimeSpan.FromSeconds(60)))
+            {
+                process.Kill(entireProcessTree: true);
+                throw new TimeoutException("staging-check.sh did not finish within 60 s");
+            }
+
+            process.WaitForExit();
+            return new StagingCheckRun(process.ExitCode, File.ReadAllLines(_log), stdout.Result, stderr.Result);
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                Directory.Delete(Root, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+
+            try
+            {
+                Directory.Delete(_stateHome, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+
+        private void Stub(string name, string body)
+        {
+            var path = Path.Combine(_bin, name);
+            File.WriteAllText(path, "#!/usr/bin/env bash\n" + body + "\n");
+            if (OperatingSystem.IsWindows())
+            {
+                throw new PlatformNotSupportedException("the stubs are bash scripts");
+            }
+
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    // The staging-check SQL (scripts/staging-check/*.sql), against a real migrated Postgres: the backup copies the
+    // owner's rows, the restore puts them back in one transaction, and digests and ratings are never touched.
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task BackupAndRestorePutBackTheOriginalOwnerRowsAndLeaveDigestsAndRatingsUntouched()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        var preferences = $"original-preferences-{Guid.NewGuid():N}";
+        var cvText = $"original-cv-{Guid.NewGuid():N}";
+        await SeedArchiveAndOwnerAsync(connectionString, preferences, cvText);
+
+        await ExecuteSqlFileAsync(connectionString, "scripts/staging-check/backup.sql");
+        await ReplaceOwnerRowsAsync(connectionString, $"fictional-preferences-{Guid.NewGuid():N}", $"fictional-cv-{Guid.NewGuid():N}");
+        await ExecuteSqlFileAsync(connectionString, "scripts/staging-check/restore.sql");
+
+        Assert.Equal(preferences, await ScalarAsync(connectionString, "SELECT preferences AS \"Value\" FROM owner_profile WHERE id = 1"));
+        Assert.Equal(cvText, await ScalarAsync(connectionString, "SELECT extracted_text AS \"Value\" FROM owner_cv WHERE id = 1"));
+        Assert.Equal("0", await ScalarAsync(connectionString, "SELECT count(*)::text AS \"Value\" FROM pg_tables WHERE tablename LIKE 'staging_check_%'"));
+        Assert.Equal("1", await ScalarAsync(connectionString, "SELECT count(*)::text AS \"Value\" FROM digests"));
+        Assert.Equal("1", await ScalarAsync(connectionString, "SELECT count(*)::text AS \"Value\" FROM digest_items"));
+        Assert.Equal("Up", await ScalarAsync(connectionString, "SELECT vote AS \"Value\" FROM digest_feedback WHERE digest_item_id = 1"));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RestoreDeletesTheOwnerRowsThatDidNotExistBeforeTheCheck()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        await SeedArchiveAndOwnerAsync(connectionString, preferences: null, cvText: null);
+
+        await ExecuteSqlFileAsync(connectionString, "scripts/staging-check/backup.sql");
+        await ReplaceOwnerRowsAsync(connectionString, $"fictional-preferences-{Guid.NewGuid():N}", $"fictional-cv-{Guid.NewGuid():N}");
+        await ExecuteSqlFileAsync(connectionString, "scripts/staging-check/restore.sql");
+
+        Assert.Equal("0", await ScalarAsync(connectionString, "SELECT count(*)::text AS \"Value\" FROM owner_profile"));
+        Assert.Equal("0", await ScalarAsync(connectionString, "SELECT count(*)::text AS \"Value\" FROM owner_cv"));
+        Assert.Equal("0", await ScalarAsync(connectionString, "SELECT count(*)::text AS \"Value\" FROM pg_tables WHERE tablename LIKE 'staging_check_%'"));
+        Assert.Equal("1", await ScalarAsync(connectionString, "SELECT count(*)::text AS \"Value\" FROM digests"));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task BackupRefusesToOverwriteAnExistingBackup()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        var preferences = $"original-preferences-{Guid.NewGuid():N}";
+        await SeedArchiveAndOwnerAsync(connectionString, preferences, cvText: null);
+        await ExecuteSqlFileAsync(connectionString, "scripts/staging-check/backup.sql");
+        await ReplaceOwnerRowsAsync(connectionString, $"fictional-preferences-{Guid.NewGuid():N}", cvText: null);
+
+        await Assert.ThrowsAnyAsync<PostgresException>(() => ExecuteSqlFileAsync(connectionString, "scripts/staging-check/backup.sql"));
+
+        // The first backup is untouched: it still holds the original row, not the fictional replacement.
+        Assert.Equal(preferences, await ScalarAsync(connectionString, "SELECT preferences AS \"Value\" FROM staging_check_owner_profile WHERE id = 1"));
+        Assert.Equal("1", await ScalarAsync(connectionString, "SELECT count(*)::text AS \"Value\" FROM staging_check_owner_profile"));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AForcedRestoreFailureRollsBackAndKeepsTheOwnerRowsAndBackupTables()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        var preferences = $"original-preferences-{Guid.NewGuid():N}";
+        var cvText = $"original-cv-{Guid.NewGuid():N}";
+        await SeedArchiveAndOwnerAsync(connectionString, preferences, cvText);
+        await ExecuteSqlFileAsync(connectionString, "scripts/staging-check/backup.sql");
+        // A second backup row breaks the single-row CHECK on insert: the restore must fail and roll back whole.
+        var intruder = $"intruding-preferences-{Guid.NewGuid():N}";
+        await ExecuteInterpolatedAsync(connectionString,
+            $"INSERT INTO staging_check_owner_profile (id, preferences, hard_filters, version, updated_at) VALUES (2, {intruder}, '[]', repeat('c', 64), now())");
+        var fictionalPreferences = $"fictional-preferences-{Guid.NewGuid():N}";
+        var fictionalCv = $"fictional-cv-{Guid.NewGuid():N}";
+        await ReplaceOwnerRowsAsync(connectionString, fictionalPreferences, fictionalCv);
+
+        await Assert.ThrowsAnyAsync<PostgresException>(() => ExecuteSqlFileAsync(connectionString, "scripts/staging-check/restore.sql"));
+
+        // Nothing moved: the fictional rows are still in place, both backup tables stay, the archive is untouched.
+        Assert.Equal(fictionalPreferences, await ScalarAsync(connectionString, "SELECT preferences AS \"Value\" FROM owner_profile WHERE id = 1"));
+        Assert.Equal(fictionalCv, await ScalarAsync(connectionString, "SELECT extracted_text AS \"Value\" FROM owner_cv WHERE id = 1"));
+        Assert.Equal("2", await ScalarAsync(connectionString, "SELECT count(*)::text AS \"Value\" FROM staging_check_owner_profile"));
+        Assert.Equal("1", await ScalarAsync(connectionString, "SELECT count(*)::text AS \"Value\" FROM staging_check_owner_cv"));
+        Assert.Equal(preferences, await ScalarAsync(connectionString, "SELECT preferences AS \"Value\" FROM staging_check_owner_profile WHERE id = 1"));
+        Assert.Equal("1", await ScalarAsync(connectionString, "SELECT count(*)::text AS \"Value\" FROM digests"));
+        Assert.Equal("Up", await ScalarAsync(connectionString, "SELECT vote AS \"Value\" FROM digest_feedback WHERE digest_item_id = 1"));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RestoreKeepsFailingRowDetailsOutOfThePostgresServerLogs()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        var originalPreferences = $"original-preferences-{Guid.NewGuid():N}";
+        await SeedArchiveAndOwnerAsync(connectionString, originalPreferences, cvText: null);
+        await ExecuteSqlFileAsync(connectionString, "scripts/staging-check/backup.sql");
+        // A second backup row breaks the single-row CHECK on insert; its text is what a failing-row DETAIL carries.
+        var intruder = $"intruding-preferences-{Guid.NewGuid():N}";
+        await ExecuteInterpolatedAsync(connectionString,
+            $"INSERT INTO staging_check_owner_profile (id, preferences, hard_filters, version, updated_at) VALUES (2, {intruder}, '[]', repeat('c', 64), now())");
+        await ReplaceOwnerRowsAsync(connectionString, $"fictional-preferences-{Guid.NewGuid():N}", cvText: null);
+        var since = DateTime.UtcNow;
+
+        var failure = await Assert.ThrowsAnyAsync<PostgresException>(() => ExecuteSqlFileAsync(connectionString, "scripts/staging-check/restore.sql"));
+
+        // The constraint failure really happened, but the server log must not carry the failing row's text.
+        Assert.Equal("23514", failure.SqlState);
+        var logs = await postgres.GetLogsAsync(since);
+        // Positive control: the constraint failure itself must be in the server log, or the check below proves nothing.
+        Assert.Contains("CK_owner_profile_single_row", logs.Stdout + logs.Stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain(intruder, logs.Stdout + logs.Stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain(originalPreferences, logs.Stdout + logs.Stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RestoreRefusesToRunWhenTheRowDetailProtectionCannotBeApplied()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        var originalPreferences = $"original-preferences-{Guid.NewGuid():N}";
+        await SeedArchiveAndOwnerAsync(connectionString, originalPreferences, cvText: null);
+        await ExecuteSqlFileAsync(connectionString, "scripts/staging-check/backup.sql");
+        var fictionalPreferences = $"fictional-preferences-{Guid.NewGuid():N}";
+        await ReplaceOwnerRowsAsync(connectionString, fictionalPreferences, cvText: null);
+        // A role that owns the tables and could restore them, but cannot set log_error_verbosity (superuser only):
+        // the restore must refuse before touching a row rather than run without the server-log protection.
+        var password = $"pw-{Guid.NewGuid():N}";
+        await using (var admin = PostgresContainerFixture.NewContext(connectionString))
+        {
+            // The password is a synthetic runtime GUID, never a literal; concatenation keeps it out of an interpolated SQL call.
+            var createRole = "CREATE ROLE staging_check_limited LOGIN PASSWORD '" + password + "'";
+            await admin.Database.ExecuteSqlRawAsync(createRole);
+            await admin.Database.ExecuteSqlRawAsync(
+                "ALTER TABLE owner_profile OWNER TO staging_check_limited; ALTER TABLE owner_cv OWNER TO staging_check_limited; "
+                + "ALTER TABLE staging_check_owner_profile OWNER TO staging_check_limited; ALTER TABLE staging_check_owner_cv OWNER TO staging_check_limited");
+        }
+
+        var limitedConnectionString = new NpgsqlConnectionStringBuilder(connectionString) { Username = "staging_check_limited", Password = password }.ConnectionString;
+        var failure = await Assert.ThrowsAnyAsync<PostgresException>(() => ExecuteSqlFileAsync(limitedConnectionString, "scripts/staging-check/restore.sql"));
+
+        Assert.Equal("42501", failure.SqlState);
+        Assert.Equal(fictionalPreferences, await ScalarAsync(connectionString, "SELECT preferences AS \"Value\" FROM owner_profile WHERE id = 1"));
+        Assert.Equal(originalPreferences, await ScalarAsync(connectionString, "SELECT preferences AS \"Value\" FROM staging_check_owner_profile WHERE id = 1"));
+        Assert.Equal("2", await ScalarAsync(connectionString, "SELECT count(*)::text AS \"Value\" FROM pg_tables WHERE tablename LIKE 'staging_check_%'"));
+    }
+
+    private static async Task ExecuteSqlFileAsync(string connectionString, string relativePath)
+    {
+        var sql = await File.ReadAllTextAsync(Path.Combine(ScriptLayout.FindRepoRoot(), relativePath));
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        await context.Database.ExecuteSqlRawAsync(sql);
+    }
+
+    private static async Task ExecuteInterpolatedAsync(string connectionString, FormattableString sql)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        await context.Database.ExecuteSqlInterpolatedAsync(sql);
+    }
+
+    private static async Task<string> ScalarAsync(string connectionString, string sql)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        return await context.Database.SqlQueryRaw<string>(sql).SingleAsync();
+    }
+
+    /// <summary>One earlier digest with a rated item, and optionally the owner's profile and CV rows.</summary>
+    private static async Task SeedArchiveAndOwnerAsync(string connectionString, string? preferences, string? cvText)
+    {
+        await ExecuteInterpolatedAsync(connectionString, $$"""
+            INSERT INTO raw_offers (id, source, external_id, fetched_at, payload, content_hash)
+            VALUES (1, 'fixture', 'A1', now(), 'payload', repeat('a', 64));
+            INSERT INTO offers (id, raw_offer_id, title, url, contract_types, locations, required_skills, nice_to_have_skills)
+            VALUES (1, 1, 'Earlier offer', 'https://example.invalid/1', '{}', '{}', '{}', '{}');
+            INSERT INTO digests (id, composed_at, profile_version, offer_count) VALUES (1, now(), repeat('b', 64), 1);
+            INSERT INTO digest_items (id, digest_id, offer_id, position, score) VALUES (1, 1, 1, 1, 90);
+            INSERT INTO digest_feedback (digest_item_id, vote, recorded_at) VALUES (1, 'Up', now());
+            """);
+        if (preferences is not null)
+        {
+            await ExecuteInterpolatedAsync(connectionString,
+                $"INSERT INTO owner_profile (id, preferences, hard_filters, version, updated_at) VALUES (1, {preferences}, '[]', repeat('c', 64), now())");
+        }
+
+        if (cvText is not null)
+        {
+            await ExecuteInterpolatedAsync(connectionString,
+                $"INSERT INTO owner_cv (id, content, file_name, extracted_text, content_type, size_bytes, sha256, uploaded_at) VALUES (1, '\\x0102'::bytea, 'cv.pdf', {cvText}, 'Pdf', 2, repeat('d', 64), now())");
+        }
+    }
+
+    private static async Task ReplaceOwnerRowsAsync(string connectionString, string? preferences, string? cvText)
+    {
+        if (preferences is not null)
+        {
+            await ExecuteInterpolatedAsync(connectionString,
+                $"INSERT INTO owner_profile (id, preferences, hard_filters, version, updated_at) VALUES (1, {preferences}, '[]', repeat('e', 64), now()) ON CONFLICT (id) DO UPDATE SET preferences = EXCLUDED.preferences, version = EXCLUDED.version, updated_at = EXCLUDED.updated_at");
+        }
+
+        if (cvText is not null)
+        {
+            await ExecuteInterpolatedAsync(connectionString,
+                $"INSERT INTO owner_cv (id, content, file_name, extracted_text, content_type, size_bytes, sha256, uploaded_at) VALUES (1, '\\x0304'::bytea, 'fictional.pdf', {cvText}, 'Pdf', 2, repeat('f', 64), now()) ON CONFLICT (id) DO UPDATE SET extracted_text = EXCLUDED.extracted_text, file_name = EXCLUDED.file_name, sha256 = EXCLUDED.sha256, uploaded_at = EXCLUDED.uploaded_at");
+        }
+    }
+
 
     /// <summary>A fact that is skipped only where bash or node isn't installed (the bootstrap's JSON helpers use node).</summary>
     private sealed class BashNodeFactAttribute : FactAttribute
