@@ -33,13 +33,15 @@ lockfile.
   only because migrations stay expand-only (see `docs/DATABASE.md`), so the previous api runs on the
   newer schema; later M1 tickets rely on it.
 - The variables: `ConnectionStrings__JobRadar` (built from references to the database, so no
-  password is in the file) and `Digest__FeedbackBaseUrl` (the api's own public domain).
+  password is in the file), `Digest__FeedbackBaseUrl` (the api's own public domain) and, on `api`
+  only, `Llm__ApiKey` as a reference to the worker's secret (`${{worker.Llm__ApiKey}}`), so no key
+  value is in the file ("/Ask on the api" below).
 
 Every other variable on these services is owned by the file too, except the ones in `ignore`: the
-secrets `Llm__ApiKey` and `Digest__LinkSigningKey`, the api's Google sign-in settings `Auth__*` and
+worker's secret `Llm__ApiKey` and `Digest__LinkSigningKey`, the api's Google sign-in settings `Auth__*` and
 its proxy networks `ForwardedHeaders__*` (see "Google sign-in" below), the optional
 `Telemetry__*` and `Profile__Path`, `PrivateData__*` (see "Private data" below), and the worker's LLM and cost settings `Llm__Steps__*`,
-`Llm__Embeddings__*`, `Llm__Limits__*`, `CostProjection__*` and `Ranking__Cascade__*` ("Cost approval" below), and the worker's prompt settings `Prompts__*` ("Prompts" below). Those live only in Railway. A variable added by hand in Railway and not ignored
+`Llm__Embeddings__*`, `Llm__Limits__*`, `CostProjection__*` and `Ranking__Cascade__*` ("Cost approval" below), the worker's prompt settings `Prompts__*` ("Prompts" below), and the api's market settings `Llm__Steps__Market{Classify,Filters,Rerank,Answer}__Model`, `Llm__Embeddings__Model` and `Llm__Limits__*` ("/Ask on the api" below). Those live only in Railway. A variable added by hand in Railway and not ignored
 shows up in the next plan as a removal.
 
 Not in the file, because Railway's IaC does not cover them yet: the environments themselves, the
@@ -97,6 +99,28 @@ open ([PROFILE.md](PROFILE.md)). The legacy file (`Profile__Path`) is only the f
 neither, each run skips ranking, digest and delivery ("no profile") and still succeeds. The worker's pre-deploy
 `migrate` adds the table (`AddOwnerProfile`); back up `owner_profile` before any rollback past it
 ([DATABASE.md](DATABASE.md), "The owner's profile").
+
+## /Ask on the api
+
+The market workflow behind `/Ask` runs in `api` and needs the same OpenRouter access the worker has:
+
+- `Llm__ApiKey` on `api` is managed by `.railway/railway.ts` as a reference to the worker's secret
+  (`${{worker.Llm__ApiKey}}`), resolved per environment. No key value is in the file, and the
+  bootstrap does not change.
+- Set by hand in Railway on `api`, kept by `ignore` (values never in the repo):
+  `Llm__Steps__MarketClassify__Model`, `Llm__Steps__MarketFilters__Model`,
+  `Llm__Steps__MarketRerank__Model`, `Llm__Steps__MarketAnswer__Model`, `Llm__Embeddings__Model`
+  and the optional `Llm__Limits__*` (unset = code defaults).
+- `Llm__Embeddings__Model` on `api` must equal the worker's: query vectors must match the archive's
+  pinned model.
+- Set the model variables in staging, where the milestone runs `/Ask`. Production may leave them
+  unset; `/Ask` then reports that the LLM is not configured. The key reference resolves in both
+  environments, because the bootstrap sets the worker key in both.
+
+After setting them, check `railway config plan --environment staging` (the apply steps in "Setting
+it up" above) to confirm the file leaves them alone. Config apply does not deploy: the next staging
+deployment picks the variables up. Before the eval (M1-T9), verify with one `/Ask` request in
+staging; never print the key.
 
 ## Private data
 
