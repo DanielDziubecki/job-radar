@@ -77,6 +77,14 @@ public sealed class PostgresContainerFixture : IAsyncLifetime
         await connection.CloseAsync();
     }
 
+    /// <summary>The container's stdout and stderr since the given time; Postgres writes its server log to stderr.</summary>
+    public async Task<(string Stdout, string Stderr)> GetLogsAsync(DateTime since)
+    {
+        await _started.Value;
+        // Docker truncates until to whole seconds: a margin keeps an error logged in the current second included.
+        return await _container.GetLogsAsync(since, DateTime.UtcNow.AddSeconds(5), timestampsEnabled: false);
+    }
+
     /// <summary>A new DbContext on the given database, configured like the app's.</summary>
     public static OfferDbContext NewContext(string connectionString) =>
         new(new DbContextOptionsBuilder<OfferDbContext>().UseNpgsql(connectionString).Options);
