@@ -47,7 +47,7 @@ public sealed class MarketAggregates(OfferDbContext context)
         ArgumentNullException.ThrowIfNull(filters);
         ValidateFloor(filters.SalaryFloor);
         var contractPatterns = LikeLiteralPatterns(filters.ContractTypes);
-        var floor = filters.SalaryFloor;
+        var floor = NormalizedFloor(filters.SalaryFloor);
         var rows = await ApplySearchFilters(filters)
             .SelectMany(o => o.SalaryRanges
                 .Where(r => (contractPatterns.Length == 0 || contractPatterns.Any(p => EF.Functions.ILike(r.ContractType, p)))
@@ -136,6 +136,13 @@ public sealed class MarketAggregates(OfferDbContext context)
     private static string[] LikeLiteralPatterns(IReadOnlyList<string> values) =>
         values.Select(v => v.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_")).ToArray();
 
+    /// <summary>
+    /// The floor with its currency upper-cased: extraction stores upper-case codes, so a floor in "pln" must
+    /// match the same ranges as "PLN". The comparison itself stays exact; currencies are never converted.
+    /// </summary>
+    private static SalaryFloor? NormalizedFloor(SalaryFloor? floor) =>
+        floor is null ? null : new SalaryFloor(floor.Amount, floor.Currency.ToUpperInvariant(), floor.Period);
+
     /// <summary>Refuses an incomplete salary floor, naming the missing part; it is never ignored or compared across currencies.</summary>
     private static void ValidateFloor(SalaryFloor? floor)
     {
@@ -171,7 +178,7 @@ public sealed class MarketAggregates(OfferDbContext context)
     private IQueryable<Offer> MatchedOffers(OfferSearchFilters filters)
     {
         var offers = ApplySearchFilters(filters);
-        if (filters.SalaryFloor is { } floor)
+        if (NormalizedFloor(filters.SalaryFloor) is { } floor)
         {
             var contractPatterns = LikeLiteralPatterns(filters.ContractTypes);
             offers = contractPatterns.Length == 0
