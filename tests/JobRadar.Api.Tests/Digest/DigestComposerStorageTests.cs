@@ -99,6 +99,27 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         }
     }
 
+    // ---- M1-T4 AC10: a Rejected row never qualifies ---------------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnOfferWithARejectedRowForTheCurrentProfileVersionAndContentIsNotListed()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var rejected = await SeedAsync(db, "rejected");
+        var scored = await SeedAsync(db, "scored");
+        await RejectAsync(db, rejected, profile.Version);
+        await ScoreAsync(db, scored, profile.Version, 60);
+        await using var services = BuildServices(db, profile);
+
+        var digest = await services.GetRequiredService<IDigestComposer>().ComposeAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Equal([scored.OfferId], digest.Items.Select(i => i.OfferId));
+        Assert.DoesNotContain(rejected.Title, digest.HtmlBody, StringComparison.Ordinal);
+        Assert.DoesNotContain(rejected.Title, digest.TextBody, StringComparison.Ordinal);
+    }
+
     // ---- AC3: nothing shown before, per dedup group -----------------------------------------------------
 
     [Fact]
@@ -818,6 +839,14 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         context.OfferScores.Add(score is { } value
             ? new OfferScore(offer.OfferId, profileVersion, contentHash ?? offer.ContentHash, ScoreStatus.Succeeded, value, reason, gaps ?? [], 1, null, 0.001m, DateTimeOffset.UtcNow)
             : new OfferScore(offer.OfferId, profileVersion, contentHash ?? offer.ContentHash, ScoreStatus.Failed, null, null, null, 2, "answer_not_json", 0.002m, DateTimeOffset.UtcNow));
+        await context.SaveChangesAsync();
+    }
+
+    /// <summary>Stores a Rejected row for the offer's current content, as the cascade's screening does.</summary>
+    private static async Task RejectAsync(string connectionString, Seeded offer, string profileVersion)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        context.OfferScores.Add(new OfferScore(offer.OfferId, profileVersion, offer.ContentHash, ScoreStatus.Rejected, null, null, null, 1, null, 0.0001m, DateTimeOffset.UtcNow));
         await context.SaveChangesAsync();
     }
 

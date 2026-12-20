@@ -342,12 +342,16 @@ code puts in a span or log is exported as a `[REDACTED profile ...]` marker.
 
 The run's snapshot version is the **profile version** of every score in `offer_scores` and of the digest
 (docs/DATABASE.md): `owner_profile.version` for the row, or the SHA-256 of the file bytes (the `profile.sha256`
-above) for the fallback; in CV-backed mode, the CV-backed version above. Any change gives a new version (for the file, even whitespace, after a restart): the next
-open run scores every passing candidate (never shown in a published digest) again with the ranking model, at LLM cost. Rows of the old version stay
+above) for the fallback; in CV-backed mode, the CV-backed version above. Any change gives a new version (for the file, even whitespace, after a restart): every passing candidate (never shown in a published digest) becomes due again, at LLM cost; with the cascade enabled, only those that pass the cheap screening reach the strong ranking model. Rows of the old version stay
 in the table.
 
-The ranking call sends the CV summary, must-haves and preferences (not the deal-breakers, which
-`HardFilter` applies before the call) to the model with the profile-data marker, so OpenRouter
-gets `provider.zdr = true` and `data_collection = "deny"`. The `ranking.offer` span and the
-ranking logs carry only the offer id, the profile version, status, attempts, the score and a
-failure reason code.
+With `Ranking:Cascade:Enabled=true` (default false), each offer that passes the hard filter is
+first screened by the cheap model keyed `Llm:Steps:Screening`: an obvious misfit is stored as a
+`Rejected` row (docs/DATABASE.md) and ranking ends for it before the strong call; every other
+outcome falls through to strong ranking. Both the screening and the ranking call send the CV
+summary, must-haves and preferences (not the deal-breakers, which `HardFilter` applies before
+either call) to the model with the profile-data marker, so OpenRouter gets `provider.zdr = true`
+and `data_collection = "deny"`. The `ranking.screen` span carries only the offer id, the profile
+version and an outcome code (reject, maybe or a fixed fall-through reason); the `ranking.offer`
+span and the ranking logs carry only the offer id, the profile version, status, attempts, the
+score and a failure reason code.
