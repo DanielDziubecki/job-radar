@@ -583,7 +583,10 @@ verified cutover or a verified rollback.
 
 **Warning:** once #126's `AddOfferSearchIndexes` has created the extension and its vector columns, an image
 without pgvector breaks them. Revert that migration first (its revert path in
-[DATABASE.md](DATABASE.md)) before returning to an image without pgvector.
+[DATABASE.md](DATABASE.md)) before returning to an image without pgvector. The revert removes the search
+columns, indexes and trigger but deliberately leaves the `vector` extension installed, so before the image
+switch an administrator must confirm the extension can be removed (`DROP EXTENSION vector`) without
+affecting other dependents.
 
 ## Changing it
 
