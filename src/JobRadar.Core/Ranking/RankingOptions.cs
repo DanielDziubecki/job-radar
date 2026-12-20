@@ -19,6 +19,12 @@ public sealed class RankingOptions
     /// <see cref="MinMaxAttempts"/> to <see cref="MaxMaxAttempts"/>. Defaults to 2.
     /// </summary>
     public int MaxAttempts { get; set; } = 2;
+
+    /// <summary>
+    /// The most UTF-8 bytes of the owner's CV a CV-backed ranking request carries (the cap is applied in bytes, the
+    /// cost projection's <c>utf8-bytes</c> token bound); at least 1. Defaults to 4000.
+    /// </summary>
+    public int MaxCvTokens { get; set; } = 4000;
 }
 
 /// <summary>Rejects invalid ranking settings at startup, naming the setting.</summary>
@@ -28,9 +34,17 @@ public sealed class RankingOptionsValidator : IValidateOptions<RankingOptions>
     public ValidateOptionsResult Validate(string? name, RankingOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return options.MaxAttempts is >= RankingOptions.MinMaxAttempts and <= RankingOptions.MaxMaxAttempts
-            ? ValidateOptionsResult.Success
-            : ValidateOptionsResult.Fail(
-                $"{RankingOptions.SectionName}:{nameof(RankingOptions.MaxAttempts)} must be from {RankingOptions.MinMaxAttempts} to {RankingOptions.MaxMaxAttempts}.");
+        var failures = new List<string>();
+        if (options.MaxAttempts is < RankingOptions.MinMaxAttempts or > RankingOptions.MaxMaxAttempts)
+        {
+            failures.Add($"{RankingOptions.SectionName}:{nameof(RankingOptions.MaxAttempts)} must be from {RankingOptions.MinMaxAttempts} to {RankingOptions.MaxMaxAttempts}.");
+        }
+
+        if (options.MaxCvTokens < 1)
+        {
+            failures.Add($"{RankingOptions.SectionName}:{nameof(RankingOptions.MaxCvTokens)} must be at least 1.");
+        }
+
+        return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
     }
 }

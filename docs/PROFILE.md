@@ -56,9 +56,11 @@ failed, even if it had filtered offers before failing. It is content-free: ids o
 
 ## The run's profile snapshot
 
-Each open-guard pipeline run takes **one** `ProfileSnapshot` (`src/JobRadar.Core/Profile/ProfileSnapshot.cs`) at the
-start of its Ranking stage and passes the same instance to `RankingJob` and `DigestComposer`, so every score and the
-digest of a run carry one profile version, even when the owner saves during the run.
+Each open-guard pipeline run takes **one** `ProfileSnapshot` (`src/JobRadar.Core/Profile/ProfileSnapshot.cs`) at its
+start, before ingestion, and its Ranking stage passes the same instance to `RankingJob` and `DigestComposer`, so every
+score and the digest of a run carry one profile version, even when the owner saves during the run. A failure to take
+it fails that run's Ranking stage; a guard closed at the start skips the private stages as a guard closed after
+deduplication does.
 
 1. **The `owner_profile` row**, when there is one: version `owner_profile.version`; the ranking request carries the
    saved text between `PreferencesStart` and `PreferencesEnd`, the CV-summary and must-have sections are empty, and
@@ -70,6 +72,43 @@ digest of a run carry one profile version, even when the owner saves during the 
 
 A configured file that is missing, unreadable or malformed (and no row) fails that run's Ranking stage with
 `ProfileLoadException`; the worker keeps running, and saving a row fixes the next run.
+
+### Ranking input mode, the CV cap and the cost-approval gate
+
+With the `owner_profile` row, the snapshot also resolves, once at the start of the run (the run-start instant is
+`TimeProvider` now, sampled before the snapshot reads anything):
+
+- **The cost approval**: `CostApprovals.FindValidAsync` for the current settings and environment (docs/DATABASE.md,
+  `cost_approvals`), recorded at or before the run-start instant and unexpired at it. A preset model (`@…`), a setting
+  changed since approving, an expired approval or one recorded after the run started gives none. The
+  settings checked are the ones the LLM clients actually send with (`EffectiveLlmSettings`: the `LlmOptions` the
+  process bound when it built them, and the bound `MaxAttempts`): when a configuration reload changes the live
+  settings but not the clients', the two hash differently and there is no approval (fallback).
+- **CV-backed** (`RankingInputMode.CvBacked`) when there is a valid approval **and** an uploaded CV (`owner_cv`): the
+  CV's extracted text, capped at `Ranking:MaxCvTokens` UTF-8 bytes (default 4000, at least 1; cut at the last whole
+  character, never padded; a CV at or under the cap is sent unchanged), goes between `CvSummaryStart` and
+  `CvSummaryEnd` of every ranking request. The score version is the lowercase SHA-256 hex of the UTF-8 JSON
+  `{"profileVersion":<owner_profile.version>,"inputMode":"cv-backed","cv":<SHA-256 hex of the capped CV>}`.
+- **Fallback** (`RankingInputMode.Fallback`) otherwise: no CV text is read or sent, the CV-summary section is empty,
+  and the version is `owner_profile.version` as before, so fallback scores stay valid. The `profile.md` fallback
+  never uses the uploaded CV.
+
+The approval is not checked again during the run: an approval recorded, an expiry or a CV replacement after the run
+started (even while the snapshot's own first reads are in flight, or during ingestion, extraction, deduplication or ranking) takes effect from the next run, and every score and the digest of a run carry its starting version. A restored approval gives back the same
+CV-backed version (same profile and CV), so offers already scored under it are not sent again. The capped CV is added
+to the redaction when the snapshot is taken. `PipelineRunSummary.RankingInputMode` reports the mode of a run whose
+Ranking stage completed (null otherwise).
+
+Keep `Ranking:MaxCvTokens` well under `Llm:Limits:Ranking:MaxInputTokens`: a CV-backed request over the ranking
+limit is stored Failed (`input_too_large`) under the CV-backed version and skipped while its content is unchanged.
+
+### Pre-score candidates
+
+Ranking and the digest share one candidate set (`src/JobRadar.Core/Ranking/PreScoreCandidates.cs`): canonical offers
+whose dedup group has no member in a published digest (a committed `digests` row) and whose raw offer has a Succeeded
+extraction for its current content hash, with no date cutoff. A repost joining a shown group is neither scored nor
+listed again; offers scored in a run whose digest was never published stay candidates. Ranking then checks score
+freshness and the hard filters; the digest selects Succeeded current scores and the top `Digest:MaxOffers`.
 
 **Redaction is run-fed:** nothing opens `profile.md` to build the telemetry redaction. When the snapshot reads the row
 or the file, it adds that text to the shared redaction before ranking emits any span or log, so from then on that
@@ -83,7 +122,9 @@ text is exported only as a `[REDACTED profile ...]` marker. The matching rules a
 | `src/JobRadar.Core/Profile/ProfileOptions.cs` | Resolves `Profile:Path` |
 | `src/JobRadar.Core/PrivateData/PrivateDataGuard.cs` | The fail-closed private-data guard every private read and write checks |
 | `src/JobRadar.Core/Profile/ProfileFile.cs` | Reads the file lazily, at most once per process, through an open guard (text and SHA-256), and fills the redaction; every open goes through `IProfileFileReader` |
-| `src/JobRadar.Core/Profile/ProfileSnapshot.cs` | The per-run snapshot and its source: the `owner_profile` row, then the file, then "no profile" |
+| `src/JobRadar.Core/Profile/ProfileSnapshot.cs` | The per-run snapshot and its source: the `owner_profile` row, then the file, then "no profile"; the input mode, capped CV and score version under the cost approval |
+| `src/JobRadar.Core/Ranking/PreScoreCandidates.cs` | The pre-score candidates ranking and the digest share |
+| `src/JobRadar.Core/Ranking/CvCap.cs` | The UTF-8 byte cap of the CV (`Ranking:MaxCvTokens`) |
 | `src/JobRadar.Core/Profile/OwnerProfileStore.cs` | Reads and saves the `owner_profile` row, and its hard filters through the guard |
 | `src/JobRadar.Core/Profile/HardFilters.cs` | The hard filters: per-field validation, stored JSON and the mapping to `DealBreaker`s |
 | `src/JobRadar.Core/Storage/OwnerProfile.cs` | The row: validation (8,000 characters, not blank) and the canonical version |
@@ -293,8 +334,8 @@ code puts in a span or log is exported as a `[REDACTED profile ...]` marker.
 
 The run's snapshot version is the **profile version** of every score in `offer_scores` and of the digest
 (docs/DATABASE.md): `owner_profile.version` for the row, or the SHA-256 of the file bytes (the `profile.sha256`
-above) for the fallback. Any change gives a new version (for the file, even whitespace, after a restart): the next
-open run scores every passing canonical offer again with the ranking model, at LLM cost. Rows of the old version stay
+above) for the fallback; in CV-backed mode, the CV-backed version above. Any change gives a new version (for the file, even whitespace, after a restart): the next
+open run scores every passing candidate (never shown in a published digest) again with the ranking model, at LLM cost. Rows of the old version stay
 in the table.
 
 The ranking call sends the CV summary, must-haves and preferences (not the deal-breakers, which

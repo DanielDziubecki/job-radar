@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using JobRadar.Core.Deduplication;
 using JobRadar.Core.Digest;
 using JobRadar.Core.Extraction;
@@ -147,6 +148,12 @@ public sealed record PipelineRunSummary(
     /// <summary>In a preview run, the offer ids the digest would list, in order; empty otherwise.</summary>
     public IReadOnlyList<long> PreviewOfferIds { get; init; } = [];
 
+    /// <summary>
+    /// The ranking input mode of the run's snapshot when its Ranking stage completed: CV-backed under a valid cost
+    /// approval, or the fallback input. Null when Ranking did not complete (closed guard, no profile, a failure).
+    /// </summary>
+    public RankingInputMode? RankingInputMode { get; init; }
+
     /// <summary>The outcome of <paramref name="stage"/>.</summary>
     public PipelineStageOutcome this[PipelineStage stage] => Stages.Single(s => s.Stage == stage);
 }
@@ -163,9 +170,11 @@ public sealed record PipelineRunSummary(
 /// export afterwards never make a run late. A cost-bearing stage that throws leaves the run's cost marked incomplete. After deduplication the
 /// <see cref="PrivateDataGuard"/> is evaluated: while it is closed, ranking, digest and delivery are
 /// <see cref="PipelineStageStatus.Skipped"/>, nothing private is read or written, and the run is not a failure (the run
-/// span carries <see cref="PrivateDataTag"/> with the reason code and an Unset status). With the guard open, the Ranking
-/// stage first takes the run's one <see cref="ProfileSnapshot"/> (<see cref="IProfileSnapshotSource"/>) and passes it to
-/// ranking and composition; with no profile at all, Ranking, Digest and Delivery are Skipped with
+/// span carries <see cref="PrivateDataTag"/> with the reason code and an Unset status); it is also evaluated at the start
+/// of the run, and a run that starts closed skips them the same way. With the guard open at the start, the run's one
+/// <see cref="ProfileSnapshot"/> (<see cref="IProfileSnapshotSource"/>: the cost approval, CV and score version) is taken
+/// before the first stage, and the Ranking stage passes it to ranking and composition (a failure to take it fails that
+/// stage); with no profile at all, Ranking, Digest and Delivery are Skipped with
 /// <see cref="NoProfileReason"/>, logged at Information, and the run is not a failure. Logs and spans carry stage
 /// names, counts, costs, ids, reason codes and exception types, never offer or profile text.
 /// </summary>
@@ -255,6 +264,26 @@ public sealed partial class DailyPipeline(
         var fixture = IngestionRunSummary.FixtureOff;
         IReadOnlyList<long> previewIds = [];
         var previewed = false;
+        RankingInputMode? inputMode = null;
+
+        // The run's one snapshot is resolved at its start, before any stage: the cost approval, the CV and the score
+        // version are fixed here, so an approval recorded, an expiry or a CV replacement during ingestion, extraction or
+        // deduplication takes effect from the next run. Only with the guard open; a failure is reported by the Ranking
+        // stage, as before.
+        var atStart = guard.Evaluate();
+        ProfileSnapshot? profile = null;
+        ExceptionDispatchInfo? snapshotError = null;
+        if (atStart.IsOpen)
+        {
+            try
+            {
+                profile = await profiles.TakeAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (!IsCallerCancellation(exception, cancellationToken))
+            {
+                snapshotError = ExceptionDispatchInfo.Capture(exception);
+            }
+        }
 
         var ok = await StageAsync(PipelineStage.Ingestion, outcomes, async () =>
         {
@@ -288,10 +317,15 @@ public sealed partial class DailyPipeline(
         var noProfile = false;
         if (ok)
         {
+            // Closed now, or closed at the start (so no snapshot was taken): the private stages don't run.
             var decision = guard.Evaluate();
             if (!decision.IsOpen)
             {
                 locked = decision.Reason;
+            }
+            else if (!atStart.IsOpen)
+            {
+                locked = atStart.Reason;
             }
         }
 
@@ -308,12 +342,11 @@ public sealed partial class DailyPipeline(
         }
         else
         {
-            ProfileSnapshot? profile = null;
             ok = ok
             && await StageAsync(PipelineStage.Ranking, outcomes, async () =>
             {
-                // The run's one snapshot: ranking and composition both use it, whatever is saved meanwhile.
-                profile = await profiles.TakeAsync(cancellationToken).ConfigureAwait(false);
+                // The run's one snapshot, taken at its start: ranking and composition both use it, whatever is saved meanwhile.
+                snapshotError?.Throw();
                 if (profile is null)
                 {
                     noProfile = true;
@@ -322,6 +355,7 @@ public sealed partial class DailyPipeline(
 
                 var ranked = await ranking.RunAsync(profile, cancellationToken).ConfigureAwait(false);
                 rejections = new HardFilterRejectionReport(ranked.RejectedOfferIds.Count, ranked.RejectedOfferIds);
+                inputMode = profile.InputMode;
                 // A batch run selects from a complete ranking only: an offer deferred now could be scored by the next
                 // run and change the selection, so a preview would not match the publication that follows it.
                 return options.Batch is not null && ranked.Deferred > 0
@@ -434,7 +468,7 @@ public sealed partial class DailyPipeline(
         }
 
         run?.SetTag(OnTimeTag, onTime);
-        return new PipelineRunSummary(outcomes, total, digestId, path, ok && !skipped && !publishedOnly, onTime, deadline) { CostComplete = costComplete, HardFilterRejections = rejections, Fixture = fixture, PreviewOfferIds = previewIds };
+        return new PipelineRunSummary(outcomes, total, digestId, path, ok && !skipped && !publishedOnly, onTime, deadline) { CostComplete = costComplete, HardFilterRejections = rejections, Fixture = fixture, PreviewOfferIds = previewIds, RankingInputMode = inputMode };
     }
 
     /// <summary>Runs one stage in its span, records its outcome and returns whether it succeeded.</summary>
