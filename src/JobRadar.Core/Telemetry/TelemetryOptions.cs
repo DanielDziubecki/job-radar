@@ -191,6 +191,12 @@ public sealed partial class ResolvedTelemetry
     /// <summary>The Langfuse OTLP traces URL, or null when Langfuse export is off.</summary>
     public Uri? LangfuseTracesEndpoint => SignalUri(_langfuseEndpoint, "traces");
 
+    /// <summary>
+    /// The Langfuse scores URL (<c>/api/public/scores</c>), or null when Langfuse is off. Derived from the resolved
+    /// endpoint: a trailing <c>/api/public/otel</c> is removed before <c>/api/public/scores</c> is appended.
+    /// </summary>
+    internal Uri? LangfuseScoresEndpoint => ScoresUri(_langfuseEndpoint);
+
     /// <summary>Whether traces, metrics and logs are exported to the generic OTLP endpoint.</summary>
     public bool OtlpEnabled => _otlpEndpoint is not null;
 
@@ -237,6 +243,23 @@ public sealed partial class ResolvedTelemetry
 
     private static Uri? SignalUri(Uri? endpoint, string signal) =>
         endpoint is null ? null : new Uri($"{endpoint.AbsoluteUri.TrimEnd('/')}/v1/{signal}");
+
+    private static Uri? ScoresUri(Uri? endpoint)
+    {
+        if (endpoint is null)
+        {
+            return null;
+        }
+
+        const string otelSuffix = "/api/public/otel";
+        var path = endpoint.AbsolutePath;
+        if (path.EndsWith(otelSuffix, StringComparison.Ordinal))
+        {
+            path = path[..^otelSuffix.Length];
+        }
+
+        return new Uri($"{endpoint.Scheme}://{endpoint.Authority}{path.TrimEnd('/')}/api/public/scores");
+    }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "{Exporter} export is enabled: {Endpoint}")]
     private static partial void LogEnabled(ILogger logger, string exporter, string endpoint);
