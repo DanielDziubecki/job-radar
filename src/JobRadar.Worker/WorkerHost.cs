@@ -4,6 +4,7 @@ using JobRadar.Core.Deduplication;
 using JobRadar.Core.Digest;
 using JobRadar.Core.Extraction;
 using JobRadar.Core.Llm;
+using JobRadar.Core.Market;
 using JobRadar.Core.Pipeline;
 using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
@@ -79,7 +80,9 @@ public static class WorkerHost
     /// worst-case monthly LLM cost and records an approval (0 approved, 2 not approved, 1 failed); with
     /// <c>push-prompts</c> it uploads the embedded prompts to Langfuse (0 pushed, 2 no keys, 1 failed); with
     /// <c>eval extraction</c> it runs the extraction eval (0 thresholds met, 1 below, 2 refused, 3 operational
-    /// failure); otherwise it runs the scheduled jobs until stopped. Plain startup never applies migrations.
+    /// failure); with <c>eval-market</c> it scores the market-question set through the registered question service
+    /// (0 thresholds met, 2 below, 1 cannot run); otherwise it runs the scheduled jobs until stopped. Plain startup
+    /// never applies migrations.
     /// </summary>
     public static async Task<int> RunAsync(string[] args, Action<HostApplicationBuilder>? configure = null)
     {
@@ -119,6 +122,20 @@ public static class WorkerHost
             configure?.Invoke(builder);
             using var host = builder.Build();
             return await PushPromptsCommand.RunAsync(host.Services, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        if (args.Length > 0 && args[0] == EvalMarketCommand.Name)
+        {
+            var builder = Host.CreateApplicationBuilder(args[1..]);
+            builder.Services.AddJobRadarMarketQuestions();
+
+            // Content-free stdout as in the scheduled worker, with no scheduler, no database and no exporters;
+            // stdout holds only the eval's score lines, so every log line goes to stderr.
+            builder.Services.AddJobRadarContentFreeConsole();
+            LogToStandardError(builder);
+            configure?.Invoke(builder);
+            using var host = builder.Build();
+            return await EvalMarketCommand.RunAsync(host.Services, Console.Out, CancellationToken.None).ConfigureAwait(false);
         }
 
         if (args.Length > 0 && args[0] == RunPipelineCommand.Name)
