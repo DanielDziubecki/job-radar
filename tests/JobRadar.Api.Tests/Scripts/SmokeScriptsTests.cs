@@ -806,19 +806,35 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
             target >= 0 && target < apiDeployments && apiDeployments < workerDeployments && workerDeployments < connect
             && connect < probe && probe < backup && backup < pause && pause < statusAfterPause,
             Describe(run));
-        Assert.Contains($"api deployment=dep-api-1 commit={StagingCheckLayout.Commit}", run.StandardOutput, StringComparison.Ordinal);
-        Assert.Contains($"worker deployment=dep-worker-1 commit={StagingCheckLayout.Commit}", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains($"api deployment=11111111-1111-4111-8111-111111111111 commit={StagingCheckLayout.Commit}", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains($"worker deployment=22222222-2222-4222-8222-222222222222 commit={StagingCheckLayout.Commit}", run.StandardOutput, StringComparison.Ordinal);
         var state = layout.ReadStateFile();
         Assert.Contains("start_iso=", state, StringComparison.Ordinal);
-        Assert.Contains("api_deployment=dep-api-1", state, StringComparison.Ordinal);
+        Assert.Contains("api_deployment=11111111-1111-4111-8111-111111111111", state, StringComparison.Ordinal);
         Assert.Contains($"api_commit={StagingCheckLayout.Commit}", state, StringComparison.Ordinal);
-        Assert.Contains("worker_deployment=dep-worker-1", state, StringComparison.Ordinal);
+        Assert.Contains("worker_deployment=22222222-2222-4222-8222-222222222222", state, StringComparison.Ordinal);
         Assert.Contains($"worker_commit={StagingCheckLayout.Commit}", state, StringComparison.Ordinal);
         Assert.Contains("last_scheduled_run_start=2026-01-01T06:00:00Z", state, StringComparison.Ordinal);
         if (!OperatingSystem.IsWindows())
         {
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(layout.StateDir));
         }
+
+        // AC1: the state directory lives outside the checkout, not merely under an operator-chosen root.
+        Assert.False(layout.StateDir.StartsWith(layout.Root, StringComparison.Ordinal), "the state directory must be outside the checkout");
+    }
+
+    [BashNodeFact]
+    public void StartRefusesAStateDirectoryInsideTheCheckout()
+    {
+        using var layout = new StagingCheckLayout();
+
+        var run = layout.Run("start", extraEnv: new Dictionary<string, string> { ["XDG_STATE_HOME"] = Path.Combine(layout.Root, "state-home") });
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("outside the repository checkout", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
     }
 
     [BashNodeFact]
@@ -831,6 +847,22 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
 
         Assert.NotEqual(0, run.ExitCode);
         Assert.Contains("wrong project", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithAFixedMessageWhenTheWrongProjectNameCarriesASyntheticValue()
+    {
+        using var layout = new StagingCheckLayout();
+        // Parseable metadata, wrong name: the refusal must not echo the unexpected value it was handed.
+        layout.SetProjectJson($$"""{"name":"{{layout.CanarySecret}}"}""");
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("wrong project", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain(layout.CanarySecret, run.StandardOutput + run.StandardError, StringComparison.Ordinal);
         Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
         Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
     }
@@ -854,7 +886,7 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
     public void StartStopsWithoutPauseOrDatabaseWriteWhenTheApiAndWorkerCommitsDiffer()
     {
         using var layout = new StagingCheckLayout();
-        layout.SetDeployments("worker", """[{"id":"dep-worker-1","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"ffffffffffffffffffffffffffffffffffffffff"}}]""");
+        layout.SetDeployments("worker", """[{"id":"22222222-2222-4222-8222-222222222222","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"ffffffffffffffffffffffffffffffffffffffff"}}]""");
 
         var run = layout.Run("start");
 
@@ -868,7 +900,7 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
     public void StartStopsWithoutPauseOrDatabaseWriteWhenAServiceHasNoActiveDeployment()
     {
         using var layout = new StagingCheckLayout();
-        layout.SetDeployments("api", """[{"id":"dep-api-2","status":"FAILED","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}}]""");
+        layout.SetDeployments("api", """[{"id":"33333333-3333-4333-8333-333333333333","status":"FAILED","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}}]""");
 
         var run = layout.Run("start");
 
@@ -901,6 +933,23 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
 
         Assert.NotEqual(0, run.ExitCode);
         Assert.Contains("scheduler status unavailable", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithoutPauseOrDatabaseWriteWhenTheLastRunStartIsNotATimestamp()
+    {
+        using var layout = new StagingCheckLayout();
+        // Parseable status output, unexpected last-run value: it must never be printed or persisted.
+        layout.SetLastRun(layout.CanarySecret);
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("scheduler status unavailable", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain(layout.CanarySecret, run.StandardOutput + run.StandardError, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(layout.StateDir, "state.env")), "no state file may hold the unexpected value");
         Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
         Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
     }
@@ -978,8 +1027,8 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
         Assert.Contains("digest=42", line, StringComparison.Ordinal);
         Assert.Contains($"commit_start={StagingCheckLayout.Commit}", line, StringComparison.Ordinal);
         Assert.Contains($"commit_finish={StagingCheckLayout.Commit}", line, StringComparison.Ordinal);
-        Assert.Contains("api_start=dep-api-1", line, StringComparison.Ordinal);
-        Assert.Contains("worker_start=dep-worker-1", line, StringComparison.Ordinal);
+        Assert.Contains("api_start=11111111-1111-4111-8111-111111111111", line, StringComparison.Ordinal);
+        Assert.Contains("worker_start=22222222-2222-4222-8222-222222222222", line, StringComparison.Ordinal);
         Assert.True(File.Exists(Path.Combine(layout.StateDir, "finish.env")), "the finish record is written");
     }
 
@@ -988,7 +1037,7 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
     {
         using var layout = new StagingCheckLayout();
         Assert.Equal(0, layout.Run("start").ExitCode);
-        layout.SetDeployments("worker", """[{"id":"dep-worker-1","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"ffffffffffffffffffffffffffffffffffffffff"}}]""");
+        layout.SetDeployments("worker", """[{"id":"22222222-2222-4222-8222-222222222222","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"ffffffffffffffffffffffffffffffffffffffff"}}]""");
 
         var run = layout.Run("finish --digest 42 --result pass");
 
@@ -1005,8 +1054,8 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
         using var layout = new StagingCheckLayout();
         Assert.Equal(0, layout.Run("start").ExitCode);
         layout.SetDeployments("api", """
-            [{"id":"dep-api-1","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}},
-             {"id":"dep-api-2","status":"BUILDING","createdAt":"2999-01-01T00:00:00.000Z","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}}]
+            [{"id":"11111111-1111-4111-8111-111111111111","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}},
+             {"id":"33333333-3333-4333-8333-333333333333","status":"BUILDING","createdAt":"2999-01-01T00:00:00.000Z","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}}]
             """);
 
         var run = layout.Run("finish --digest 42 --result pass");
@@ -1023,14 +1072,14 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
         Assert.Equal(0, layout.Run("start").ExitCode);
         // The new deployment lands while the restore runs, after finish's first snapshot: the verdict must still
         // see it, because the evidence is refreshed after the restore and immediately before the resume.
-        layout.SetDeploymentsAfterRestore("api", """[{"id":"dep-api-2","status":"SUCCESS","createdAt":"2999-01-01T00:00:00.000Z","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}}]""");
+        layout.SetDeploymentsAfterRestore("api", """[{"id":"33333333-3333-4333-8333-333333333333","status":"SUCCESS","createdAt":"2999-01-01T00:00:00.000Z","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}}]""");
 
         var run = layout.Run("finish --digest 42 --result pass");
 
         Assert.NotEqual(0, run.ExitCode);
         Assert.Contains("result=FAIL", run.StandardOutput, StringComparison.Ordinal);
         Assert.Contains("reason=deployment_changed", run.StandardOutput, StringComparison.Ordinal);
-        Assert.Contains("api_finish=dep-api-2", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("api_finish=33333333-3333-4333-8333-333333333333", run.StandardOutput, StringComparison.Ordinal);
         Assert.True(IndexOf(run.Calls, "restore.sql") >= 0, Describe(run));
         Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
     }
@@ -1131,6 +1180,23 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
     }
 
     [BashNodeFact]
+    public void FinishRecordHoldsTheFinalVerdictWhenTheResumeFails()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+
+        var run = layout.Run("finish --digest 42 --result pass", extraEnv: new Dictionary<string, string> { ["STUB_RESUME_EXIT"] = "1" });
+
+        Assert.NotEqual(0, run.ExitCode);
+        // The local record is written only after the resume is verified: it can never claim the requested pass
+        // while the evidence line reads FAIL.
+        var record = File.ReadAllText(Path.Combine(layout.StateDir, "finish.env"));
+        Assert.Contains("result=FAIL", record, StringComparison.Ordinal);
+        Assert.Contains("reason=scheduler_not_resumed", record, StringComparison.Ordinal);
+        Assert.DoesNotContain("result=pass", record, StringComparison.Ordinal);
+    }
+
+    [BashNodeFact]
     public void FinishPrintsFailWhenTheStatusAfterTheResumeIsNotRunning()
     {
         using var layout = new StagingCheckLayout();
@@ -1228,7 +1294,7 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
             Assert.All(privateValues, value => Assert.DoesNotContain(value, output, StringComparison.Ordinal));
         }
 
-        foreach (var file in Directory.GetFiles(Path.Combine(layout.Root, "state-home"), "*", SearchOption.AllDirectories))
+        foreach (var file in Directory.GetFiles(layout.StateHome, "*", SearchOption.AllDirectories))
         {
             var content = File.ReadAllText(file);
             Assert.All(privateValues, value => Assert.DoesNotContain(value, content, StringComparison.Ordinal));
@@ -1269,8 +1335,8 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
     public void StartStopsWithoutPauseOrDatabaseWriteWhenBothDeploymentsLackACommitSha()
     {
         using var layout = new StagingCheckLayout();
-        layout.SetDeployments("api", """[{"id":"dep-api-1","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z"}]""");
-        layout.SetDeployments("worker", """[{"id":"dep-worker-1","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z"}]""");
+        layout.SetDeployments("api", """[{"id":"11111111-1111-4111-8111-111111111111","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z"}]""");
+        layout.SetDeployments("worker", """[{"id":"22222222-2222-4222-8222-222222222222","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z"}]""");
 
         var run = layout.Run("start");
 
@@ -1284,7 +1350,7 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
     public void StartStopsWithoutPauseOrDatabaseWriteWhenADeploymentCommitIsMalformed()
     {
         using var layout = new StagingCheckLayout();
-        layout.SetDeployments("api", """[{"id":"dep-api-1","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"abc123"}}]""");
+        layout.SetDeployments("api", """[{"id":"11111111-1111-4111-8111-111111111111","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"abc123"}}]""");
 
         var run = layout.Run("start");
 
@@ -1298,12 +1364,29 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
     public void StartStopsWithoutPauseOrDatabaseWriteWhenADeploymentCreatedAtIsMissing()
     {
         using var layout = new StagingCheckLayout();
-        layout.SetDeployments("worker", """[{"id":"dep-worker-1","status":"SUCCESS","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}}]""");
+        layout.SetDeployments("worker", """[{"id":"22222222-2222-4222-8222-222222222222","status":"SUCCESS","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}}]""");
 
         var run = layout.Run("start");
 
         Assert.NotEqual(0, run.ExitCode);
         Assert.Contains("deployment missing", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
+        Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void StartStopsWithoutPauseOrDatabaseWriteWhenADeploymentIdIsNotAUuid()
+    {
+        using var layout = new StagingCheckLayout();
+        // Parseable deployment metadata whose id is not a Railway UUID: it must never be printed or persisted.
+        layout.SetDeployments("api", $$$"""[{"id":"{{{layout.CanarySecret}}}","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}}]""");
+
+        var run = layout.Run("start");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("deployment missing", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain(layout.CanarySecret, run.StandardOutput + run.StandardError, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(layout.StateDir, "state.env")), "no state file may hold the unexpected value");
         Assert.True(IndexOf(run.Calls, "scheduler pause") < 0, Describe(run));
         Assert.True(IndexOf(run.Calls, "psql") < 0, Describe(run));
     }
@@ -1315,14 +1398,14 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
         // The active Git deployment is valid; an older non-Git record carries no commit metadata. Only the active
         // record's SHA is evidence, so the history without one must not refuse the check.
         layout.SetDeployments("api", $$$"""
-            [{"id":"dep-api-1","status":"SUCCESS","createdAt":"2020-01-02T00:00:00.000Z","meta":{"commitHash":"{{{StagingCheckLayout.Commit}}}"}},
-             {"id":"dep-api-0","status":"REMOVED","createdAt":"2020-01-01T00:00:00.000Z"}]
+            [{"id":"11111111-1111-4111-8111-111111111111","status":"SUCCESS","createdAt":"2020-01-02T00:00:00.000Z","meta":{"commitHash":"{{{StagingCheckLayout.Commit}}}"}},
+             {"id":"44444444-4444-4444-8444-444444444444","status":"REMOVED","createdAt":"2020-01-01T00:00:00.000Z"}]
             """);
 
         var run = layout.Run("start");
 
         Assert.Equal(0, run.ExitCode);
-        Assert.Contains($"api deployment=dep-api-1 commit={StagingCheckLayout.Commit}", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains($"api deployment=11111111-1111-4111-8111-111111111111 commit={StagingCheckLayout.Commit}", run.StandardOutput, StringComparison.Ordinal);
         Assert.True(IndexOf(run.Calls, "scheduler pause") >= 0, Describe(run));
     }
 
@@ -1332,8 +1415,8 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
         using var layout = new StagingCheckLayout();
         // The history is well-formed, but the selected active record has no Git SHA: there is no commit evidence.
         layout.SetDeployments("api", $$$"""
-            [{"id":"dep-api-1","status":"SUCCESS","createdAt":"2020-01-02T00:00:00.000Z"},
-             {"id":"dep-api-0","status":"REMOVED","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"{{{StagingCheckLayout.Commit}}}"}}]
+            [{"id":"11111111-1111-4111-8111-111111111111","status":"SUCCESS","createdAt":"2020-01-02T00:00:00.000Z"},
+             {"id":"44444444-4444-4444-8444-444444444444","status":"REMOVED","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"{{{StagingCheckLayout.Commit}}}"}}]
             """);
 
         var run = layout.Run("start");
@@ -1358,7 +1441,7 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
         Assert.NotEqual(0, run.ExitCode);
         Assert.Contains("result=FAIL", run.StandardOutput, StringComparison.Ordinal);
         Assert.Contains("reason=new_deployment", run.StandardOutput, StringComparison.Ordinal);
-        Assert.Contains("api_start=dep-api-1 api_finish=dep-api-1", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("api_start=11111111-1111-4111-8111-111111111111 api_finish=11111111-1111-4111-8111-111111111111", run.StandardOutput, StringComparison.Ordinal);
         Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
     }
 
@@ -1396,7 +1479,7 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
     public void StartStopsWithAFixedMessageWhenTheDeploymentResponseIsMalformed()
     {
         using var layout = new StagingCheckLayout();
-        layout.SetDeployments("api", $$"""[{"id":"dep-api-1","status":"SUCCESS","commit":"{{layout.CanarySecret}}""");
+        layout.SetDeployments("api", $$"""[{"id":"11111111-1111-4111-8111-111111111111","status":"SUCCESS","commit":"{{layout.CanarySecret}}""");
 
         var run = layout.Run("start");
 
@@ -1421,7 +1504,7 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
 
         var output = start.StandardOutput + start.StandardError + finish.StandardOutput + finish.StandardError;
         Assert.DoesNotContain(layout.CanarySecret, output, StringComparison.Ordinal);
-        foreach (var file in Directory.GetFiles(Path.Combine(layout.Root, "state-home"), "*", SearchOption.AllDirectories))
+        foreach (var file in Directory.GetFiles(layout.StateHome, "*", SearchOption.AllDirectories))
         {
             Assert.DoesNotContain(layout.CanarySecret, File.ReadAllText(file), StringComparison.Ordinal);
         }
@@ -1454,7 +1537,7 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
     {
         using var layout = new StagingCheckLayout();
         Assert.Equal(0, layout.Run("start").ExitCode);
-        layout.SetDeployments("api", """[{"id":"dep-api-2","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}}]""");
+        layout.SetDeployments("api", """[{"id":"33333333-3333-4333-8333-333333333333","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}}]""");
 
         var run = layout.Run("finish --digest 42 --result pass");
 
@@ -1462,6 +1545,28 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
         Assert.Contains("reason=deployment_changed", run.StandardOutput, StringComparison.Ordinal);
         Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
         Assert.True(IndexOf(run.Calls, "restore.sql") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void FinishPrintsFailWithoutLeakingAnInvalidDeploymentId()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+        // A parseable list whose id is not a UUID: the verdict names the cause, never the unexpected value.
+        layout.SetDeployments("api", $$$"""[{"id":"{{{layout.CanarySecret}}}","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"0123456789abcdef0123456789abcdef01234567"}}]""");
+
+        var run = layout.Run("finish --digest 42 --result pass");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("result=FAIL", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("reason=deployments_unreadable", run.StandardOutput, StringComparison.Ordinal);
+        Assert.DoesNotContain(layout.CanarySecret, run.StandardOutput + run.StandardError, StringComparison.Ordinal);
+        foreach (var file in Directory.GetFiles(layout.StateHome, "*", SearchOption.AllDirectories))
+        {
+            Assert.DoesNotContain(layout.CanarySecret, File.ReadAllText(file), StringComparison.Ordinal);
+        }
+
+        Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
     }
 
     [BashNodeFact]
@@ -1485,7 +1590,7 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
     {
         using var layout = new StagingCheckLayout();
         Assert.Equal(0, layout.Run("start").ExitCode);
-        layout.SetDeployments("worker", """[{"id":"dep-worker-1","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"ffffffffffffffffffffffffffffffffffffffff"}}]""");
+        layout.SetDeployments("worker", """[{"id":"22222222-2222-4222-8222-222222222222","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{"commitHash":"ffffffffffffffffffffffffffffffffffffffff"}}]""");
 
         var run = layout.Run("finish --digest 42 --result pass");
 
@@ -1615,17 +1720,18 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
             _log = Path.Combine(Root, ".stub-calls.log");
             _stubState = Path.Combine(Root, ".stub-state");
             _vars = Path.Combine(Root, ".stub-vars");
-            _stateHome = Path.Combine(Root, "state-home");
+            // The state home lives outside the throwaway checkout, as the helper requires of the real one.
+            _stateHome = Path.Combine(Path.GetTempPath(), $"staging-check-state-{Guid.NewGuid():N}");
             Directory.CreateDirectory(_bin);
             Directory.CreateDirectory(_stubState);
             Directory.CreateDirectory(_vars);
             File.WriteAllText(_log, string.Empty);
             File.WriteAllText(Path.Combine(_stubState, "project.json"), """{"name":"job-radar"}""");
             File.WriteAllText(Path.Combine(_stubState, "services.json"), """[{"name":"postgres"},{"name":"api"},{"name":"worker"}]""");
-            // Sanitized Railway CLI deployment-list records: the Git SHA lives in meta.commitHash, never top level.
-            foreach (var service in new[] { "api", "worker" })
+            // Sanitized Railway CLI deployment-list records: ids are UUIDs, the Git SHA lives in meta.commitHash.
+            foreach (var (service, id) in new[] { ("api", "11111111-1111-4111-8111-111111111111"), ("worker", "22222222-2222-4222-8222-222222222222") })
             {
-                SetDeployments(service, $$"""[{"id":"dep-{{service}}-1","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{ "commitHash":"{{Commit}}" } }]""");
+                SetDeployments(service, $$"""[{"id":"{{id}}","status":"SUCCESS","createdAt":"2020-01-01T00:00:00.000Z","meta":{ "commitHash":"{{Commit}}" } }]""");
             }
 
             File.WriteAllText(Path.Combine(_stubState, "scheduler"), "running");
@@ -1661,7 +1767,7 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
                     svc="$(arg --service "$@")"
                     if [[ -f "$STUB_STATE/create-$svc-on-list" ]]; then
                       rm -f "$STUB_STATE/create-$svc-on-list"
-                      node -e 'const fs=require("fs");const p=process.argv[1];const j=JSON.parse(fs.readFileSync(p,"utf8"));j.push({id:"dep-startup",status:"BUILDING",createdAt:new Date(Date.now()+100).toISOString(),meta:{commitHash:j[0].meta.commitHash}});fs.writeFileSync(p,JSON.stringify(j));' "$STUB_STATE/deployments-$svc.json"
+                      node -e 'const fs=require("fs");const p=process.argv[1];const j=JSON.parse(fs.readFileSync(p,"utf8"));j.push({id:"55555555-5555-4555-8555-555555555555",status:"BUILDING",createdAt:new Date(Date.now()+100).toISOString(),meta:{commitHash:j[0].meta.commitHash}});fs.writeFileSync(p,JSON.stringify(j));' "$STUB_STATE/deployments-$svc.json"
                       sleep 0.4
                     fi
                     cat "$STUB_STATE/deployments-$svc.json" ;;
@@ -1729,6 +1835,9 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
         public string Root { get; }
 
         public string StateDir => Path.Combine(_stateHome, "job-radar", "staging-check");
+
+        /// <summary>The XDG state root the helper writes to; it lives outside the throwaway checkout.</summary>
+        public string StateHome => _stateHome;
 
         /// <summary>The synthetic staging password the variable list hands out; never a real secret.</summary>
         public string Password { get; }
@@ -1848,6 +1957,14 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
             try
             {
                 Directory.Delete(Root, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+
+            try
+            {
+                Directory.Delete(_stateHome, recursive: true);
             }
             catch (IOException)
             {

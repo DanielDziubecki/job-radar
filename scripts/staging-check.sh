@@ -16,7 +16,9 @@
 # routing or startup file can send a write elsewhere. A read-only probe proves connectivity, and current_database()
 # and current_user must equal the staging service's PGDATABASE and PGUSER, before any write or pause: a reachable but
 # unrelated database is refused. Nothing private is printed or written: ids, commits, dates, row counts and PASS/FAIL
-# only; raw database diagnostics (which can carry a failing row) never leave this script.
+# only; raw database diagnostics (which can carry a failing row) never leave this script. Unexpected metadata values
+# never reach output or state: the wrong-project refusal is a fixed message, deployment ids must be Railway UUIDs and
+# the last scheduled run start a UTC timestamp (or none), or the evidence is refused as unusable.
 #
 # Needs: Railway CLI 5.91.2+ (logged in, this checkout linked to job-radar), node, psql, bash.
 set -euo pipefail
@@ -33,6 +35,13 @@ tunnel_fifo=""
 say() { printf '%s\n' "$*"; }
 problem() { printf 'staging-check: %s\n' "$*" >&2; }
 die() { problem "$*"; exit 1; }
+
+# The state directory must live outside the checkout: check evidence never belongs in the repository.
+state_root="${XDG_STATE_HOME:-$HOME/.local/state}"
+[[ "$state_root" == /* ]] || state_root="$PWD/$state_root"
+case "$state_root/" in
+  "$root"/*) die "the state directory must be outside the repository checkout: XDG_STATE_HOME points inside it" ;;
+esac
 
 # Reads JSON on stdin and prints only what is asked for; variable values never reach the terminal. Node's own
 # diagnostics (a parse error can carry a response excerpt) are discarded; the parsers answer empty or active=invalid.
@@ -60,7 +69,7 @@ check_target() {
   linked="$(railway status --json 2>/dev/null | json "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);console.log((j&&j.name)||(j&&j.project&&j.project.name)||'')}catch{console.log('')}})")" \
     || { problem "cannot read the linked Railway project"; return 1; }
   [[ -n "$linked" ]] || { problem "cannot read the linked Railway project (malformed response; diagnostics withheld)"; return 1; }
-  [[ "$linked" == "$project" ]] || { problem "wrong project: this checkout is linked to '$linked', not '$project'"; return 1; }
+  [[ "$linked" == "$project" ]] || { problem "wrong project: this checkout is not linked to $project"; return 1; }
   local services
   services="$(railway service list --environment "$env_name" --json 2>/dev/null | json "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);console.log(Array.isArray(j)?j.map(v=>(v&&v.name)||v).join('\n'):'')}catch{console.log('')}})")" \
     || { problem "cannot list the services in $env_name"; return 1; }
@@ -73,10 +82,10 @@ check_target() {
 
 # The active (newest SUCCESS) deployment of a service: active_id=, active_commit=, newest_created_ms=. Records use
 # the Railway CLI deployment-list shape: the Git SHA lives in meta.commitHash. Every history record must carry a
-# non-empty id and a parseable createdAt; only the selected active record must also carry a full 40-hex
+# Railway UUID id and a parseable createdAt; only the selected active record must also carry a full 40-hex
 # meta.commitHash (an older non-Git deployment without commit metadata is normal history). Anything absent or
 # malformed where it is required makes the list unusable (active=invalid), so two missing SHAs can never compare
-# equal. active=none: no SUCCESS.
+# equal and an unexpected id value is never printed or persisted. active=none: no SUCCESS.
 deployment_facts() { # <service>
   railway deployment list --service "$1" --environment "$env_name" --json 2>/dev/null | json '
     let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
@@ -84,7 +93,7 @@ deployment_facts() { # <service>
       if(!Array.isArray(j)){ console.log("active=invalid"); return; }
       for(const d of j){
         if(!d || typeof d!=="object"){ console.log("active=invalid"); return; }
-        if(typeof d.id!=="string" || !d.id){ console.log("active=invalid"); return; }
+        if(typeof d.id!=="string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(d.id)){ console.log("active=invalid"); return; }
         if(!Number.isFinite(Date.parse(d.createdAt))){ console.log("active=invalid"); return; }
       }
       const active=j.find(d=>d.status==="SUCCESS");
@@ -143,7 +152,8 @@ read_status() {
   status_last="$(fact last_scheduled_run_start "$out")"
   [[ "$status_state" == paused || "$status_state" == running ]] || return 1
   [[ "$status_run" == true || "$status_run" == false ]] || return 1
-  [[ -n "$status_last" ]] || return 1
+  # The worker prints a UTC timestamp or none; anything else is unexpected text that must never be printed or kept.
+  [[ "$status_last" =~ ^(none|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$ ]] || return 1
 }
 
 # Runs psql on the verified connection, capturing stdout and stderr together. On failure the raw diagnostics (which
@@ -382,26 +392,6 @@ cmd_finish() {
   # appeared while the restore ran must still fail the check.
   judge_build
 
-  # Record the finish locally; a failure here must not skip the resume. The restore may already have committed.
-  if (( restore_ok == 1 )); then
-    if ! (umask 077; cat > "$finish_file" <<EOF
-finish_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-api_deployment=$f_api_id
-api_commit=$f_api_commit
-worker_deployment=$f_worker_id
-worker_commit=$f_worker_commit
-digest=${digest:-none}
-result=$result
-reason=$reason
-EOF
-    ); then
-      if [[ "$reason" == ok ]]; then
-        reason=state_update_failed
-        problem "the local finish record could not be written; the restore already committed and the backup tables are dropped: verify the owner rows on /profile and /cv; do not re-run finish"
-      fi
-    fi
-  fi
-
   # Resume in every case, and confirm it; PASS is never printed without a confirmed running scheduler.
   local resume_rc=0
   worker_command resume >/dev/null 2>&1 || resume_rc=$?
@@ -413,6 +403,29 @@ EOF
 
   local verdict=FAIL
   if [[ "$reason" == ok ]]; then verdict=PASS; fi
+
+  # Record the finish locally only once the verdict is final (after the resume verification), so the record can
+  # never claim the requested pass while the evidence reads FAIL. The restore may already have committed.
+  if (( restore_ok == 1 )); then
+    if ! (umask 077; cat > "$finish_file" <<EOF
+finish_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+api_deployment=$f_api_id
+api_commit=$f_api_commit
+worker_deployment=$f_worker_id
+worker_commit=$f_worker_commit
+digest=${digest:-none}
+result=$verdict
+reason=$reason
+EOF
+    ); then
+      if [[ "$reason" == ok ]]; then
+        reason=state_update_failed
+        verdict=FAIL
+        problem "the local finish record could not be written; the restore already committed and the backup tables are dropped: verify the owner rows on /profile and /cv; do not re-run finish"
+      fi
+    fi
+  fi
+
   say "staging-check date=$(date -u +%Y-%m-%dT%H:%M:%SZ) start=$start_iso api_start=$s_api_id api_finish=$f_api_id worker_start=$s_worker_id worker_finish=$f_worker_id api_commit_start=$s_api_commit api_commit_finish=$f_api_commit worker_commit_start=$s_worker_commit worker_commit_finish=$f_worker_commit digest=${digest:-none} result=$verdict reason=$reason"
   [[ "$verdict" == PASS ]] || exit 1
 }
