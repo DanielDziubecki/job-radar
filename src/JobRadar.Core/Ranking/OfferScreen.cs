@@ -14,7 +14,8 @@ namespace JobRadar.Core.Ranking;
 public sealed record ScreeningResult(ScreeningFit? Fit, string? FallThroughReason, decimal? CostUsd, bool ResponseReceived);
 
 /// <summary>
-/// One cheap-model screening call for one offer (<see cref="LlmSteps.Screening"/>): the embedded screening prompt,
+/// One cheap-model screening call for one offer (<see cref="LlmSteps.Screening"/>): the screening prompt resolved
+/// by the run through <see cref="IPromptProvider"/> (Langfuse, or the embedded screening.md fallback),
 /// the shared ranking user message, the profile-data marker and a JSON-schema response format (fit enum
 /// reject|maybe). Runs the private-data guard before the call, makes exactly one call and never retries. An invalid
 /// answer, an <see cref="LlmRequestFailedException"/> or an <see cref="LlmInputTooLargeException"/> falls through to
@@ -35,16 +36,19 @@ public sealed class OfferScreen(PrivateDataGuard guard)
 
     /// <summary>
     /// Screens one offer with <paramref name="client"/> and <paramref name="messages"/> (the screening system prompt
-    /// and the shared user message). Returns the verdict or the fall-through reason and the reported cost.
+    /// and the shared user message); <paramref name="prompt"> is the run's resolved screening prompt, whose name,
+    /// version and source tag the span. Returns the verdict or the fall-through reason and the reported cost.
     /// </summary>
     public async Task<ScreeningResult> ScreenAsync(
-        IChatClient client, IReadOnlyList<ChatMessage> messages, long offerId, string profileVersion, CancellationToken cancellationToken)
+        IChatClient client, IReadOnlyList<ChatMessage> messages, PromptResolution prompt, long offerId, string profileVersion, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(messages);
+        ArgumentNullException.ThrowIfNull(prompt);
         using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
         activity?.SetTag(RankingJob.OfferIdTag, offerId);
         activity?.SetTag(RankingJob.ProfileVersionTag, profileVersion);
+        prompt.SetTags(activity);
 
         // The request carries the profile: none is sent once the guard has closed.
         guard.EnsureOpen();
