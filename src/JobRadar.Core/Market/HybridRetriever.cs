@@ -29,7 +29,9 @@ public interface IHybridRetriever
 /// <c>offer_embeddings.embedding</c>; the text leg ranks offers whose <c>offers.search_vector</c> matches the
 /// query by <c>ts_rank</c>. Each leg applies the filters in SQL, keeps one row per offer with a stable tie-break
 /// (ascending offer id) and takes at most <c>topKPerLeg</c> rows. Reciprocal rank fusion sums
-/// 1/(60 + rank) over the legs; the fused order is score descending, then offer id ascending.
+/// 1/(60 + rank) over the legs; the fused order is score descending, then offer id ascending. Scores are
+/// compared exactly as fractions (wide integer cross-products), so mathematically equal scores from different
+/// rank pairs always fall back to the id tie-break instead of a floating-point rounding difference.
 /// </summary>
 public sealed class HybridRetriever(
     OfferDbContext context,
@@ -64,11 +66,15 @@ public sealed class HybridRetriever(
         var vectorLeg = await VectorLegAsync(model, queryVector, filters, cancellationToken).ConfigureAwait(false);
         var textLeg = await TextLegAsync(query, filters, cancellationToken).ConfigureAwait(false);
 
-        var scores = new Dictionary<long, double>();
+        var scores = new Dictionary<long, RrfScore>();
         var rows = new Dictionary<long, LegRow>();
         AddLeg(vectorLeg);
         AddLeg(textLeg);
-        var fused = scores.OrderByDescending(entry => entry.Value).ThenBy(entry => entry.Key).Take(limit).ToList();
+        var fused = scores
+            .OrderByDescending(entry => entry.Value, Comparer<RrfScore>.Create(CompareScores))
+            .ThenBy(entry => entry.Key)
+            .Take(limit)
+            .ToList();
         if (fused.Count == 0)
         {
             return [];
@@ -94,10 +100,26 @@ public sealed class HybridRetriever(
             for (var i = 0; i < leg.Count; i++)
             {
                 var id = leg[i].Id;
-                scores[id] = scores.GetValueOrDefault(id) + (1.0 / (RrfRankConstant + i + 1));
+                scores[id] = scores.GetValueOrDefault(id, new RrfScore(0, 1)).AddLeg(RrfRankConstant + i + 1);
                 rows.TryAdd(id, leg[i]);
             }
         }
+    }
+
+    /// <summary>
+    /// Compares two fused scores exactly: numerator cross-products over <see cref="Int128"/>, wide enough for any
+    /// per-leg K an int can hold. Descending: a higher score compares greater.
+    /// </summary>
+    private static int CompareScores(RrfScore x, RrfScore y) =>
+        (x.Numerator * y.Denominator).CompareTo(y.Numerator * x.Denominator);
+
+    /// <summary>
+    /// One offer's fused score as an exact fraction: the sum of 1/(60 + rank) over the legs it appears in.
+    /// The default (0/1) is the empty sum; each leg adds one unit fraction without any rounding.
+    /// </summary>
+    private readonly record struct RrfScore(Int128 Numerator, Int128 Denominator)
+    {
+        public RrfScore AddLeg(long denominator) => new((Numerator * denominator) + Denominator, Denominator * denominator);
     }
 
     /// <summary>The vector leg: current-model embeddings nearest to the query, distance then id, at most K rows.</summary>
