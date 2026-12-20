@@ -9,9 +9,11 @@ using JobRadar.Core.Cv;
 using JobRadar.Core.Digest;
 using JobRadar.Core.Extraction;
 using JobRadar.Core.Llm;
+using JobRadar.Core.Pipeline;
 using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
 using JobRadar.Core.Storage;
+using JobRadar.Core.Telemetry;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
@@ -414,6 +416,34 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         Assert.Equal(0, await CountAsync(database, "digests"));
     }
 
+    // ---- #72 review: the one-shot command initializes tracing without a started host ------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AOneShotRehearsalPreviewEmitsThePipelineRunSpanWithNoCanaryInAnySpan()
+    {
+        var database = await postgres.CreateMigratedDatabaseAsync();
+        await SaveProfileAsync(database);
+        var canary = TelemetryCanary.Create();
+        var spans = new InMemorySpans();
+
+        var run = await RunAsync(["run-pipeline", "--rehearsal", "--preview"], database, fixtures: ShippedFixturesWithCanaryTemplate(canary), spans: spans);
+
+        Assert.Equal(0, run.ExitCode);
+        // The command builds its host without starting it: it must initialize tracing itself, or no rehearsal span
+        // reaches Langfuse and an empty canary search there proves nothing.
+        Assert.Contains(spans.Spans, s => s.Activity.DisplayName == DailyPipeline.RunSpanName);
+        Assert.All(spans.Spans, s => Assert.Equal(TelemetryServiceCollectionExtensions.WorkerServiceName, s.ServiceName));
+        foreach (var span in spans.Spans)
+        {
+            Assert.All(span.Activity.TagObjects, tag => Assert.DoesNotContain(canary.Value, tag.Value?.ToString() ?? string.Empty, StringComparison.Ordinal));
+            foreach (var ev in span.Activity.Events)
+            {
+                Assert.All(ev.Tags, tag => Assert.DoesNotContain(canary.Value, tag.Value?.ToString() ?? string.Empty, StringComparison.Ordinal));
+            }
+        }
+    }
+
     // ---- arrangement ------------------------------------------------------------------------------------------------------
 
     private sealed record CommandRun(int ExitCode, string StandardOutput, string StandardError)
@@ -463,7 +493,8 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         CountingCommandInterceptor? interceptor = null,
         ScriptedChatClient? ranking = null,
         RecordingSender? sender = null,
-        Dictionary<string, string?>? settings = null)
+        Dictionary<string, string?>? settings = null,
+        InMemorySpans? spans = null)
     {
         var all = Settings(database, fixtures, sender is not null, settings);
 
@@ -476,6 +507,11 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
             builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Extraction, extraction ?? Extraction());
             builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Ranking, ranking ?? Ranking());
             builder.Services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(_embeddings);
+            if (spans is not null)
+            {
+                spans.AttachTo(builder.Services);
+            }
+
             if (sender is not null)
             {
                 builder.Services.AddSingleton<IDigestSender>(sender);
