@@ -449,6 +449,44 @@ namespace JobRadar.Core.Storage.Migrations
                         });
                 });
 
+            modelBuilder.Entity("JobRadar.Core.Storage.OwnerMaterial", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Body")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("body");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("kind");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("title");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("owner_material", (string)null, t =>
+                        {
+                            t.HasCheckConstraint("CK_owner_material_kind", "kind IN ('Project', 'Note')");
+                        });
+                });
+
             modelBuilder.Entity("JobRadar.Core.Storage.OwnerProfile", b =>
                 {
                     b.Property<int>("Id")
