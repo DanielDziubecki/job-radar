@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -842,6 +843,11 @@ public sealed class ProfileRedactionExportTests(PostgresContainerFixture postgre
                 return echo;
             });
             builder.Services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(new ScriptedEmbeddingGenerator());
+            // The prompt provider must never reach the real Langfuse: the fake answers 500, so the run keeps the embedded prompts.
+            builder.Services.AddHttpClient(LangfusePromptProvider.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => new RecordingHttpHandler
+            {
+                Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.InternalServerError, "{}"),
+            });
             builder.Services.ConfigureOpenTelemetryTracerProvider((provider, tracing) =>
                 tracing.AddProcessor(starts.Attach(provider.GetRequiredService<ProfileRedactionState>())));
             builder.Logging.SetMinimumLevel(LogLevel.Trace);
