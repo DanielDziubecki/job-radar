@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 using NpgsqlTypes;
+using Pgvector;
 
 #nullable disable
 
@@ -21,9 +22,8 @@ namespace JobRadar.Core.Storage.Migrations
                 .HasAnnotation("ProductVersion", "10.0.15")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
-            NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
-
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "vector");
+            NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
             modelBuilder.Entity("JobRadar.Core.Storage.CostApproval", b =>
                 {
@@ -260,6 +260,8 @@ namespace JobRadar.Core.Storage.Migrations
                     b.HasIndex("RawOfferId")
                         .IsUnique();
 
+                    b.HasIndex("SearchVector");
+
                     NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex("SearchVector"), "gin");
 
                     b.ToTable("offers", (string)null);
@@ -441,7 +443,7 @@ namespace JobRadar.Core.Storage.Migrations
 
                     b.HasKey("Id");
 
-                    b.ToTable("owner_cv", (string)null, t =>
+                    b.ToTable("owner_cv", null, t =>
                         {
                             t.HasCheckConstraint("CK_owner_cv_single_row", "id = 1");
                         });
@@ -479,7 +481,7 @@ namespace JobRadar.Core.Storage.Migrations
 
                     b.HasKey("Id");
 
-                    b.ToTable("owner_profile", (string)null, t =>
+                    b.ToTable("owner_profile", null, t =>
                         {
                             t.HasCheckConstraint("CK_owner_profile_single_row", "id = 1");
                         });
@@ -501,10 +503,43 @@ namespace JobRadar.Core.Storage.Migrations
 
                     b.HasKey("Id");
 
-                    b.ToTable("pipeline_scheduler", (string)null, t =>
+                    b.ToTable("pipeline_scheduler", null, t =>
                         {
                             t.HasCheckConstraint("CK_pipeline_scheduler_single_row", "id = 1");
                         });
+                });
+
+            modelBuilder.Entity("JobRadar.Core.Storage.ProfileEmbedding", b =>
+                {
+                    b.Property<string>("ProfileVersion")
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .HasColumnName("profile_version")
+                        .IsFixedLength();
+
+                    b.Property<string>("Model")
+                        .HasColumnType("text")
+                        .HasColumnName("model");
+
+                    b.Property<DateTimeOffset>("EmbeddedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("embedded_at");
+
+                    b.Property<Vector>("Embedding")
+                        .IsRequired()
+                        .HasColumnType("vector")
+                        .HasColumnName("embedding");
+
+                    b.Property<string>("TextHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .HasColumnName("text_hash")
+                        .IsFixedLength();
+
+                    b.HasKey("ProfileVersion", "Model");
+
+                    b.ToTable("profile_embeddings", (string)null);
                 });
 
             modelBuilder.Entity("JobRadar.Core.Storage.RawOffer", b =>

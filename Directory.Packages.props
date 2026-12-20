@@ -7,6 +7,10 @@
     <PackageVersion Include="Npgsql" Version="10.0.4" />
     <!-- runtime: EF Core on Postgres for the offer tables and their migrations (brings EF Core) -->
     <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
+    <!-- runtime: pgvector for EF Core (#115): maps the vector type of profile_embeddings.embedding and lets
+         VectorQueries order by cosine distance (<=>). Npgsql alone has no pgvector type mapping, and raw SQL
+         casts would bypass EF's parameter typing; this is the provider's official pgvector plugin (brings Pgvector). -->
+    <PackageVersion Include="Pgvector.EntityFrameworkCore" Version="0.3.0" />
     <!-- runtime: OpenTelemetry SDK and hosting, OTLP exporter (Langfuse, Grafana), inbound/outbound HTTP instrumentation -->
     <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
     <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
