@@ -160,6 +160,43 @@ public sealed class MarketAggregateToolsTests(PostgresContainerFixture postgres)
 
     [Fact]
     [Trait("Category", "Integration")]
+    public async Task ALowercaseFloorCurrencyMatchesTheSameOffersAsTheUppercaseCode()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await SeedToolsArchiveAsync(db);
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var tools = MarketAggregateTools.CreateTools(new MarketAggregates(context));
+        // Tool A's B2B PLN Hour 180-220 range is above the 150 floor; "pln" must match it exactly like "PLN".
+        var lowercase = JsonDocument.Parse("""{"contractTypes":["B2B"],"salaryFloor":{"amount":150,"currency":"pln","period":"Hour"}}""").RootElement;
+        var uppercase = JsonDocument.Parse("""{"contractTypes":["B2B"],"salaryFloor":{"amount":150,"currency":"PLN","period":"Hour"}}""").RootElement;
+
+        var countTool = tools.Single(t => t.Name == "count_offers");
+        var count = await InvokeAsync<OfferCountResult>(countTool, ToolArguments(countTool, lowercase));
+        Assert.Equal((1, 1), (count.Count, count.SampleSize));
+        Assert.Equivalent(await InvokeAsync<OfferCountResult>(countTool, ToolArguments(countTool, uppercase)), count);
+
+        var percentilesTool = tools.Single(t => t.Name == "salary_percentiles");
+        var percentiles = await InvokeAsync<SalaryPercentilesResult>(percentilesTool, ToolArguments(percentilesTool, lowercase));
+        var group = Assert.Single(percentiles.Groups);
+        Assert.Equal(("b2b", "PLN", SalaryPeriod.Hour, 200m, 200m, 200m, 1),
+            (group.ContractType, group.Currency, group.Period, group.P25, group.P50, group.P75, group.SampleSize));
+        Assert.Equivalent(await InvokeAsync<SalaryPercentilesResult>(percentilesTool, ToolArguments(percentilesTool, uppercase)), percentiles);
+
+        var skillsTool = tools.Single(t => t.Name == "top_skills");
+        var skills = await InvokeAsync<TopSkillsResult>(skillsTool, ToolArguments(skillsTool, lowercase));
+        Assert.Equal(("Python", 1), (skills.Skills[0].Name, skills.Skills[0].Count));
+        Assert.Equal(1, skills.SampleSize);
+        Assert.Equivalent(await InvokeAsync<TopSkillsResult>(skillsTool, ToolArguments(skillsTool, uppercase)), skills);
+
+        var trendTool = tools.Single(t => t.Name == "skill_trend");
+        var trend = await InvokeAsync<SkillTrendResult>(trendTool, ToolArguments(trendTool, lowercase));
+        var month = Assert.Single(trend.Months);
+        Assert.Equal((new DateOnly(2026, 11, 1), 1, 1), (month.Month, month.Count, month.SampleSize));
+        Assert.Equivalent(await InvokeAsync<SkillTrendResult>(trendTool, ToolArguments(trendTool, uppercase)), trend);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
     public async Task SqlTextInAFilterValueIsMatchedAsALiteralAndTheOffersTableStaysIntact()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
