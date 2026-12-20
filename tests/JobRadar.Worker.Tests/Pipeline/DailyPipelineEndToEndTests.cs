@@ -1124,6 +1124,73 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         Assert.Equal(RankingInputMode.Fallback, summary.RankingInputMode);
     }
 
+    // ---- M1-T3 AC17: the prefilter's calls need an approval that covers them ------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithThePrefilterOnAnApprovalRecordedWithItOffKeepsTheCvOutUntilAnApprovalCoversThePrefilter()
+    {
+        var marker = $"cv-{Guid.NewGuid():N}";
+        var cv = FictionalCv(marker);
+        const string preferences = "Fictional preferences: retrieval teams.";
+        // 6 generated offers, PrefilterTopN 2 bound at host build: both runs have more than 2 due.
+        var run = await ArrangeAsync(
+            profileFile: ProfileFileKind.None, savedPreferences: preferences, approvable: true, cv: cv, offerCount: 6,
+            embeddings: new ScriptedEmbeddingGenerator(OfferEmbedding.SearchDimensions).WithCostPerCall(EmbeddingCostPerCall),
+            lastSettings: new Dictionary<string, string?> { ["Ranking:PrefilterTopN"] = "2" });
+        var configuration = run.Host.Services.GetRequiredService<IConfiguration>();
+        // Approve with the prefilter off, then turn it on: the bound job prefilters, the approval does not cover it.
+        configuration["Ranking:PrefilterTopN"] = "0";
+        await ApproveAsync(run, DateTimeOffset.UtcNow);
+        configuration["Ranking:PrefilterTopN"] = "2";
+
+        var first = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.Equal(RankingInputMode.Fallback, first.RankingInputMode);
+        Assert.DoesNotContain(run.Embeddings.Inputs, i => i.Contains(marker, StringComparison.Ordinal) || i.Contains(CvFirstLine, StringComparison.Ordinal));
+        Assert.All(run.Ranking.Calls, call => Assert.Equal(string.Empty, CvSent(call)));
+        // The prefilter ran: one marked preferences-only profile embedding, and 4 of the 6 offers cut.
+        var profileCall = Assert.Single(run.Embeddings.Calls, c => c.ProfileData);
+        var profileInput = Assert.Single(profileCall.Inputs);
+        Assert.Contains(preferences, profileInput, StringComparison.Ordinal);
+        Assert.DoesNotContain(marker, profileInput, StringComparison.Ordinal);
+        await using (var context = PostgresContainerFixture.NewContext(run.Database))
+        {
+            Assert.Equal(4, await context.OfferScores.CountAsync(s => s.Status == ScoreStatus.Cut));
+        }
+
+        var embeddingCallsBefore = run.Embeddings.Calls.Count;
+        var rankingCallsBefore = run.Ranking.Calls.Count;
+        await ApproveAsync(run, DateTimeOffset.UtcNow);
+
+        var second = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.Equal(RankingInputMode.CvBacked, second.RankingInputMode);
+        // The 4 offers the first run cut are due again under the CV-backed version; only they compete, so the
+        // prefilter runs again and embeds the new profile version once, with the capped CV and the marker.
+        var newCalls = run.Embeddings.Calls.Skip(embeddingCallsBefore).ToList();
+        var secondProfileCall = Assert.Single(newCalls);
+        Assert.True(secondProfileCall.ProfileData);
+        var secondInput = Assert.Single(secondProfileCall.Inputs);
+        Assert.Contains(cv, secondInput, StringComparison.Ordinal);
+        Assert.Contains(marker, secondInput, StringComparison.Ordinal);
+        var sent = run.Ranking.Calls.Skip(rankingCallsBefore).ToList();
+        Assert.Equal(2, sent.Count);
+        Assert.All(sent, call => Assert.Equal(cv, CvSent(call)));
+
+        // The live configuration turns the prefilter off, but the bound job still prefilters: the approval check
+        // must judge the bound value, so the settings no longer match and the run stays fallback without the CV.
+        configuration["Ranking:PrefilterTopN"] = "0";
+        var rankingCallsBeforeThird = run.Ranking.Calls.Count;
+        var embeddingInputsBeforeThird = run.Embeddings.Inputs.Count;
+
+        var third = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+
+        Assert.Equal(RankingInputMode.Fallback, third.RankingInputMode);
+        Assert.All(run.Ranking.Calls.Skip(rankingCallsBeforeThird), call => Assert.Equal(string.Empty, CvSent(call)));
+        Assert.DoesNotContain(run.Embeddings.Inputs.Skip(embeddingInputsBeforeThird), i => i.Contains(marker, StringComparison.Ordinal) || i.Contains(CvFirstLine, StringComparison.Ordinal));
+    }
+
     [Fact]
     [Trait("Category", "Integration")]
     public async Task OnceApprovedAnUnscoredOfferAndOneScoredOnlyUnderTheFallbackAreBothSentAndTheFallbackRowStays()
