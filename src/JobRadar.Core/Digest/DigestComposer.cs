@@ -59,7 +59,8 @@ public sealed record ComposedDigest(
 /// title, company, URL, salary ranges, reason and gaps) in one transaction, and renders both bodies. The bodies carry
 /// signed 👍/👎 links (<see cref="DigestLinkToken"/>) only when <see cref="DigestOptions.LinkSigningKey"/> and
 /// <see cref="DigestOptions.FeedbackBaseUrl"/> are both set. A rehearsal batch id restricts the selection to that batch's
-/// offers (raw source <see cref="Pipeline.RehearsalBatch.SourceName"/>, external id prefixed with the id); a preview
+/// offers (raw source <see cref="Pipeline.RehearsalBatch.SourceName"/>, external id prefixed with the id), and a selection
+/// without one leaves every rehearsal offer out; a preview
 /// selects the same way and writes nothing. Logs carry only the digest id and counts. While the
 /// private-data guard is closed it throws <see cref="PrivateDataLockedException"/> before any database access.
 /// </summary>
@@ -155,8 +156,10 @@ public sealed partial class DigestComposer(
 
     private static async Task<List<Selected>> SelectAsync(OfferDbContext context, string profileVersion, int maxOffers, string? batch, CancellationToken cancellationToken)
     {
+        // Unscoped runs (the scheduler's) never take rehearsal offers: a batch is published only by naming it, so a
+        // previewed batch stays eligible whatever runs in between.
         var raws = batch is null
-            ? context.RawOffers
+            ? context.RawOffers.Where(r => r.Source != Pipeline.RehearsalBatch.SourceName)
             : context.RawOffers.Where(r => r.Source == Pipeline.RehearsalBatch.SourceName && r.ExternalId.StartsWith(Pipeline.RehearsalBatch.ExternalIdPrefix(batch)));
         var rows = await (
             from offer in DedupGroupQueries.CanonicalOffers(context)

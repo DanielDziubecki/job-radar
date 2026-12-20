@@ -281,6 +281,32 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
 
     [Fact]
     [Trait("Category", "Integration")]
+    public async Task AnUnscopedPublicationBetweenPreviewAndBatchLeavesTheRehearsalBatchForTheBatchRunToPublishExactlyThePreviewedIds()
+    {
+        var database = await postgres.CreateMigratedDatabaseAsync();
+        await SaveProfileAsync(database);
+        await SeedUnrelatedOfferAsync(database);
+
+        var preview = await RunAsync(["run-pipeline", "--rehearsal", "--preview"], database, fixtures: ShippedFixtures());
+        var previewIds = preview.Report["preview_offer_ids"].Split(',').Select(long.Parse).ToList();
+        Assert.NotEmpty(previewIds);
+
+        // A scheduled run's publication selects every eligible group, as a plain run-pipeline does.
+        var unscoped = await RunAsync(["run-pipeline"], database);
+
+        Assert.Equal(0, unscoped.ExitCode);
+        var unscopedDigest = long.Parse(unscoped.Report["digest_id"], System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal([await UnrelatedOfferIdAsync(database)], await DigestOfferIdsAsync(database, unscopedDigest));
+
+        var publish = await RunAsync(["run-pipeline", "--batch", preview.Report["rehearsal_id"]], database);
+
+        Assert.Equal(0, publish.ExitCode);
+        var digestId = long.Parse(publish.Report["digest_id"], System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(previewIds, await DigestOfferIdsAsync(database, digestId));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
     public async Task APreviewWithATransientRankingFailureListsNothingAndARepeatedBatchPreviewThenPublishesExactlyItsIds()
     {
         var database = await postgres.CreateMigratedDatabaseAsync();
