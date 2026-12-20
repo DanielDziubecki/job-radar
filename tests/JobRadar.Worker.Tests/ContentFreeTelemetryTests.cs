@@ -606,6 +606,11 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
             .On("synthetic-002", ScriptedAnswer.Reply(ExtractionAnswer("002"))));
         builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Ranking, ranking);
         builder.Services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(new ScriptedEmbeddingGenerator());
+        // The prompt provider must never reach the real Langfuse: the fake answers 500, so the run keeps the embedded prompts.
+        builder.Services.AddHttpClient(LangfusePromptProvider.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => new RecordingHttpHandler
+        {
+            Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.InternalServerError, "{}"),
+        });
         builder.Logging.SetMinimumLevel(LogLevel.Trace);
         return builder.Build();
     }

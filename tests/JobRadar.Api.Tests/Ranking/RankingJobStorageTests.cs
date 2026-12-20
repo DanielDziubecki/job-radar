@@ -268,6 +268,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         [
             RankingJob.OfferIdTag, RankingJob.ProfileVersionTag, RankingJob.StatusTag,
             RankingJob.AttemptsTag, RankingJob.ScoreTag, RankingJob.FailureReasonTag,
+            PromptResolution.NameTag, PromptResolution.VersionTag, PromptResolution.SourceTag,
         ];
         foreach (var seeded in new[] { good, bad })
         {
@@ -1140,7 +1141,11 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
 
         Assert.Equal((1, 2), (summary.ScreenedOut, summary.Scored));
-        string[] allowlist = [RankingJob.OfferIdTag, RankingJob.ProfileVersionTag, OfferScreen.OutcomeTag];
+        string[] allowlist =
+        [
+            RankingJob.OfferIdTag, RankingJob.ProfileVersionTag, OfferScreen.OutcomeTag,
+            PromptResolution.NameTag, PromptResolution.VersionTag, PromptResolution.SourceTag,
+        ];
         foreach (var (seeded, outcome) in new[] { (rejected, "reject"), (maybe, "maybe"), (extra, "answer_extra_property") })
         {
             var span = Assert.Single(activities, a => a.OperationName == OfferScreen.SpanName && Equals(a.GetTagItem(RankingJob.OfferIdTag), seeded.OfferId));
@@ -1175,6 +1180,159 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
                 Assert.DoesNotContain(secret, text, StringComparison.Ordinal);
             }
         }
+    }
+
+    // ---- M1-T7 AC2, AC4: the ranking prompt comes from Langfuse, with the embedded copy as fallback ----
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ALangfuseRankingPromptIsSentAsTheSystemMessageAndTaggedByNameVersionAndSourceOnTheOfferSpan()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var offer = await SeedReadyAsync(db, "langfuse");
+        var keys = SyntheticLangfuseKeys.Create("ranking-prompt");
+        var langfuse = new RecordingHttpHandler { Respond = _ => FakeLangfuse.TextPrompt("ranking", 3, "LF ranking text") };
+        var fake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(60, "Fits.")));
+        var activities = new ConcurrentQueue<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == JobRadarActivitySources.Name,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activities.Enqueue,
+        };
+        ActivitySource.AddActivityListener(listener);
+        await using var services = BuildServices(db, profile, fake, langfuse: langfuse, extraSettings: LangfuseSettings(keys));
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Equal(1, summary.Scored);
+        var span = Assert.Single(activities, a => a.OperationName == RankingJob.SpanName && Equals(a.GetTagItem(RankingJob.OfferIdTag), offer.OfferId));
+        Assert.Equal("ranking", span.GetTagItem(PromptResolution.NameTag));
+        Assert.Equal(3, span.GetTagItem(PromptResolution.VersionTag));
+        Assert.Equal("langfuse", span.GetTagItem(PromptResolution.SourceTag));
+        Assert.All(activities, a => Assert.All(a.TagObjects, t =>
+            Assert.DoesNotContain("LF ranking text", Convert.ToString(t.Value, CultureInfo.InvariantCulture) ?? string.Empty, StringComparison.Ordinal)));
+        var call = Assert.Single(fake.Calls);
+        Assert.Equal(ChatRole.System, call.Messages[0].Role);
+        Assert.Equal("LF ranking text", call.Messages[0].Text);
+        Assert.Equal(keys.Authorization, Assert.Single(langfuse.Requests).Authorization);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ALangfuseFailureSendsTheEmbeddedRankingPromptTagsTheSpanEmbeddedAndLogsNoResponseBody()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var offer = await SeedReadyAsync(db, "langfuse-down");
+        var keys = SyntheticLangfuseKeys.Create("ranking-prompt-down");
+        var sentinel = $"body-sentinel-{Guid.NewGuid():N}";
+        var langfuse = new RecordingHttpHandler
+        {
+            Respond = _ => RecordingHttpHandler.Json(System.Net.HttpStatusCode.InternalServerError, $"{{\"error\":\"{sentinel}\"}}"),
+        };
+        var fake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(60, "Fits.")));
+        var logs = new CollectingLoggerProvider();
+        var activities = new ConcurrentQueue<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == JobRadarActivitySources.Name,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activities.Enqueue,
+        };
+        ActivitySource.AddActivityListener(listener);
+        await using var services = BuildServices(db, profile, fake, logs: logs, langfuse: langfuse, extraSettings: LangfuseSettings(keys));
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Equal(1, summary.Scored);
+        var span = Assert.Single(activities, a => a.OperationName == RankingJob.SpanName && Equals(a.GetTagItem(RankingJob.OfferIdTag), offer.OfferId));
+        Assert.Equal("ranking", span.GetTagItem(PromptResolution.NameTag));
+        Assert.Equal("embedded", span.GetTagItem(PromptResolution.VersionTag));
+        Assert.Equal("embedded", span.GetTagItem(PromptResolution.SourceTag));
+        Assert.Equal(RankingJob.SystemPrompt, Assert.Single(fake.Calls).Messages[0].Text);
+        Assert.All(logs.Entries, e => Assert.All(e.AllText(), text => Assert.DoesNotContain(sentinel, text, StringComparison.Ordinal)));
+    }
+
+    // ---- M1-T7 AC3, AC4: the screening prompt comes from Langfuse too ------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ALangfuseScreeningPromptIsSentAsTheSystemMessageAndTaggedByNameVersionAndSourceOnTheScreeningSpan()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var offer = await SeedReadyAsync(db, "langfuse-screen");
+        var keys = SyntheticLangfuseKeys.Create("screening-prompt");
+        var langfuse = new RecordingHttpHandler
+        {
+            Respond = request => request.Uri?.AbsolutePath.EndsWith("/screening", StringComparison.Ordinal) == true
+                ? FakeLangfuse.TextPrompt("screening", 5, "LF screening text")
+                : FakeLangfuse.TextPrompt("ranking", 3, "LF ranking text"),
+        };
+        var screening = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply("""{"fit":"maybe"}"""));
+        var ranking = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(60, "Fits.")));
+        var activities = new ConcurrentQueue<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == JobRadarActivitySources.Name,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activities.Enqueue,
+        };
+        ActivitySource.AddActivityListener(listener);
+        await using var services = BuildServices(db, profile, ranking, screening: screening, cascade: true, langfuse: langfuse, extraSettings: LangfuseSettings(keys));
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Equal((1, 0), (summary.Scored, summary.ScreenedOut));
+        var span = Assert.Single(activities, a => a.OperationName == OfferScreen.SpanName && Equals(a.GetTagItem(RankingJob.OfferIdTag), offer.OfferId));
+        Assert.Equal("screening", span.GetTagItem(PromptResolution.NameTag));
+        Assert.Equal(5, span.GetTagItem(PromptResolution.VersionTag));
+        Assert.Equal("langfuse", span.GetTagItem(PromptResolution.SourceTag));
+        Assert.All(activities, a => Assert.All(a.TagObjects, t =>
+        {
+            var text = Convert.ToString(t.Value, CultureInfo.InvariantCulture) ?? string.Empty;
+            Assert.DoesNotContain("LF screening text", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("LF ranking text", text, StringComparison.Ordinal);
+        }));
+        Assert.Equal("LF screening text", Assert.Single(screening.Calls).Messages[0].Text);
+        Assert.Equal("LF ranking text", Assert.Single(ranking.Calls).Messages[0].Text);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ALangfuseFailureSendsTheEmbeddedScreeningPromptTagsTheSpanEmbeddedAndScreeningCompletes()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var offer = await SeedReadyAsync(db, "langfuse-screen-down");
+        var keys = SyntheticLangfuseKeys.Create("screening-prompt-down");
+        var langfuse = new RecordingHttpHandler
+        {
+            Respond = _ => RecordingHttpHandler.Json(System.Net.HttpStatusCode.InternalServerError, "{}"),
+        };
+        var screening = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply("""{"fit":"maybe"}"""));
+        var ranking = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(60, "Fits.")));
+        var activities = new ConcurrentQueue<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == JobRadarActivitySources.Name,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activities.Enqueue,
+        };
+        ActivitySource.AddActivityListener(listener);
+        await using var services = BuildServices(db, profile, ranking, screening: screening, cascade: true, langfuse: langfuse, extraSettings: LangfuseSettings(keys));
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Equal((1, 0), (summary.Scored, summary.ScreenedOut));
+        var span = Assert.Single(activities, a => a.OperationName == OfferScreen.SpanName && Equals(a.GetTagItem(RankingJob.OfferIdTag), offer.OfferId));
+        Assert.Equal("screening", span.GetTagItem(PromptResolution.NameTag));
+        Assert.Equal("embedded", span.GetTagItem(PromptResolution.VersionTag));
+        Assert.Equal("embedded", span.GetTagItem(PromptResolution.SourceTag));
+        Assert.Equal(OfferScreen.SystemPrompt, Assert.Single(screening.Calls).Messages[0].Text);
+        Assert.Equal(RankingJob.SystemPrompt, Assert.Single(ranking.Calls).Messages[0].Text);
     }
 
     // ---- helpers ----------------------------------------------------------------------------------------
@@ -1267,13 +1425,20 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         DbCommandInterceptor? interceptor = null,
         FixedEnvironmentVariables? railway = null,
         IChatClient? screening = null,
-        bool? cascade = null)
+        bool? cascade = null,
+        RecordingHttpHandler? langfuse = null,
+        Dictionary<string, string?>? extraSettings = null)
     {
-        var services = BaseServices(connectionString, maxAttempts, logs, out _, open, interceptor, railway, cascade);
+        var services = BaseServices(connectionString, maxAttempts, logs, out _, open, interceptor, railway, cascade, extraSettings);
         services.AddKeyedSingleton(LlmSteps.Ranking, ranking);
         if (screening is not null)
         {
             services.AddKeyedSingleton(LlmSteps.Screening, screening);
+        }
+
+        if (langfuse is not null)
+        {
+            services.AddHttpClient(LangfusePromptProvider.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => langfuse);
         }
 
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
@@ -1299,7 +1464,8 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         bool open = true,
         DbCommandInterceptor? interceptor = null,
         FixedEnvironmentVariables? railway = null,
-        bool? cascade = null)
+        bool? cascade = null,
+        Dictionary<string, string?>? extraSettings = null)
     {
         settings = PrivateDataTestSettings.Open();
         if (maxAttempts is { } attempts)
@@ -1310,6 +1476,11 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         if (cascade is { } enabled)
         {
             settings["Ranking:Cascade:Enabled"] = enabled ? "true" : "false";
+        }
+
+        foreach (var (key, value) in extraSettings ?? [])
+        {
+            settings[key] = value;
         }
 
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
@@ -1455,6 +1626,14 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         Assert.Equal((ScoreStatus.Succeeded, (int?)score, reason, 1, (string?)null), (row.Status, row.Score, row.Reason, row.Attempts, row.FailureReason));
         Assert.Equal(gaps, row.Gaps);
     }
+
+    /// <summary>Langfuse keys and a prompt base URL the fake "Langfuse" handler answers for.</summary>
+    private static Dictionary<string, string?> LangfuseSettings(SyntheticLangfuseKeys keys) => new()
+    {
+        ["Telemetry:Langfuse:PublicKey"] = keys.PublicValue,
+        ["Telemetry:Langfuse:SecretKey"] = keys.SecretValue,
+        ["Prompts:BaseUrl"] = "https://langfuse.example.test",
+    };
 
     private static string EmbeddedPrompt()
     {

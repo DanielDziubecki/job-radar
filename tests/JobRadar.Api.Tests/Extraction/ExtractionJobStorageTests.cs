@@ -200,7 +200,9 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
             spans = [.. exporter.Spans.Where(s => s.TraceId == traceId)];
         }
 
-        var warning = Assert.Single(logs.Entries, e => e.Level == LogLevel.Warning);
+        // The prompt provider also warns (keys_missing) when no Langfuse keys are configured; this test is strict
+        // about the extraction job's own warning, and the leak check below still covers every captured entry.
+        var warning = Assert.Single(logs.Entries, e => e.Level == LogLevel.Warning && e.Category == typeof(ExtractionJob).FullName);
         var state = warning.State.ToDictionary(p => p.Key, p => Convert.ToString(p.Value, System.Globalization.CultureInfo.InvariantCulture));
         Assert.Equal(offer.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), state["RawOfferId"]);
         Assert.Equal(Source, state["Source"]);
@@ -527,6 +529,86 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         Assert.Equal(0, await context.OfferExtractions.CountAsync());
     }
 
+    // ---- M1-T7 AC1, AC4: the prompt comes from Langfuse, with the embedded copy as fallback ------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ALangfusePromptIsSentAsTheSystemMessageAndTaggedByNameVersionAndSourceOnTheOfferSpan()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offer = await SeedAsync(db, "langfuse");
+        var keys = SyntheticLangfuseKeys.Create("extraction-prompt");
+        var langfuse = new RecordingHttpHandler { Respond = _ => FakeLangfuse.TextPrompt("extraction", 7, "LF extraction text") };
+        var fake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(offer, "Engineer").ToJsonString()));
+        var exporter = new CollectingExporter();
+        using var tracing = Sdk.CreateTracerProviderBuilder()
+            .AddSource(JobRadarActivitySources.Name)
+            .AddProcessor(new SimpleActivityExportProcessor(exporter))
+            .Build();
+        await using var services = BuildServices(db, fake, langfuse: langfuse, extraSettings: LangfuseSettings(keys));
+
+        using (var run = new Activity("extraction-prompt-test-run"))
+        {
+            run.ActivityTraceFlags = ActivityTraceFlags.Recorded;
+            run.Start();
+            var summary = await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+            run.Stop();
+            tracing.ForceFlush();
+            Assert.Equal(1, summary.Succeeded);
+            var spans = exporter.Spans.Where(s => s.TraceId == run.TraceId).ToList();
+            var span = Assert.Single(spans, s => s.OperationName == ExtractionJob.SpanName);
+            Assert.Equal("extraction", span.GetTagItem(PromptResolution.NameTag));
+            Assert.Equal(7, span.GetTagItem(PromptResolution.VersionTag));
+            Assert.Equal("langfuse", span.GetTagItem(PromptResolution.SourceTag));
+            Assert.All(spans, s => Assert.All(s.TagObjects, t =>
+                Assert.DoesNotContain("LF extraction text", Convert.ToString(t.Value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty, StringComparison.Ordinal)));
+        }
+
+        var call = Assert.Single(fake.Calls);
+        Assert.Equal(ChatRole.System, call.Messages[0].Role);
+        Assert.Equal("LF extraction text", call.Messages[0].Text);
+        Assert.Equal(keys.Authorization, Assert.Single(langfuse.Requests).Authorization);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ALangfuseFailureSendsTheEmbeddedPromptTagsTheSpanEmbeddedAndLogsNoResponseBody()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offer = await SeedAsync(db, "langfuse-down");
+        var keys = SyntheticLangfuseKeys.Create("extraction-prompt-down");
+        var sentinel = $"body-sentinel-{Guid.NewGuid():N}";
+        var langfuse = new RecordingHttpHandler
+        {
+            Respond = _ => RecordingHttpHandler.Json(System.Net.HttpStatusCode.InternalServerError, $"{{\"error\":\"{sentinel}\"}}"),
+        };
+        var fake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(offer, "Engineer").ToJsonString()));
+        var logs = new CollectingLoggerProvider();
+        var exporter = new CollectingExporter();
+        using var tracing = Sdk.CreateTracerProviderBuilder()
+            .AddSource(JobRadarActivitySources.Name)
+            .AddProcessor(new SimpleActivityExportProcessor(exporter))
+            .Build();
+        await using var services = BuildServices(db, fake, logs: logs, langfuse: langfuse, extraSettings: LangfuseSettings(keys));
+
+        using (var run = new Activity("extraction-fallback-test-run"))
+        {
+            run.ActivityTraceFlags = ActivityTraceFlags.Recorded;
+            run.Start();
+            var summary = await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+            run.Stop();
+            tracing.ForceFlush();
+            Assert.Equal(1, summary.Succeeded);
+            var span = Assert.Single(exporter.Spans, s => s.TraceId == run.TraceId && s.OperationName == ExtractionJob.SpanName);
+            Assert.Equal("extraction", span.GetTagItem(PromptResolution.NameTag));
+            Assert.Equal("embedded", span.GetTagItem(PromptResolution.VersionTag));
+            Assert.Equal("embedded", span.GetTagItem(PromptResolution.SourceTag));
+        }
+
+        Assert.Equal(ExtractionJob.SystemPrompt, Assert.Single(fake.Calls).Messages[0].Text);
+        Assert.All(logs.Entries, e => Assert.All(e.AllText(), text => Assert.DoesNotContain(sentinel, text, StringComparison.Ordinal)));
+    }
+
     // ---- helpers ----------------------------------------------------------------------------------------
 
     /// <summary>Keeps every finished span of this test's own tracer provider.</summary>
@@ -549,12 +631,23 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
 
     private sealed record Seeded(long Id, string ExternalId, string Marker, string Url, string Payload, string ContentHash);
 
-    private static ServiceProvider BuildServices(string connectionString, IChatClient extraction, int? maxAttempts = null, CollectingLoggerProvider? logs = null)
+    private static ServiceProvider BuildServices(
+        string connectionString,
+        IChatClient extraction,
+        int? maxAttempts = null,
+        CollectingLoggerProvider? logs = null,
+        RecordingHttpHandler? langfuse = null,
+        Dictionary<string, string?>? extraSettings = null)
     {
         var settings = new Dictionary<string, string?>();
         if (maxAttempts is { } attempts)
         {
             settings["Extraction:MaxAttempts"] = attempts.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        foreach (var (key, value) in extraSettings ?? [])
+        {
+            settings[key] = value;
         }
 
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
@@ -565,8 +658,21 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         services.AddSingleton(TimeProvider.System);
         services.AddKeyedSingleton(LlmSteps.Extraction, extraction);
         services.AddJobRadarExtraction(configuration);
+        if (langfuse is not null)
+        {
+            services.AddHttpClient(LangfusePromptProvider.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => langfuse);
+        }
+
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
     }
+
+    /// <summary>Langfuse keys and a prompt base URL the fake "Langfuse" handler answers for.</summary>
+    private static Dictionary<string, string?> LangfuseSettings(SyntheticLangfuseKeys keys) => new()
+    {
+        ["Telemetry:Langfuse:PublicKey"] = keys.PublicValue,
+        ["Telemetry:Langfuse:SecretKey"] = keys.SecretValue,
+        ["Prompts:BaseUrl"] = "https://langfuse.example.test",
+    };
 
     /// <summary>Saves a synthetic raw offer through <see cref="IRawOfferStore"/>; its payload carries a unique marker and its URL.</summary>
     private static async Task<Seeded> SeedAsync(string connectionString, string label, string extra = "")
