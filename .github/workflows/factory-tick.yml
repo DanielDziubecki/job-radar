@@ -51,5 +51,7 @@ jobs:
           root="${FACTORY_ROOT:-$HOME/src/ai-factory}"
           product="${FACTORY_PRODUCT:-${REPO#*/}}"
           cd "$root"
-          dotnet run --project src/Factory.Cli -- \
+          # see factory-commands.yml: build with retries, then run what was built (ADR-126)
+          for i in 1 2 3; do dotnet build src/Factory.Cli -v q && break; [ "$i" = 3 ] && exit 1; sleep 15; done
+          dotnet run --no-build --project src/Factory.Cli -- \
             tick --root "$root" --product "$product" --repo "$REPO" --apply
