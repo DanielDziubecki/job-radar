@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
+using JobRadar.Api.Tests.Support;
 
 namespace JobRadar.Api.Tests.Scripts;
 
@@ -105,6 +106,55 @@ public sealed partial class SmokeScriptsTests
             Assert.DoesNotContain(managed, name => name.StartsWith(prefix, StringComparison.Ordinal));
         }
     }
+
+    [Fact]
+    public void TheRailwayIaCDeclaresTheOnePostgresResourceFromThePinnedPgvectorImage()
+    {
+        var root = ScriptLayout.FindRepoRoot();
+        var railway = File.ReadAllText(Path.Combine(root, ".railway", "railway.ts"));
+
+        // #114 AC1: the one database resource, still named "postgres", runs the pinned pgvector image.
+        var declaration = PostgresDeclaration().Match(railway);
+        Assert.True(declaration.Success, "no database resource declaration in .railway/railway.ts");
+        Assert.Contains("\"postgres\"", declaration.Value, StringComparison.Ordinal);
+        Assert.Contains(PostgresImage.Name, declaration.Value, StringComparison.Ordinal);
+        Assert.Single(DatabaseResourceCall().Matches(railway));
+
+        // Drift check: local compose runs the same image the declaration pins.
+        var compose = File.ReadAllText(Path.Combine(root, "docker-compose.yml"));
+        Assert.Contains($"image: {PostgresImage.Name}", compose, StringComparison.Ordinal);
+    }
+
+    /// <summary>The declaration of the database resource passed in <c>resources</c>: <c>const db = …;</c>.</summary>
+    [GeneratedRegex(@"const db = [\s\S]*?;")]
+    private static partial Regex PostgresDeclaration();
+
+    [Fact]
+    public void TheRailwayIaCConnectionStringStillReferencesEveryPostgresVariableForWorkerAndApi()
+    {
+        var railway = File.ReadAllText(Path.Combine(ScriptLayout.FindRepoRoot(), ".railway", "railway.ts"));
+
+        // #114 AC2: the image change keeps every reference, so no literal host or password enters the file.
+        var constant = ConnectionStringConstant().Match(railway);
+        Assert.True(constant.Success, "no connectionString constant in .railway/railway.ts");
+        foreach (var variable in new[] { "PGHOST", "PGPORT", "PGUSER", "PGPASSWORD", "PGDATABASE" })
+        {
+            Assert.Contains($"${{{{postgres.{variable}}}}}", constant.Value, StringComparison.Ordinal);
+        }
+
+        // Both consumers, worker and api, still take the shared constant.
+        Assert.Equal(2, ConnectionStringConsumer().Count(railway));
+    }
+
+    [GeneratedRegex(@"const connectionString =[\s\S]*?;\r?\n")]
+    private static partial Regex ConnectionStringConstant();
+
+    [GeneratedRegex(@"ConnectionStrings__JobRadar\s*:\s*\{\s*value\s*:\s*connectionString\s*\}")]
+    private static partial Regex ConnectionStringConsumer();
+
+    /// <summary>Any database-helper call, <c>postgres(…)</c> or <c>database(…)</c>; the file must hold exactly one.</summary>
+    [GeneratedRegex(@"\b(?:postgres|database)\(")]
+    private static partial Regex DatabaseResourceCall();
 
     [GeneratedRegex(@"ignore:\s*\[[^\]]*\]", RegexOptions.Singleline)]
     private static partial Regex IgnoreList();
