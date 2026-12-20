@@ -10,7 +10,9 @@ namespace JobRadar.Api.Digests;
 /// signed link's confirmation page. Owner only (signed out 401 with no Location, a non-owner to /denied). An invalid
 /// antiforgery token is 400, then the form is read: a <c>vote</c> other than up or down (any case) is 400, an unknown
 /// item 404. A stored vote answers 303 to the local <c>returnUrl</c>, or to <c>/digests/{digestId}#o{position}</c>.
-/// Not gated by the private-data guard. Logs one event with only the item id and the vote.
+/// Not gated by the private-data guard. Logs one event with only the item id and the vote. A stored vote also sends
+/// one best-effort Langfuse <c>user-feedback</c> score, skipped without keys or while private data is locked, that
+/// never fails the rating.
 /// </summary>
 internal static partial class RatingEndpoint
 {

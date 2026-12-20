@@ -32,8 +32,9 @@ public interface IDigestFeedbackRecorder
 /// on the key. A different vote replaces the stored one and its <c>recorded_at</c>; the same vote changes nothing.
 /// The time comes from <see cref="TimeProvider"/>, cut to Postgres' microseconds. Logs nothing. Ratings are not
 /// gated by the private-data guard (#67): they are stored in every environment, so later work can reconcile them.
+/// After a vote is committed, one best-effort Langfuse score goes out through <see cref="IFeedbackScoreSender"/>.
 /// </summary>
-public sealed class DigestFeedbackRecorder(OfferDbContext context, TimeProvider timeProvider) : IDigestFeedbackRecorder
+public sealed class DigestFeedbackRecorder(OfferDbContext context, TimeProvider timeProvider, IFeedbackScoreSender scoreSender) : IDigestFeedbackRecorder
 {
     /// <inheritdoc />
     public async Task<DigestRatingResult> RateAsync(long digestItemId, DigestVote vote, CancellationToken cancellationToken)
@@ -52,7 +53,7 @@ public sealed class DigestFeedbackRecorder(OfferDbContext context, TimeProvider 
         await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         var items = await context.Database.SqlQuery<ItemRow>(
             $"""
-            SELECT digest_id AS "DigestId", position AS "Position"
+            SELECT digest_id AS "DigestId", position AS "Position", offer_id AS "OfferId"
               FROM digest_items
              WHERE id = {digestItemId}
                FOR KEY SHARE
@@ -73,8 +74,11 @@ public sealed class DigestFeedbackRecorder(OfferDbContext context, TimeProvider 
             """,
             cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+        // Best-effort: the vote is committed, so a Langfuse failure here never fails it (the sender swallows its own).
+        await scoreSender.SendAsync(digestItemId, vote, items[0].OfferId, cancellationToken).ConfigureAwait(false);
         return new DigestRatingResult(DigestRatingOutcome.Rated, items[0].DigestId, items[0].Position);
     }
 
-    private sealed record ItemRow(long DigestId, int Position);
+    private sealed record ItemRow(long DigestId, int Position, long OfferId);
 }
