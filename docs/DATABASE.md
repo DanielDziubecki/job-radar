@@ -53,7 +53,10 @@ EF Core records applied migrations in `__EFMigrationsHistory`.
   `raw_offers.payload` is not indexed.
 
 The `real[]` `offer_embeddings.vector` stays the source of truth: `DeduplicationJob` writes it unchanged and
-still compares vectors in memory; no application write path changed. `embedding` is not mapped in EF;
+still compares vectors in memory; no application write path changed. Dropping `offer_embeddings.vector` is a
+later contracting change: it needs its own migration and rollout, planned across two deploys, only after every
+deployed reader and writer no longer depends on it; no migration in this repository drops it.
+`embedding` is not mapped in EF;
 `VectorQueries.NearestOfferIdsAsync` queries it with raw SQL through the context ("Profile embeddings" below).
 `Offer.SearchVector` is mapped read-only: EF reads it back after every save
 and never writes it. Reverting `AddOfferSearchIndexes` drops both columns, both indexes, the trigger and both
