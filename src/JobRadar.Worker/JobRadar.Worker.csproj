@@ -9,5 +9,8 @@
     <!-- The synthetic fixture offers (docs/INGESTION.md), published to Fixtures/ (/app/Fixtures in the image) for staging rehearsals. -->
     <Content Remove="Fixtures/**" />
     <Content Include="Fixtures/*.json;Fixtures/README.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- The tracked, non-secret eval baseline (#119), published to Evals/ for the eval commands and the CI eval workflow. -->
+    <Content Remove="Evals/**" />
+    <Content Include="Evals/eval-config.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
