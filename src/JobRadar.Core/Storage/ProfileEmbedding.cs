@@ -4,8 +4,8 @@ namespace JobRadar.Core.Storage;
 
 /// <summary>
 /// The embedding of one profile version under one model, for the vector prefilter (#116). One row per
-/// (profile version, model); nothing writes it until the prefilter ticket. The version may be the profile
-/// file's hash, so there is no foreign key to <c>owner_profile</c>.
+/// (profile version, model), written by the ranking prefilter and reused while the version, model and text
+/// hash all match. The version may be the profile file's hash, so there is no foreign key to <c>owner_profile</c>.
 /// </summary>
 public sealed class ProfileEmbedding
 {
