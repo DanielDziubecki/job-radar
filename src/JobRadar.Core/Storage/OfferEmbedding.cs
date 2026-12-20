@@ -6,6 +6,13 @@ namespace JobRadar.Core.Storage;
 /// </summary>
 public sealed class OfferEmbedding
 {
+    /// <summary>
+    /// The embedding dimension the search column <c>offer_embeddings.embedding</c> and its HNSW index use:
+    /// openai/text-embedding-3-small. Rows of any other length keep their <see cref="Vector"/> for deduplication
+    /// but get a NULL search embedding.
+    /// </summary>
+    public const int SearchDimensions = 1536;
+
     /// <summary>Creates the embedding row of <paramref name="offerId"/>.</summary>
     public OfferEmbedding(long offerId, string model, string textHash, IList<float> vector, DateTimeOffset embeddedAt)
     {

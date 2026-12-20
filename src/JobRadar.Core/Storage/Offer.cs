@@ -1,3 +1,5 @@
+using NpgsqlTypes;
+
 namespace JobRadar.Core.Storage;
 
 /// <summary>The normalized extraction record of one raw offer.</summary>
@@ -54,6 +56,12 @@ public sealed class Offer
 
     /// <summary>The group of duplicate offers this one belongs to, once deduplicated.</summary>
     public Guid? DedupGroupId { get; set; }
+
+    /// <summary>
+    /// The full-text search vector the database generates from the title, company and skills (stored computed
+    /// column, 'simple' configuration). The app never sets it; it is read back after every save.
+    /// </summary>
+    public NpgsqlTsVector? SearchVector { get; private set; }
 
     /// <summary>
     /// Replaces every extracted field and the salary ranges with a new extraction of the same raw offer. Keeps

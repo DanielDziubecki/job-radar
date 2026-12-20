@@ -13,8 +13,12 @@ lockfile.
 
 - `postgres`: the `pgvector/pgvector:0.8.1-pg17` image, the same string as the `image:` in
   `docker-compose.yml` and `PostgresImage.Name` in
-  `tests/JobRadar.Api.Tests/Support/PostgresImage.cs`; the three must stay equal. It ships the
-  `vector` extension that M1-T2 (#115) creates. Changing this image touches the live data volume:
+  `tests/JobRadar.Api.Tests/Support/PostgresImage.cs`; the three must stay equal. Railway Postgres
+  must provide pgvector (0.8 or later, as in that image): the `AddOfferSearchIndexes` migration
+  (#126) runs `CREATE EXTENSION IF NOT EXISTS vector`, and either the role in
+  `ConnectionStrings__JobRadar` may create the extension or an admin installs it beforehand.
+  Otherwise `migrate` exits non-zero, the worker's pre-deploy fails and the previous API keeps
+  serving. Changing this image touches the live data volume:
   it goes through "Postgres image cutover" below, never the plain plan-and-apply.
 - `worker`: built from `src/JobRadar.Worker/Dockerfile`. Its pre-deploy command,
   `dotnet JobRadar.Worker.dll migrate`, applies the migrations before the new code runs; a failed
@@ -351,6 +355,12 @@ What it needs, all as worker variables in Railway:
   be plain `vendor/model` slugs (lowercase). A preset (`@…`) or `openrouter/…` router gives `unpinned_model`, a
   `:variant` gives `unsupported_route`. `Llm__BaseUrl` must be unset or the OpenRouter default. With the cascade on
   (below), `Llm__Steps__Screening__Model` must be a pinned slug too, under the same rules.
+  The embedding model is pinned to the search schema: `Llm__Embeddings__Model` must stay
+  `openai/text-embedding-3-small` (1536 dimensions, the shipped `appsettings.json` default), the model
+  `offer_embeddings.embedding vector(1536)` and its HNSW index are built for. Changing it is a tracked
+  decision, not a config tweak: it requires re-embedding the archive and an eval run
+  (`docs/PRODUCT_PLAN.md`), even when the new model has the same output dimension; a model with other
+  output dimensions also needs a migration that changes the column (`docs/DATABASE.md`).
 - **All six limits, set explicitly.** `Llm__Limits__Extraction__MaxInputTokens` and `__MaxOutputTokens`,
   `Llm__Limits__Ranking__MaxInputTokens` and `__MaxOutputTokens`, `Llm__Limits__Embeddings__MaxInputTokens` and
   `__MaxBatchSize`, each a whole number of at least 1. These are the limits the worker enforces: a chat request whose
@@ -470,10 +480,10 @@ prompt, pin the version (`Prompts__Versions__<name>`) or promote a label by hand
 
 ## Postgres image cutover
 
-The `postgres` resource runs `pgvector/pgvector:0.8.1-pg17` so M1-T2 (#115)'s migration can run
+The `postgres` resource runs `pgvector/pgvector:0.8.1-pg17` so #126's `AddOfferSearchIndexes` migration can run
 `CREATE EXTENSION vector`. One declaration in `.railway/railway.ts` covers both environments.
 Nothing here is applied automatically: Daniel runs every Railway step by hand, **staging first**,
-production only after staging is cut over and verified, and both verified before #115 deploys.
+production only after staging is cut over and verified, and both verified before #126 deploys.
 `scripts/railway-bootstrap.sh` (production first) is **not** the upgrade path.
 
 The dump below holds private data (profile, CV, ratings). Keep it on your own machine outside the
@@ -559,7 +569,7 @@ ROLLBACK;
 ```
 
 The `BEGIN; … ROLLBACK;` leaves nothing behind: the check proves the extension can be created,
-and #115's migration creates it for real.
+and #126's migration creates it for real.
 
 ### Rollback
 
@@ -571,7 +581,7 @@ pre-cutover dump only if the volume is unusable, with the whole-database restore
 without a recovery plan agreed with Daniel. Writes reopen (`scheduler resume`) only after a
 verified cutover or a verified rollback.
 
-**Warning:** once #115's migration has created the extension and its vector columns, an image
+**Warning:** once #126's `AddOfferSearchIndexes` has created the extension and its vector columns, an image
 without pgvector breaks them. Revert that migration first (its revert path in
 [DATABASE.md](DATABASE.md)) before returning to an image without pgvector.
 
@@ -593,4 +603,4 @@ plan after any change made by hand in Railway: what it wants to undo is drift.
 
 A change to the `postgres` **image** does not follow this sequence: it goes through "Postgres
 image cutover" above — staging cut over and verified first, production only after that, and both
-verified before #115 deploys.
+verified before #126 deploys.
