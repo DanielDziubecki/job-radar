@@ -1,13 +1,15 @@
 # Database: offer storage and migrations
 
-JobRadar stores offers, digests, ratings, cost approvals, the owner's profile and CV and the scheduler's state in Postgres in thirteen tables, created by twelve EF Core
+JobRadar stores offers, digests, ratings, cost approvals, the owner's profile and CV, the scheduler's state and the
+profile embeddings in Postgres in fourteen tables, created by thirteen EF Core
 migrations in `src/JobRadar.Core/Storage/Migrations`: `InitialOfferStorage` creates the first three,
 `AddOfferExtractions` adds `offer_extractions`, `AddOfferEmbeddings` adds `offer_embeddings`,
 `AddOfferScores` adds `offer_scores`, `AddDigests` adds `digests` and `digest_items`,
 `AddDigestFeedback` adds `digest_feedback`, `AddCostApprovals` adds `cost_approvals`, `AddOwnerProfile` adds
 `owner_profile`, `AddDigestItemSnapshots` adds the publication snapshot columns to `digest_items`, `AddOwnerCv` adds
-`owner_cv`, `AddPipelineScheduler` adds `pipeline_scheduler`, and `AddOfferSearchIndexes` (the latest) enables the
-pgvector extension and adds the search columns and indexes to `offer_embeddings` and `offers` ("Search indexes" below):
+`owner_cv`, `AddPipelineScheduler` adds `pipeline_scheduler`, `AddOfferSearchIndexes` enables the
+pgvector extension and adds the search columns and indexes to `offer_embeddings` and `offers` ("Search indexes" below),
+and `AddPgvectorStorage` (the latest) adds `profile_embeddings` ("Profile embeddings" below):
 
 | Table | Holds |
 | --- | --- |
@@ -24,6 +26,7 @@ pgvector extension and adds the search columns and indexes to `offer_embeddings`
 | `owner_profile` | The owner's profile, **at most one row** (`id` = 1, enforced by the check `CK_owner_profile_single_row`): `preferences` (the "What I'm looking for" text, at most 8,000 characters, LF line endings), `hard_filters` (`jsonb`, default `[]`; nothing writes it until M1-T9), `version` (`character(64)`, see below) and `updated_at` (UTC). Personal data: never logged. See "The owner's profile: `owner_profile`" below. |
 | `owner_cv` | The owner's current CV, **at most one row** (`id` = 1, enforced by the check `CK_owner_cv_single_row`): `content` (`bytea`, the uploaded file, at most 5 MB), `file_name`, `extracted_text` (the whole text), `content_type` (`Pdf` or `Docx`), `size_bytes`, `sha256` (`character(64)`, lowercase hex of `content`) and `uploaded_at` (UTC). Private data: never logged. See "The owner's CV: `owner_cv`" below. |
 | `pipeline_scheduler` | The daily pipeline scheduler's state, **one row** (`id` = 1, check `CK_pipeline_scheduler_single_row`, seeded `(1, false)` by its migration): `paused` and `updated_at` (UTC). Set by `scheduler pause` / `scheduler resume`; while `paused` the worker skips its due runs (docs/RAILWAY.md, "Staging rehearsal"). A missing row means not paused. |
+| `profile_embeddings` | The profile embedding for the vector prefilter, one row per profile version and model (key `(profile_version, model)`): `profile_version` (`character(64)`: `owner_profile.version`, or the profile file's hash), `model` (the embedding model id), `text_hash` (`character(64)`, lowercase SHA-256 hex of the embedded profile text), `embedding` (dimensionless `vector`, NOT NULL) and `embedded_at` (UTC). No foreign key: the version may be a profile-file hash. Nothing writes it until the prefilter ticket (#116). See "Profile embeddings" below. |
 
 EF Core records applied migrations in `__EFMigrationsHistory`.
 
@@ -50,10 +53,40 @@ EF Core records applied migrations in `__EFMigrationsHistory`.
   `raw_offers.payload` is not indexed.
 
 The `real[]` `offer_embeddings.vector` stays the source of truth: `DeduplicationJob` writes it unchanged and
-still compares vectors in memory; no application write path changed. `embedding` is not mapped in EF; the
-retriever queries it with raw SQL. `Offer.SearchVector` is mapped read-only: EF reads it back after every save
+still compares vectors in memory; no application write path changed. `embedding` is not mapped in EF;
+`VectorQueries.NearestOfferIdsAsync` queries it with raw SQL through the context ("Profile embeddings" below).
+`Offer.SearchVector` is mapped read-only: EF reads it back after every save
 and never writes it. Reverting `AddOfferSearchIndexes` drops both columns, both indexes, the trigger and both
 functions, keeps every row and leaves the extension installed ("Reverting `AddOfferSearchIndexes`" below).
+
+## Profile embeddings: `profile_embeddings`
+
+`AddPgvectorStorage` (#115) adds the storage the vector prefilter (#116) needs. The offer side of pgvector
+already exists: `AddOfferSearchIndexes` (#126) created the extension and `offer_embeddings.embedding`
+`vector(1536)` with its HNSW cosine index and sync trigger, and that design stays — this migration does not
+touch the offer column, its index or its trigger, and deduplication keeps reading and writing the `real[]`
+`vector` as before.
+
+`profile_embeddings` holds one row per `(profile_version, model)`: `profile_version` and `text_hash` are
+`character(64)`, `model` is `text`, `embedding` is dimensionless `vector` NOT NULL and `embedded_at` is
+`timestamptz` NOT NULL. The column pins no dimension: the embedding model is configuration
+(`Llm:Embeddings:Model`), so a fixed dimension would break when the model changes. Only the offer search
+column keeps #126's fixed `vector(1536)` and its HNSW index.
+There is no foreign key: the version may be the profile file's hash, not an `owner_profile` row. Nothing writes
+the table in this ticket; #116 computes and stores the profile embeddings. Its `Down` drops only
+`profile_embeddings` and keeps the `vector` extension, which `AddOfferSearchIndexes` created ("Reverting
+`AddPgvectorStorage`" below).
+
+`VectorQueries.NearestOfferIdsAsync(context, model, query, limit)` is the cosine-distance helper over
+`OfferDbContext`: it returns the ids of the offers whose stored `embedding` for `model` is nearest to the query
+vector, ordered by `<=>` (nearest first, equidistant offers by ascending offer id), at most `limit` of them.
+Rows with a NULL `embedding` (a `vector` of another dimension) and rows of other models are never returned.
+The query vector must have exactly 1536 elements (`OfferEmbedding.SearchDimensions`), the offer search
+column's dimension; the helper rejects any other length.
+The query is raw SQL through the context's connection because `embedding` is not mapped in EF; the
+`Pgvector.EntityFrameworkCore` plugin (added with this ticket) types the query vector and maps
+`ProfileEmbedding.Embedding`. `OfferDbContext` turns the plugin on for every context in its `OnConfiguring`,
+so every existing `UseNpgsql(...)` caller keeps working unchanged.
 
 ## When an offer is scored: `offer_scores`
 
@@ -330,7 +363,8 @@ schema. Without them `migrate` exits non-zero and applies nothing.
 allowed to run `CREATE EXTENSION vector`, or an admin must have installed the extension beforehand
 (`CREATE EXTENSION vector;`); `CREATE EXTENSION IF NOT EXISTS` then succeeds either way. Without this,
 `migrate` exits non-zero when it reaches that migration and its transaction rolls back; on Railway the
-worker's pre-deploy fails and the previous API keeps serving (`docs/RAILWAY.md`).
+worker's pre-deploy fails and the previous API keeps serving (`docs/RAILWAY.md`). `AddPgvectorStorage` runs
+`CREATE EXTENSION IF NOT EXISTS vector` too, a no-op once `AddOfferSearchIndexes` has created it.
 
 ## Startup never migrates
 
@@ -364,9 +398,9 @@ this; a contracting change needs its own plan across two deploys.
 
 ## Reverting all offer migrations
 
-Reverting to before `InitialOfferStorage` runs the `Down` of `AddOfferSearchIndexes`, then of `AddPipelineScheduler`, then of `AddOwnerCv`, then of `AddDigestItemSnapshots`, then of `AddOwnerProfile`, then of `AddCostApprovals`, then of `AddDigestFeedback`, then of
+Reverting to before `InitialOfferStorage` runs the `Down` of `AddPgvectorStorage`, then of `AddOfferSearchIndexes`, then of `AddPipelineScheduler`, then of `AddOwnerCv`, then of `AddDigestItemSnapshots`, then of `AddOwnerProfile`, then of `AddCostApprovals`, then of `AddDigestFeedback`, then of
 `AddDigests`, then of `AddOfferScores`, then of `AddOfferEmbeddings`, then of `AddOfferExtractions`
-and then of `InitialOfferStorage`, and **drops `pipeline_scheduler`, `owner_cv`, `owner_profile`, `cost_approvals`, `digest_feedback`, `digest_items`, `digests`,
+and then of `InitialOfferStorage`, and **drops `profile_embeddings`, `pipeline_scheduler`, `owner_cv`, `owner_profile`, `cost_approvals`, `digest_feedback`, `digest_items`, `digests`,
 `offer_scores`, `offer_embeddings`, `offer_extractions`, `raw_offers`, `offers` and
 `offer_salary_ranges` with all their data**. `migrate` cannot revert. Reverting is a manual
 operator step with the EF Core tools, for example:
@@ -375,18 +409,20 @@ operator step with the EF Core tools, for example:
 dotnet ef database update 0 --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
 ```
 
-or the same in plain SQL, which is what the twelve migrations' `Down` do. Back up `owner_cv` and `owner_profile` first
+or the same in plain SQL, which is what the thirteen migrations' `Down` do. Back up `owner_cv` and `owner_profile` first
 ("The owner's CV" and "The owner's profile" above). `cost_approvals` references nothing. The dump
 below, taken at the latest schema, holds its rows, but the data-only load in "Restoring the data" leaves it out, so
 after that load the table is empty: run `cost-project` again in each environment that needs an approval. Only the
 whole-database restore at the end of that section brings its rows back. `digest_feedback` references
 `digest_items`, `digest_items` references `digests` and `offers`, `offer_scores` and
 `offer_embeddings` reference `offers` and `offer_extractions` references `raw_offers`, so they are
-dropped first, and all twelve history entries go in the same transaction (`digest_items` is dropped whole, so the
+dropped first, and all thirteen history entries go in the same transaction (`digest_items` is dropped whole, so the
 snapshot columns go with it):
 
 ```sql
 BEGIN;
+DROP TABLE profile_embeddings;
+DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddPgvectorStorage';
 DROP INDEX "IX_offers_search_vector";
 ALTER TABLE offers DROP COLUMN search_vector;
 DROP FUNCTION offer_search_skills_text(text[]);
@@ -396,6 +432,7 @@ DROP FUNCTION sync_offer_embedding_vector();
 ALTER TABLE offer_embeddings DROP COLUMN embedding;
 DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOfferSearchIndexes';
 -- the vector extension stays installed
+-- record the scheduler pause before this drop (step 4 below); reapplying seeds paused = false
 DROP TABLE pipeline_scheduler;
 DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddPipelineScheduler';
 DROP TABLE owner_cv;
@@ -461,9 +498,13 @@ and every restore below sets them back.
    The nine counts and the four sequence values must be equal for both databases. If not, stop:
    do not revert. Write the counts and the sequence values down: every restore below checks
    against them.
-4. **Only then revert** the migration (the command above).
-5. **Keep every writer stopped** until the data is restored into the target database (below)
-   and its row counts and digest sequences are verified.
+4. **Only then revert** the migration (the command above). Before reverting, record the scheduler pause,
+   `SELECT paused FROM pipeline_scheduler WHERE id = 1;` (step 2 of "The rollback procedure"): the full
+   revert drops `pipeline_scheduler`, and reapplying `AddPipelineScheduler` seeds the row as **not paused**,
+   so a recorded pause must be restored before any writer starts.
+5. **Keep every writer stopped** until the data is restored into the target database (below),
+   its row counts and digest sequences are verified, and the scheduler pause recorded in step 4 is
+   restored and verified (step 5 of "The rollback procedure").
 
 This dump is "the one dump" that every combined rollback below uses ("One dump for every
 rollback"); the standalone path of "Reverting `AddOfferExtractions`" uses its own dump instead.
@@ -544,7 +585,12 @@ empty in the dump: their sequences are restored all the same.
 
 Only when the eight counts match and both sequences pass, restore `digest_feedback` from the same
 dump with its foreign key checked ("Restoring `digest_feedback`" below), and compare its count
-with the one from step 3. Start the worker and the API again only when that count matches too.
+with the one from step 3. Then restore the scheduler pause: `migrate` reseeded `pipeline_scheduler` as not
+paused, so when the pause recorded before the revert (step 4 of "Reverting all offer migrations") was `true`,
+run `scheduler pause` again (or `UPDATE pipeline_scheduler SET paused = true, updated_at = now() WHERE id = 1;`)
+and check `SELECT paused FROM pipeline_scheduler WHERE id = 1;` reads `true` (step 5 of "The rollback
+procedure"). Start the worker and the API again only when that count matches too and the recorded pause is
+restored and verified.
 
 This full data-only restore is only for a database whose nine tables are all empty after a full
 revert. After a deliberate rollback of one migration (the sections below), the tables that kept
@@ -559,7 +605,7 @@ pg_restore --no-owner --exit-on-error --dbname="postgresql://jobradar@127.0.0.1:
 ```
 
 This whole-database restore of a dump taken at the latest schema brings back `cost_approvals` with its rows too. The
-dump recreates the `vector` extension and the search columns, so the target server must provide pgvector (0.8 or
+dump recreates the `vector` extension, the search columns and `profile_embeddings` (empty until #116 writes it), so the target server must provide pgvector (0.8 or
 later) and the restoring role must be allowed to create the extension. A
 restored approval counts only while the current settings still pass validation, the environment and hash match, and
 `expires_at` is in the future ("Cost approvals: `cost_approvals`" above); if `cost-project` rejects the current
@@ -570,13 +616,13 @@ Pass passwords through `PGPASSWORD` or a `~/.pgpass` file, never on the command 
 
 ## One dump for every rollback
 
-Every deliberate rollback below starts from the latest schema (`AddOfferSearchIndexes` applied), with one exception: the
+Every deliberate rollback below starts from the latest schema (`AddPgvectorStorage` applied), with one exception: the
 standalone path of "Reverting `AddOfferExtractions`", for a database whose newest migration is `AddOfferExtractions`.
 That path has its own four-table dump (`jobradar-before-revert-extractions.dump`) and never uses or writes the one
 below. For every other rollback, take and verify the dump (steps 1–3 above) **once, before the first revert, that is
-before any `Down` runs (before `AddOfferSearchIndexes` is reverted)**, so it holds `owner_cv`, `owner_profile`, `cost_approvals`,
-`digest_feedback`, `digests`, `digest_items` (with its snapshot columns), `offer_scores`, `offer_embeddings` and
-`offer_extractions`, and the positions of `digests_id_seq` and `digest_items_id_seq`. Every later step of the rollback reuses that same file: whenever a section below says to take
+before any `Down` runs (before `AddPgvectorStorage` is reverted)**, so it holds `owner_cv`, `owner_profile`, `cost_approvals`,
+`digest_feedback`, `digests`, `digest_items` (with its snapshot columns), `offer_scores`, `offer_embeddings`,
+`offer_extractions` and `profile_embeddings` (empty until #116 writes it), and the positions of `digests_id_seq` and `digest_items_id_seq`. Every later step of the rollback reuses that same file: whenever a section below says to take
 and verify the dump and this rollback has already done so, skip that step and go on with the verified file. The
 selective restores below never load `cost_approvals`; only a whole-database restore of this dump brings its rows back
 ("Cost approvals: `cost_approvals`" above). Take it even when the digest tables (or
@@ -588,11 +634,11 @@ every dropped table is restored and verified.
 
 ### The rollback procedure
 
-Every rollback of a migration older than `AddOfferSearchIndexes` (every one except the standalone
+Every rollback of a migration older than `AddPgvectorStorage` (every one except the standalone
 `AddOfferExtractions` path, which runs no `migrate` and restores only `offer_extractions`) follows these steps, in this
 order. The sections below give each migration's revert command and its restore; they never replace this order. Never
 run an EF `database update <older migration>` before step 2 is done: from the latest schema it runs the `Down` of
-every newer migration, `AddOfferSearchIndexes`, `AddPipelineScheduler`, `AddOwnerCv`, `AddDigestItemSnapshots` and `AddOwnerProfile` included, and drops the CV, the
+every newer migration, `AddPgvectorStorage`, `AddOfferSearchIndexes`, `AddPipelineScheduler`, `AddOwnerCv`, `AddDigestItemSnapshots` and `AddOwnerProfile` included, and drops the CV, the
 snapshots and the saved profile before they are saved.
 
 0. **Read the actual latest schema** (the newest applied migration):
@@ -608,9 +654,11 @@ snapshots and the saved profile before they are saved.
    `AddDigestItemSnapshots` is applied, save the
    snapshots (step 2 of "Reverting `AddDigestItemSnapshots`" below) and write their count down; when `AddOwnerProfile`
    is applied, back up `owner_profile` ("The owner's profile: `owner_profile`" above) and write down
-   `SELECT count(*), version FROM owner_profile GROUP BY version;`.
+   `SELECT count(*), version FROM owner_profile GROUP BY version;`; when `AddPipelineScheduler` is applied, write down
+   the scheduler pause, `SELECT paused FROM pipeline_scheduler WHERE id = 1;` — reapplying that migration seeds the
+   row as **not paused**, so a recorded pause must be restored in step 5 before any writer starts.
 3. **Prerequisite reverts**, from the latest schema down to the migration being reverted, running only their revert
-   commands (EF or SQL): `AddOfferSearchIndexes` (its section), then `AddPipelineScheduler` (its section), then `AddOwnerCv` (its section), then `AddDigestItemSnapshots` (step 3 of its section), then `AddOwnerProfile` (its section), then
+   commands (EF or SQL): `AddPgvectorStorage` (its section), then `AddOfferSearchIndexes` (its section), then `AddPipelineScheduler` (its section), then `AddOwnerCv` (its section), then `AddDigestItemSnapshots` (step 3 of its section), then `AddOwnerProfile` (its section), then
    `AddCostApprovals`, then `AddDigestFeedback`, then `AddDigests`, then each newer migration, in the order of the
    sections below. Their restore steps wait for step 5.
 4. **Revert the migration itself.**
@@ -620,15 +668,44 @@ snapshots and the saved profile before they are saved.
    `digest_feedback` ("Restoring `digest_feedback`" below). Then restore `owner_profile` from its backup and check its
    count and version against step 2, restore `owner_cv` from its backup and check it against step 2, and run step 4 of
    "Reverting `AddDigestItemSnapshots`" (it fills only snapshots
-   still empty) and check the snapshot count against step 2. `cost_approvals` is not restored: run `cost-project` again.
-6. **Start the writers** (the worker and the API) only when every restore of step 5 succeeded and every check passed.
-   Then delete the snapshot file, the profile backup and the CV backup.
+   still empty) and check the snapshot count against step 2. **Restore the scheduler pause**: when step 2 recorded
+   `paused = true`, run `scheduler pause` again (or
+   `UPDATE pipeline_scheduler SET paused = true, updated_at = now() WHERE id = 1;`) and check
+   `SELECT paused FROM pipeline_scheduler WHERE id = 1;` reads `true` — `migrate` reseeded the row as not paused.
+   `cost_approvals` is not restored: run `cost-project` again.
+6. **Start the writers** (the worker and the API) only when every restore of step 5 succeeded, every check passed and
+   the scheduler pause recorded in step 2 is restored. Then delete the snapshot file, the profile backup and the CV backup.
 
 Tables whose rows survived a revert are never reloaded.
 
-## Reverting `AddOfferSearchIndexes` (deliberate rollback)
+## Reverting `AddPgvectorStorage` (deliberate rollback)
 
 This is the latest migration, and the first revert of every older rollback ("The rollback procedure" above).
+Its `Down` **drops only `profile_embeddings`**; every other table and its rows are kept, and the `vector`
+extension stays installed (`AddOfferSearchIndexes` created it, and it may predate both migrations). Nothing
+writes `profile_embeddings` until #116, so the table is empty and nothing needs a backup; once it holds rows,
+back it up before reverting, as for any dropped table. Stop the writers first, then, with the EF Core tools:
+
+```bash
+dotnet ef database update AddOfferSearchIndexes --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
+```
+
+or the same in plain SQL:
+
+```sql
+BEGIN;
+DROP TABLE profile_embeddings;
+DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddPgvectorStorage';
+COMMIT;
+```
+
+When this is a prerequisite of an older rollback, run only the command above and go on with the next section.
+Otherwise `migrate` applies it again and recreates `profile_embeddings` empty, so no restore is needed. The
+API's `/health` answers 503 while the schema is behind the build.
+
+## Reverting `AddOfferSearchIndexes` (deliberate rollback)
+
+It is reverted right after `AddPgvectorStorage`, and is the second revert of every older rollback ("The rollback procedure" above).
 Its `Down` **drops only the search columns and their machinery**: `offers.search_vector` and its GIN index,
 `offer_embeddings.embedding` and its HNSW index, the `offer_embeddings_sync_vector` trigger and the
 `sync_offer_embedding_vector` and `offer_search_skills_text` functions. Every row of every table is kept —
@@ -657,13 +734,14 @@ COMMIT;
 ```
 
 When this is a prerequisite of an older rollback, run only the command above and go on with the next section.
-Otherwise `migrate` applies it again: it recreates the columns, indexes, trigger and functions, backfills
+Otherwise, from the latest schema, revert `AddPgvectorStorage` first (its section): the EF command above would
+otherwise run its `Down` too. Then `migrate` applies it again: it recreates the columns, indexes, trigger and functions, backfills
 `embedding` from the kept `real[]` vectors and regenerates every `search_vector`, so no restore is needed.
 The API's `/health` answers 503 while the schema is behind the build.
 
 ## Reverting `AddPipelineScheduler` (deliberate rollback)
 
-It is reverted right after `AddOfferSearchIndexes`, and is the second revert of every older rollback ("The rollback procedure" above). Its
+It is reverted right after `AddOfferSearchIndexes`, and is the third revert of every older rollback ("The rollback procedure" above). Its
 `Down` **drops `pipeline_scheduler`** (the paused flag; with it gone the scheduler is never paused); every other table
 and its rows are kept, and nothing needs a backup. Stop the worker first, then, with the EF Core tools:
 
@@ -681,12 +759,15 @@ COMMIT;
 ```
 
 When this is a prerequisite of an older rollback, run only the command above and go on with the next section.
-Otherwise `migrate` applies it again and seeds the row as not paused; run `scheduler pause` again if it was paused.
+Otherwise, record the pause before reverting (`SELECT paused FROM pipeline_scheduler WHERE id = 1;`, step 2 of
+"The rollback procedure"): `migrate` applies the migration again and seeds the row as not paused, so when it
+was paused, run `scheduler pause` again and check the flag reads `true` before starting the worker (step 5 of
+"The rollback procedure").
 The API's `/health` answers 503 while the schema is behind the build.
 
 ## Reverting `AddOwnerCv` (deliberate rollback)
 
-It is reverted right after `AddPipelineScheduler`, and is the third revert of every older rollback. Its
+It is reverted right after `AddPipelineScheduler`, and is the fourth revert of every older rollback. Its
 `Down` **drops `owner_cv` and the stored CV**; every other table and its rows are kept. Stop every writer first (the
 API writes the table), back up `owner_cv` ("The owner's CV: `owner_cv`" above), then, with the EF Core tools:
 
@@ -705,7 +786,8 @@ COMMIT;
 
 When this is a prerequisite of an older rollback, run only the command above and go on with the next section.
 Otherwise, apply it again with `migrate`, restore `owner_cv` from its backup (or upload the CV again on `/cv`) and
-check it, before starting the writers.
+check it, and restore the scheduler pause if it was paused (step 5 of "The rollback procedure"), before starting the
+writers.
 
 ## Reverting `AddDigestItemSnapshots` (deliberate rollback)
 
@@ -753,10 +835,11 @@ private backup directory and delete it once the restore is verified.
    COMMIT;
    SQL
    ```
-   The count must equal the one from step 2. Then delete `digest-item-snapshots.csv` and start the writers.
+   The count must equal the one from step 2. Then delete `digest-item-snapshots.csv`, restore the scheduler pause if it
+was paused (step 5 of "The rollback procedure"), and start the writers.
 
 When the rollback goes further back (the sections below), follow "The rollback procedure" above: this revert comes
-after `AddOfferSearchIndexes`, `AddPipelineScheduler` and `AddOwnerCv` are reverted, once the one dump, the snapshot
+after `AddPgvectorStorage`, `AddOfferSearchIndexes`, `AddPipelineScheduler` and `AddOwnerCv` are reverted, once the one dump, the snapshot
 file and the `owner_profile` backup are taken; run only the revert command
 (step 3), then go on with the next section. Step 4 here runs at the end of its step 5, once `digest_items` holds its
 rows again.
@@ -782,24 +865,22 @@ COMMIT;
 
 When this is a prerequisite of an older rollback, run only the command above and go on with the next section.
 Otherwise, apply it again with `migrate` (which also applies `AddDigestItemSnapshots`), restore `owner_profile` from its
-backup and check it, then run step 4 of "Reverting `AddDigestItemSnapshots`", before starting the writers.
+backup and check it, then run step 4 of "Reverting `AddDigestItemSnapshots`", and restore the scheduler pause if it was
+paused (step 5 of "The rollback procedure"), before starting the writers.
 
 ## Reverting `AddCostApprovals` (deliberate rollback)
 
-It is a prerequisite revert of every older rollback below, after `AddOfferSearchIndexes`, `AddPipelineScheduler`,
-`AddOwnerCv`, `AddDigestItemSnapshots` and
-`AddOwnerProfile` ("The rollback procedure" above). Its `Down` **drops
-`cost_approvals` and every recorded approval**; the twelve other tables and their rows are kept. Approvals are not
+It is a prerequisite revert of every older rollback below, run after the newer migrations in the shared prerequisite
+sequence ("The rollback procedure" above, step 3). Its `Down` **drops
+`cost_approvals` and every recorded approval**; every table still present at that point keeps its rows. Approvals are not
 restored: once the migration is applied again the table is empty, so run `cost-project` again in each environment that
 needs one (and if it rejects the current settings, correct them and run it again). Reverting it alone still follows
-"The rollback procedure" above: from the latest schema, `AddOfferSearchIndexes`, `AddPipelineScheduler`, `AddOwnerCv`,
-`AddDigestItemSnapshots` and `AddOwnerProfile`
-are reverted first, after `owner_cv`, the snapshots and `owner_profile` are saved, and all three are restored after
-`migrate`.
+"The rollback procedure" above: the newer migrations are reverted first, after `owner_cv`, the snapshots and
+`owner_profile` are saved and the scheduler pause is recorded, and all of them are restored after `migrate`.
 
 When it is a prerequisite revert of an older rollback (the sections below), that rollback has already stopped
-every writer, taken and verified the one dump at the latest schema, saved `owner_cv`, the snapshots and `owner_profile`, and
-reverted the five newer migrations: run only the command below and go back to that section. Do not take the dump again, here or later in
+every writer, taken and verified the one dump at the latest schema, saved `owner_cv`, the snapshots and `owner_profile`,
+recorded the scheduler pause, and reverted the newer migrations: run only the command below and go back to that section. Do not take the dump again, here or later in
 the rollback: a dump taken after this revert holds no `cost_approvals`, and written to
 `$HOME/jobradar-backups/jobradar-before-revert.dump` it would overwrite the only copy that has its rows. With the EF
 Core tools:
@@ -830,8 +911,8 @@ The ratings are never given up: after `migrate` applies `AddDigestFeedback` agai
 
 Stop the worker and the API first (every instance): an API deployed before #62 writes
 `digest_feedback`, and a click handled during the revert would be lost. Take and verify the dump
-(steps 1–3 of "Reverting all offer migrations") at the latest schema, before any revert, and save `owner_cv`, the snapshots
-and `owner_profile` ("The rollback procedure" above). **Prerequisite reverts: `AddOfferSearchIndexes`, then `AddPipelineScheduler`, then `AddOwnerCv`, then `AddDigestItemSnapshots`, then
+(steps 1–3 of "Reverting all offer migrations") at the latest schema, before any revert, and save `owner_cv`, the snapshots,
+`owner_profile` and the scheduler pause ("The rollback procedure" above). **Prerequisite reverts: `AddPgvectorStorage`, then `AddOfferSearchIndexes`, then `AddPipelineScheduler`, then `AddOwnerCv`, then `AddDigestItemSnapshots`, then
 `AddOwnerProfile`, then `AddCostApprovals`**: only then run their revert commands, and take no second dump. Then, with the EF Core tools:
 
 ```bash
@@ -849,7 +930,7 @@ COMMIT;
 
 When this revert is a prerequisite of an older rollback (the sections below), the dump is
 already taken: run only the command above and go back to that section, which finishes with the
-reapply and restore. Otherwise, apply the migration again, restore the ratings, then `owner_profile` and the snapshots
+reapply and restore. Otherwise, apply the migration again, restore the ratings, then `owner_profile`, the snapshots and the scheduler pause
 (step 5 of "The rollback procedure"):
 
 ```bash
@@ -890,7 +971,7 @@ on a different offer.
 Stop the worker and the API first (every instance), so no digest is composed and no feedback is
 handled while you revert. Take and verify the dump (steps 1–3 of "Reverting all offer
 migrations") at the latest schema, before any revert, even when both digest tables are empty, and save `owner_cv`, the
-snapshots and `owner_profile` ("The rollback procedure" above). **Prerequisite reverts: `AddOfferSearchIndexes`, then `AddPipelineScheduler`, then `AddOwnerCv`, then `AddDigestItemSnapshots`, then
+snapshots, `owner_profile` and the scheduler pause ("The rollback procedure" above). **Prerequisite reverts: `AddPgvectorStorage`, then `AddOfferSearchIndexes`, then `AddPipelineScheduler`, then `AddOwnerCv`, then `AddDigestItemSnapshots`, then
 `AddOwnerProfile`, then `AddCostApprovals`, then `AddDigestFeedback`.** Run only their revert commands (EF or SQL, from their
 sections above), in that order, and take no second dump; do not run
 `migrate` or restore anything yet. Then, with the EF Core tools:
@@ -916,7 +997,7 @@ When this revert is a prerequisite of an older rollback (the sections below), th
 already taken: run only the command above and go back to that section, which finishes with the
 reapply and restore. Otherwise, apply the migration again (this applies `AddDigests` and
 `AddDigestFeedback`) and restore the digest tables, as the next section says, then
-`digest_feedback` ("Restoring `digest_feedback`" above), then `owner_profile` and the snapshots (step 5 of "The rollback
+`digest_feedback` ("Restoring `digest_feedback`" above), then `owner_profile`, the snapshots and the scheduler pause (step 5 of "The rollback
 procedure"). This is not optional, even when the
 tables were empty before the revert: the restore also sets back the two sequence positions.
 
@@ -1002,9 +1083,9 @@ any other.
 
 1. **Stop every writer and take the one dump.** Stop the worker and the API (every instance) and
    take and verify the dump at the latest schema (steps 1–3 of "Reverting all offer migrations"),
-   before any table is dropped ("One dump for every rollback"), and save `owner_cv`, the snapshots and `owner_profile` ("The
+   before any table is dropped ("One dump for every rollback"), and save `owner_cv`, the snapshots, `owner_profile` and the scheduler pause ("The
    rollback procedure", step 2). Take no other dump in this rollback.
-2. **Prerequisite reverts: `AddOfferSearchIndexes`, then `AddPipelineScheduler`, then `AddOwnerCv`, then `AddDigestItemSnapshots`, then `AddOwnerProfile`, then `AddCostApprovals`, then
+2. **Prerequisite reverts: `AddPgvectorStorage`, then `AddOfferSearchIndexes`, then `AddPipelineScheduler`, then `AddOwnerCv`, then `AddDigestItemSnapshots`, then `AddOwnerProfile`, then `AddCostApprovals`, then
    `AddDigestFeedback`, then `AddDigests`.** Run only their
    revert commands (EF or SQL, from their sections above), in that order, with the dump of step 1.
    Take no dump in between. Do not run `migrate` or
@@ -1036,7 +1117,7 @@ with their sections: they finish with the reapply and restore. Otherwise:
    ConnectionStrings__JobRadar='…' dotnet run --project src/JobRadar.Worker -- migrate
    ```
 
-   This applies `AddOfferScores`, `AddDigests` and `AddDigestFeedback` again. Then restore
+   This applies `AddOfferScores`, `AddDigests`, `AddDigestFeedback` and every newer migration up to `AddPgvectorStorage` again. Then restore
    `offer_scores`; this is required, even if it was empty in the dump. Restore **only**
    `offer_scores` (`--disable-triggers` is not needed: its foreign key's target, `offers`, still
    holds every row):
@@ -1066,8 +1147,8 @@ with their sections: they finish with the reapply and restore. Otherwise:
    with the same dump: `digests` then `digest_items`, both sequences with the dumped position as
    a lower bound, both counts and sequences checked against step 3 of "Reverting all offer migrations". This is
    required, even if the digest tables were empty. Then restore `digest_feedback` ("Restoring
-   `digest_feedback`" above), then `owner_profile` and the snapshots (step 5 of "The rollback procedure"). Start the
-   worker and the API only when all of this holds, and the `owner_profile` and snapshot checks have passed: every
+   `digest_feedback`" above), then `owner_profile`, the snapshots and the scheduler pause (step 5 of "The rollback procedure"). Start the
+   worker and the API only when all of this holds, and the `owner_profile`, snapshot and scheduler-pause checks have passed: every
    `pg_restore` of steps 4 and 5 (`offer_scores`, `digests`, `digest_items`, `digest_feedback`)
    has succeeded; the `offer_scores` and six offer table count checks of step 4 have passed; and
    the digest counts, the digest sequences and the `digest_feedback` count have passed their
@@ -1094,12 +1175,12 @@ whose count matches step 3 of "Reverting all offer migrations" is verified even 
 
 1. **Stop every writer and take the one dump.** Stop the worker and the API (every instance) and
    take and verify the dump at the latest schema (steps 1–3 of "Reverting all offer migrations"),
-   before any table is dropped ("One dump for every rollback"), and save `owner_cv`, the snapshots and `owner_profile` ("The
+   before any table is dropped ("One dump for every rollback"), and save `owner_cv`, the snapshots, `owner_profile` and the scheduler pause ("The
    rollback procedure", step 2). Take no other dump in this
    rollback, not even when the database reaches the `AddOfferEmbeddings` schema: by then the
    digest tables and `offer_scores` are gone, and a dump written over
    `$HOME/jobradar-backups/jobradar-before-revert.dump` would destroy the only copy of them.
-2. **Prerequisite reverts: `AddOfferSearchIndexes`, then `AddPipelineScheduler`, then `AddOwnerCv`, then `AddDigestItemSnapshots`, then `AddOwnerProfile`, then `AddCostApprovals`, then
+2. **Prerequisite reverts: `AddPgvectorStorage`, then `AddOfferSearchIndexes`, then `AddPipelineScheduler`, then `AddOwnerCv`, then `AddDigestItemSnapshots`, then `AddOwnerProfile`, then `AddCostApprovals`, then
    `AddDigestFeedback`, then `AddDigests`, then `AddOfferScores`.** Run only their revert commands
    (EF or SQL, from their sections above), in that order. Do not run `migrate` or restore anything
    in between.
@@ -1133,7 +1214,7 @@ preflight and never enter its standalone path. It finishes with the reapply and 
    ```
 
    This applies `AddOfferEmbeddings`, `AddOfferScores`, `AddDigests`, `AddDigestFeedback` and every newer
-   migration up to `AddOfferSearchIndexes` again, which recreates the search columns and the sync trigger.
+   migration up to `AddPgvectorStorage` again, which recreates the search columns, the sync trigger and `profile_embeddings`.
    Then restore both tables this revert dropped; this is required, even if they were
    empty in the dump. Restore **only** `offer_embeddings` and then `offer_scores` (their
    foreign key's target, `offers`, still holds every row). Run the second `pg_restore` only after
@@ -1169,8 +1250,8 @@ preflight and never enter its standalone path. It finishes with the reapply and 
    with the same dump: `digests` then `digest_items`, both sequences with the dumped position as
    a lower bound, both counts and sequences checked against step 3 of "Reverting all offer migrations". This is
    required, even if the digest tables were empty. Then restore `digest_feedback` ("Restoring
-   `digest_feedback`" above), then `owner_profile` and the snapshots (step 5 of "The rollback procedure"). Start the
-   worker and the API only when all of this holds, and the `owner_profile` and snapshot checks have passed: every
+   `digest_feedback`" above), then `owner_profile`, the snapshots and the scheduler pause (step 5 of "The rollback procedure"). Start the
+   worker and the API only when all of this holds, and the `owner_profile`, snapshot and scheduler-pause checks have passed: every
    `pg_restore` of steps 4 and 5 (`offer_embeddings`, `offer_scores`, `digests`, `digest_items`,
    `digest_feedback`) has succeeded; the six offer table count checks of step 4 have passed; and
    the digest counts, the digest sequences and the `digest_feedback` count have passed their
@@ -1213,9 +1294,9 @@ psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
 
 Then follow **exactly one** of the two paths:
 
-- it ends in `_AddOfferSearchIndexes` (the latest schema), `_AddPipelineScheduler`, `_AddOwnerCv`, `_AddDigestItemSnapshots`, `_AddOwnerProfile` or `_AddCostApprovals`:
-  the **combined path** below. Revert nothing yet: its step 1 takes the one dump and saves `owner_cv`, the snapshots
-  and `owner_profile` (where applied) first, and its step 2 reverts from the newest applied migration down, with no
+- it ends in `_AddPgvectorStorage` (the latest schema), `_AddOfferSearchIndexes`, `_AddPipelineScheduler`, `_AddOwnerCv`, `_AddDigestItemSnapshots`, `_AddOwnerProfile` or `_AddCostApprovals`:
+  the **combined path** below. Revert nothing yet: its step 1 takes the one dump and saves `owner_cv`, the snapshots,
+  `owner_profile` and the scheduler pause (where applied) first, and its step 2 reverts from the newest applied migration down, with no
   second dump;
 - it ends in `_AddDigestFeedback` (`AddCostApprovals` was never applied): the **combined path** below, whose step 2
   then starts at `AddDigestFeedback`;
@@ -1231,12 +1312,12 @@ can be brought back only from the combined path's dump. Finish the combined path
 
 1. **Stop every writer and take the one dump.** Stop the worker and the API (every instance) and
    take and verify the dump at the latest schema (steps 1–3 of "Reverting all offer migrations"),
-   before any table is dropped ("One dump for every rollback"), and save `owner_cv`, the snapshots and `owner_profile` ("The
+   before any table is dropped ("One dump for every rollback"), and save `owner_cv`, the snapshots, `owner_profile` and the scheduler pause ("The
    rollback procedure", step 2). Take no other dump in this
    rollback, not even when the database reaches the `AddOfferExtractions` schema: by then the
    digest tables, `offer_scores` and `offer_embeddings` are gone, and a dump written over
    `$HOME/jobradar-backups/jobradar-before-revert.dump` would destroy the only copy of them.
-2. **Prerequisite reverts: `AddOfferSearchIndexes`, then `AddPipelineScheduler`, then `AddOwnerCv`, then `AddDigestItemSnapshots`, then `AddOwnerProfile`, then `AddCostApprovals` (each when it
+2. **Prerequisite reverts: `AddPgvectorStorage`, then `AddOfferSearchIndexes`, then `AddPipelineScheduler`, then `AddOwnerCv`, then `AddDigestItemSnapshots`, then `AddOwnerProfile`, then `AddCostApprovals` (each when it
    is applied), then `AddDigestFeedback`, then `AddDigests`, then `AddOfferScores`, then `AddOfferEmbeddings`.** Run
    only their revert commands (EF or SQL, from their sections above), in that order. Do not run
    `migrate` or restore anything in between.
@@ -1266,7 +1347,7 @@ can be brought back only from the combined path's dump. Finish the combined path
    ```
 
    This applies `AddOfferExtractions`, `AddOfferEmbeddings`, `AddOfferScores`, `AddDigests`,
-   `AddDigestFeedback` and every newer migration up to `AddOfferSearchIndexes` again. Then restore all three tables this revert dropped; this is
+   `AddDigestFeedback` and every newer migration up to `AddPgvectorStorage` again. Then restore all three tables this revert dropped; this is
    required, even if they were empty in the dump. Restore **only** `offer_extractions`, then
    `offer_embeddings`, then `offer_scores` (their foreign keys' targets, `raw_offers` and
    `offers`, still hold every row; none of them has an identity sequence). The loop stops at the
@@ -1304,8 +1385,8 @@ can be brought back only from the combined path's dump. Finish the combined path
    with the same dump: `digests` then `digest_items`, both sequences with the dumped position as
    a lower bound, both counts and sequences checked against step 3 of "Reverting all offer migrations". This is
    required, even if the digest tables were empty. Then restore `digest_feedback` ("Restoring
-   `digest_feedback`" above), then `owner_profile` and the snapshots (step 5 of "The rollback procedure"). Start the
-   worker and the API only when all of this holds, and the `owner_profile` and snapshot checks have passed: every
+   `digest_feedback`" above), then `owner_profile`, the snapshots and the scheduler pause (step 5 of "The rollback procedure"). Start the
+   worker and the API only when all of this holds, and the `owner_profile`, snapshot and scheduler-pause checks have passed: every
    `pg_restore` of steps 4 and 5 (`offer_extractions`, `offer_embeddings`, `offer_scores`,
    `digests`, `digest_items`, `digest_feedback`) has succeeded; the six offer table count checks
    of step 4 have passed; and the digest counts, the digest sequences and the `digest_feedback`
