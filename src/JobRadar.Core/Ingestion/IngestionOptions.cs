@@ -35,6 +35,12 @@ public sealed class OfferSourceOptions
 
     /// <summary>The directory a <c>Fixture</c> source reads; required for an enabled fixture source.</summary>
     public string? Directory { get; set; }
+
+    /// <summary>Optional: the address a reader fetches (e.g. a feed URL), passed to the source verbatim.</summary>
+    public string? Address { get; set; }
+
+    /// <summary>Optional: the filter a reader applies, passed to the source verbatim.</summary>
+    public string? Filter { get; set; }
 }
 
 /// <summary>Rejects invalid ingestion settings at startup, naming the setting.</summary>

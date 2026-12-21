@@ -67,7 +67,9 @@ public sealed class OfferSourceRegistry(IOptions<IngestionOptions> options, IEnu
                     settings.UserAgent ?? string.Empty,
                     source.RateLimit,
                     source.Cadence,
-                    source.Directory)));
+                    source.Directory,
+                    source.Address,
+                    source.Filter)));
         }
 
         return sources;
