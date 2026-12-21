@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Not saved · Sources · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="sources.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, home">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Main">
+        <a href="/digests/latest">Latest</a>
+        <a href="/digests">Archive</a>
+        <a href="/profile">Profile</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Material</a>
+        <a href="/sources" aria-current="page">Sources</a>
+        <a href="/ask">Ask</a>
+      </nav>
+      <div class="session">
+        <span class="who" title="Signed in as">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Sign out</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>Sources · Not saved</p>
+        <h1>Where the radar <em>looks each morning.</em></h1>
+        <p class="lead">The job boards and feeds the daily run reads. Each row shows its settings and how its last fetch went.</p>
+
+        <div class="notice notice-stop" role="alert">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 7v6.5M12 16.6v.1" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+          <p><strong>Nothing was saved.</strong> Fix the field marked below and save again. Your stored sources are unchanged.</p>
+        </div>
+
+        <form class="source-form" id="editor" method="post" action="/sources">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <div class="panel">
+            <div class="form-head">
+              <h2 class="form-title">Add a source</h2>
+              <span class="panel-label">New source</span>
+            </div>
+
+            <div class="input-row">
+              <label class="input-label" for="name">Name</label>
+              <input class="field input-name" id="name" name="Name" type="text" maxlength="100" required value="Example Careers feed" aria-describedby="name-limit">
+              <div class="input-meta"><span class="count" id="name-limit"><strong>20</strong> of 100 characters</span></div>
+            </div>
+
+            <fieldset class="kind">
+              <legend>Kind</legend>
+              <div class="kind-options">
+                <label><input type="radio" name="Kind" value="JustJoinIt"><span><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 4L2.5 8l3 4M10.5 4l3 4-3 4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>justjoin.it</span></label>
+                <label><input type="radio" name="Kind" value="NoFluffJobs"><span><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 3.5h11L9.5 8.5V13l-3-1.5v-3z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>No Fluff Jobs</span></label>
+                <label><input type="radio" name="Kind" value="Rss" checked><span><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="4" cy="12" r="1.25" fill="currentColor"/><path d="M3 7.5a5.5 5.5 0 0 1 5.5 5.5M3 3a10 10 0 0 1 10 10" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>RSS / Atom</span></label>
+              </div>
+            </fieldset>
+
+            <div class="input-row">
+              <label class="input-label" for="url">Address</label>
+              <input class="field input-mono" id="url" name="Url" type="url" maxlength="2000" required aria-invalid="true" aria-describedby="url-error url-limit">
+              <p class="field-error" id="url-error">
+                <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 4.5V9M8 11.4v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                <span>Enter an absolute http or https address.</span>
+              </p>
+              <div class="input-meta"><span class="count" id="url-limit"><strong>31</strong> of 2,000 characters sent</span></div>
+            </div>
+
+            <div class="input-row">
+              <label class="input-label" for="filter">Filter <span class="opt">(optional)</span></label>
+              <input class="field input-mono" id="filter" name="Filter" type="text" maxlength="2000" placeholder="e.g. skills=.net,llm;remote=true" aria-describedby="filter-hint">
+              <p class="hint" id="filter-hint">Narrows what the board returns. Leave empty for a feed.</p>
+            </div>
+
+            <div class="switch-row">
+              <div class="switch-text">
+                <strong id="enabled-label">Enabled</strong>
+                <span id="enabled-hint">The daily run reads only enabled sources.</span>
+              </div>
+              <label class="switch">
+                <input type="checkbox" name="Enabled" value="true" checked aria-labelledby="enabled-label" aria-describedby="enabled-hint">
+                <span class="switch-track" aria-hidden="true"></span>
+              </label>
+            </div>
+
+            <div class="editor-foot">
+              <span class="count">Settings are never written to logs</span>
+              <div class="form-actions">
+                <button class="btn btn-primary" type="submit">Add source</button>
+              </div>
+            </div>
+          </div>
+        </form>
+
+        <section class="board" aria-labelledby="board-title">
+          <h2 class="board-head" id="board-title">Your sources · <strong>1</strong></h2>
+          <ul class="sources">
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 4L2.5 8l3 4M10.5 4l3 4-3 4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>justjoin.it</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Enabled</span>
+              </div>
+              <h3 class="source-name">justjoin.it · .NET and AI, Warsaw or remote</h3>
+              <dl class="settings">
+                <div><dt>Address</dt><dd>https://justjoin.it/job-offers/all-locations/net</dd></div>
+                <div><dt>Filter</dt><dd>skills=.net,llm;remote=true;experience=senior</dd></div>
+              </dl>
+              <p class="fetch fetch-ok">
+                <span class="fetch-label"><span class="dot dot-on" aria-hidden="true"></span>Last fetch</span>
+                <time datetime="2026-12-21T05:02:00Z">21 Dec 2026, 05:02 UTC</time>
+                <span><strong>148</strong> offers read</span>
+              </p>
+              <div class="source-actions">
+                <a class="link-btn" href="/sources?edit=4#editor" aria-label="Edit source: justjoin.it · .NET and AI, Warsaw or remote"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="4">
+                  <button class="link-btn link-delete" type="submit" aria-label="Remove source: justjoin.it · .NET and AI, Warsaw or remote"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Remove</button>
+                </form>
+              </div>
+            </li>
+          </ul>
+        </section>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/><line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/><circle class="blip" cx="24" cy="24" r="2.5"/></svg>
+          <span class="panel-label" id="usage-title">What a save needs</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Name</dt><dd>“Write a name.” Up to 100 characters.</dd></div>
+          <div><dt>Kind</dt><dd>“Choose justjoin.it, No Fluff Jobs or RSS / Atom.”</dd></div>
+          <div><dt>Address</dt><dd>“Enter an absolute http or https address.” Up to 2,000 characters.</dd></div>
+          <div><dt>Nothing saved</dt><dd>A refused save changes <strong>no</strong> stored source, and what you typed is never logged.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · private, single owner</div>
+  </footer>
+</body>
+</html>
