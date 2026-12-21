@@ -138,11 +138,10 @@ public sealed class HealthEndpointTests(PostgresContainerFixture postgres) : ICl
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task HealthTurns200WithoutRestartOnceAddCvVersionsIsApplied()
+    public async Task HealthTurns200WithoutRestartOnceTheNewestMigrationIsApplied()
     {
-        // #176 AC9: the database is at AddOwnerMaterial, so only AddCvVersions is pending; applying it turns /health
-        // from 503 to 200 on the same running host.
-        var db = await postgres.CreateDatabaseMigratedToAsync("AddOwnerMaterial");
+        // Only AddOfferSources is pending; applying it turns /health from 503 to 200 on the same running host.
+        var db = await postgres.CreateDatabaseMigratedToAsync("AddCvVersions");
         var logs = new CollectingLoggerProvider();
         await using var factory = CreateFactory(db, logs);
         using var client = factory.CreateClient();
@@ -154,7 +153,7 @@ public sealed class HealthEndpointTests(PostgresContainerFixture postgres) : ICl
 
         await using (var context = PostgresContainerFixture.NewContext(db))
         {
-            await context.GetService<IMigrator>().MigrateAsync("AddCvVersions");
+            await context.GetService<IMigrator>().MigrateAsync("AddOfferSources");
         }
 
         using var after = await client.GetAsync(HealthUri);
