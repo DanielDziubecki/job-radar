@@ -7,8 +7,8 @@ namespace JobRadar.Core.Digest;
 /// <summary>One published digest in the archive: its id, when it was composed (UTC) and how many offers it lists.</summary>
 public sealed record DigestSummary(long Id, DateTimeOffset ComposedAt, int OfferCount);
 
-/// <summary>One CV version's display metadata; the offer and upload together identify it.</summary>
-public sealed record DigestCvVersion(Guid UploadId, DateTimeOffset QueuedAt, CvVersionStatus Status);
+/// <summary>One CV version's display metadata; the offer and upload together identify it (and its download link).</summary>
+public sealed record DigestCvVersion(long OfferId, Guid UploadId, DateTimeOffset QueuedAt, CvVersionStatus Status);
 
 /// <summary>
 /// One listed offer as the digest pages show it. <see cref="CurrentOfferData"/> is true for an item recorded before
@@ -138,7 +138,7 @@ public sealed class DigestReader(OfferDbContext context, PrivateDataGuard guard)
             var versions = await context.CvVersions.AsNoTracking()
                 .Where(v => offerIds.Contains(v.OfferId))
                 .OrderByDescending(v => v.QueuedAt).ThenBy(v => v.UploadId)
-                .Select(v => new { v.OfferId, Version = new DigestCvVersion(v.UploadId, v.QueuedAt, v.Status) })
+                .Select(v => new { v.OfferId, Version = new DigestCvVersion(v.OfferId, v.UploadId, v.QueuedAt, v.Status) })
                 .ToListAsync(cancellationToken).ConfigureAwait(false);
             versionsByOffer = versions.GroupBy(v => v.OfferId)
                 .ToDictionary(g => g.Key, g => (IReadOnlyList<DigestCvVersion>)g.Select(v => v.Version).ToList());
