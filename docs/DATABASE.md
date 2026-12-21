@@ -1,7 +1,7 @@
 # Database: offer storage and migrations
 
 JobRadar stores offers, digests, ratings, cost approvals, the owner's profile, CV and material, the scheduler's
-state and the profile embeddings in Postgres in fifteen tables, created by fifteen EF Core
+state, the profile embeddings and the queued CV versions in Postgres in sixteen tables, created by sixteen EF Core
 migrations in `src/JobRadar.Core/Storage/Migrations`: `InitialOfferStorage` creates the first three,
 `AddOfferExtractions` adds `offer_extractions`, `AddOfferEmbeddings` adds `offer_embeddings`,
 `AddOfferScores` adds `offer_scores`, `AddDigests` adds `digests` and `digest_items`,
@@ -10,7 +10,8 @@ migrations in `src/JobRadar.Core/Storage/Migrations`: `InitialOfferStorage` crea
 `owner_cv`, `AddPipelineScheduler` adds `pipeline_scheduler`, `AddOfferSearchIndexes` enables the
 pgvector extension and adds the search columns and indexes to `offer_embeddings` and `offers` ("Search indexes" below),
 `AddPgvectorStorage` adds `profile_embeddings` ("Profile embeddings" below),
-`AddPipelineSchedulerLastRun` adds `pipeline_scheduler.last_run_started_at`, and `AddOwnerMaterial` (the latest) adds `owner_material`:
+`AddPipelineSchedulerLastRun` adds `pipeline_scheduler.last_run_started_at`, `AddOwnerMaterial` adds `owner_material`, and
+`AddCvVersions` (the latest) adds `owner_cv.upload_id` and `cv_versions` ("CV versions" below):
 
 | Table | Holds |
 | --- | --- |
@@ -25,8 +26,9 @@ pgvector extension and adds the search columns and indexes to `offer_embeddings`
 | `digest_feedback` | The 👍/👎 rating of a digest item, one row per item (`digest_item_id` is the key; deleted with its item): `vote` (`Up` or `Down`) and `recorded_at` (UTC), when the current vote was recorded. Personal data: never logged. See "Ratings: `digest_feedback`" below. |
 | `cost_approvals` | One row per approval the worker's `cost-project` command recorded: identity `id`, `environment`, `assumptions_hash` (lowercase SHA-256 hex of every assumption), `projected_monthly_usd`, `warning` (above 80% of the $30 budget), `breakdown` (`jsonb`: per step, its requests and USD a month), `created_at` (the clock truncated to whole microseconds, the column's precision) and `expires_at` (exactly 30 days later). No foreign keys; nothing private. See "Cost approvals: `cost_approvals`" below. |
 | `owner_profile` | The owner's profile, **at most one row** (`id` = 1, enforced by the check `CK_owner_profile_single_row`): `preferences` (the "What I'm looking for" text, at most 8,000 characters, LF line endings), `hard_filters` (`jsonb`, default `[]`; nothing writes it until M1-T9), `version` (`character(64)`, see below) and `updated_at` (UTC). Personal data: never logged. See "The owner's profile: `owner_profile`" below. |
-| `owner_cv` | The owner's current CV, **at most one row** (`id` = 1, enforced by the check `CK_owner_cv_single_row`): `content` (`bytea`, the uploaded file, at most 5 MB), `file_name`, `extracted_text` (the whole text), `content_type` (`Pdf` or `Docx`), `size_bytes`, `sha256` (`character(64)`, lowercase hex of `content`) and `uploaded_at` (UTC). Private data: never logged. See "The owner's CV: `owner_cv`" below. |
+| `owner_cv` | The owner's current CV, **at most one row** (`id` = 1, enforced by the check `CK_owner_cv_single_row`): `content` (`bytea`, the uploaded file, at most 5 MB), `file_name`, `extracted_text` (the whole text), `content_type` (`Pdf` or `Docx`), `size_bytes`, `sha256` (`character(64)`, lowercase hex of `content`), `uploaded_at` (UTC) and `upload_id` (`uuid`, default `gen_random_uuid()`: fresh for every accepted upload, even of identical bytes). Private data: never logged. See "The owner's CV: `owner_cv`" below. |
 | `owner_material` | The owner's projects and notes, one row per item: identity `id`, `kind` (`Project` or `Note`, enforced by the check `CK_owner_material_kind`), `title` (1–200 characters), `body` (1–20,000 characters, LF line endings) and `updated_at` (UTC). Private data: never logged. See "The owner's material: `owner_material`" below. |
+| `cv_versions` | One tailored CV version per offer and CV upload (key `(offer_id, upload_id)`; deleted with its offer): `status` (`Generating`, `Ready` or `Failed`), `source_text` (the CV's exact extracted text when it was queued), `result_text`, `evidence` (`jsonb`), `attempts` (default 0), `failure_reason` and `queued_at` (UTC). Private data: never logged. See "CV versions: `cv_versions`" below. |
 | `pipeline_scheduler` | The daily pipeline scheduler's state, **one row** (`id` = 1, check `CK_pipeline_scheduler_single_row`, seeded `(1, false)` by its migration): `paused`, `updated_at` (UTC) and `last_run_started_at` (UTC, null until the first due run). `paused` is set by `scheduler pause` / `scheduler resume`; while `paused` the worker skips its due runs (docs/RAILWAY.md, "Staging rehearsal"). `last_run_started_at` is set when a due scheduled run starts processing, even one then skipped while paused; `scheduler status` reports it, and the final staging check (docs/RAILWAY.md) compares it across the check. Manual `run-pipeline` runs never change it. A missing row means not paused. |
 | `profile_embeddings` | The profile embedding for the vector prefilter, one row per profile version and model (key `(profile_version, model)`): `profile_version` (`character(64)`: `owner_profile.version`, or the profile file's hash), `model` (the embedding model id), `text_hash` (`character(64)`, lowercase SHA-256 hex of the embedded profile text), `embedding` (dimensionless `vector`, NOT NULL) and `embedded_at` (UTC). No foreign key: the version may be a profile-file hash. Nothing writes it until the prefilter ticket (#116). See "Profile embeddings" below. |
 
@@ -207,6 +209,31 @@ Once `AddOwnerCv` is applied again, restore it with
 `pg_restore --data-only --table=owner_cv --exit-on-error --dbname=… "$HOME/jobradar-backups/owner-cv-before-revert.dump"`,
 check `SELECT file_name, size_bytes, sha256 FROM owner_cv;` against the source, and delete the dump; or skip the
 restore and upload the CV again on `/cv`.
+
+## CV versions: `cv_versions`
+
+Every accepted 👍 (`POST /digests/items/{id}/rating` with `vote=up`), whether or not the stored vote changed, queues
+one version in the rating's own transaction, while the private-data guard is open and a CV is stored: one row for the
+item's offer and the CV's current `upload_id`, `status` `Generating`, `source_text` the CV's exact `extracted_text` at
+that moment, `attempts` 0 and `queued_at` the vote's time. An existing row for that offer and upload is left as it is
+(`ON CONFLICT DO NOTHING`), so repeated, concurrent and cross-digest 👍 and 👍→👎→👍 leave one version; a new upload
+followed by 👍 adds one; 👎 removes none. Replacing the CV never changes a queued snapshot. While the guard is closed
+(production, or staging not opted in) the rating reads no CV and queues nothing.
+
+The Ready payload contract (written by the job runner, M1-T6; read by the download, M1-T8):
+
+- `Generating`: `source_text` set; `result_text`, `evidence` and `failure_reason` null.
+- `Ready`: `result_text` (`text`, the tailored CV) and `evidence` (`jsonb`, an array of exact excerpts of
+  `source_text`, in output order) set; `source_text` and `failure_reason` null.
+- `Failed` (final): `failure_reason` set (a fixed code, at most 100 characters, never model output); `source_text`,
+  `result_text` and `evidence` null.
+
+### Reverting `AddCvVersions`
+
+`Down` drops `cv_versions` (every queued and finished version) and the `owner_cv.upload_id` column, and nothing else:
+the current CV keeps every other column and the owner material is untouched. Applying it again recreates
+`cv_versions` empty and gives the stored CV a fresh `upload_id`, so the next 👍 on an offer queues a new version for
+it. Nothing else holds a version's text; regenerate rather than restore.
 
 ## The owner's material: `owner_material`
 
@@ -619,9 +646,9 @@ this; a contracting change needs its own plan across two deploys.
 
 ## Reverting all offer migrations
 
-Reverting to before `InitialOfferStorage` runs the `Down` of `AddOwnerMaterial`, then of `AddPipelineSchedulerLastRun`, then of `AddPgvectorStorage`, then of `AddOfferSearchIndexes`, then of `AddPipelineScheduler`, then of `AddOwnerCv`, then of `AddDigestItemSnapshots`, then of `AddOwnerProfile`, then of `AddCostApprovals`, then of `AddDigestFeedback`, then of
+Reverting to before `InitialOfferStorage` runs the `Down` of `AddCvVersions`, then of `AddOwnerMaterial`, then of `AddPipelineSchedulerLastRun`, then of `AddPgvectorStorage`, then of `AddOfferSearchIndexes`, then of `AddPipelineScheduler`, then of `AddOwnerCv`, then of `AddDigestItemSnapshots`, then of `AddOwnerProfile`, then of `AddCostApprovals`, then of `AddDigestFeedback`, then of
 `AddDigests`, then of `AddOfferScores`, then of `AddOfferEmbeddings`, then of `AddOfferExtractions`
-and then of `InitialOfferStorage`, and **drops `owner_material`, `profile_embeddings`, `pipeline_scheduler`, `owner_cv`, `owner_profile`, `cost_approvals`, `digest_feedback`, `digest_items`, `digests`,
+and then of `InitialOfferStorage`, and **drops `cv_versions`, `owner_material`, `profile_embeddings`, `pipeline_scheduler`, `owner_cv`, `owner_profile`, `cost_approvals`, `digest_feedback`, `digest_items`, `digests`,
 `offer_scores`, `offer_embeddings`, `offer_extractions`, `raw_offers`, `offers` and
 `offer_salary_ranges` with all their data**. `migrate` cannot revert. Reverting is a manual
 operator step with the EF Core tools, for example:
@@ -630,7 +657,7 @@ operator step with the EF Core tools, for example:
 dotnet ef database update 0 --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
 ```
 
-or the same in plain SQL, which is what the fifteen migrations' `Down` do. Back up `owner_material`, `owner_cv` and `owner_profile` first
+or the same in plain SQL, which is what the sixteen migrations' `Down` do. Back up `owner_material`, `owner_cv` and `owner_profile` first
 ("The owner's material", "The owner's CV" and "The owner's profile" above), and prove each backup restores before
 step 4: the scratch restore of step 3 covers the one dump, and each table backup needs its own scratch restore
 (or the verified one dump, which holds the same rows). `cost_approvals` references nothing. The dump
@@ -639,11 +666,14 @@ after that load the table is empty: run `cost-project` again in each environment
 whole-database restore at the end of that section brings its rows back. `digest_feedback` references
 `digest_items`, `digest_items` references `digests` and `offers`, `offer_scores` and
 `offer_embeddings` reference `offers` and `offer_extractions` references `raw_offers`, so they are
-dropped first, and all fifteen history entries go in the same transaction (`digest_items` is dropped whole, so the
+dropped first, and all sixteen history entries go in the same transaction (`digest_items` is dropped whole, so the
 snapshot columns go with it):
 
 ```sql
 BEGIN;
+DROP TABLE cv_versions;
+ALTER TABLE owner_cv DROP COLUMN upload_id;
+DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddCvVersions';
 DROP TABLE owner_material;
 DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddOwnerMaterial';
 ALTER TABLE pipeline_scheduler DROP COLUMN last_run_started_at;
@@ -858,11 +888,11 @@ Pass passwords through `PGPASSWORD` or a `~/.pgpass` file, never on the command 
 
 ## One dump for every rollback
 
-Every deliberate rollback below starts from the latest schema (`AddOwnerMaterial` applied), with one exception: the
+Every deliberate rollback below starts from the latest schema (`AddCvVersions` applied), with one exception: the
 standalone path of "Reverting `AddOfferExtractions`", for a database whose newest migration is `AddOfferExtractions`.
 That path has its own four-table dump (`jobradar-before-revert-extractions.dump`) and never uses or writes the one
 below. For every other rollback, take and verify the dump (steps 1–3 above) **once, before the first revert, that is
-before any `Down` runs (before `AddOwnerMaterial` is reverted)**, so it holds `owner_material`, `owner_cv`, `owner_profile`, `cost_approvals`,
+before any `Down` runs (before `AddCvVersions` is reverted)**, so it holds `cv_versions`, `owner_material`, `owner_cv`, `owner_profile`, `cost_approvals`,
 `digest_feedback`, `digests`, `digest_items` (with its snapshot columns), `offer_scores`, `offer_embeddings`,
 `offer_extractions` and `profile_embeddings` (empty until #116 writes it), and the positions of `digests_id_seq` and `digest_items_id_seq`. Every later step of the rollback reuses that same file: whenever a section below says to take
 and verify the dump and this rollback has already done so, skip that step and go on with the verified file. The
@@ -880,7 +910,7 @@ Every rollback of a migration older than `AddOwnerMaterial` (every one except th
 `AddOfferExtractions` path, which runs no `migrate` and restores only `offer_extractions`) follows these steps, in this
 order. The sections below give each migration's revert command and its restore; they never replace this order. Never
 run an EF `database update <older migration>` before step 2 is done: from the latest schema it runs the `Down` of
-every newer migration, `AddOwnerMaterial`, `AddPipelineSchedulerLastRun`, `AddPgvectorStorage`, `AddOfferSearchIndexes`, `AddPipelineScheduler`, `AddOwnerCv`, `AddDigestItemSnapshots` and `AddOwnerProfile` included, and drops the material, the CV, the
+every newer migration, `AddCvVersions`, `AddOwnerMaterial`, `AddPipelineSchedulerLastRun`, `AddPgvectorStorage`, `AddOfferSearchIndexes`, `AddPipelineScheduler`, `AddOwnerCv`, `AddDigestItemSnapshots` and `AddOwnerProfile` included, and drops the material, the CV, the
 snapshots and the saved profile before they are saved.
 
 0. **Read the actual latest schema** (the newest applied migration):
@@ -903,7 +933,7 @@ snapshots and the saved profile before they are saved.
    the scheduler pause, `SELECT paused FROM pipeline_scheduler WHERE id = 1;` — reapplying that migration seeds the
    row as **not paused**, so a recorded pause must be restored in step 5 before any writer starts.
 3. **Prerequisite reverts**, from the latest schema down to the migration being reverted, running only their revert
-   commands (EF or SQL): `AddOwnerMaterial` (its section), then `AddPipelineSchedulerLastRun` (its section), then `AddPgvectorStorage` (its section), then `AddOfferSearchIndexes` (its section), then `AddPipelineScheduler` (its section), then `AddOwnerCv` (its section), then `AddDigestItemSnapshots` (step 3 of its section), then `AddOwnerProfile` (its section), then
+   commands (EF or SQL): `AddCvVersions` ("Reverting `AddCvVersions`" above), then `AddOwnerMaterial` (its section), then `AddPipelineSchedulerLastRun` (its section), then `AddPgvectorStorage` (its section), then `AddOfferSearchIndexes` (its section), then `AddPipelineScheduler` (its section), then `AddOwnerCv` (its section), then `AddDigestItemSnapshots` (step 3 of its section), then `AddOwnerProfile` (its section), then
    `AddCostApprovals`, then `AddDigestFeedback`, then `AddDigests`, then each newer migration, in the order of the
    sections below. Their restore steps wait for step 5.
 4. **Revert the migration itself.**
@@ -927,7 +957,7 @@ Tables whose rows survived a revert are never reloaded.
 
 ## Reverting `AddOwnerMaterial` (deliberate rollback)
 
-This is the latest migration, and the first revert of every older rollback ("The rollback procedure" above). Its
+It is reverted right after `AddCvVersions`, and is the second revert of every older rollback ("The rollback procedure" above). Its
 `Down` **drops `owner_material` and every stored project and note**; every other table and its rows are kept. The
 material is private and cannot be recreated, so the backup and its proof come before the `Down`:
 
@@ -959,7 +989,7 @@ behind the build.
 
 ## Reverting `AddPipelineSchedulerLastRun` (deliberate rollback)
 
-It is reverted right after `AddOwnerMaterial`, and is the second revert of every older rollback ("The rollback procedure" above).
+It is reverted right after `AddOwnerMaterial`, and is the third revert of every older rollback ("The rollback procedure" above).
 Its `Down` **drops only `pipeline_scheduler.last_run_started_at`**: the paused flag and every row of every table are
 kept, and the column itself needs no backup (it is evidence the next due run records again).
 
@@ -992,7 +1022,7 @@ staging check cannot run. The API's `/health` answers 503 while the schema is be
 
 ## Reverting `AddPgvectorStorage` (deliberate rollback)
 
-It is reverted right after `AddPipelineSchedulerLastRun`, and is the third revert of every older rollback ("The rollback procedure" above).
+It is reverted right after `AddPipelineSchedulerLastRun`, and is the fourth revert of every older rollback ("The rollback procedure" above).
 Its `Down` **drops only `profile_embeddings`**; every other table and its rows are kept, and the `vector`
 extension stays installed (`AddOfferSearchIndexes` created it, and it may predate both migrations). Nothing
 writes `profile_embeddings` until #116, so the table is empty and nothing needs a backup; once it holds rows,
@@ -1025,7 +1055,7 @@ API's `/health` answers 503 while the schema is behind the build.
 
 ## Reverting `AddOfferSearchIndexes` (deliberate rollback)
 
-It is reverted right after `AddPgvectorStorage`, and is the fourth revert of every older rollback ("The rollback procedure" above).
+It is reverted right after `AddPgvectorStorage`, and is the fifth revert of every older rollback ("The rollback procedure" above).
 Its `Down` **drops only the search columns and their machinery**: `offers.search_vector` and its GIN index,
 `offer_embeddings.embedding` and its HNSW index, the `offer_embeddings_sync_vector` trigger and the
 `sync_offer_embedding_vector` and `offer_search_skills_text` functions. Every row of every table is kept —
@@ -1071,7 +1101,7 @@ The API's `/health` answers 503 while the schema is behind the build.
 
 ## Reverting `AddPipelineScheduler` (deliberate rollback)
 
-It is reverted right after `AddOfferSearchIndexes`, and is the fifth revert of every older rollback ("The rollback procedure" above). Its
+It is reverted right after `AddOfferSearchIndexes`, and is the sixth revert of every older rollback ("The rollback procedure" above). Its
 `Down` **drops `pipeline_scheduler`** (the paused flag; with it gone the scheduler is never paused); every other table
 and its rows are kept, and the scheduler state itself needs no backup.
 
@@ -1106,7 +1136,7 @@ The API's `/health` answers 503 while the schema is behind the build.
 
 ## Reverting `AddOwnerCv` (deliberate rollback)
 
-It is reverted right after `AddPipelineScheduler`, and is the sixth revert of every older rollback. Its
+It is reverted right after `AddPipelineScheduler`, and is the seventh revert of every older rollback. Its
 `Down` **drops `owner_cv` and the stored CV**; every other table and its rows are kept.
 
 **When `AddOwnerMaterial` is applied**, the EF command below also runs the `Down` of every newer migration,
