@@ -1,0 +1,207 @@
+using System.Security.Cryptography;
+
+namespace JobRadar.Core.Storage;
+
+/// <summary>The outcome of one fetch of a managed offer source.</summary>
+public enum OfferSourceFetchStatus
+{
+    /// <summary>The source was read successfully.</summary>
+    Succeeded,
+
+    /// <summary>The fetch failed; the failure reason is a fixed code.</summary>
+    Failed,
+}
+
+/// <summary>
+/// One fetch result to record against the archive key that was fetched: the UTC run time, the outcome, how many
+/// offers were read and an optional fixed failure reason code (at most <see cref="OfferSource.MaxFailureReasonLength"/> characters).
+/// </summary>
+public sealed record OfferSourceFetchResult(DateTimeOffset RunAt, OfferSourceFetchStatus Status, int OffersRead, string? FailureReason);
+
+/// <summary>
+/// A managed offer source the owner edits in the app (<c>offer_sources</c>): a display name, the generated archive
+/// key offers are stored under, its kind, URL, optional filter and enabled state, plus the last fetch outcome.
+/// The display name is not the archive key: renaming keeps the key, replacing the kind, URL or filter gets a fresh
+/// one, and archived offers are never deleted or rekeyed.
+/// </summary>
+public sealed class OfferSource
+{
+    /// <summary>
+    /// The prefix of every generated archive key. Reserved: no configured source name may start with it
+    /// (in any case), so configured, rehearsal and managed archives stay disjoint.
+    /// </summary>
+    public const string ArchiveKeyPrefix = "src-";
+
+    /// <summary>The RSS/Atom kind (#165).</summary>
+    public const string RssKind = "Rss";
+
+    /// <summary>The justjoin.it kind (#166).</summary>
+    public const string JustJoinItKind = "JustJoinIt";
+
+    /// <summary>The No Fluff Jobs kind (#167).</summary>
+    public const string NoFluffJobsKind = "NoFluffJobs";
+
+    /// <summary>The longest display name, in .NET characters.</summary>
+    public const int MaxDisplayNameLength = 100;
+
+    /// <summary>The longest failure reason code, in .NET characters.</summary>
+    public const int MaxFailureReasonLength = 100;
+
+    private static readonly string[] ManagedKinds = [RssKind, JustJoinItKind, NoFluffJobsKind];
+
+    private OfferSource()
+    {
+        DisplayName = string.Empty;
+        ArchiveKey = string.Empty;
+        Kind = string.Empty;
+        Url = string.Empty;
+    }
+
+    /// <summary>Creates a managed source with validated settings and a generated archive key. <paramref name="createdAt"/> must be in UTC.</summary>
+    public OfferSource(string displayName, string archiveKey, string kind, string url, string? filter, bool enabled, DateTimeOffset createdAt)
+    {
+        ValidateSettings(displayName, kind, url);
+        ArgumentException.ThrowIfNullOrWhiteSpace(archiveKey);
+        if (createdAt.Offset != TimeSpan.Zero)
+        {
+            throw new ArgumentException("The creation time must be in UTC.", nameof(createdAt));
+        }
+
+        DisplayName = displayName;
+        ArchiveKey = archiveKey;
+        Kind = CanonicalKind(kind);
+        Url = url;
+        Filter = filter;
+        Enabled = enabled;
+        CreatedAt = Truncate(createdAt);
+        UpdatedAt = Truncate(createdAt);
+    }
+
+    /// <summary>The database key.</summary>
+    public long Id { get; internal set; }
+
+    /// <summary>The name shown in the app; not unique and never the archive key.</summary>
+    public string DisplayName { get; private set; }
+
+    /// <summary>The generated key offers are archived under (<c>raw_offers.source</c>): 'src-' plus 12 lowercase hex characters.</summary>
+    public string ArchiveKey { get; private set; }
+
+    /// <summary>One of <see cref="RssKind"/>, <see cref="JustJoinItKind"/> and <see cref="NoFluffJobsKind"/>.</summary>
+    public string Kind { get; private set; }
+
+    /// <summary>The absolute http/https URL the source is read from.</summary>
+    public string Url { get; private set; }
+
+    /// <summary>The optional filter, opaque text whose format belongs to the kind's adapter.</summary>
+    public string? Filter { get; private set; }
+
+    /// <summary>Whether the daily worker fetches this source.</summary>
+    public bool Enabled { get; private set; }
+
+    /// <summary>When the row was created, in UTC.</summary>
+    public DateTimeOffset CreatedAt { get; private set; }
+
+    /// <summary>When the settings were last saved, in UTC.</summary>
+    public DateTimeOffset UpdatedAt { get; private set; }
+
+    /// <summary>When the last fetch ran, in UTC; null until the first result.</summary>
+    public DateTimeOffset? LastRunAt { get; private set; }
+
+    /// <summary>The last fetch outcome; null until the first result.</summary>
+    public OfferSourceFetchStatus? LastStatus { get; private set; }
+
+    /// <summary>How many offers the last fetch read; null until the first result.</summary>
+    public int? OffersRead { get; private set; }
+
+    /// <summary>The last fetch's fixed failure reason code; null until the first result and on success.</summary>
+    public string? FailureReason { get; private set; }
+
+    /// <summary>A fresh archive key: <see cref="ArchiveKeyPrefix"/> plus 12 lowercase hex characters.</summary>
+    public static string NewArchiveKey() => ArchiveKeyPrefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(6));
+
+    /// <summary>Changes the display name only; the archive key and every fetch-status value stay. <paramref name="updatedAt"/> must be in UTC.</summary>
+    public void Rename(string displayName, DateTimeOffset updatedAt)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(displayName);
+        if (displayName.Length > MaxDisplayNameLength)
+        {
+            throw new ArgumentException($"The display name is at most {MaxDisplayNameLength} characters.", nameof(displayName));
+        }
+
+        DisplayName = displayName;
+        UpdatedAt = Truncate(updatedAt);
+    }
+
+    /// <summary>Enables or disables the source; the archive key and every fetch-status value stay. <paramref name="updatedAt"/> must be in UTC.</summary>
+    public void SetEnabled(bool enabled, DateTimeOffset updatedAt)
+    {
+        Enabled = enabled;
+        UpdatedAt = Truncate(updatedAt);
+    }
+
+    /// <summary>
+    /// Replaces the kind, URL or filter: the row gets the fresh archive key <paramref name="archiveKey"/> and all four
+    /// fetch-status fields reset to null. Archived offers under the old key are untouched. <paramref name="updatedAt"/> must be in UTC.
+    /// </summary>
+    public void Replace(string kind, string url, string? filter, string archiveKey, DateTimeOffset updatedAt)
+    {
+        if (CanonicalKindOrNull(kind) is null)
+        {
+            throw new ArgumentException($"The kind must be one of {string.Join(", ", ManagedKinds)}.", nameof(kind));
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(url);
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new ArgumentException("The URL must be an absolute http or https URI.", nameof(url));
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(archiveKey);
+        Kind = CanonicalKind(kind);
+        Url = url;
+        Filter = filter;
+        ArchiveKey = archiveKey;
+        LastRunAt = null;
+        LastStatus = null;
+        OffersRead = null;
+        FailureReason = null;
+        UpdatedAt = Truncate(updatedAt);
+    }
+
+    /// <summary>Throws an <see cref="ArgumentException"/> naming the invalid setting when the settings can't be stored.</summary>
+    public static void ValidateSettings(string displayName, string kind, string url)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(displayName);
+        if (displayName.Length > MaxDisplayNameLength)
+        {
+            throw new ArgumentException($"The display name is at most {MaxDisplayNameLength} characters.", nameof(displayName));
+        }
+
+        if (CanonicalKindOrNull(kind) is null)
+        {
+            throw new ArgumentException($"The kind must be one of {string.Join(", ", ManagedKinds)}.", nameof(kind));
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(url);
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new ArgumentException("The URL must be an absolute http or https URI.", nameof(url));
+        }
+    }
+
+    /// <summary>The allow-list constant <paramref name="kind"/> names, compared case-insensitively.</summary>
+    public static string CanonicalKind(string kind) =>
+        CanonicalKindOrNull(kind) ?? throw new ArgumentException($"The kind must be one of {string.Join(", ", ManagedKinds)}.", nameof(kind));
+
+    private static string? CanonicalKindOrNull(string? kind) =>
+        ManagedKinds.FirstOrDefault(k => string.Equals(k, kind, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>To whole microseconds in UTC, as Postgres stores it.</summary>
+    private static DateTimeOffset Truncate(DateTimeOffset at)
+    {
+        var utc = at.ToUniversalTime();
+        return utc.AddTicks(-(utc.Ticks % TimeSpan.TicksPerMicrosecond));
+    }
+}

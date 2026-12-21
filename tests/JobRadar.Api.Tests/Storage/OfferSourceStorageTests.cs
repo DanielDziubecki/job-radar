@@ -1,0 +1,467 @@
+using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Storage;
+using Microsoft.EntityFrameworkCore;
+
+namespace JobRadar.Api.Tests.Storage;
+
+/// <summary>#163: the managed offer source store over Postgres (AC1–AC7).</summary>
+public sealed class OfferSourceStorageTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
+{
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AddingASourceStoresItsSettingsAndAGeneratedArchiveKeyWithNoFetchResult()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var store = new OfferSourceStore(context);
+            var added = await store.AddAsync("My RSS board", OfferSource.RssKind, "https://example.test/feed", "remote ok", enabled: true, CancellationToken.None);
+            Assert.Matches("^src-[0-9a-f]{12}$", added.ArchiveKey);
+            Assert.NotEqual("My RSS board", added.ArchiveKey);
+        }
+
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var rows = await new OfferSourceStore(fresh).ListAsync(CancellationToken.None);
+            var row = Assert.Single(rows);
+            Assert.Matches("^src-[0-9a-f]{12}$", row.ArchiveKey);
+            Assert.NotEqual("My RSS board", row.ArchiveKey);
+            Assert.Equal("My RSS board", row.DisplayName);
+            Assert.Equal(OfferSource.RssKind, row.Kind);
+            Assert.Equal("https://example.test/feed", row.Url);
+            Assert.Equal("remote ok", row.Filter);
+            Assert.True(row.Enabled);
+            Assert.Null(row.LastRunAt);
+            Assert.Null(row.LastStatus);
+            Assert.Null(row.OffersRead);
+            Assert.Null(row.FailureReason);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RecordingAResultForTheCurrentArchiveKeyStoresExactlyItsValues()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        string archiveKey;
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var added = await new OfferSourceStore(context).AddAsync("Board", OfferSource.RssKind, "https://example.test/feed", null, enabled: true, CancellationToken.None);
+            archiveKey = added.ArchiveKey;
+        }
+
+        var runAt = new DateTimeOffset(2026, 12, 26, 9, 0, 0, TimeSpan.Zero);
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await new OfferSourceStore(context).RecordFetchResultAsync(
+                archiveKey, new OfferSourceFetchResult(runAt, OfferSourceFetchStatus.Failed, 0, "http_error"), CancellationToken.None);
+        }
+
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var row = Assert.Single(await new OfferSourceStore(fresh).ListAsync(CancellationToken.None));
+            Assert.Equal(runAt, row.LastRunAt);
+            Assert.Equal(OfferSourceFetchStatus.Failed, row.LastStatus);
+            Assert.Equal(0, row.OffersRead);
+            Assert.Equal("http_error", row.FailureReason);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RecordingASucceededResultStoresNoFailureReason()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        string archiveKey;
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var added = await new OfferSourceStore(context).AddAsync("Board", OfferSource.JustJoinItKind, "https://example.test/api", null, enabled: true, CancellationToken.None);
+            archiveKey = added.ArchiveKey;
+        }
+
+        var runAt = new DateTimeOffset(2026, 12, 26, 6, 30, 0, TimeSpan.Zero);
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await new OfferSourceStore(context).RecordFetchResultAsync(
+                archiveKey, new OfferSourceFetchResult(runAt, OfferSourceFetchStatus.Succeeded, 7, null), CancellationToken.None);
+        }
+
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var row = Assert.Single(await new OfferSourceStore(fresh).ListAsync(CancellationToken.None));
+            Assert.Equal(runAt, row.LastRunAt);
+            Assert.Equal(OfferSourceFetchStatus.Succeeded, row.LastStatus);
+            Assert.Equal(7, row.OffersRead);
+            Assert.Null(row.FailureReason);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RecordingAResultForAnUnknownArchiveKeyChangesNothingAndDoesNotThrow()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await new OfferSourceStore(context).AddAsync("Board", OfferSource.RssKind, "https://example.test/feed", null, enabled: true, CancellationToken.None);
+        }
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await new OfferSourceStore(context).RecordFetchResultAsync(
+                "src-000000000000", new OfferSourceFetchResult(new DateTimeOffset(2026, 12, 26, 9, 0, 0, TimeSpan.Zero), OfferSourceFetchStatus.Succeeded, 3, null), CancellationToken.None);
+        }
+
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var row = Assert.Single(await new OfferSourceStore(fresh).ListAsync(CancellationToken.None));
+            Assert.Null(row.LastRunAt);
+            Assert.Null(row.LastStatus);
+            Assert.Null(row.OffersRead);
+            Assert.Null(row.FailureReason);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RenamingASourceKeepsItsArchiveKeyAndEveryFetchStatusValue()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        long id;
+        string archiveKey;
+        var runAt = new DateTimeOffset(2026, 12, 26, 9, 0, 0, TimeSpan.Zero);
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var store = new OfferSourceStore(context);
+            var added = await store.AddAsync("Old name", OfferSource.RssKind, "https://example.test/feed", "remote ok", enabled: true, CancellationToken.None);
+            id = added.Id;
+            archiveKey = added.ArchiveKey;
+            await store.RecordFetchResultAsync(archiveKey, new OfferSourceFetchResult(runAt, OfferSourceFetchStatus.Failed, 0, "http_error"), CancellationToken.None);
+        }
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            Assert.True(await new OfferSourceStore(context).EditAsync(id, "New name", OfferSource.RssKind, "https://example.test/feed", "remote ok", enabled: true, CancellationToken.None));
+        }
+
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var row = Assert.Single(await new OfferSourceStore(fresh).ListAsync(CancellationToken.None));
+            Assert.Equal("New name", row.DisplayName);
+            Assert.Equal(archiveKey, row.ArchiveKey);
+            Assert.Equal(runAt, row.LastRunAt);
+            Assert.Equal(OfferSourceFetchStatus.Failed, row.LastStatus);
+            Assert.Equal(0, row.OffersRead);
+            Assert.Equal("http_error", row.FailureReason);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [Trait("Category", "Integration")]
+    public async Task TogglingASourceKeepsItsArchiveKeyAndEveryFetchStatusValue(bool enabledAfterEdit)
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        long id;
+        string archiveKey;
+        var runAt = new DateTimeOffset(2026, 12, 26, 9, 0, 0, TimeSpan.Zero);
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var store = new OfferSourceStore(context);
+            var added = await store.AddAsync("Board", OfferSource.NoFluffJobsKind, "https://example.test/jobs", null, enabled: !enabledAfterEdit, CancellationToken.None);
+            id = added.Id;
+            archiveKey = added.ArchiveKey;
+            await store.RecordFetchResultAsync(archiveKey, new OfferSourceFetchResult(runAt, OfferSourceFetchStatus.Failed, 5, "http_error"), CancellationToken.None);
+        }
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            Assert.True(await new OfferSourceStore(context).EditAsync(id, "Board", OfferSource.NoFluffJobsKind, "https://example.test/jobs", null, enabledAfterEdit, CancellationToken.None));
+        }
+
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var row = Assert.Single(await new OfferSourceStore(fresh).ListAsync(CancellationToken.None));
+            Assert.Equal(enabledAfterEdit, row.Enabled);
+            Assert.Equal(archiveKey, row.ArchiveKey);
+            Assert.Equal(runAt, row.LastRunAt);
+            Assert.Equal(OfferSourceFetchStatus.Failed, row.LastStatus);
+            Assert.Equal(5, row.OffersRead);
+            Assert.Equal("http_error", row.FailureReason);
+        }
+    }
+
+    public static TheoryData<string, string, string?> ReplacementCases => new()
+    {
+        { OfferSource.JustJoinItKind, "https://example.test/feed", "remote ok" },
+        { OfferSource.RssKind, "https://example.test/other-feed", "remote ok" },
+        { OfferSource.RssKind, "https://example.test/feed", "onsite only" },
+    };
+
+    [Theory]
+    [MemberData(nameof(ReplacementCases))]
+    [Trait("Category", "Integration")]
+    public async Task ReplacingTheKindUrlOrFilterGetsAFreshKeyResetsStatusAndKeepsEveryColumnOfTheOldArchive(string kind, string url, string? filter)
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        long id;
+        string oldKey;
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var store = new OfferSourceStore(context);
+            var added = await store.AddAsync("Board", OfferSource.RssKind, "https://example.test/feed", "remote ok", enabled: true, CancellationToken.None);
+            id = added.Id;
+            oldKey = added.ArchiveKey;
+            await SeedArchiveAsync(context, oldKey);
+            await store.RecordFetchResultAsync(oldKey, new OfferSourceFetchResult(new DateTimeOffset(2026, 12, 26, 9, 0, 0, TimeSpan.Zero), OfferSourceFetchStatus.Failed, 1, "http_error"), CancellationToken.None);
+        }
+
+        var before = await ArchiveSnapshotAsync(connectionString, oldKey);
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var store = new OfferSourceStore(context);
+            var original = Assert.Single(await store.ListAsync(CancellationToken.None));
+            Assert.Equal("http_error", original.FailureReason);
+            Assert.True(await store.EditAsync(id, "Board", kind, url, filter, enabled: true, CancellationToken.None));
+        }
+
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var row = Assert.Single(await new OfferSourceStore(fresh).ListAsync(CancellationToken.None));
+            Assert.Equal(id, row.Id);
+            Assert.NotEqual(oldKey, row.ArchiveKey);
+            Assert.Matches("^src-[0-9a-f]{12}$", row.ArchiveKey);
+            Assert.Equal(kind, row.Kind);
+            Assert.Equal(url, row.Url);
+            Assert.Equal(filter, row.Filter);
+            Assert.Null(row.LastRunAt);
+            Assert.Null(row.LastStatus);
+            Assert.Null(row.OffersRead);
+            Assert.Null(row.FailureReason);
+        }
+
+        Assert.Equal(before, await ArchiveSnapshotAsync(connectionString, oldKey));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AStaleResultRecordedAfterAReplacementLeavesTheReplacementsStatusNull()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        long id;
+        string oldKey;
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var added = await new OfferSourceStore(context).AddAsync("Board", OfferSource.RssKind, "https://example.test/feed", null, enabled: true, CancellationToken.None);
+            id = added.Id;
+            oldKey = added.ArchiveKey;
+        }
+
+        string newKey;
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await new OfferSourceStore(context).EditAsync(id, "Board", OfferSource.RssKind, "https://example.test/other-feed", null, enabled: true, CancellationToken.None);
+            newKey = Assert.Single(await new OfferSourceStore(context).ListAsync(CancellationToken.None)).ArchiveKey;
+        }
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await new OfferSourceStore(context).RecordFetchResultAsync(
+                oldKey, new OfferSourceFetchResult(new DateTimeOffset(2026, 12, 26, 9, 0, 0, TimeSpan.Zero), OfferSourceFetchStatus.Succeeded, 4, null), CancellationToken.None);
+        }
+
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var row = Assert.Single(await new OfferSourceStore(fresh).ListAsync(CancellationToken.None));
+            Assert.Equal(newKey, row.ArchiveKey);
+            Assert.NotEqual(oldKey, row.ArchiveKey);
+            Assert.Null(row.LastRunAt);
+            Assert.Null(row.LastStatus);
+            Assert.Null(row.OffersRead);
+            Assert.Null(row.FailureReason);
+        }
+    }
+
+    /// <summary>Seeds one raw offer and its linked normalized offer under the archive key, through the context.</summary>
+    private static async Task SeedArchiveAsync(OfferDbContext context, string archiveKey)
+    {
+        var raw = new RawOffer(archiveKey, "x-1", new DateTimeOffset(2026, 12, 20, 8, 0, 0, TimeSpan.Zero), "Made-up offer https://example.test/1", new string('a', 64));
+        context.RawOffers.Add(raw);
+        await context.SaveChangesAsync();
+        context.Offers.Add(new Offer("Engineer", "https://example.test/1", raw.Id) { Company = "Fictional Co", RequiredSkills = { "C#" } });
+        await context.SaveChangesAsync();
+    }
+
+    /// <summary>Every column of the raw offer and its linked normalized offer under the key, read through a fresh context.</summary>
+    private static async Task<(string Raw, string Offer)> ArchiveSnapshotAsync(string connectionString, string archiveKey)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        var raw = await context.RawOffers.AsNoTracking().SingleAsync(r => r.Source == archiveKey);
+        var offer = await context.Offers.AsNoTracking().SingleAsync(o => o.RawOfferId == raw.Id);
+        var rawText = FormattableString.Invariant($"{raw.Id}|{raw.Source}|{raw.ExternalId}|{raw.FetchedAt.UtcTicks}|{raw.Payload}|{raw.ContentHash}");
+        var offerText = FormattableString.Invariant($"{offer.Id}|{offer.RawOfferId}|{offer.Title}|{offer.Url}|{offer.Company}|{offer.Seniority}|{string.Join(",", offer.ContractTypes)}|{offer.WorkMode}|{string.Join(",", offer.Locations)}|{string.Join(",", offer.RequiredSkills)}|{string.Join(",", offer.NiceToHaveSkills)}|{offer.PostedDate}|{offer.DedupGroupId}|{offer.SearchVector}");
+        return (rawText, offerText);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RemovingAndReAddingASourceGetsAFreshKeyAndKeepsEveryColumnOfTheOldArchive()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        long id;
+        string oldKey;
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var store = new OfferSourceStore(context);
+            var added = await store.AddAsync("Board", OfferSource.RssKind, "https://example.test/feed", "remote ok", enabled: true, CancellationToken.None);
+            id = added.Id;
+            oldKey = added.ArchiveKey;
+            await SeedArchiveAsync(context, oldKey);
+            await store.RecordFetchResultAsync(oldKey, new OfferSourceFetchResult(new DateTimeOffset(2026, 12, 26, 9, 0, 0, TimeSpan.Zero), OfferSourceFetchStatus.Succeeded, 1, null), CancellationToken.None);
+        }
+
+        var before = await ArchiveSnapshotAsync(connectionString, oldKey);
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            Assert.True(await new OfferSourceStore(context).RemoveAsync(id, CancellationToken.None));
+        }
+
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var store = new OfferSourceStore(fresh);
+            Assert.Null(await store.FindAsync(id, CancellationToken.None));
+            Assert.Empty(await store.ListAsync(CancellationToken.None));
+        }
+
+        string newKey;
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var readded = await new OfferSourceStore(context).AddAsync("Board", OfferSource.RssKind, "https://example.test/feed", "remote ok", enabled: true, CancellationToken.None);
+            newKey = readded.ArchiveKey;
+        }
+
+        Assert.NotEqual(oldKey, newKey);
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var row = Assert.Single(await new OfferSourceStore(fresh).ListAsync(CancellationToken.None));
+            Assert.Equal(newKey, row.ArchiveKey);
+            Assert.Null(row.LastRunAt);
+            Assert.Null(row.LastStatus);
+            Assert.Null(row.OffersRead);
+            Assert.Null(row.FailureReason);
+        }
+
+        Assert.Equal(before, await ArchiveSnapshotAsync(connectionString, oldKey));
+    }
+
+    public static TheoryData<string, string, string, string> InvalidSettings => new()
+    {
+        { "", OfferSource.RssKind, "https://example.test/feed", "displayName" },
+        { "   ", OfferSource.RssKind, "https://example.test/feed", "displayName" },
+        { new string('n', 101), OfferSource.RssKind, "https://example.test/feed", "displayName" },
+        { "Board", "Recording", "https://example.test/feed", "kind" },
+        { "Board", "", "https://example.test/feed", "kind" },
+        { "Board", OfferSource.RssKind, "", "url" },
+        { "Board", OfferSource.RssKind, "feed.xml", "url" },
+        { "Board", OfferSource.RssKind, "ftp://example.test/feed", "url" },
+    };
+
+    [Theory]
+    [MemberData(nameof(InvalidSettings))]
+    [Trait("Category", "Integration")]
+    public async Task AddingWithInvalidSettingsThrowsNamingTheSettingAndInsertsNothing(string displayName, string kind, string url, string expectedParam)
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+                new OfferSourceStore(context).AddAsync(displayName, kind, url, null, enabled: true, CancellationToken.None));
+            Assert.Equal(expectedParam, error.ParamName);
+        }
+
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            Assert.Empty(await new OfferSourceStore(fresh).ListAsync(CancellationToken.None));
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(InvalidSettings))]
+    [Trait("Category", "Integration")]
+    public async Task EditingWithInvalidSettingsThrowsNamingTheSettingAndChangesNothing(string displayName, string kind, string url, string expectedParam)
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        long id;
+        string archiveKey;
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var added = await new OfferSourceStore(context).AddAsync("Board", OfferSource.RssKind, "https://example.test/feed", "remote ok", enabled: true, CancellationToken.None);
+            id = added.Id;
+            archiveKey = added.ArchiveKey;
+        }
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+                new OfferSourceStore(context).EditAsync(id, displayName, kind, url, null, enabled: false, CancellationToken.None));
+            Assert.Equal(expectedParam, error.ParamName);
+        }
+
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var row = Assert.Single(await new OfferSourceStore(fresh).ListAsync(CancellationToken.None));
+            Assert.Equal("Board", row.DisplayName);
+            Assert.Equal(archiveKey, row.ArchiveKey);
+            Assert.Equal(OfferSource.RssKind, row.Kind);
+            Assert.Equal("https://example.test/feed", row.Url);
+            Assert.Equal("remote ok", row.Filter);
+            Assert.True(row.Enabled);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AddingRetriesPastKeysAlreadyUsedByTheArchiveAndByManagedSources()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        var archivedKey = OfferSource.ArchiveKeyPrefix + new string('a', 12);
+        var existingManagedKey = OfferSource.ArchiveKeyPrefix + new string('b', 12);
+        var freeKey = OfferSource.ArchiveKeyPrefix + new string('f', 12);
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var rawStore = new RawOfferStore(context);
+            var fetchedAt = new DateTimeOffset(2026, 12, 20, 8, 0, 0, TimeSpan.Zero);
+            foreach (var source in new[] { "fixture", "rehearsal", archivedKey })
+            {
+                await rawStore.AddAsync(new RawOffer(source, "x-1", fetchedAt, "Made-up offer https://example.test/1", new string('a', 64)), CancellationToken.None);
+            }
+
+            await new OfferSourceStore(context, () => existingManagedKey).AddAsync("Existing", OfferSource.RssKind, "https://example.test/feed", null, enabled: true, CancellationToken.None);
+        }
+
+        var candidates = new Queue<string>([archivedKey, existingManagedKey, freeKey]);
+        string storedKey;
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var store = new OfferSourceStore(context, candidates.Dequeue);
+            storedKey = (await store.AddAsync("New board", OfferSource.RssKind, "https://example.test/feed", null, enabled: true, CancellationToken.None)).ArchiveKey;
+        }
+
+        Assert.Equal(freeKey, storedKey);
+        Assert.Empty(candidates);
+        string[] configuredNames = ["fixture"];
+        Assert.DoesNotContain(storedKey, new[] { "fixture", "rehearsal", archivedKey, existingManagedKey }.Concat(configuredNames));
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var keys = (await new OfferSourceStore(fresh).ListAsync(CancellationToken.None)).Select(s => s.ArchiveKey).ToList();
+            Assert.Equal(2, keys.Count);
+            Assert.Contains(freeKey, keys);
+            Assert.Equal(2, keys.Distinct(StringComparer.Ordinal).Count());
+        }
+    }
+}
