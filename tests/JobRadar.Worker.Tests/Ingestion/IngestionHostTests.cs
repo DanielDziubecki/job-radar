@@ -125,6 +125,45 @@ public sealed class IngestionHostTests
     }
 
     [Fact]
+    public async Task HostStartsAndResolvesTheRssSourceWithItsConfiguredUrl()
+    {
+        const string url = "https://feeds.example.test/jobs.xml";
+        using var host = BuildHost(new FakeTimeProvider(), new RecordingIngestionJob(), new Dictionary<string, string?>
+        {
+            ["Ingestion:Sources:feed:Enabled"] = "true",
+            ["Ingestion:Sources:feed:Kind"] = "rss",
+            ["Ingestion:Sources:feed:Url"] = url,
+        });
+
+        await host.StartAsync();
+        await host.StopAsync();
+
+        var source = Assert.Single(host.Services.GetRequiredService<OfferSourceRegistry>().GetEnabledSources()).Create();
+        Assert.Equal("Rss", source.Settings.Kind);
+        Assert.Equal(url, source.Settings.Url);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("ftp://feeds.example.test/jobs.xml")]
+    [InlineData("jobs.xml")]
+    public async Task StartupRejectsAnEnabledRssSourceWithoutAnAbsoluteHttpUrl(string? url)
+    {
+        var job = new RecordingIngestionJob();
+        using var host = BuildHost(new FakeTimeProvider(), job, new Dictionary<string, string?>
+        {
+            ["Ingestion:Sources:feed:Enabled"] = "true",
+            ["Ingestion:Sources:feed:Kind"] = "Rss",
+            ["Ingestion:Sources:feed:Url"] = url,
+        });
+
+        var error = await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
+
+        Assert.Contains("Ingestion:Sources:feed:Url", error.Message, StringComparison.Ordinal);
+        Assert.Equal(0, job.Runs);
+    }
+
+    [Fact]
     public async Task HostStartsWithTheShippedSettingsAndTheFixtureSourceDisabled()
     {
         var job = new RecordingIngestionJob();
