@@ -159,13 +159,22 @@ internal sealed class OpenRouterChatClient(OpenRouterConnection connection, stri
 
         var limits = connection.Options.ChatLimits(step);
         OpenRouterConnection.RejectOverrides(model, options?.ModelId, options?.AdditionalProperties, options?.RawRepresentationFactory is not null);
+        // After configuration checks, require an explicit mark and use the same value for the wire policy.
+        var profileData = options.CarriesProfileData();
+        if (step == LlmSteps.Tailoring && !profileData)
+        {
+            throw new ArgumentException(
+                $"The {step} step requires WithProfileData() ({LlmProfileData.MarkerKey}).",
+                nameof(options));
+        }
+
         var sent = options?.Clone() ?? new ChatOptions();
         sent.ModelId = model;
         sent.AdditionalProperties = OpenRouterConnection.WithoutMarker(sent.AdditionalProperties);
         var maxOutput = Math.Min(sent.MaxOutputTokens is > 0 and var requested ? requested : limits.MaxOutputTokens, limits.MaxOutputTokens);
         sent.MaxOutputTokens = maxOutput;
 
-        var call = new LlmCallContext(model, options.CarriesProfileData(), includeUsage: true)
+        var call = new LlmCallContext(model, profileData, includeUsage: true)
         {
             Step = step,
             MaxInputBytes = limits.MaxInputTokens,

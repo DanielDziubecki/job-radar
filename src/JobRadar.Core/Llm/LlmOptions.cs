@@ -4,7 +4,7 @@ using Microsoft.Extensions.Configuration;
 namespace JobRadar.Core.Llm;
 
 /// <summary>
-/// Settings under <c>Llm</c>: <c>Llm:BaseUrl</c>, <c>Llm:Steps:{Extraction,Ranking,Screening}:Model</c> and
+/// Settings under <c>Llm</c>: <c>Llm:BaseUrl</c>, <c>Llm:Steps:{Extraction,Ranking,Screening,Tailoring}:Model</c> and
 /// <c>Llm:Embeddings:Model</c>. The API key is not a setting here: it comes only from
 /// <see cref="ILlmApiKeyProvider"/>. Model settings may be blank; a step fails only when it is used.
 /// </summary>
@@ -61,6 +61,7 @@ public sealed class LlmOptions
             "Extraction" => Steps.Extraction.Model,
             "Ranking" => Steps.Ranking.Model,
             "Screening" => Steps.Screening.Model,
+            "Tailoring" => Steps.Tailoring.Model,
             _ => null,
         };
         return string.IsNullOrWhiteSpace(model) ? null : model.Trim();
@@ -80,6 +81,7 @@ public sealed class LlmOptions
         {
             "Extraction" => (Limits.Extraction, LlmLimits.Extraction),
             "Screening" => (Limits.Screening, LlmLimits.Screening),
+            "Tailoring" => (Limits.Tailoring, LlmLimits.Tailoring),
             _ => (Limits.Ranking, LlmLimits.Ranking),
         };
         return new LlmChatLimits(
@@ -161,6 +163,7 @@ public sealed class LlmOptions
         LlmSteps.Extraction => "Extraction",
         LlmSteps.Ranking => "Ranking",
         LlmSteps.Screening => "Screening",
+        LlmSteps.Tailoring => "Tailoring",
         _ => throw new ArgumentOutOfRangeException(nameof(step), step, "Unknown LLM step."),
     };
 
@@ -189,6 +192,9 @@ public sealed class LlmLimitsOptions
 
     /// <summary>The screening chat limits.</summary>
     public LlmChatLimitsOptions Screening { get; set; } = new();
+
+    /// <summary>The tailoring chat limits.</summary>
+    public LlmChatLimitsOptions Tailoring { get; set; } = new();
 
     /// <summary>The embedding limits.</summary>
     public LlmEmbeddingLimitsOptions Embeddings { get; set; } = new();
@@ -238,6 +244,9 @@ public static class LlmLimits
     /// <summary>The screening defaults.</summary>
     public static LlmChatLimits Screening { get; } = new(64000, 256);
 
+    /// <summary>The tailoring defaults.</summary>
+    public static LlmChatLimits Tailoring { get; } = new(64000, 4096);
+
     /// <summary>The embedding defaults.</summary>
     public static LlmEmbeddingLimits Embeddings { get; } = new(8000, 16);
 
@@ -263,6 +272,7 @@ public static class LlmLimits
         LlmSteps.Extraction => "Extraction",
         LlmSteps.Ranking => "Ranking",
         LlmSteps.Screening => "Screening",
+        LlmSteps.Tailoring => "Tailoring",
         _ => throw new ArgumentOutOfRangeException(nameof(step), step, "Unknown LLM step."),
     };
 }
@@ -278,6 +288,9 @@ public sealed class LlmStepsOptions
 
     /// <summary>The screening step.</summary>
     public LlmModelOptions Screening { get; set; } = new();
+
+    /// <summary>The CV tailoring step.</summary>
+    public LlmModelOptions Tailoring { get; set; } = new();
 }
 
 /// <summary>One model setting.</summary>
@@ -298,6 +311,9 @@ public static class LlmSteps
 
     /// <summary>Cheap-model screening of offers before strong ranking.</summary>
     public const string Screening = "screening";
+
+    /// <summary>CV tailoring for one offer.</summary>
+    public const string Tailoring = "tailoring";
 }
 
 /// <summary>Thrown when an LLM step runs but a setting it needs (key, base URL or model) is missing or invalid.</summary>
@@ -335,7 +351,7 @@ public sealed class LlmInputTooLargeException : Exception
         Setting = setting;
     }
 
-    /// <summary>The step: extraction, ranking, screening or embeddings.</summary>
+    /// <summary>The step: extraction, ranking, screening, tailoring or embeddings.</summary>
     public string Step { get; }
 
     /// <summary>The limit setting.</summary>
