@@ -75,6 +75,54 @@ namespace JobRadar.Core.Storage.Migrations
                     b.ToTable("cost_approvals", (string)null);
                 });
 
+            modelBuilder.Entity("JobRadar.Core.Storage.CvVersion", b =>
+                {
+                    b.Property<long>("OfferId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("offer_id");
+
+                    b.Property<Guid>("UploadId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("upload_id");
+
+                    b.Property<int>("Attempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("attempts");
+
+                    b.Property<string>("Evidence")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("evidence");
+
+                    b.Property<string>("FailureReason")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("failure_reason");
+
+                    b.Property<DateTimeOffset>("QueuedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("queued_at");
+
+                    b.Property<string>("ResultText")
+                        .HasColumnType("text")
+                        .HasColumnName("result_text");
+
+                    b.Property<string>("SourceText")
+                        .HasColumnType("text")
+                        .HasColumnName("source_text");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("status");
+
+                    b.HasKey("OfferId", "UploadId");
+
+                    b.ToTable("cv_versions", (string)null);
+                });
+
             modelBuilder.Entity("JobRadar.Core.Storage.Digest", b =>
                 {
                     b.Property<long>("Id")
@@ -437,6 +485,12 @@ namespace JobRadar.Core.Storage.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("size_bytes");
 
+                    b.Property<Guid>("UploadId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("upload_id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
                     b.Property<DateTimeOffset>("UploadedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("uploaded_at");
@@ -481,7 +535,7 @@ namespace JobRadar.Core.Storage.Migrations
 
                     b.HasKey("Id");
 
-                    b.ToTable("owner_material", (string)null, t =>
+                    b.ToTable("owner_material", null, t =>
                         {
                             t.HasCheckConstraint("CK_owner_material_kind", "kind IN ('Project', 'Note')");
                         });
@@ -679,6 +733,15 @@ namespace JobRadar.Core.Storage.Migrations
                         .IsUnique();
 
                     b.ToTable("offer_salary_ranges", (string)null);
+                });
+
+            modelBuilder.Entity("JobRadar.Core.Storage.CvVersion", b =>
+                {
+                    b.HasOne("JobRadar.Core.Storage.Offer", null)
+                        .WithMany()
+                        .HasForeignKey("OfferId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("JobRadar.Core.Storage.DigestFeedback", b =>

@@ -5,7 +5,8 @@ namespace JobRadar.Core.Storage;
 
 /// <summary>
 /// The owner's current CV in the database (<c>owner_cv</c>): the one row (<see cref="SingletonId"/>) with the uploaded
-/// file's bytes, name, extracted text, type, size, lowercase SHA-256 and upload time. Private data: never logged.
+/// file's bytes, name, extracted text, type, size, lowercase SHA-256, upload time and upload identity. Private data:
+/// never logged.
 /// </summary>
 public sealed class OwnerCv
 {
@@ -44,6 +45,12 @@ public sealed class OwnerCv
     /// <summary>When it was uploaded, in UTC.</summary>
     public DateTimeOffset UploadedAt { get; private set; }
 
+    /// <summary>
+    /// The identity of this accepted upload: fresh on every <see cref="Create"/> and <see cref="Replace"/>, even for
+    /// identical bytes, so a CV version (<see cref="CvVersion"/>) names the exact upload it was queued from.
+    /// </summary>
+    public Guid UploadId { get; private set; }
+
     /// <summary>A new row for an extracted upload.</summary>
     public static OwnerCv Create(byte[] content, string fileName, CvContentType type, string text, DateTimeOffset uploadedAt)
     {
@@ -66,5 +73,6 @@ public sealed class OwnerCv
         Sha256 = Convert.ToHexStringLower(SHA256.HashData(content));
         var utc = uploadedAt.ToUniversalTime();
         UploadedAt = utc.AddTicks(-(utc.Ticks % TimeSpan.TicksPerMicrosecond));
+        UploadId = Guid.NewGuid();
     }
 }
