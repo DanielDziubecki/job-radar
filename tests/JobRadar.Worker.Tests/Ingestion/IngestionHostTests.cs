@@ -138,6 +138,73 @@ public sealed class IngestionHostTests
         Assert.Empty(host.Services.GetRequiredService<OfferSourceRegistry>().GetEnabledSources());
     }
 
+    [Fact]
+    public async Task HostStartsWithTheLegacyFixtureSettingsAndTheFixtureSourceGetsNoAddressOrFilter()
+    {
+        using var directory = new TempDirectory().WithSyntheticFixtures();
+        var job = new RecordingIngestionJob();
+        using var host = BuildHost(new FakeTimeProvider(), job, new Dictionary<string, string?>
+        {
+            ["Ingestion:Sources:fixture:Enabled"] = "true",
+            ["Ingestion:Sources:fixture:Directory"] = directory.Path,
+        });
+
+        await host.StartAsync();
+        await host.StopAsync();
+
+        var configured = Assert.Single(host.Services.GetRequiredService<OfferSourceRegistry>().GetEnabledSources());
+        var fixture = Assert.IsType<FixtureOfferSource>(configured.Create());
+        Assert.Equal(
+            new OfferSourceSettings("fixture", "Fixture", "JobRadar/0.1 (+https://github.com/DanielDziubecki/job-radar)", 10, TimeSpan.FromDays(1), directory.Path),
+            fixture.Settings);
+        Assert.Null(fixture.Settings.Address);
+        Assert.Null(fixture.Settings.Filter);
+
+        var ids = new List<string>();
+        await foreach (var item in fixture.FetchAsync(CancellationToken.None))
+        {
+            ids.Add(Assert.IsType<SourceOffer>(item.Offer).ExternalId);
+        }
+
+        Assert.Equal(["synthetic-001", "synthetic-002", "synthetic-003"], ids);
+    }
+
+    [Fact]
+    public async Task HostStartsWithAddressAndFilterSetAndTheSourceGetsThemVerbatim()
+    {
+        using var directory = new TempDirectory().WithSyntheticFixtures();
+        var job = new RecordingIngestionJob();
+        using var host = BuildHost(new FakeTimeProvider(), job, new Dictionary<string, string?>
+        {
+            ["Ingestion:Sources:fixture:Enabled"] = "true",
+            ["Ingestion:Sources:fixture:Directory"] = directory.Path,
+            ["Ingestion:Sources:fixture:Address"] = "https://feeds.example.test/rss?tag=dotnet",
+            ["Ingestion:Sources:fixture:Filter"] = "remote; B2B",
+        });
+
+        await host.StartAsync();
+        await host.StopAsync();
+
+        var configured = Assert.Single(host.Services.GetRequiredService<OfferSourceRegistry>().GetEnabledSources());
+        var source = configured.Create();
+        Assert.Equal("https://feeds.example.test/rss?tag=dotnet", source.Settings.Address);
+        Assert.Equal("remote; B2B", source.Settings.Filter);
+    }
+
+    [Fact]
+    public void EachSourceGetsItsOwnFetcherFromTheRegisteredFactory()
+    {
+        var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory, "--environment", "Production"]);
+        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated());
+        using var host = builder.Build();
+        var factory = host.Services.GetRequiredService<PublicSourceFetcherFactory>();
+
+        using var alpha = factory.Create(new OfferSourceSettings("alpha", "Feed", "JobRadarTest/1.0", 10, TimeSpan.FromDays(1), null));
+        using var beta = factory.Create(new OfferSourceSettings("beta", "Feed", "JobRadarTest/1.0", 10, TimeSpan.FromDays(1), null));
+
+        Assert.NotSame(alpha, beta);
+    }
+
     /// <summary>
     /// The real worker host over the shipped appsettings.json, with the given overrides (a null value removes
     /// the setting), a controllable clock and a recording job in place of the real one.
