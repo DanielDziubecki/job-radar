@@ -39,6 +39,19 @@ public sealed class InMemoryRawOfferStore : IRawOfferStore
     }
 }
 
+/// <summary>A feed fetch boundary that records requests and returns a canned body or failure.</summary>
+internal sealed class FakeFeedFetcher(Func<Task<string>> response)
+{
+    public List<Uri> Requests { get; } = [];
+
+    public Task<string> FetchAsync(OfferSourceSettings settings, Uri uri, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Requests.Add(uri);
+        return response();
+    }
+}
+
 /// <summary>A source kind whose sources record the settings they got and yield canned offers.</summary>
 public sealed class RecordingSourceFactory(string kind, Func<OfferSourceSettings, IReadOnlyList<SourceOffer>> offers) : IOfferSourceFactory
 {

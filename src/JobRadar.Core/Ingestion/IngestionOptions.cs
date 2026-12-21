@@ -42,12 +42,14 @@ public sealed class OfferSourceOptions
 
     /// <summary>Optional: the filter a reader applies, passed to the source verbatim.</summary>
     public string? Filter { get; set; }
+
+    /// <summary>The absolute HTTP(S) feed URL; required for an enabled <c>Rss</c> source.</summary>
+    public string? Url { get; set; }
 }
 
 /// <summary>
-/// Rejects invalid ingestion settings at startup, naming the setting. Configured sources are Fixture-only:
-/// an explicitly configured non-Fixture kind is rejected even while disabled (a disabled source may omit
-/// Kind), and no source name may start with the managed archive-key prefix <see cref="OfferSource.ArchiveKeyPrefix"/>.
+/// Rejects invalid ingestion settings at startup, naming the setting. Only Fixture and Rss can be configured
+/// (a disabled source may omit Kind), and no source name may use <see cref="OfferSource.ArchiveKeyPrefix"/>.
 /// </summary>
 public sealed class IngestionOptionsValidator : IValidateOptions<IngestionOptions>
 {
@@ -80,10 +82,11 @@ public sealed class IngestionOptionsValidator : IValidateOptions<IngestionOption
                 failures.Add($"{prefix} starts with '{OfferSource.ArchiveKeyPrefix}', the reserved prefix of managed archive keys; configured source names may not use it.");
             }
 
-            if (!string.IsNullOrWhiteSpace(source.Kind)
-                && !string.Equals(source.Kind, FixtureOfferSource.KindName, StringComparison.OrdinalIgnoreCase))
+            var isFixture = string.Equals(source.Kind, FixtureOfferSource.KindName, StringComparison.OrdinalIgnoreCase);
+            var isRss = string.Equals(source.Kind, RssOfferSource.KindName, StringComparison.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(source.Kind) && !isFixture && !isRss)
             {
-                failures.Add($"{prefix}:{nameof(OfferSourceOptions.Kind)} must be '{FixtureOfferSource.KindName}'; configured sources are Fixture-only, even while disabled.");
+                failures.Add($"{prefix}:{nameof(OfferSourceOptions.Kind)} must be '{FixtureOfferSource.KindName}' or '{RssOfferSource.KindName}', even while disabled.");
             }
 
             if (!source.Enabled)
@@ -98,12 +101,15 @@ public sealed class IngestionOptionsValidator : IValidateOptions<IngestionOption
 
             if (string.IsNullOrWhiteSpace(source.Kind))
             {
-                failures.Add($"{prefix}:{nameof(OfferSourceOptions.Kind)} must be set for an enabled source ('{FixtureOfferSource.KindName}').");
+                failures.Add($"{prefix}:{nameof(OfferSourceOptions.Kind)} must be set for an enabled source.");
             }
-            else if (string.Equals(source.Kind, FixtureOfferSource.KindName, StringComparison.OrdinalIgnoreCase)
-                && string.IsNullOrWhiteSpace(source.Directory))
+            else if (isFixture && string.IsNullOrWhiteSpace(source.Directory))
             {
                 failures.Add($"{prefix}:{nameof(OfferSourceOptions.Directory)} must be set for an enabled fixture source.");
+            }
+            else if (isRss && RssOfferSource.ParseFeedUrl(source.Url) is null)
+            {
+                failures.Add($"{prefix}:{nameof(OfferSourceOptions.Url)} must be an absolute HTTP(S) URL for an enabled RSS source.");
             }
         }
 

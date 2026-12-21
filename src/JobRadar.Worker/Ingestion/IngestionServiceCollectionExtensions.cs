@@ -8,12 +8,12 @@ using Microsoft.Extensions.Options;
 
 namespace JobRadar.Worker.Ingestion;
 
-/// <summary>Registers the ingestion options (validated on start), the source registry, the fixture source and the job.</summary>
+/// <summary>Registers the ingestion options (validated on start), the source registry, adapters and job.</summary>
 public static class IngestionServiceCollectionExtensions
 {
     /// <summary>
     /// Binds <see cref="IngestionOptions"/> from the <c>Ingestion</c> section and adds the registry, the
-    /// fixture source factory and <see cref="IIngestionJob"/>. Saving needs an <see cref="IRawOfferStore"/>
+    /// source factories and <see cref="IIngestionJob"/>. Saving needs an <see cref="IRawOfferStore"/>
     /// (the database registration provides one). The daily pipeline runs the job; nothing here schedules it.
     /// </summary>
     public static IServiceCollection AddJobRadarIngestion(this IServiceCollection services, IConfiguration configuration)
@@ -25,6 +25,7 @@ public static class IngestionServiceCollectionExtensions
             .Bind(configuration.GetSection(IngestionOptions.SectionName))
             .ValidateOnStart();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IOfferSourceFactory, FixtureOfferSourceFactory>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IOfferSourceFactory, RssOfferSourceFactory>());
         services.TryAddSingleton<OfferSourceRegistry>();
         // One fetcher per source (PublicSourceFetcherFactory.Create), each resolving hosts through this resolver.
         services.TryAddSingleton<TelemetryHostResolver>();
