@@ -26,6 +26,12 @@ public sealed class RankingOptions
     /// </summary>
     public int MaxCvTokens { get; set; } = 4000;
 
+    /// <summary>
+    /// How many due offers the vector prefilter keeps for scoring when more than this many are due
+    /// (<c>Ranking:PrefilterTopN</c>); 0 (the default) turns the prefilter off. At least 0.
+    /// </summary>
+    public int PrefilterTopN { get; set; }
+
     /// <summary>The optional cheap-model screening before strong ranking (<c>Ranking:Cascade</c>).</summary>
     public RankingCascadeOptions Cascade { get; set; } = new();
 }
@@ -56,6 +62,11 @@ public sealed class RankingOptionsValidator : IValidateOptions<RankingOptions>
         if (options.MaxCvTokens < 1)
         {
             failures.Add($"{RankingOptions.SectionName}:{nameof(RankingOptions.MaxCvTokens)} must be at least 1.");
+        }
+
+        if (options.PrefilterTopN < 0)
+        {
+            failures.Add($"{RankingOptions.SectionName}:{nameof(RankingOptions.PrefilterTopN)} must be at least 0.");
         }
 
         return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);

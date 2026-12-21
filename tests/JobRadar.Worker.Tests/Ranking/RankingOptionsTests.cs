@@ -1,3 +1,4 @@
+using System.Globalization;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Ranking;
 using Microsoft.Extensions.Configuration;
@@ -74,6 +75,39 @@ public sealed class RankingOptionsTests
         const string cv = "abcż🚀d";
 
         Assert.Equal(cv, CvCap.Apply(cv, cap));
+    }
+
+    // ---- M1-T3 AC8: the prefilter top-N ------------------------------------------------------------------------
+
+    [Fact]
+    public void PrefilterTopNIsZeroWhenTheSettingIsAbsent()
+    {
+        using var host = BuildHost([]);
+
+        Assert.Equal(0, host.Services.GetRequiredService<IOptions<RankingOptions>>().Value.PrefilterTopN);
+    }
+
+    [Fact]
+    public async Task StartupFailsNamingTheSettingWhenPrefilterTopNIsNegative()
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["Ranking:PrefilterTopN"] = "-1" });
+
+        var error = await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
+
+        Assert.Contains("Ranking:PrefilterTopN", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("5")]
+    public async Task TheHostStartsWithPrefilterTopNZeroOrPositive(string value)
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["Ranking:PrefilterTopN"] = value });
+
+        await host.StartAsync();
+
+        Assert.Equal(int.Parse(value, CultureInfo.InvariantCulture), host.Services.GetRequiredService<IOptions<RankingOptions>>().Value.PrefilterTopN);
+        await host.StopAsync();
     }
 
     // ---- M1-T4 AC7: the cascade switch ------------------------------------------------------------------------

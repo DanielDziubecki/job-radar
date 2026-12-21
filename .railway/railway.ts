@@ -85,6 +85,7 @@ export default defineRailway(() => {
         "worker/CostProjection__*",
         "worker/Extraction__MaxAttempts",
         "worker/Ranking__MaxAttempts",
+        "worker/Ranking__PrefilterTopN",
         "worker/Ranking__Cascade__*",
         // the api's /Ask market models, embedding model and limits, set by hand in Railway
         // (docs/RAILWAY.md, "/Ask on the api"); the embedding model must equal the worker's

@@ -20,7 +20,7 @@ pgvector extension and adds the search columns and indexes to `offer_embeddings`
 | `offer_salary_ranges` | The salary ranges of an offer, in order: contract type, min, optional max, ISO 4217 currency, period (`Hour`, `Day`, `Month`, `Year`). |
 | `offer_extractions` | The extraction state, one row per extracted raw offer (`raw_offer_id` is the key): the content hash it was extracted from, status (`Succeeded` or `Failed`), attempts, a failure reason code, the reported cost in USD (`cost_usd`, null when none was reported) and `extracted_at`. A raw offer with no row here, or with a row for another content hash, is extracted (at LLM cost) on the next extraction run. |
 | `offer_embeddings` | The deduplication embedding, one row per embedded offer (`offer_id` is the key; deleted with its offer): the embedding `model` id that made it, `text_hash` (lowercase SHA-256 hex of the embedded text), the `vector` (`real[]`) and `embedded_at`. A row is used only while its model is the pinned `Llm:Embeddings:Model` and its hash matches the offer's current text; otherwise the offer is embedded again (at LLM cost) on the next deduplication run. The `embedding` column (`vector(1536)`, HNSW cosine index) mirrors `vector` for 1536-element rows and is NULL for any other length; a trigger keeps it current ("Search indexes" below). |
-| `offer_scores` | The ranking outcome, one row per scored offer and profile version (key `(offer_id, profile_version)`; deleted with its offer): `profile_version` (the run's profile version: `owner_profile.version`, or the lowercase SHA-256 hex of the profile file when there is no row), the raw offer's `content_hash` it was scored from, status (`Succeeded`, `Failed` or `Rejected`), `score` (0–100), `reason` (one paragraph), `gaps` (`text[]`, the missing skills in answer order), attempts, a failure reason code, `cost_usd` (null when none was reported) and `scored_at`. Score, reason and gaps are null on a `Failed` row; a `Rejected` row (the cascade's cheap screening model rejected the offer as an obvious misfit) has null score, reason, gaps and failure reason, attempts 1 and the screening call's reported cost. See "When an offer is scored" below. |
+| `offer_scores` | The ranking outcome, one row per scored offer and profile version (key `(offer_id, profile_version)`; deleted with its offer): `profile_version` (the run's profile version: `owner_profile.version`, or the lowercase SHA-256 hex of the profile file when there is no row), the raw offer's `content_hash` it was scored from, status (`Succeeded`, `Failed`, `Rejected` or `Cut`), `score` (0–100), `reason` (one paragraph), `gaps` (`text[]`, the missing skills in answer order), attempts, a failure reason code, `cost_usd` (null when none was reported) and `scored_at`. Score, reason and gaps are null on a `Failed` row; a `Rejected` row (the cascade's cheap screening model rejected the offer as an obvious misfit) has null score, reason, gaps and failure reason, attempts 1 and the screening call's reported cost; a `Cut` row (the vector prefilter dropped the offer before scoring) has null score, reason, gaps, failure reason and cost, and attempts 0. See "When an offer is scored" below. |
 | `digests` | One row per composed digest, empty ones included: identity `id`, `composed_at` (UTC), `profile_version` (the profile version whose scores it used) and `offer_count`. |
 | `digest_items` | One row per offer a digest listed: identity `id` (the 👍/👎 link tokens carry it), `digest_id` (deleted with its digest), `offer_id` (an offer listed in a digest cannot be deleted), `position` from 1 (unique per digest), the `score` it was listed with, and the publication snapshot: `title`, `company`, `url` (`text`), `salary_ranges` (`jsonb`), `reason` (`text`) and `gaps` (`text[]`), all nullable. See "Which offers a digest lists" and "What a digest showed" below. |
 | `digest_feedback` | The 👍/👎 rating of a digest item, one row per item (`digest_item_id` is the key; deleted with its item): `vote` (`Up` or `Down`) and `recorded_at` (UTC), when the current vote was recorded. Personal data: never logged. See "Ratings: `digest_feedback`" below. |
@@ -30,7 +30,7 @@ pgvector extension and adds the search columns and indexes to `offer_embeddings`
 | `owner_material` | The owner's projects and notes, one row per item: identity `id`, `kind` (`Project` or `Note`, enforced by the check `CK_owner_material_kind`), `title` (1–200 characters), `body` (1–20,000 characters, LF line endings) and `updated_at` (UTC). Private data: never logged. See "The owner's material: `owner_material`" below. |
 | `cv_versions` | One tailored CV version per offer and CV upload (key `(offer_id, upload_id)`; deleted with its offer): `status` (`Generating`, `Ready` or `Failed`), `source_text` (the CV's exact extracted text when it was queued), `result_text`, `evidence` (`jsonb`), `attempts` (default 0), `failure_reason` and `queued_at` (UTC). Private data: never logged. See "CV versions: `cv_versions`" below. |
 | `pipeline_scheduler` | The daily pipeline scheduler's state, **one row** (`id` = 1, check `CK_pipeline_scheduler_single_row`, seeded `(1, false)` by its migration): `paused`, `updated_at` (UTC) and `last_run_started_at` (UTC, null until the first due run). `paused` is set by `scheduler pause` / `scheduler resume`; while `paused` the worker skips its due runs (docs/RAILWAY.md, "Staging rehearsal"). `last_run_started_at` is set when a due scheduled run starts processing, even one then skipped while paused; `scheduler status` reports it, and the final staging check (docs/RAILWAY.md) compares it across the check. Manual `run-pipeline` runs never change it. A missing row means not paused. |
-| `profile_embeddings` | The profile embedding for the vector prefilter, one row per profile version and model (key `(profile_version, model)`): `profile_version` (`character(64)`: `owner_profile.version`, or the profile file's hash), `model` (the embedding model id), `text_hash` (`character(64)`, lowercase SHA-256 hex of the embedded profile text), `embedding` (dimensionless `vector`, NOT NULL) and `embedded_at` (UTC). No foreign key: the version may be a profile-file hash. Nothing writes it until the prefilter ticket (#116). See "Profile embeddings" below. |
+| `profile_embeddings` | The profile embedding for the vector prefilter, one row per profile version and model (key `(profile_version, model)`): `profile_version` (`character(64)`: `owner_profile.version`, or the profile file's hash), `model` (the embedding model id), `text_hash` (`character(64)`, lowercase SHA-256 hex of the embedded profile text), `embedding` (dimensionless `vector`, NOT NULL) and `embedded_at` (UTC). No foreign key: the version may be a profile-file hash. The ranking prefilter (#116) writes it and reuses a row while the version, model and text hash all match. See "Profile embeddings" below. |
 
 EF Core records applied migrations in `__EFMigrationsHistory`.
 
@@ -79,14 +79,16 @@ touch the offer column, its index or its trigger, and deduplication keeps readin
 `timestamptz` NOT NULL. The column pins no dimension: the embedding model is configuration
 (`Llm:Embeddings:Model`), so a fixed dimension would break when the model changes. Only the offer search
 column keeps #126's fixed `vector(1536)` and its HNSW index.
-There is no foreign key: the version may be the profile file's hash, not an `owner_profile` row. Nothing writes
-the table in this ticket; #116 computes and stores the profile embeddings. Its `Down` drops only
+There is no foreign key: the version may be the profile file's hash, not an `owner_profile` row. The ranking
+prefilter (#116) computes and stores the profile embeddings, one call per profile version. Its `Down` drops only
 `profile_embeddings` and keeps the `vector` extension, which `AddOfferSearchIndexes` created ("Reverting
 `AddPgvectorStorage`" below).
 
 `VectorQueries.NearestOfferIdsAsync(context, model, query, limit)` is the cosine-distance helper over
 `OfferDbContext`: it returns the ids of the offers whose stored `embedding` for `model` is nearest to the query
 vector, ordered by `<=>` (nearest first, equidistant offers by ascending offer id), at most `limit` of them.
+An overload takes the candidate offer ids and restricts the query to them; the ranking prefilter uses it to keep
+the N nearest among one run's due offers.
 Rows with a NULL `embedding` (a `vector` of another dimension) and rows of other models are never returned.
 The query vector must have exactly 1536 elements (`OfferEmbedding.SearchDimensions`), the offer search
 column's dimension; the helper rejects any other length.
@@ -104,10 +106,17 @@ The ranking job (`IRankingJob`, run by the daily pipeline; see `docs/INGESTION.m
   current `content_hash` (not extracted yet, or a re-extraction failed and the offer keeps its old
   fields). It is not sent and its existing score rows are left as they are;
 - **skipped** when it has an `offer_scores` row for the current profile version whose
-  `content_hash` equals the raw offer's current one. `Failed` and `Rejected` rows count as done and
-  are not retried;
+  `content_hash` equals the raw offer's current one. `Failed`, `Rejected` and `Cut` rows count as done
+  and are not retried;
 - **rejected** when a deal-breaker rejects it (`HardFilter`). Rejections are not stored;
-- otherwise **due**: with the cascade on (`Ranking:Cascade:Enabled`, default false) it is first
+- otherwise **due**: with the prefilter on (`Ranking:PrefilterTopN` above 0, default 0 = off) and more
+  offers due than it keeps, the job first embeds the due offers without a current `offer_embeddings`
+  row and the profile text (once per profile version, with the profile-data marker), keeps the N due
+  offers nearest the profile by pgvector cosine distance (ties by ascending `offers.id`; offers with no
+  comparable current vector rank last) and stores every other due offer as a `Cut` row, so a cut offer
+  never reaches a chat model and never refills a later run's slots. An oversized profile text or a
+  failed embedding call skips the prefilter (a reason code is logged) and ranks every due offer. Then,
+  with the cascade on (`Ranking:Cascade:Enabled`, default false), it is first
   screened by the cheap model keyed `Llm:Steps:Screening`. A `{"fit":"reject"}` verdict stores a
   `Rejected` row (null score, reason, gaps and failure reason, attempts 1, the screening call's
   cost) and the offer never reaches the strong model; every other outcome — `maybe`, an invalid
@@ -123,8 +132,8 @@ ranking prompt alone does not make anything due.
 
 The digest composer (`IDigestComposer`, run by the daily pipeline before delivery) lists a canonical offer only when it has
 a `Succeeded` `offer_scores` row for the current profile version whose `content_hash` equals its
-raw offer's current one. `Failed` and `Rejected` rows, stale scores and scores of other profile versions never
-qualify. An offer is **shown before** when any offer now in its `dedup_group_id` appears in
+raw offer's current one. `Failed`, `Rejected` and `Cut` rows, stale scores and scores of other profile versions
+never qualify. An offer is **shown before** when any offer now in its `dedup_group_id` appears in
 `digest_items`: a merge cannot bring back an offer already shown under another member. Of the
 qualifying offers not shown before it lists the `Digest:MaxOffers` (3–10, default 10) with the
 highest score, ties by the lowest `offers.id`, and writes the `digests` row and all its
@@ -877,7 +886,7 @@ pg_restore --no-owner --exit-on-error --dbname="postgresql://jobradar@127.0.0.1:
 ```
 
 This whole-database restore of a dump taken at the latest schema brings back `cost_approvals` with its rows too. The
-dump recreates the `vector` extension, the search columns and `profile_embeddings` (empty until #116 writes it), so the target server must provide pgvector (0.8 or
+dump recreates the `vector` extension, the search columns and `profile_embeddings` (written by the ranking prefilter, #116), so the target server must provide pgvector (0.8 or
 later) and the restoring role must be allowed to create the extension. A
 restored approval counts only while the current settings still pass validation, the environment and hash match, and
 `expires_at` is in the future ("Cost approvals: `cost_approvals`" above); if `cost-project` rejects the current
@@ -894,7 +903,7 @@ That path has its own four-table dump (`jobradar-before-revert-extractions.dump`
 below. For every other rollback, take and verify the dump (steps 1–3 above) **once, before the first revert, that is
 before any `Down` runs (before `AddCvVersions` is reverted)**, so it holds `cv_versions`, `owner_material`, `owner_cv`, `owner_profile`, `cost_approvals`,
 `digest_feedback`, `digests`, `digest_items` (with its snapshot columns), `offer_scores`, `offer_embeddings`,
-`offer_extractions` and `profile_embeddings` (empty until #116 writes it), and the positions of `digests_id_seq` and `digest_items_id_seq`. Every later step of the rollback reuses that same file: whenever a section below says to take
+`offer_extractions` and `profile_embeddings` (written by the ranking prefilter, #116), and the positions of `digests_id_seq` and `digest_items_id_seq`. Every later step of the rollback reuses that same file: whenever a section below says to take
 and verify the dump and this rollback has already done so, skip that step and go on with the verified file. The
 selective restores below never load `cost_approvals`; only a whole-database restore of this dump brings its rows back
 ("Cost approvals: `cost_approvals`" above). Take it even when the digest tables (or
@@ -1024,9 +1033,9 @@ staging check cannot run. The API's `/health` answers 503 while the schema is be
 
 It is reverted right after `AddPipelineSchedulerLastRun`, and is the fourth revert of every older rollback ("The rollback procedure" above).
 Its `Down` **drops only `profile_embeddings`**; every other table and its rows are kept, and the `vector`
-extension stays installed (`AddOfferSearchIndexes` created it, and it may predate both migrations). Nothing
-writes `profile_embeddings` until #116, so the table is empty and nothing needs a backup; once it holds rows,
-back it up before reverting, as for any dropped table.
+extension stays installed (`AddOfferSearchIndexes` created it, and it may predate both migrations). Once the
+ranking prefilter (#116) has run, `profile_embeddings` holds rows: back it up before reverting, as for any dropped
+table (its rows can be recomputed by re-embedding the profile, at LLM cost).
 
 **When `AddOwnerMaterial` is applied**, the EF command below also runs its `Down` and drops every stored project
 and note: before running it, stop every writer, back up `owner_material` and prove the backup restores (the scratch

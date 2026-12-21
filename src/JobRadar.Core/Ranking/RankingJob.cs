@@ -1,8 +1,10 @@
 using System.Data;
 using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using JobRadar.Core.Deduplication;
 using JobRadar.Core.Llm;
 using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
@@ -13,6 +15,7 @@ using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Pgvector;
 
 namespace JobRadar.Core.Ranking;
 
@@ -42,6 +45,8 @@ public interface IRankingJob
 /// (deferred offers and screening included); <see cref="ScreeningCostUsd"/> is the screening share of it;
 /// <see cref="CallsWithoutReportedCost"/> counts responses without one.
 /// <see cref="CostPerThousandOffersUsd"/> is the total cost per 1,000 processed offers, null when none was processed.
+/// <see cref="Prefiltered"/> counts the Cut rows the vector prefilter wrote this run; they are not part of
+/// <see cref="Processed"/>.
 /// </summary>
 public sealed record RankingRunSummary(
     int Processed,
@@ -65,12 +70,20 @@ public sealed record RankingRunSummary(
 
     /// <summary>The ids of the <see cref="ScreenedOut"/> offers, ascending; empty while the cascade is off.</summary>
     public IReadOnlyList<long> ScreenedOutOfferIds { get; init; } = [];
+
+    /// <summary>The Cut rows the vector prefilter wrote this run (<c>Ranking:PrefilterTopN</c>); 0 while it is off or skipped.</summary>
+    public int Prefiltered { get; init; }
 }
 
 /// <summary>
 /// Takes each pre-score candidate (<see cref="PreScoreCandidates.Of"/>: canonical, dedup group never in a published
-/// digest, raw offer extracted successfully for its current content, no date cutoff), applies <see cref="HardFilter"/>, and,
-/// while the cascade is on (<see cref="RankingCascadeOptions.Enabled"/>), screens each passing offer with
+/// digest, raw offer extracted successfully for its current content, no date cutoff), applies <see cref="HardFilter"/>,
+/// and, while <see cref="RankingOptions.PrefilterTopN"/> is above 0 and more offers are due than it keeps, runs the
+/// vector prefilter: it embeds the due offers without a current embedding, embeds the profile once per version
+/// (profile-data marker, guard checked), keeps the N due offers nearest the profile by pgvector cosine distance in
+/// PostgreSQL and stores every other due offer as a done Cut row. An oversized profile or a failed embedding call
+/// skips the prefilter (reason logged, every due offer ranked). Then, while the cascade is on
+/// (<see cref="RankingCascadeOptions.Enabled"/>), it screens each passing offer with
 /// <see cref="OfferScreen"/>: a reject is stored as a Rejected row and never sent to the strong model, every other
 /// outcome falls through. The offers that reach strong ranking go to the
 /// <see cref="IChatClient"/> keyed <see cref="LlmSteps.Ranking"/> with the ranking prompt resolved once per run
@@ -213,6 +226,12 @@ public sealed partial class RankingJob(
             }
         }
 
+        var prefilterTopN = options.Value.PrefilterTopN;
+        if (prefilterTopN > 0 && due.Count > prefilterTopN)
+        {
+            due = await PrefilterAsync(due, profile, profileVersion, prefilterTopN, tally, cancellationToken).ConfigureAwait(false);
+        }
+
         if (due.Count > 0)
         {
             // One prompt resolution per run: every offer in this run is screened and scored with the same texts.
@@ -250,10 +269,221 @@ public sealed partial class RankingJob(
         {
             RejectedOfferIds = tally.RejectedOfferIds.Order().ToList().AsReadOnly(),
             ScreenedOutOfferIds = tally.ScreenedOutOfferIds.Order().ToList().AsReadOnly(),
+            Prefiltered = tally.Prefiltered,
         };
-        LogRunSummary(logger, summary.Processed, summary.Scored, summary.Failed, summary.ScreenedOut, summary.Deferred, summary.Rejected, summary.Ineligible,
+        LogRunSummary(logger, summary.Processed, summary.Scored, summary.Failed, summary.ScreenedOut, summary.Prefiltered, summary.Deferred, summary.Rejected, summary.Ineligible,
             summary.Skipped, summary.TotalCostUsd, summary.ScreeningCostUsd, summary.CostPerThousandOffersUsd, summary.CallsWithoutReportedCost);
         return summary;
+    }
+
+    /// <summary>
+    /// The vector prefilter. Embeds the due offers without a current <c>offer_embeddings</c> row (public board text,
+    /// no profile-data marker, batched like deduplication), then reads the profile embedding cache under the guard;
+    /// on a miss it embeds the profile text once (profile-data marker, guard checked before the call and before the
+    /// write) and stores it for the version and pinned model. Keeps the <paramref name="topN"/> due offers nearest the
+    /// profile by pgvector cosine distance in PostgreSQL (ties by ascending offer id; offers with no comparable
+    /// current vector rank after all comparable ones, by id) and stores every other due offer as a done Cut row.
+    /// Fail-soft, never retried: an oversized profile or an embedding call that throws
+    /// <see cref="LlmInputTooLargeException"/> or <see cref="LlmRequestFailedException"/> skips the prefilter and ranks
+    /// every due offer; <see cref="LlmNotConfiguredException"/> and <see cref="PrivateDataLockedException"/> propagate.
+    /// </summary>
+    private async Task<List<DueOffer>> PrefilterAsync(
+        List<DueOffer> due, ProfileSnapshot profile, string profileVersion, int topN, Tally tally, CancellationToken cancellationToken)
+    {
+        var scope = scopes.CreateAsyncScope();
+        await using (scope.ConfigureAwait(false))
+        {
+            var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
+            // Resolved only while the prefilter runs.
+            var embeddings = scope.ServiceProvider.GetRequiredService<IEmbeddingGenerator<string, Embedding<float>>>();
+            var llm = scope.ServiceProvider.GetRequiredService<LlmOptions>();
+            var model = llm.EmbeddingModel ?? throw new LlmNotConfiguredException(LlmOptions.EmbeddingModelSetting, "is blank");
+            var limits = llm.EmbeddingLimits();
+            try
+            {
+                var comparableIds = await EmbedOffersAsync(context, embeddings, due, model, limits, tally, cancellationToken).ConfigureAwait(false);
+
+                // The profile cache is private: nothing reads or writes it once the guard has closed.
+                guard.EnsureOpenFor(context);
+                var profileVector = await ProfileVectorAsync(context, embeddings, profile, profileVersion, model, limits, tally, cancellationToken).ConfigureAwait(false);
+                if (profileVector is null)
+                {
+                    return due;
+                }
+
+                var dueIds = due.Select(o => o.Offer.Id).ToList();
+                // Only offers with a current, comparable vector compete for the slots; an oversized offer keeps its
+                // stale vector out of the query. All due ids stay for the ascending-id fallback.
+                var keptIds = (await context.NearestOfferIdsAsync(model, profileVector, topN, comparableIds, cancellationToken).ConfigureAwait(false)).ToList();
+                if (keptIds.Count < topN)
+                {
+                    keptIds.AddRange(dueIds.Except(keptIds).Order().Take(topN - keptIds.Count));
+                }
+
+                var kept = keptIds.ToHashSet();
+                var scoredAt = timeProvider.GetUtcNow().ToUniversalTime();
+                foreach (var offer in due.Where(o => !kept.Contains(o.Offer.Id)))
+                {
+                    await SaveAsync(offer.Offer.Id, profileVersion, offer.ContentHash, ScoreStatus.Cut, null, 0, null, null, scoredAt, cancellationToken).ConfigureAwait(false);
+                    tally.Prefiltered++;
+                }
+
+                return due.Where(o => kept.Contains(o.Offer.Id)).ToList();
+            }
+            catch (LlmInputTooLargeException)
+            {
+                LogPrefilterSkipped(logger, "embedding_input_too_large");
+                return due;
+            }
+            catch (LlmRequestFailedException)
+            {
+                LogPrefilterSkipped(logger, "embedding_request_failed");
+                return due;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Embeds the due offers whose <c>offer_embeddings</c> row is not current for the pinned model and the canonical
+    /// text's hash, in batches of at most <c>Llm:Limits:Embeddings:MaxBatchSize</c>, committing each batch. Offer text
+    /// is public board data, so no call carries the profile-data marker. An offer whose text is over the embedding
+    /// input limit is never sent (nothing is truncated) and keeps no comparable vector. Returns the ids of the offers
+    /// with a current, comparable vector after embedding (every offer within the limit): only these compete for the
+    /// kept slots, so a stale vector on an oversized offer cannot displace a comparable one.
+    /// </summary>
+    private async Task<List<long>> EmbedOffersAsync(
+        OfferDbContext context, IEmbeddingGenerator<string, Embedding<float>> embeddings, List<DueOffer> due, string model, LlmEmbeddingLimits limits, Tally tally, CancellationToken cancellationToken)
+    {
+        var rows = due.Select(o =>
+        {
+            var text = DeduplicationJob.CanonicalText(o.Offer.Title, o.Offer.Company, o.Offer.RequiredSkills, o.Payload);
+            return (Offer: o, Text: text, TextHash: Hash(text), TooLarge: Encoding.UTF8.GetByteCount(text) > limits.MaxInputTokens);
+        }).ToList();
+        var ids = rows.Select(r => r.Offer.Offer.Id).ToList();
+        var stored = await context.OfferEmbeddings.AsNoTracking()
+            .Where(e => ids.Contains(e.OfferId))
+            .ToDictionaryAsync(e => e.OfferId, cancellationToken).ConfigureAwait(false);
+        var toEmbed = rows
+            .Where(r => !r.TooLarge && !(stored.TryGetValue(r.Offer.Offer.Id, out var row) && row.Model == model && row.TextHash == r.TextHash))
+            .ToList();
+        foreach (var batch in toEmbed.Chunk(limits.MaxBatchSize))
+        {
+            var vectors = await embeddings.GenerateAsync(batch.Select(r => r.Text), null, cancellationToken).ConfigureAwait(false);
+            if (vectors.Count != batch.Length)
+            {
+                throw new InvalidOperationException($"The embedding generator returned {vectors.Count} vectors for {batch.Length} inputs.");
+            }
+
+            AccountEmbeddingCost(vectors, tally);
+            var batchIds = batch.Select(r => r.Offer.Offer.Id).ToList();
+            var existing = await context.OfferEmbeddings.Where(e => batchIds.Contains(e.OfferId)).ToDictionaryAsync(e => e.OfferId, cancellationToken).ConfigureAwait(false);
+            var now = timeProvider.GetUtcNow().ToUniversalTime();
+            for (var i = 0; i < batch.Length; i++)
+            {
+                var offerId = batch[i].Offer.Offer.Id;
+                var vector = vectors[i].Vector.ToArray();
+                if (existing.TryGetValue(offerId, out var row))
+                {
+                    row.Replace(model, batch[i].TextHash, vector, now);
+                }
+                else
+                {
+                    context.OfferEmbeddings.Add(new OfferEmbedding(offerId, model, batch[i].TextHash, vector, now));
+                }
+            }
+
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            context.ChangeTracker.Clear();
+        }
+
+        return rows.Where(r => !r.TooLarge).Select(r => r.Offer.Offer.Id).ToList();
+    }
+
+    /// <summary>
+    /// The profile's stored vector for this version, model and text hash, or a fresh one: the profile text is embedded
+    /// once with the profile-data marker (guard checked right before the call) and stored under the guard. Returns
+    /// null when the profile text is over the embedding input limit: nothing is sent or truncated and the prefilter
+    /// is skipped. The limit is checked before the cache, so a vector stored under a higher limit is not reused once
+    /// the limit is lowered.
+    /// </summary>
+    private async Task<Vector?> ProfileVectorAsync(
+        OfferDbContext context, IEmbeddingGenerator<string, Embedding<float>> embeddings, ProfileSnapshot profile, string profileVersion, string model, LlmEmbeddingLimits limits, Tally tally, CancellationToken cancellationToken)
+    {
+        var text = ProfileEmbeddingText(profile);
+        // Checked before the cache: a vector cached under a higher limit must not slip past a lowered one and let
+        // the run cut offers.
+        if (Encoding.UTF8.GetByteCount(text) > limits.MaxInputTokens)
+        {
+            LogPrefilterSkipped(logger, "profile_too_large");
+            return null;
+        }
+
+        var textHash = Hash(text);
+        var row = await context.ProfileEmbeddings
+            .SingleOrDefaultAsync(p => p.ProfileVersion == profileVersion && p.Model == model, cancellationToken).ConfigureAwait(false);
+        if (row is not null && row.TextHash == textHash)
+        {
+            return row.Embedding;
+        }
+
+        guard.EnsureOpen();
+        var result = await embeddings.GenerateAsync([text], new EmbeddingGenerationOptions().WithProfileData(), cancellationToken).ConfigureAwait(false);
+        if (result.Count != 1)
+        {
+            throw new InvalidOperationException($"The embedding generator returned {result.Count} vectors for 1 profile input.");
+        }
+
+        AccountEmbeddingCost(result, tally);
+        var vector = new Vector(result[0].Vector.ToArray());
+        guard.EnsureOpenFor(context);
+        var now = timeProvider.GetUtcNow().ToUniversalTime();
+        if (row is null)
+        {
+            context.ProfileEmbeddings.Add(new ProfileEmbedding(profileVersion, model, textHash, vector, now));
+        }
+        else
+        {
+            row.Replace(model, textHash, vector, now);
+        }
+
+        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        return vector;
+    }
+
+    /// <summary>The profile text the prefilter embeds: the CV summary and the preferences between their delimiter lines.</summary>
+    private static string ProfileEmbeddingText(ProfileSnapshot snapshot) =>
+        new StringBuilder()
+            .Append(CvSummaryStart).Append('\n').Append(snapshot.Profile.CvSummary).Append('\n').Append(CvSummaryEnd).Append('\n')
+            .Append(PreferencesStart).Append('\n').Append(snapshot.PreferencesText).Append(PreferencesEnd)
+            .ToString();
+
+    private static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    private static void AccountEmbeddingCost(GeneratedEmbeddings<Embedding<float>> result, Tally tally)
+    {
+        if (EmbeddingReportedCost(result) is { } cost)
+        {
+            tally.TotalCost += cost;
+        }
+        else
+        {
+            tally.CallsWithoutCost++;
+        }
+    }
+
+    private static decimal? EmbeddingReportedCost(GeneratedEmbeddings<Embedding<float>> result)
+    {
+        if (result.AdditionalProperties is null || !result.AdditionalProperties.TryGetValue(LlmUsage.CostKey, out var value))
+        {
+            return null;
+        }
+
+        return value switch
+        {
+            double d when double.IsFinite(d) && Math.Abs(d) < 1e15 => (decimal)d,
+            decimal m => m,
+            _ => null,
+        };
     }
 
     /// <summary>Screens one offer; true when it was rejected and stored, so it never reaches the strong model.</summary>
@@ -512,6 +742,8 @@ public sealed partial class RankingJob(
 
         public int ScreenedOut { get; set; }
 
+        public int Prefiltered { get; set; }
+
         public List<long> ScreenedOutOfferIds { get; } = [];
 
         public decimal TotalCost { get; set; }
@@ -530,8 +762,11 @@ public sealed partial class RankingJob(
     [LoggerMessage(Level = LogLevel.Warning, Message = "Ranking of offer {OfferId} deferred: the LLM request failed on attempt {Attempt} (HTTP status {Status})")]
     private static partial void LogDeferred(ILogger logger, long offerId, int attempt, int? status);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Ranking run: {Processed} processed ({Scored} scored, {Failed} failed, {ScreenedOut} screened out), {Deferred} deferred, {Rejected} rejected, {Ineligible} ineligible, {Skipped} skipped; total cost {TotalCostUsd} USD (screening {ScreeningCostUsd} USD), {CostPerThousandOffersUsd} USD per 1,000 offers, {CallsWithoutReportedCost} calls without reported cost")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "Ranking prefilter skipped: {Reason}")]
+    private static partial void LogPrefilterSkipped(ILogger logger, string reason);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Ranking run: {Processed} processed ({Scored} scored, {Failed} failed, {ScreenedOut} screened out), {Prefiltered} prefiltered, {Deferred} deferred, {Rejected} rejected, {Ineligible} ineligible, {Skipped} skipped; total cost {TotalCostUsd} USD (screening {ScreeningCostUsd} USD), {CostPerThousandOffersUsd} USD per 1,000 offers, {CallsWithoutReportedCost} calls without reported cost")]
     private static partial void LogRunSummary(
-        ILogger logger, int processed, int scored, int failed, int screenedOut, int deferred, int rejected, int ineligible, int skipped,
+        ILogger logger, int processed, int scored, int failed, int screenedOut, int prefiltered, int deferred, int rejected, int ineligible, int skipped,
         decimal totalCostUsd, decimal screeningCostUsd, decimal? costPerThousandOffersUsd, int callsWithoutReportedCost);
 }
