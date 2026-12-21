@@ -178,6 +178,41 @@ public sealed class IngestionHostTests
     }
 
     [Fact]
+    public async Task HostStartsWithNoFluffJobsRegisteredButDisabledInShippedSettings()
+    {
+        using var host = BuildHost(new FakeTimeProvider(), new RecordingIngestionJob(), []);
+
+        await host.StartAsync();
+        await host.StopAsync();
+
+        var options = host.Services.GetRequiredService<IOptions<IngestionOptions>>().Value;
+        Assert.False(options.Sources["nofluffjobs"].Enabled);
+        Assert.Single(host.Services.GetServices<IOfferSourceFactory>(), factory => factory.Kind == "NoFluffJobs");
+        Assert.Empty(host.Services.GetRequiredService<OfferSourceRegistry>().GetEnabledSources());
+    }
+
+    [Fact]
+    public async Task HostStartsWithAnEnabledNoFluffJobsSourceWithoutADirectory()
+    {
+        using var host = BuildHost(new FakeTimeProvider(), new RecordingIngestionJob(), new Dictionary<string, string?>
+        {
+            ["Ingestion:Sources:nofluffjobs:Enabled"] = "true",
+            ["Ingestion:Sources:nofluffjobs:Kind"] = "NoFluffJobs",
+            ["Ingestion:Sources:nofluffjobs:Technology"] = "net",
+            ["Ingestion:Sources:nofluffjobs:City"] = "warszawa",
+        });
+
+        await host.StartAsync();
+        await host.StopAsync();
+
+        var source = Assert.Single(host.Services.GetRequiredService<OfferSourceRegistry>().GetEnabledSources()).Create();
+        Assert.Equal("NoFluffJobs", source.Settings.Kind);
+        Assert.Null(source.Settings.Directory);
+        Assert.Equal("net", source.Settings.Technology);
+        Assert.Equal("warszawa", source.Settings.City);
+    }
+
+    [Fact]
     public async Task HostStartsWithTheLegacyFixtureSettingsAndTheFixtureSourceGetsNoAddressOrFilter()
     {
         using var directory = new TempDirectory().WithSyntheticFixtures();
