@@ -153,6 +153,32 @@ public sealed class IngestionJobTests
     }
 
     [Fact]
+    public void RegistryCreatesOnlyTheEnabledJustJoinItSourceWithItsConfiguredSettings()
+    {
+        using var services = IngestionServices.Build(
+            new Dictionary<string, string?>
+            {
+                ["UserAgent"] = UserAgent,
+                ["Sources:on:Enabled"] = "true",
+                ["Sources:on:Kind"] = "JustJoinIt",
+                ["Sources:on:RateLimit"] = "5",
+                ["Sources:on:Cadence"] = "06:00:00",
+                ["Sources:on:Technologies"] = "net,python",
+                ["Sources:on:Cities"] = "Warszawa",
+                ["Sources:off:Enabled"] = "false",
+                ["Sources:off:Kind"] = "JustJoinIt",
+            },
+            new InMemoryRawOfferStore());
+
+        var configured = Assert.Single(services.GetRequiredService<OfferSourceRegistry>().GetEnabledSources());
+        var source = Assert.IsType<JustJoinItOfferSource>(configured.Create());
+
+        Assert.Equal(
+            new OfferSourceSettings("on", "JustJoinIt", UserAgent, 5, TimeSpan.FromHours(6), null, Technologies: "net,python", Cities: "Warszawa"),
+            source.Settings);
+    }
+
+    [Fact]
     public void RegistryGivesTheFixtureSourceTheConfiguredUserAgentRateLimitCadenceAndDirectory()
     {
         using var services = IngestionServices.Build(
@@ -328,6 +354,55 @@ public sealed class IngestionJobTests
         Assert.Equal(("beta-healthy", "beta-healthy-1"), (row.Source, row.ExternalId));
         var error = Assert.Single(logs.Entries, e => e.Level == LogLevel.Error);
         Assert.Contains("alpha-broken", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("fetch")]
+    [InlineData("json")]
+    [InlineData("shape")]
+    public async Task JustJoinItPageFailureKeepsPartialCountsAndDoesNotStopTheNextSource(string failure)
+    {
+        using var directory = new TempDirectory();
+        directory.Write("offer.json", """{"externalId":"fixture-offer","url":"https://example.test/offer","content":"Synthetic offer"}""");
+        using var fetcher = new RecordingPublicSourceFetcher(uri => uri.Query == "?page=1&pageSize=100"
+            ? """{"data":[{"slug":"board-offer"},{"title":"board-content-marker"}],"meta":{"page":1,"pageSize":100,"totalPages":2}}"""
+            : failure switch
+            {
+                "fetch" => throw new SourceFetchFailedException(SourceFetchFailedException.Reasons.Transport),
+                "json" => "board-content-marker is not JSON",
+                _ => """{"data":[{"slug":"board-content-marker"}],"meta":{"totalPages":2}}""",
+            });
+        var store = new InMemoryRawOfferStore();
+        var logs = new CollectingLoggerProvider();
+        using var services = IngestionServices.BuildUnvalidated(
+            new Dictionary<string, string?>
+            {
+                ["UserAgent"] = UserAgent,
+                ["Sources:board:Enabled"] = "true",
+                ["Sources:board:Kind"] = "JustJoinIt",
+                ["Sources:fixture:Enabled"] = "true",
+                ["Sources:fixture:Kind"] = "Fixture",
+                ["Sources:fixture:Directory"] = directory.Path,
+            },
+            store,
+            logs,
+            factories: new JustJoinItOfferSourceFactory(_ => fetcher));
+
+        var summary = await services.GetRequiredService<IIngestionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Equal(new SourceRunSummary("board", 1, 0, 0, 1, SourceFailed: true), summary.Sources.Single(s => s.Source == "board"));
+        Assert.Equal(new SourceRunSummary("fixture", 1, 0, 0, 0, SourceFailed: false), summary.Sources.Single(s => s.Source == "fixture"));
+        Assert.Equal([("board", "board-offer"), ("fixture", "fixture-offer")],
+            store.Rows.OrderBy(row => row.Source, StringComparer.Ordinal).Select(row => (row.Source, row.ExternalId)));
+        var warning = Assert.Single(logs.Entries, entry => entry.Level == LogLevel.Warning);
+        Assert.Equal("Ingestion source board skipped entry entry-2: invalid_slug", warning.Message);
+        var error = Assert.Single(logs.Entries, entry => entry.Level == LogLevel.Error);
+        var type = failure == "fetch" ? nameof(SourceFetchFailedException) : nameof(InvalidDataException);
+        Assert.Equal($"Ingestion source board failed ({type})", error.Message);
+        Assert.Null(error.Exception);
+        Assert.All(logs.Entries.SelectMany(entry => entry.AllText()), text => Assert.DoesNotContain("board-content-marker", text, StringComparison.Ordinal));
+        Assert.Equal(["https://justjoin.it/api/offers/search?page=1&pageSize=100", "https://justjoin.it/api/offers/search?page=2&pageSize=100"],
+            fetcher.Requests.Select(uri => uri.AbsoluteUri));
     }
 
     [Fact]

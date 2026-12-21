@@ -91,6 +91,11 @@ public sealed class SourceFetchFailedException : Exception
     }
 }
 
+internal interface IPublicSourceFetcher : IDisposable
+{
+    Task<string> FetchAsync(Uri uri, CancellationToken cancellationToken);
+}
+
 /// <summary>
 /// The shared HTTP fetcher of one source: one instance per source. Every URL it is given (initial, redirect or next
 /// page) must be http(s) without user info; its host is resolved once per hop through the
@@ -100,7 +105,7 @@ public sealed class SourceFetchFailedException : Exception
 /// Failures throw <see cref="SourceFetchFailedException"/>; caller cancellation propagates unchanged. Its requests are
 /// marked so automatic HTTP tracing skips them; its own span and log record the source name and outcome only.
 /// </summary>
-public sealed partial class PublicSourceFetcher : IDisposable
+public sealed partial class PublicSourceFetcher : IPublicSourceFetcher
 {
     /// <summary>The name of the fetcher's own span.</summary>
     public const string ActivityName = "ingestion.fetch";
