@@ -55,6 +55,6 @@ jobs:
           # The tick and other runs build this tree too, and two builds at once can fail on a locked
           # file: build with retries, then run what was built (ADR-126).
           for i in 1 2 3; do dotnet build src/Factory.Cli -v q && break; [ "$i" = 3 ] && exit 1; sleep 15; done
-          printf '%s' "$BODY" | dotnet run --no-build --project src/Factory.Cli -- \| dotnet run --project src/Factory.Cli -- \
+          printf '%s' "$BODY" | dotnet run --no-build --project src/Factory.Cli -- \
             command --root "$root" --product "$PRODUCT" --repo "$REPO" \
             --issue "$ISSUE" --author "$AUTHOR" --body -
