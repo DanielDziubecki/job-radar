@@ -45,10 +45,16 @@ public sealed class OfferSourceOptions
 
     /// <summary>The absolute HTTP(S) feed URL; required for an enabled <c>Rss</c> source.</summary>
     public string? Url { get; set; }
+
+    /// <summary>Optional No Fluff Jobs technology slug.</summary>
+    public string? Technology { get; set; }
+
+    /// <summary>Optional No Fluff Jobs city slug.</summary>
+    public string? City { get; set; }
 }
 
 /// <summary>
-/// Rejects invalid ingestion settings at startup, naming the setting. Only Fixture and Rss can be configured
+/// Rejects invalid ingestion settings at startup, naming the setting. Only Fixture, Rss and NoFluffJobs can be configured
 /// (a disabled source may omit Kind), and no source name may use <see cref="OfferSource.ArchiveKeyPrefix"/>.
 /// </summary>
 public sealed class IngestionOptionsValidator : IValidateOptions<IngestionOptions>
@@ -84,9 +90,10 @@ public sealed class IngestionOptionsValidator : IValidateOptions<IngestionOption
 
             var isFixture = string.Equals(source.Kind, FixtureOfferSource.KindName, StringComparison.OrdinalIgnoreCase);
             var isRss = string.Equals(source.Kind, RssOfferSource.KindName, StringComparison.OrdinalIgnoreCase);
-            if (!string.IsNullOrWhiteSpace(source.Kind) && !isFixture && !isRss)
+            var isNoFluffJobs = string.Equals(source.Kind, NoFluffJobsOfferSource.KindName, StringComparison.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(source.Kind) && !isFixture && !isRss && !isNoFluffJobs)
             {
-                failures.Add($"{prefix}:{nameof(OfferSourceOptions.Kind)} must be '{FixtureOfferSource.KindName}' or '{RssOfferSource.KindName}', even while disabled.");
+                failures.Add($"{prefix}:{nameof(OfferSourceOptions.Kind)} must be '{FixtureOfferSource.KindName}', '{RssOfferSource.KindName}' or '{NoFluffJobsOfferSource.KindName}', even while disabled.");
             }
 
             if (!source.Enabled)

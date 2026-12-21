@@ -52,6 +52,20 @@ internal sealed class FakeFeedFetcher(Func<Task<string>> response)
     }
 }
 
+/// <summary>A synthetic No Fluff Jobs fetch boundary; requests to any other endpoint fail.</summary>
+internal sealed class FakeNoFluffJobsFetcher(Func<Uri, Task<string>> respond)
+{
+    public List<Uri> Requests { get; } = [];
+
+    public Task<string> FetchAsync(Uri uri, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Assert.Equal("https://nofluffjobs.com/api/posting", uri.GetLeftPart(UriPartial.Path));
+        Requests.Add(uri);
+        return respond(uri);
+    }
+}
+
 /// <summary>A source kind whose sources record the settings they got and yield canned offers.</summary>
 public sealed class RecordingSourceFactory(string kind, Func<OfferSourceSettings, IReadOnlyList<SourceOffer>> offers) : IOfferSourceFactory
 {
@@ -158,6 +172,14 @@ public static class IngestionServices
         params IOfferSourceFactory[] factories) =>
         BuildCore(ingestionSettings, store, logs, guard, factories, validated: true);
 
+    internal static ServiceProvider Build(
+        IDictionary<string, string?> ingestionSettings,
+        IRawOfferStore store,
+        FakeNoFluffJobsFetcher fetcher,
+        CollectingLoggerProvider? logs = null,
+        PrivateDataGuard? guard = null) =>
+        BuildCore(ingestionSettings, store, logs, guard, [], validated: true, fetcher);
+
     /// <summary>
     /// The same registration without options validation: <see cref="IngestionOptions"/> is bound and supplied
     /// through <see cref="Options.Create"/>, so adapter-behavior tests can use external source kinds that startup
@@ -177,7 +199,8 @@ public static class IngestionServices
         CollectingLoggerProvider? logs,
         PrivateDataGuard? guard,
         IOfferSourceFactory[] factories,
-        bool validated)
+        bool validated,
+        FakeNoFluffJobsFetcher? fetcher = null)
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(ingestionSettings.Select(p => new KeyValuePair<string, string?>($"Ingestion:{p.Key}", p.Value)))
@@ -195,6 +218,12 @@ public static class IngestionServices
         if (validated)
         {
             services.AddJobRadarIngestion(configuration);
+            if (fetcher is not null)
+            {
+                // Keep one real adapter factory of this kind, driving it at the fetch boundary.
+                services.Remove(services.Single(s => s.ImplementationType == typeof(NoFluffJobsOfferSourceFactory)));
+                services.AddSingleton<IOfferSourceFactory>(new NoFluffJobsOfferSourceFactory(fetcher.FetchAsync));
+            }
         }
         else
         {

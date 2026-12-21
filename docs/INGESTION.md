@@ -1,8 +1,8 @@
 # Ingestion: sources, settings and the ingestion job
 
 The worker pulls raw offers from every **enabled** source and stores them in `raw_offers`
-(see `docs/DATABASE.md`). Two source kinds exist: `Fixture`, which reads synthetic offers from a
-directory, and `Rss`, which reads one public RSS 2.0 or Atom feed (see "RSS and Atom feeds" below).
+(see `docs/DATABASE.md`). `Fixture` reads synthetic offers from a directory, `Rss` reads one public RSS 2.0 or Atom
+feed, and `NoFluffJobs` searches the No Fluff Jobs board.
 
 ## Code
 
@@ -12,6 +12,7 @@ directory, and `Rss`, which reads one public RSS 2.0 or Atom feed (see "RSS and 
 | `src/JobRadar.Core/Ingestion/OfferSourceRegistry.cs` | Creates every enabled source from configuration; disabled sources are never created |
 | `src/JobRadar.Core/Ingestion/FixtureOfferSource.cs` | The `Fixture` source |
 | `src/JobRadar.Core/Ingestion/RssOfferSource.cs` | The `Rss` source (RSS 2.0 and Atom) |
+| `src/JobRadar.Core/Ingestion/NoFluffJobsOfferSource.cs` | The `NoFluffJobs` board adapter |
 | `src/JobRadar.Core/Ingestion/IngestionJob.cs` | One run over every enabled source, with a per-source summary |
 
 The job is the first stage of the daily pipeline (`src/JobRadar.Core/Pipeline/DailyPipeline.cs`), which the
@@ -24,13 +25,15 @@ at worker startup.
 | --- | --- | --- | --- |
 | `Ingestion:UserAgent` | text | none | Required, non-empty. Every source gets it; use an identifiable value with a contact URL. |
 | `Ingestion:Sources:<name>:Enabled` | `true` / `false` | `false` | Disabled sources are skipped. |
-| `Ingestion:Sources:<name>:Kind` | text | none | Required when enabled; `Fixture` or `Rss`. Any other kind is rejected, even on a disabled source and even when a factory for it is registered; a disabled source may omit `Kind`. |
+| `Ingestion:Sources:<name>:Kind` | text | none | Required when enabled; `Fixture`, `Rss` or `NoFluffJobs`. Any other kind is rejected, even on a disabled source and even when a factory for it is registered; a disabled source may omit `Kind`. |
 | `Ingestion:Sources:<name>:RateLimit` | requests per minute | `10` | Must be greater than 0. Passed to the source, not enforced by the worker. |
 | `Ingestion:Sources:<name>:Cadence` | time span | `1.00:00:00` | Must be greater than 0. Passed to the source, not enforced by the worker. |
 | `Ingestion:Sources:<name>:Directory` | path | none | Required for an enabled `Fixture` source. |
 | `Ingestion:Sources:<name>:Address` | text | none | Optional. Passed to the source verbatim (e.g. a feed URL); the source's reader interprets it. |
 | `Ingestion:Sources:<name>:Filter` | text | none | Optional. Passed to the source verbatim; the source's reader interprets it. |
 | `Ingestion:Sources:<name>:Url` | absolute http(s) URL | none | Required for an enabled `Rss` source: the feed it reads. |
+| `Ingestion:Sources:<name>:Technology` | board slug | none | Optional No Fluff Jobs technology filter, e.g. `net`. |
+| `Ingestion:Sources:<name>:City` | board slug | none | Optional No Fluff Jobs city filter, e.g. `warszawa`. |
 
 `<name>` is stored as `raw_offers.source`, so an enabled source's name may be at most 100 characters. No source
 name, enabled or not, may start with `src-` (in any case): that prefix is reserved for the generated archive keys of
@@ -121,6 +124,29 @@ An entry is skipped and counted **failed**, with a warning naming only its 1-bas
 reason code, when it has neither id nor link (`missing_id_and_link`), it has no offer link or the link does not
 resolve to an absolute http(s) URL (`invalid_offer_url`), or it repeats an external id already read in the run
 (`duplicate_id`; the first entry wins). An id never substitutes for the offer link. The other entries are still stored.
+
+## No Fluff Jobs
+
+`NoFluffJobs` uses the shared public-only fetcher for `GET https://nofluffjobs.com/api/posting`, the assumed public,
+login-free search endpoint. Live confirmation of the access method and wire contract is a post-deploy check (#170);
+tests use only synthetic responses. The shipped `nofluffjobs` source is disabled. It needs no `Directory`, `Url` or
+private-data guard opt-in.
+
+Set `Ingestion__Sources__nofluffjobs__Technology` and/or `Ingestion__Sources__nofluffjobs__City` to the desired board
+slugs. The request sends a single URL-encoded `criteria` value containing `technology=<value>` and/or `city=<value>`,
+separated by one space when both are set, for example `criteria=technology%3Dnet%20city%3Dwarszawa`. Filter values
+are not normalized; if neither is set, the parameter is omitted.
+
+Requests use 1-based `page`, with a maximum of 20 pages per run. Each response must be a JSON object with a
+`postings` array and integer `totalCount`. The adapter stops when a page is empty or the collected offer count
+reaches `totalCount`. A fetch failure or invalid response document fails the source; an empty first page does not.
+
+Each posting's string or numeric `id` is the external ID. IDs longer than 200 characters become `nfj-` followed by
+the lowercase SHA-256 hex of the ID's UTF-8 bytes, keeping the archive key stable. The payload retains the posting's
+fields. An absolute HTTP(S) `url` is kept verbatim; a relative slug is placed under `https://nofluffjobs.com/pl/job/`
+so extraction can copy the full absolute offer URL exactly. Malformed or repeated entries are skipped individually,
+identified by their 1-based ordinal across the run and a fixed reason code: `not_an_object`, `missing_id`,
+`missing_url` (including unusable URLs), or `duplicate_id` (first valid occurrence wins). Valid neighbors still ingest.
 
 ## The daily pipeline
 
