@@ -8,7 +8,7 @@ namespace JobRadar.Core.Storage;
 /// <summary>
 /// The offer tables (raw_offers, offers, offer_salary_ranges, offer_extractions, offer_embeddings and offer_scores),
 /// the digest tables (digests, digest_items and digest_feedback), cost_approvals, owner_profile, owner_cv,
-/// owner_material, pipeline_scheduler and profile_embeddings.
+/// owner_material, cv_versions, pipeline_scheduler and profile_embeddings.
 /// </summary>
 public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : DbContext(options)
 {
@@ -66,6 +66,9 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
 
     /// <summary>The owner's projects and notes.</summary>
     public DbSet<OwnerMaterial> OwnerMaterials => Set<OwnerMaterial>();
+
+    /// <summary>The tailored CV versions: at most one per offer and CV upload.</summary>
+    public DbSet<CvVersion> CvVersions => Set<CvVersion>();
 
     /// <summary>The daily pipeline's scheduler state: at most one row.</summary>
     public DbSet<PipelineScheduler> PipelineSchedulers => Set<PipelineScheduler>();
@@ -269,6 +272,24 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             cv.Property(c => c.ContentType).HasConversion<string>().HasMaxLength(10);
             cv.Property(c => c.Sha256).HasMaxLength(64).IsFixedLength();
             cv.Property(c => c.UploadedAt).HasColumnType("timestamp with time zone");
+            // The database default keeps an insert that omits the column (an older API during a rollout) valid.
+            cv.Property(c => c.UploadId).HasColumnType("uuid").HasDefaultValueSql("gen_random_uuid()");
+        });
+
+        modelBuilder.Entity<CvVersion>(version =>
+        {
+            version.ToTable("cv_versions");
+            version.HasKey(v => new { v.OfferId, v.UploadId });
+            version.Property(v => v.OfferId).ValueGeneratedNever();
+            version.Property(v => v.UploadId).HasColumnType("uuid").ValueGeneratedNever();
+            version.Property(v => v.Status).HasConversion<string>().HasMaxLength(10);
+            version.Property(v => v.SourceText).HasColumnType("text");
+            version.Property(v => v.ResultText).HasColumnType("text");
+            version.Property(v => v.Evidence).HasColumnType("jsonb");
+            version.Property(v => v.Attempts).HasDefaultValue(0);
+            version.Property(v => v.FailureReason).HasMaxLength(100);
+            version.Property(v => v.QueuedAt).HasColumnType("timestamp with time zone");
+            version.HasOne<Offer>().WithMany().HasForeignKey(v => v.OfferId).OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<OwnerMaterial>(material =>
