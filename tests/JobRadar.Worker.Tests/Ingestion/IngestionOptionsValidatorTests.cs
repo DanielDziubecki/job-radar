@@ -4,7 +4,7 @@ using Microsoft.Extensions.Options;
 
 namespace JobRadar.Worker.Tests.Ingestion;
 
-/// <summary>AC9 and AC10 of #163: configured sources are Fixture-only and may not use the managed archive-key prefix.</summary>
+/// <summary>AC9 and AC10 of #163: configured sources are Fixture or Rss only and may not use the managed archive-key prefix.</summary>
 public sealed class IngestionOptionsValidatorTests
 {
     private const string UserAgent = "JobRadarTest/1.0 (+https://example.test/bot)";
