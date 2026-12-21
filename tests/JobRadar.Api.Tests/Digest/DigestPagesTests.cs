@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Cv;
 using JobRadar.Core.Digest;
 using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
@@ -263,7 +264,7 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
 
         await using (var context = PostgresContainerFixture.NewContext(db))
         {
-            await context.GetService<IMigrator>().MigrateAsync("AddDigestItemSnapshots");
+            await context.GetService<IMigrator>().MigrateAsync();
         }
 
         var sql = new SqlRecorder();
@@ -459,6 +460,192 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
             href.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase) || href.StartsWith("data:", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task LatestAndArchivedCardsShowTheSameNewestFirstHistoryAndAnEmptyCardCanStillBeRated()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offer = await SeedOfferAsync(db, "with-history");
+        var other = await SeedOfferAsync(db, "without-history");
+        var older = await SeedCvDigestAsync(db, CvDate(16, 5, 0), offer, other);
+        await SeedCvDigestAsync(db, CvDate(17, 5, 0), offer, other);
+        await SeedCvHistoryAsync(db, offer.Id);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        foreach (var path in new[] { "/digests/latest", $"/digests/{older}" })
+        {
+            using var response = await browser.GetAsync(path);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var page = await response.Content.ReadAsStringAsync();
+            Assert.Equal(CvHistoryInWarsaw(), CvVersions(Card(page, offer.Title)));
+            var empty = Card(page, other.Title);
+            Assert.DoesNotContain("class=\"cv\"", empty, StringComparison.Ordinal);
+            Assert.Contains("Not rated yet", empty, StringComparison.Ordinal);
+        }
+
+        using var latest = await browser.GetAsync("/digests/latest");
+        using var vote = await RateCvCardAsync(browser, other, await latest.Content.ReadAsStringAsync(), "down");
+        Assert.Equal(HttpStatusCode.SeeOther, vote.StatusCode);
+        using var reload = await browser.GetAsync("/digests/latest");
+        var rated = Card(await reload.Content.ReadAsStringAsync(), other.Title);
+        Assert.Contains("value=\"down\" aria-pressed=\"true\"", rated, StringComparison.Ordinal);
+        Assert.DoesNotContain("class=\"cv\"", rated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ADownVoteAndAReplacementCvLeaveTheOfferHistoryUnchanged()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offer = await SeedOfferAsync(db, "with-history");
+        await SeedCvDigestAsync(db, CvDate(17, 5, 0), offer);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var originalUpload = await SaveCvAsync(factory, "Fictional original CV.");
+        await SeedCvHistoryAsync(db, offer.Id, originalUpload);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var response = await browser.GetAsync("/digests/latest");
+        using var vote = await RateCvCardAsync(browser, offer, await response.Content.ReadAsStringAsync(), "down");
+        Assert.Equal(HttpStatusCode.SeeOther, vote.StatusCode);
+        using var afterVote = await browser.GetAsync("/digests/latest");
+        var rated = Card(await afterVote.Content.ReadAsStringAsync(), offer.Title);
+        Assert.Contains("value=\"down\" aria-pressed=\"true\"", rated, StringComparison.Ordinal);
+        Assert.Equal(CvHistoryInWarsaw(), CvVersions(rated));
+
+        await SaveCvAsync(factory, "Fictional replacement CV.", CvDate(21, 12, 0));
+        using var afterReplacement = await browser.GetAsync("/digests/latest");
+        Assert.Equal(CvHistoryInWarsaw(), CvVersions(Card(await afterReplacement.Content.ReadAsStringAsync(), offer.Title)));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task OnlyAnUpVotedCardWithoutVersionsOrACurrentCvLinksToUpload()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var up = await SeedOfferAsync(db, "up-vote");
+        var unrated = await SeedOfferAsync(db, "unrated");
+        var down = await SeedOfferAsync(db, "down-vote");
+        var digest = await SeedCvDigestAsync(db, CvDate(17, 5, 0), up, unrated, down);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        using var initial = await browser.GetAsync($"/digests/{digest}");
+        var initialPage = await initial.Content.ReadAsStringAsync();
+        using var upVote = await RateCvCardAsync(browser, up, initialPage, "up");
+        using var downVote = await RateCvCardAsync(browser, down, initialPage, "down");
+        Assert.Equal(HttpStatusCode.SeeOther, upVote.StatusCode);
+        Assert.Equal(HttpStatusCode.SeeOther, downVote.StatusCode);
+
+        using var response = await browser.GetAsync($"/digests/{digest}");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = await response.Content.ReadAsStringAsync();
+        var upCard = Card(page, up.Title);
+        Assert.Contains("A CV must be uploaded first.", upCard, StringComparison.Ordinal);
+        Assert.Contains("<a href=\"/cv\">Upload your CV", upCard, StringComparison.Ordinal);
+        Assert.DoesNotContain("class=\"cv\"", Card(page, unrated.Title), StringComparison.Ordinal);
+        Assert.DoesNotContain("class=\"cv\"", Card(page, down.Title), StringComparison.Ordinal);
+
+        await SaveCvAsync(factory, "Fictional first CV.");
+        using var afterUpload = await browser.GetAsync($"/digests/{digest}");
+        Assert.Equal(HttpStatusCode.OK, afterUpload.StatusCode);
+        var cardAfterUpload = Card(await afterUpload.Content.ReadAsStringAsync(), up.Title);
+        Assert.Contains("value=\"up\" aria-pressed=\"true\"", cardAfterUpload, StringComparison.Ordinal);
+        Assert.DoesNotContain("class=\"cv\"", cardAfterUpload, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task LockedDigestPagesHideExistingCvHistoryAndNeverQueryPrivateCvTables()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offer = await SeedOfferAsync(db, "with-history");
+        var withoutVersions = await SeedOfferAsync(db, "without-history");
+        var digest = await SeedCvDigestAsync(db, CvDate(17, 5, 0), offer, withoutVersions);
+        var sql = new SqlRecorder();
+        await using var google = new FakeGoogle();
+        await using (var staging = CreateFactory(db, google))
+        {
+            // Rate with no CV to seed a 👍 without a new version at the current clock time.
+            var owner = new TestBrowser(CreateClient(staging));
+            await GoogleSignIn.SignInOwnerAsync(owner, google);
+            using var page = await owner.GetAsync("/digests/latest");
+            var openPage = await page.Content.ReadAsStringAsync();
+            using var vote = await RateCvCardAsync(owner, offer, openPage, "up");
+            using var otherVote = await RateCvCardAsync(owner, withoutVersions, openPage, "up");
+            Assert.Equal(HttpStatusCode.SeeOther, vote.StatusCode);
+            Assert.Equal(HttpStatusCode.SeeOther, otherVote.StatusCode);
+            await SaveCvAsync(staging, "Fictional current CV.");
+            await SeedCvHistoryAsync(db, offer.Id);
+            using var open = await owner.GetAsync("/digests/latest");
+            Assert.Equal(CvHistoryInWarsaw(), CvVersions(Card(await open.Content.ReadAsStringAsync(), offer.Title)));
+        }
+
+        await using var factory = CreateFactory(db, google, sql, railway: FixedEnvironmentVariables.Production());
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        foreach (var path in new[] { "/digests/latest", $"/digests/{digest}" })
+        {
+            using var response = await browser.GetAsync(path);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var page = await response.Content.ReadAsStringAsync();
+            Assert.Contains(LockedBanner, page, StringComparison.Ordinal);
+            var card = Card(page, offer.Title);
+            Assert.Contains(LockedNotice, card, StringComparison.Ordinal);
+            Assert.Contains("value=\"up\" aria-pressed=\"true\"", card, StringComparison.Ordinal);
+            Assert.DoesNotContain("class=\"cv\"", page, StringComparison.Ordinal);
+            foreach (var privateValue in new[] { "Generating", "Ready", "Failed", "A CV must be uploaded first." })
+            {
+                Assert.DoesNotContain(privateValue, card, StringComparison.Ordinal);
+            }
+
+            foreach (var (date, time, _) in CvHistoryInWarsaw())
+            {
+                Assert.DoesNotContain(date, card, StringComparison.Ordinal);
+                Assert.DoesNotContain(time, card, StringComparison.Ordinal);
+            }
+        }
+
+        Assert.NotEmpty(sql.Commands);
+        Assert.DoesNotContain(sql.Commands, c => c.Contains("cv_versions", StringComparison.OrdinalIgnoreCase) || c.Contains("owner_cv", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheDigestReadsOnlyDisplayColumnsForItsOffersInASingleCvQuery()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var first = await SeedOfferAsync(db, "first");
+        var second = await SeedOfferAsync(db, "second");
+        var third = await SeedOfferAsync(db, "third");
+        var offPage = await SeedOfferAsync(db, "off-page");
+        await SeedCvDigestAsync(db, CvDate(17, 5, 0), first, second, third);
+        foreach (var offer in new[] { first, second, third, offPage })
+        {
+            await SeedCvHistoryAsync(db, offer.Id);
+        }
+
+        var sql = new SqlRecorder();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, sql);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var response = await browser.GetAsync("/digests/latest");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var command = Assert.Single(sql.Commands, c => c.Contains("cv_versions", StringComparison.OrdinalIgnoreCase));
+        var projection = command[..command.IndexOf("FROM", StringComparison.OrdinalIgnoreCase)];
+        var columns = Regex.Matches(projection, @"\b\w+\.(?<column>\w+)\b").Select(match => match.Groups["column"].Value).Order().ToArray();
+        Assert.Equal(["offer_id", "queued_at", "status", "upload_id"], columns);
+        Assert.Matches(@"WHERE\s+\w+\.offer_id\s*=\s*ANY\s*\(", command);
+        Assert.Equal(new[] { first.Id, second.Id, third.Id }.Order(), Assert.Single(sql.CvOfferIdParameters).Order());
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------
 
     /// <summary>One offer as a page shows it: decoded texts, its link's href (null without a link), and why and gaps (null when locked).</summary>
@@ -477,7 +664,7 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
     [GeneratedRegex("href=\"(?<href>[^\"]*)\"")]
     private static partial Regex AllHrefs();
 
-    [GeneratedRegex("<li class=\"offer\" id=\"o\\d+\">(?<body>.*?)</li>", RegexOptions.Singleline)]
+    [GeneratedRegex("<li class=\"offer\" id=\"o\\d+\">(?<body>.*?)</article>", RegexOptions.Singleline)]
     private static partial Regex OfferBlocks();
 
     [GeneratedRegex("<h2 id=\"t\\d+\">(?<v>.*?)</h2>", RegexOptions.Singleline)]
@@ -528,6 +715,66 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
 
     private static List<(string Href, string Day, string Count)> ArchiveRows(string page) =>
         ArchiveRow().Matches(page).Select(m => (m.Groups["href"].Value, m.Groups["day"].Value, m.Groups["count"].Value)).ToList();
+
+    private static string Card(string page, string title) => Assert.Single(
+        OfferBlocks().Matches(page).Select(m => m.Groups["body"].Value),
+        body => WebUtility.HtmlDecode(TitleField().Match(body).Groups["v"].Value) == title);
+
+    [GeneratedRegex("<time[^>]*>(?<date>[^<]+?) · <span[^>]*>(?<time>[^<]+)</span></time>\\s*<span[^>]*>\\s*<svg[^>]*>.*?</svg>\\s*(?<status>Generating|Ready|Failed)\\s*</span>", RegexOptions.Singleline)]
+    private static partial Regex CvVersionRow();
+
+    private static (string Date, string Time, string Status)[] CvVersions(string card) =>
+        CvVersionRow().Matches(WebUtility.HtmlDecode(card)).Select(row =>
+            (row.Groups["date"].Value, row.Groups["time"].Value, row.Groups["status"].Value)).ToArray();
+
+    private static (string Date, string Time, string Status)[] CvHistoryInWarsaw() =>
+        [("Mon, 21 Dec 2026", "00:12", "Generating"), ("Sun, 20 Dec 2026", "21:03", "Ready"), ("Sat, 19 Dec 2026", "08:47", "Failed")];
+
+    private static DateTimeOffset CvDate(int day, int hour, int minute) => new(2026, 12, day, hour, minute, 0, TimeSpan.Zero);
+
+    private static Task<long> SeedCvDigestAsync(string db, DateTimeOffset composedAt, params SeededOffer[] offers) =>
+        SeedDigestAsync(db, composedAt, offers.Select(offer => (offer.Id, 80,
+            new DigestItemSnapshot(offer.Title, null, offer.Url, [], "Fictional fit.", []))).ToArray());
+
+    [GeneratedRegex("<form[^>]+action=\"(?<action>/digests/items/[^\"]+/rating)\"[^>]*>\\s*<input[^>]+name=\"returnUrl\" value=\"(?<returnUrl>[^\"]+)\"")]
+    private static partial Regex RatingForm();
+
+    private static Task<HttpResponseMessage> RateCvCardAsync(TestBrowser browser, SeededOffer offer, string page, string vote)
+    {
+        var card = Card(page, offer.Title);
+        var form = Assert.Single(RatingForm().Matches(card));
+        return browser.PostFormAsync(form.Groups["action"].Value,
+            [new("__RequestVerificationToken", AntiforgeryToken(card)), new("vote", vote), new("returnUrl", form.Groups["returnUrl"].Value)]);
+    }
+
+    private static async Task<Guid> SaveCvAsync(WebApplicationFactory<Program> factory, string text, DateTimeOffset? uploadAt = null)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
+        await OwnerCvStore.SaveAsync(context, scope.ServiceProvider.GetRequiredService<PrivateDataGuard>(), CvFixtures.Docx(text),
+            "fictional-cv.docx", CvContentType.Docx, text, uploadAt ?? CvDate(18, 12, 0), CancellationToken.None);
+        return await context.OwnerCvs.Select(cv => cv.UploadId).SingleAsync();
+    }
+
+    private static async Task SeedCvHistoryAsync(string db, long offerId, Guid? latestUploadId = null)
+    {
+        // #176 queues versions but has no public operation to seed completed versions at fixed times.
+        await using var connection = new NpgsqlConnection(db);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            INSERT INTO cv_versions (offer_id, upload_id, status, queued_at, source_text, result_text, evidence, failure_reason)
+            VALUES (@offer, gen_random_uuid(), 'Ready', @ready, NULL, 'Fictional result', '["Fictional result"]', NULL),
+                   (@offer, gen_random_uuid(), 'Failed', @failed, NULL, NULL, NULL, 'fixture'),
+                   (@offer, @upload, 'Generating', @generating, 'Fictional source', NULL, NULL, NULL);
+            """, connection);
+        command.Parameters.AddWithValue("offer", offerId);
+        command.Parameters.AddWithValue("upload", latestUploadId ?? Guid.NewGuid());
+        command.Parameters.AddWithValue("ready", CvDate(20, 20, 3));
+        command.Parameters.AddWithValue("failed", CvDate(19, 7, 47));
+        command.Parameters.AddWithValue("generating", CvDate(20, 23, 12));
+        await command.ExecuteNonQueryAsync();
+    }
 
     private static async Task<SeededOffer> SeedOfferAsync(
         string db, string label, string? title = null, string? company = "Acme Synthetic", string? url = null, SalaryRange[]? salaries = null)
@@ -724,6 +971,8 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
 
         public IReadOnlyCollection<string> Commands => _commands.ToArray();
 
+        public ConcurrentQueue<long[]> CvOfferIdParameters { get; } = new();
+
         public override InterceptionResult<DbDataReader> ReaderExecuting(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result)
         {
             _commands.Enqueue(command.CommandText);
@@ -733,6 +982,17 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
         public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
         {
             _commands.Enqueue(command.CommandText);
+            if (command.CommandText.Contains("cv_versions", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var parameter in command.Parameters.Cast<DbParameter>())
+                {
+                    if (parameter.Value is IReadOnlyCollection<long> ids)
+                    {
+                        CvOfferIdParameters.Enqueue(ids.ToArray());
+                    }
+                }
+            }
+
             return ValueTask.FromResult(result);
         }
 
