@@ -2033,6 +2033,50 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         }
     }
 
+    [Theory]
+    [InlineData("Llm:Steps:Tailoring:Model", ExtractionModel)]
+    [InlineData("Llm:Limits:Tailoring:MaxInputTokens", "12000")]
+    [InlineData("Llm:Limits:Tailoring:MaxOutputTokens", "600")]
+    [Trait("Category", "Integration")]
+    public async Task ReloadedTailoringApprovalGrantsNoAllowanceOrCvBackedRankingToAStaleClient(string setting, string changed)
+    {
+        var marker = $"cv-{Guid.NewGuid():N}";
+        var handler = new RecordingHttpHandler { Respond = OpenRouterAnswer };
+        var run = await ArrangeAsync(
+            profileFile: ProfileFileKind.None,
+            savedPreferences: "Fictional preferences.",
+            approvable: true,
+            cv: FictionalCv(marker),
+            openRouter: handler,
+            lastSettings: new()
+            {
+                ["Llm:Steps:Tailoring:Model"] = RankingModel,
+                ["Llm:Limits:Tailoring:MaxInputTokens"] = "10000",
+                ["Llm:Limits:Tailoring:MaxOutputTokens"] = "500",
+                ["CostProjection:Volumes:TailoringAttemptsPerMonth"] = "10",
+            });
+        _ = run.Host.Services.GetRequiredKeyedService<IChatClient>(LlmSteps.Tailoring);
+        var configuration = run.Host.Services.GetRequiredService<IConfiguration>();
+        configuration[setting] = changed;
+        var now = DateTimeOffset.UtcNow;
+        await ApproveAsync(run, now);
+        var effective = run.Host.Services.GetRequiredService<EffectiveLlmSettings>();
+        var environment = CostApprovals.EnvironmentOf(configuration, run.Host.Services.GetRequiredService<IHostEnvironment>().EnvironmentName);
+        await using var context = PostgresContainerFixture.NewContext(run.Database);
+        Assert.NotNull(await CostApprovals.FindValidAsync(context, configuration, environment, now, CancellationToken.None));
+
+        var allowance = await CostApprovals.FindTailoringAllowanceAsync(context, configuration, effective, environment, now, CancellationToken.None);
+        var summary = await run.Pipeline.RunAsync(now.AddHours(1), CancellationToken.None);
+
+        Assert.Equal((RankingInputMode.Fallback, (ApprovedTailoringAllowance?)null), (summary.RankingInputMode, allowance));
+        var ranking = handler.Requests
+            .Where(r => PathOf(r).EndsWith("/chat/completions", StringComparison.Ordinal) && ModelOf(r) == RankingModel)
+            .ToList();
+        Assert.Equal(3, ranking.Count);
+        Assert.All(ranking, r => Assert.DoesNotContain(marker, r.Body, StringComparison.Ordinal));
+        Assert.All(ranking, r => Assert.DoesNotContain(CvFirstLine, r.Body, StringComparison.Ordinal));
+    }
+
     /// <summary>The cascade settings over <see cref="ApprovableSettings"/>: a pinned, priced screening model and both limits.</summary>
     private static Dictionary<string, string?> CascadeSettings() => new()
     {
