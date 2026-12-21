@@ -70,7 +70,9 @@ public sealed class OfferSourceRegistry(IOptions<IngestionOptions> options, IEnu
                     source.Directory,
                     source.Address,
                     source.Filter,
-                    source.Url)));
+                    source.Url,
+                    source.Technology,
+                    source.City)));
         }
 
         return sources;
