@@ -93,7 +93,7 @@ public sealed class IngestionJobTests
         var recording = new RecordingSourceFactory("Recording", _ => []);
         const string address = "https://feeds.example.test/jobs.xml?lang=pl&q=.NET AI";
         const string filter = "  category=backend; seniority=senior  ";
-        using var services = IngestionServices.Build(
+        using var services = IngestionServices.BuildUnvalidated(
             new Dictionary<string, string?>
             {
                 ["UserAgent"] = UserAgent,
