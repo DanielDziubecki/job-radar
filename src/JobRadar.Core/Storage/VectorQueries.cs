@@ -36,4 +36,31 @@ public static class VectorQueries
             LIMIT {limit}
             """).ToListAsync(cancellationToken);
     }
+
+    /// <summary>
+    /// Like <see cref="NearestOfferIdsAsync(OfferDbContext, string, Vector, int, CancellationToken)"/>, restricted to
+    /// <paramref name="offerIds"/>: the prefilter's kept candidates among one run's due offers.
+    /// </summary>
+    public static async Task<IReadOnlyList<long>> NearestOfferIdsAsync(
+        this OfferDbContext context, string model, Vector query, int limit, IReadOnlyList<long> offerIds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        ArgumentNullException.ThrowIfNull(query);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        ArgumentNullException.ThrowIfNull(offerIds);
+        if (query.Memory.Length != OfferEmbedding.SearchDimensions)
+        {
+            throw new ArgumentException($"The query vector must have {OfferEmbedding.SearchDimensions} dimensions.", nameof(query));
+        }
+
+        var ids = offerIds.ToArray();
+        return await context.Database.SqlQuery<long>($"""
+            SELECT offer_id AS "Value"
+            FROM offer_embeddings
+            WHERE model = {model} AND embedding IS NOT NULL AND offer_id = ANY({ids})
+            ORDER BY embedding <=> {query}, offer_id
+            LIMIT {limit}
+            """).ToListAsync(cancellationToken);
+    }
 }

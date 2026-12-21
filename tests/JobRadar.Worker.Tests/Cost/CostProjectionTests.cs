@@ -830,6 +830,76 @@ public sealed class CostProjectionTests
         Assert.NotEqual(baseline.AssumptionsHash, result.AssumptionsHash);
     }
 
+    // ---- M1-T3 AC16: the vector prefilter ------------------------------------------------------------------------
+
+    [Fact]
+    public void WithThePrefilterOnAPrefilterStepPricesTheProfileAndEveryDueCandidateBeforeTheCut()
+    {
+        var result = Evaluate(With(("Ranking:PrefilterTopN", "3")));
+
+        Assert.True(result.Approved, result.Reason);
+        // Requests: 31 profile + 31 × ceil(10/10) offer batches + 2 × (1 + ceil(5/10)) per CV replacement = 66.
+        // Inputs: 31 × (1 + 10) + 2 × (1 + 5) = 353, each at the full 2000-token embedding limit:
+        //   (353 × 2000 + 66 × 100) × 0.02/1e6 + 66 × 0.001 = 0.014252 + 0.066 = 0.080252.
+        Assert.Equal(new CostStepProjection("prefilter", 66, 0.080252m), Step(result, "prefilter"));
+        var baseline = Evaluate(Baseline());
+        Assert.Equal(Step(baseline, "extraction"), Step(result, "extraction"));
+        Assert.Equal(Step(baseline, "ranking"), Step(result, "ranking"));
+        Assert.Equal(Step(baseline, "rescoring"), Step(result, "rescoring"));
+        Assert.Equal(Step(baseline, "embeddings"), Step(result, "embeddings"));
+        Assert.Equal(23.869982m, result.MonthlyUsd);
+        Assert.NotEqual(baseline.AssumptionsHash, result.AssumptionsHash);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("0")]
+    public void WithThePrefilterAbsentOrZeroTheStepsAndHashEqualTheBaseline(string? topN)
+    {
+        var result = Evaluate(With(("Ranking:PrefilterTopN", topN)));
+        var baseline = Evaluate(Baseline());
+
+        Assert.True(result.Approved, result.Reason);
+        Assert.Equal(baseline.Steps, result.Steps);
+        Assert.Equal(baseline.MonthlyUsd, result.MonthlyUsd);
+        Assert.Equal(baseline.AssumptionsHash, result.AssumptionsHash);
+        Assert.DoesNotContain(result.Steps, s => s.Step == "prefilter");
+    }
+
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("abc")]
+    [InlineData("")]
+    public void AnInvalidPrefilterTopNIsRejectedNamingTheSetting(string value)
+    {
+        var result = Evaluate(With(("Ranking:PrefilterTopN", value)));
+
+        Assert.Equal(CostRejection.InvalidPrefilter, result.Reason);
+        Assert.Equal("Ranking:PrefilterTopN", result.Setting);
+        Assert.False(result.Approved);
+        Assert.Null(result.AssumptionsHash);
+    }
+
+    [Fact]
+    public void PricingTheFullCandidatePoolBeforeTheCutPushesAnExactlyBudgetedProjectionOverBudget()
+    {
+        // RoundTotal(2907) is exactly $30.00 with the prefilter off. The volumes are upper bounds on the due
+        // candidates before the prefilter (backlog and offers later Cut included), so turning it on prices
+        // 31 × (1 + 1) + 1 × (1 + 2907) = 2970 inputs in 31 + 31 × ceil(1/10) + 1 × (1 + ceil(2907/10)) = 354
+        // requests: 2970 × 2000 × 1/1e6 + 354 × 0.001 = 6.294 more, over the budget, with no approval hash.
+        var off = Evaluate(RoundTotal(2907));
+        Assert.True(off.Approved, off.Reason);
+        Assert.Equal(30m, off.MonthlyUsd);
+
+        var result = Evaluate(Changed(RoundTotal(2907), "Ranking:PrefilterTopN", "3"));
+
+        Assert.Equal(CostRejection.OverBudget, result.Reason);
+        Assert.False(result.Approved);
+        Assert.Null(result.AssumptionsHash);
+        Assert.Equal(new CostStepProjection("prefilter", 354, 6.294m), Step(result, "prefilter"));
+        Assert.Equal(36.294m, result.MonthlyUsd);
+    }
+
     [Fact]
     public void TheBaselineHashIsTheOneMainGaveBeforeTheDecimalBoundsChanged()
     {

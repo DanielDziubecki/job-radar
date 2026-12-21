@@ -26,7 +26,9 @@ later step.
 ### Hard filters
 
 The section says **"Matching offers are dropped before ranking."**: a matching offer is never sent to the ranking
-model and never reaches the digest. Free-text preferences never drop an offer. The form posts to
+model and never reaches the digest. Free-text preferences are not a hard filter and drop no offer on
+their own; with the optional vector prefilter enabled (`Ranking:PrefilterTopN`, default off) they shape
+the profile embedding that decides which offers reach scoring. The form posts to
 `/profile?handler=HardFilters` (antiforgery on) and has nine inputs:
 
 | Input | Rule (`src/JobRadar.Core/Profile/HardFilters.cs`, with `ProfileParser`'s deal-breaker rules) |
@@ -345,8 +347,17 @@ The run's snapshot version is the **profile version** of every score in `offer_s
 above) for the fallback; in CV-backed mode, the CV-backed version above. Any change gives a new version (for the file, even whitespace, after a restart): every passing candidate (never shown in a published digest) becomes due again, at LLM cost; with the cascade enabled, only those that pass the cheap screening reach the strong ranking model. Rows of the old version stay
 in the table.
 
-With `Ranking:Cascade:Enabled=true` (default false), each offer that passes the hard filter is
-first screened by the cheap model keyed `Llm:Steps:Screening`: an obvious misfit is stored as a
+With `Ranking:PrefilterTopN` above 0 (default 0 = off) and more offers due than it keeps, the job first
+embeds the profile text (the CV summary and the preferences between their delimiter lines) once per
+profile version into `profile_embeddings`, with the profile-data marker, and embeds the due offers
+without a current embedding. It keeps the N due offers nearest the profile by pgvector cosine distance
+and stores every other due offer as a done `Cut` row (docs/DATABASE.md): a cut offer never reaches a
+chat model and never refills a later run's slots. An oversized profile text or a failed embedding call
+skips the prefilter (a reason code is logged) and ranks every due offer. The run summary reports
+`Prefiltered`; the prefilter's spans and logs carry only counts, ids and reason codes.
+
+With `Ranking:Cascade:Enabled=true` (default false), each offer that passes the hard filter and the
+prefilter is first screened by the cheap model keyed `Llm:Steps:Screening`: an obvious misfit is stored as a
 `Rejected` row (docs/DATABASE.md) and ranking ends for it before the strong call; every other
 outcome falls through to strong ranking. Both the screening and the ranking call send the CV
 summary, must-haves and preferences (not the deal-breakers, which `HardFilter` applies before
