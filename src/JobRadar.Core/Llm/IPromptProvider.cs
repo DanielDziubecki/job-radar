@@ -9,8 +9,8 @@ namespace JobRadar.Core.Llm;
 public interface IPromptProvider
 {
     /// <summary>
-    /// The prompt called <paramref name="name"/> (<c>extraction</c>, <c>ranking</c> or <c>screening</c>): the Langfuse
-    /// copy when it can be fetched, otherwise the embedded repo copy. Never throws for an unreachable Langfuse.
+    /// The prompt called <paramref name="name"/> (<c>extraction</c>, <c>ranking</c>, <c>screening</c> or <c>tailoring</c>):
+    /// the Langfuse copy when it can be fetched, otherwise the embedded repo copy. Never throws for an unreachable Langfuse.
     /// </summary>
     Task<PromptResolution> GetAsync(string name, CancellationToken cancellationToken);
 }
