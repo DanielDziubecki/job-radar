@@ -6,12 +6,15 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Cv;
 using JobRadar.Core.PrivateData;
+using JobRadar.Core.Storage;
 using JobRadar.Core.Telemetry;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -532,17 +535,26 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
         var keys = SyntheticLangfuseKeys.Create("rating-locked");
         await using var langfuse = new OtlpTestReceiver(ScoreContractResponder);
         var environment = guardCase == "production" ? FixedEnvironmentVariables.Production() : FixedEnvironmentVariables.Staging();
+        // #176 AC8: a fictional CV is stored (written directly: the closed guard refuses the store), yet the rating
+        // POST must never read it or queue a version.
+        await SeedCvThroughSqlAsync(db, "Fictional locked CV text.");
+        var commands = new CapturingCommandInterceptor();
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, time: new FakeTimeProvider(T1), langfuseKeys: keys, langfuseEndpoint: $"{langfuse.BaseUrl}/api/public/otel", environment: environment, privateDataEnabled: guardCase != "staging-disabled");
+        await using var factory = CreateFactory(db, google, time: new FakeTimeProvider(T1), langfuseKeys: keys, langfuseEndpoint: $"{langfuse.BaseUrl}/api/public/otel", environment: environment, privateDataEnabled: guardCase != "staging-disabled", interceptor: commands);
         var browser = new TestBrowser(CreateClient(factory));
         await GoogleSignIn.SignInOwnerAsync(browser, google);
         var token = await PageTokenAsync(browser, "/digests/latest");
+        var before = commands.Commands.Count;
 
         using var post = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up")]);
 
         Assert.Equal(HttpStatusCode.SeeOther, post.StatusCode);
         Assert.Equal([Row(item, "Up", T1)], await FeedbackRowsAsync(db));
         Assert.Empty(langfuse.On("/api/public/scores"));
+        var duringPost = commands.Commands.Skip(before).ToList();
+        Assert.Contains(duringPost, c => c.Contains("digest_feedback", StringComparison.Ordinal));
+        Assert.DoesNotContain(duringPost, c => c.Contains("owner_cv", StringComparison.Ordinal) || c.Contains("cv_versions", StringComparison.Ordinal));
+        Assert.Empty(await CvVersionRowsAsync(db));
     }
 
     // ---- #118 AC7: an unknown item, an invalid vote or a missing token sends no score -------------------------
@@ -637,6 +649,238 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
         }
 
         Assert.Equal(0, proxy.Connections);
+    }
+
+    // ---- #176: an accepted 👍 queues one CV version per offer and CV upload --------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AFirstThumbsUpWithAStoredCvQueuesOneGeneratingVersionWithTheCvsExactTextAndRedirectsAsUsual()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var (_, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer", priorOffers: 2);
+        var offer = await OfferIdOfItemAsync(db, item);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, time: new FakeTimeProvider(T1));
+        var upload = await SaveCvAsync(factory, "Fictional CV text A.\nLine two.");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await PageTokenAsync(browser, "/digests/latest");
+
+        using var post = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up"), new("returnUrl", "/digests/latest#o1")]);
+
+        Assert.Equal(HttpStatusCode.SeeOther, post.StatusCode);
+        Assert.Equal("/digests/latest#o1", post.Headers.Location?.OriginalString);
+        Assert.Equal([Row(item, "Up", T1)], await FeedbackRowsAsync(db));
+        Assert.Equal([VersionRow(offer, upload, "Generating", "Fictional CV text A.\nLine two.", T1)], await CvVersionRowsAsync(db));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RepeatedThumbsUpOnTheSameItemAndOnAnotherDigestsItemForTheSameOfferLeaveOneUnchangedVersion()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var (_, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer");
+        var offer = await OfferIdOfItemAsync(db, item);
+        var (_, otherItem) = await SeedAnotherDigestItemForOfferAsync(db, offer);
+        var time = new FakeTimeProvider(T1);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, time: time);
+        var upload = await SaveCvAsync(factory, "Fictional CV text A.");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await PageTokenAsync(browser, "/digests/latest");
+        using (var first = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up")]))
+        {
+            Assert.Equal(HttpStatusCode.SeeOther, first.StatusCode);
+        }
+
+        var queued = await CvVersionRowsAsync(db);
+
+        time.SetUtcNow(T2);
+        using var again = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up")]);
+        using var otherDigest = await browser.PostFormAsync(RatingPath(otherItem), [new("__RequestVerificationToken", token), new("vote", "up")]);
+        var concurrent = await Task.WhenAll(
+            browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up")]),
+            browser.PostFormAsync(RatingPath(otherItem), [new("__RequestVerificationToken", token), new("vote", "up")]));
+
+        Assert.Equal(HttpStatusCode.SeeOther, again.StatusCode);
+        Assert.Equal(HttpStatusCode.SeeOther, otherDigest.StatusCode);
+        Assert.All(concurrent, r => Assert.Equal(HttpStatusCode.SeeOther, r.StatusCode));
+        Assert.Equal([Row(item, "Up", T1), Row(otherItem, "Up", T2)], await FeedbackRowsAsync(db));
+        Assert.Equal([VersionRow(offer, upload, "Generating", "Fictional CV text A.", T1)], queued);
+        Assert.Equal(queued, await CvVersionRowsAsync(db));
+        foreach (var response in concurrent)
+        {
+            response.Dispose();
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TwoConcurrentFirstThumbsUpOnTwoDigestsItemsForOneOfferQueueExactlyOneVersion()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var (digest, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer");
+        var offer = await OfferIdOfItemAsync(db, item);
+        var (otherDigest, otherItem) = await SeedAnotherDigestItemForOfferAsync(db, offer);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, time: new FakeTimeProvider(T1));
+        var upload = await SaveCvAsync(factory, "Fictional CV text A.");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await PageTokenAsync(browser, "/digests/latest");
+
+        var responses = await Task.WhenAll(
+            browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up")]),
+            browser.PostFormAsync(RatingPath(otherItem), [new("__RequestVerificationToken", token), new("vote", "up")]));
+
+        Assert.Equal(HttpStatusCode.SeeOther, responses[0].StatusCode);
+        Assert.Equal($"/digests/{digest}#o1", responses[0].Headers.Location?.OriginalString);
+        Assert.Equal(HttpStatusCode.SeeOther, responses[1].StatusCode);
+        Assert.Equal($"/digests/{otherDigest}#o1", responses[1].Headers.Location?.OriginalString);
+        Assert.Equal([Row(item, "Up", T1), Row(otherItem, "Up", T1)], await FeedbackRowsAsync(db));
+        Assert.Equal([VersionRow(offer, upload, "Generating", "Fictional CV text A.", T1)], await CvVersionRowsAsync(db));
+        foreach (var response in responses)
+        {
+            response.Dispose();
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ThumbsDownThenThumbsUpAgainNeitherRemovesNorAddsAVersion()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var (_, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer");
+        var offer = await OfferIdOfItemAsync(db, item);
+        var time = new FakeTimeProvider(T1);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, time: time);
+        var upload = await SaveCvAsync(factory, "Fictional CV text A.");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await PageTokenAsync(browser, "/digests/latest");
+        using (var up = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up")]))
+        {
+            Assert.Equal(HttpStatusCode.SeeOther, up.StatusCode);
+        }
+
+        time.SetUtcNow(T2);
+        using var down = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "down")]);
+        var afterDown = await CvVersionRowsAsync(db);
+        time.SetUtcNow(T2.AddHours(1));
+        using var upAgain = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up")]);
+
+        Assert.Equal(HttpStatusCode.SeeOther, down.StatusCode);
+        Assert.Equal(HttpStatusCode.SeeOther, upAgain.StatusCode);
+        Assert.Equal([VersionRow(offer, upload, "Generating", "Fictional CV text A.", T1)], afterDown);
+        Assert.Equal(afterDown, await CvVersionRowsAsync(db));
+        Assert.Equal([Row(item, "Up", T2.AddHours(1))], await FeedbackRowsAsync(db));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnUnchangedThumbsUpAfterANewCvUploadQueuesAVersionForTheNewUploadAndKeepsTheOldOne()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var (_, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer");
+        var offer = await OfferIdOfItemAsync(db, item);
+        var time = new FakeTimeProvider(T1);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, time: time);
+        var uploadA = await SaveCvAsync(factory, "Fictional CV text A.");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await PageTokenAsync(browser, "/digests/latest");
+        using (var up = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up")]))
+        {
+            Assert.Equal(HttpStatusCode.SeeOther, up.StatusCode);
+        }
+
+        var uploadB = await SaveCvAsync(factory, "Fictional CV text B.");
+        time.SetUtcNow(T2);
+
+        using var upAgain = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up")]);
+
+        Assert.Equal(HttpStatusCode.SeeOther, upAgain.StatusCode);
+        Assert.NotEqual(uploadA, uploadB);
+        Assert.Equal([Row(item, "Up", T1)], await FeedbackRowsAsync(db));
+        Assert.Equal(
+            new[]
+            {
+                VersionRow(offer, uploadA, "Generating", "Fictional CV text A.", T1),
+                VersionRow(offer, uploadB, "Generating", "Fictional CV text B.", T2),
+            }.Order(StringComparer.Ordinal),
+            await CvVersionRowsAsync(db));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ReplacingTheCvAfterAVersionIsQueuedLeavesTheQueuedSnapshotOnTheOldText()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var (_, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer");
+        var offer = await OfferIdOfItemAsync(db, item);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, time: new FakeTimeProvider(T1));
+        var uploadA = await SaveCvAsync(factory, "Fictional CV text A.");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await PageTokenAsync(browser, "/digests/latest");
+        using (var up = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up")]))
+        {
+            Assert.Equal(HttpStatusCode.SeeOther, up.StatusCode);
+        }
+
+        await SaveCvAsync(factory, "Fictional CV text B.");
+
+        Assert.Equal([VersionRow(offer, uploadA, "Generating", "Fictional CV text A.", T1)], await CvVersionRowsAsync(db));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AThumbsUpWithoutAStoredCvStoresTheVoteRedirectsAndQueuesNothing()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var (digest, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer");
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, time: new FakeTimeProvider(T1));
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await PageTokenAsync(browser, "/digests/latest");
+
+        using var post = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "up")]);
+
+        Assert.Equal(HttpStatusCode.SeeOther, post.StatusCode);
+        Assert.Equal($"/digests/{digest}#o1", post.Headers.Location?.OriginalString);
+        Assert.Equal([Row(item, "Up", T1)], await FeedbackRowsAsync(db));
+        Assert.Empty(await CvVersionRowsAsync(db));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnUnknownItemAnInvalidVoteOrASignedOutPostQueuesNoVersionWithACvStored()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var (_, item) = await SeedDigestItemAsync(db, "Synthetic Rating Engineer");
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        await SaveCvAsync(factory, "Fictional CV text A.");
+        var signedOut = new TestBrowser(CreateClient(factory));
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await PageTokenAsync(browser, "/digests/latest");
+
+        using var unknown = await browser.PostFormAsync(RatingPath(item + 1000), [new("__RequestVerificationToken", token), new("vote", "up")]);
+        using var sideways = await browser.PostFormAsync(RatingPath(item), [new("__RequestVerificationToken", token), new("vote", "sideways")]);
+        using var anonymous = await signedOut.PostFormAsync(RatingPath(item), [new("vote", "up")]);
+
+        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, sideways.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.Empty(await FeedbackRowsAsync(db));
+        Assert.Empty(await CvVersionRowsAsync(db));
     }
 
     // ---- helpers ----------------------------------------------------------------------------------------------
@@ -761,7 +1005,8 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
         string? langfuseEndpoint = null,
         IEnvironmentVariableReader? environment = null,
         bool privateDataEnabled = true,
-        TelemetryHostResolver? resolver = null) =>
+        TelemetryHostResolver? resolver = null,
+        CapturingCommandInterceptor? interceptor = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Production");
@@ -797,6 +1042,11 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
                 if (resolver is not null)
                 {
                     services.AddSingleton(resolver);
+                }
+
+                if (interceptor is not null)
+                {
+                    services.ConfigureDbContext<OfferDbContext>(options => options.AddInterceptors(interceptor));
                 }
 
                 if (principalEmail is not null)
@@ -867,6 +1117,79 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
         await using var reader = await command.ExecuteReaderAsync();
         Assert.True(await reader.ReadAsync());
         return (reader.GetInt64(0), reader.GetInt64(1));
+    }
+
+    /// <summary>Stores <paramref name="text"/> as the owner's CV through the app's own store (as POST /cv does); returns its upload id.</summary>
+    private static async Task<Guid> SaveCvAsync(WebApplicationFactory<Program> factory, string text)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
+        var guard = scope.ServiceProvider.GetRequiredService<PrivateDataGuard>();
+        await OwnerCvStore.SaveAsync(context, guard, CvFixtures.Docx(text), "fictional-cv.docx", CvContentType.Docx, text, T1, CancellationToken.None);
+        return await context.OwnerCvs.AsNoTracking().Select(c => c.UploadId).SingleAsync();
+    }
+
+    /// <summary>Writes a fictional CV straight into owner_cv, for a host whose closed guard refuses the store.</summary>
+    private static async Task SeedCvThroughSqlAsync(string connectionString, string text)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "INSERT INTO owner_cv (id, content, file_name, extracted_text, content_type, size_bytes, sha256, uploaded_at) "
+            + "VALUES (1, '\\x255044462d', 'fictional.pdf', @text, 'Pdf', 5, repeat('f', 64), now());",
+            connection);
+        command.Parameters.AddWithValue("text", text);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>A second digest listing <paramref name="offerId"/> at position 1; returns the digest id and the item id.</summary>
+    private static async Task<(long Digest, long Item)> SeedAnotherDigestItemForOfferAsync(string connectionString, long offerId)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            WITH digest AS (
+                INSERT INTO digests (composed_at, profile_version, offer_count) VALUES (now(), repeat('d', 64), 1) RETURNING id)
+            INSERT INTO digest_items (digest_id, offer_id, position, score, title, company, url, salary_ranges, reason, gaps)
+            SELECT digest.id, @offer, 1, 75, 'Synthetic Rating Engineer', 'Acme Synthetic', 'https://example.test/again', '[]', 'Synthetic reason.', '{}'
+              FROM digest RETURNING digest_id, id;
+            """,
+            connection);
+        command.Parameters.AddWithValue("offer", offerId);
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        return (reader.GetInt64(0), reader.GetInt64(1));
+    }
+
+    private static string VersionRow(long offer, Guid upload, string status, string sourceText, DateTimeOffset queuedAt) =>
+        JsonSerializer.Serialize(new[] { offer.ToString(CultureInfo.InvariantCulture), upload.ToString(), status, sourceText, queuedAt.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.ffffff", CultureInfo.InvariantCulture), "0", "null", "null", "null" });
+
+    /// <summary>Every cv_versions row, every column, ordered by its JSON text.</summary>
+    private static async Task<List<string>> CvVersionRowsAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT offer_id, upload_id, status, coalesce(source_text, 'null'),
+                   to_char(queued_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'), attempts,
+                   coalesce(result_text, 'null'), coalesce(evidence::text, 'null'), coalesce(failure_reason, 'null')
+              FROM cv_versions
+            """,
+            connection);
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            rows.Add(JsonSerializer.Serialize(new[]
+            {
+                reader.GetInt64(0).ToString(CultureInfo.InvariantCulture), reader.GetGuid(1).ToString(), reader.GetString(2), reader.GetString(3),
+                reader.GetString(4), reader.GetInt32(5).ToString(CultureInfo.InvariantCulture), reader.GetString(6), reader.GetString(7), reader.GetString(8),
+            }));
+        }
+
+        return [.. rows.Order(StringComparer.Ordinal)];
     }
 
     private static async Task<List<string>> FeedbackRowsAsync(string connectionString)
