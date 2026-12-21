@@ -42,9 +42,11 @@ public sealed class MarketQuestionServiceTests(PostgresContainerFixture postgres
 
         Assert.Equal(MarketAnswerStatus.Answered, answer.Status);
         Assert.False(string.IsNullOrWhiteSpace(answer.Text));
+        // Seeded URLs are random GUIDs, so both sides are put in URL order before comparing.
+        (string Url, string Title)[] expected = [(first.Url, "LangGraph Engineer Acme"), (second.Url, "LangGraph Developer Beta")];
         Assert.Equal(
-            [(first.Url, "LangGraph Engineer Acme"), (second.Url, "LangGraph Developer Beta")],
-            answer.Citations.Select(c => (c.Url, c.Title)).Order());
+            expected.OrderBy(c => c.Url, StringComparer.Ordinal),
+            answer.Citations.Select(c => (c.Url, c.Title)).OrderBy(c => c.Url, StringComparer.Ordinal));
         Assert.Empty(answer.SqlResults);
     }
 
