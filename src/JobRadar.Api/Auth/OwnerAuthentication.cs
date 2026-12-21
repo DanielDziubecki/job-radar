@@ -181,7 +181,17 @@ internal static class OwnerAuthentication
                     return Task.CompletedTask;
                 }
 
-                context.Response.Redirect(LocalPart(context.RedirectUri));
+                // After signing in, start at the sources board, not a stale edit or POST handler URL.
+                var request = context.Request;
+                if (request.Path.Equals("/sources"))
+                {
+                    var pathBase = request.PathBase.ToUriComponent();
+                    context.Response.Redirect(pathBase + SignInPath + QueryString.Create(context.Options.ReturnUrlParameter, pathBase + "/sources"));
+                }
+                else
+                {
+                    context.Response.Redirect(LocalPart(context.RedirectUri));
+                }
                 return Task.CompletedTask;
             },
             OnRedirectToAccessDenied = static context =>
