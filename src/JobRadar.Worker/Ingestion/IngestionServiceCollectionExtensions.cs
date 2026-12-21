@@ -1,5 +1,6 @@
 using JobRadar.Core.Ingestion;
 using JobRadar.Core.Storage;
+using JobRadar.Core.Telemetry;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -25,6 +26,9 @@ public static class IngestionServiceCollectionExtensions
             .ValidateOnStart();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IOfferSourceFactory, FixtureOfferSourceFactory>());
         services.TryAddSingleton<OfferSourceRegistry>();
+        // One fetcher per source (PublicSourceFetcherFactory.Create), each resolving hosts through this resolver.
+        services.TryAddSingleton<TelemetryHostResolver>();
+        services.TryAddSingleton<PublicSourceFetcherFactory>();
         services.TryAddSingleton<IIngestionJob, IngestionJob>();
         return services;
     }

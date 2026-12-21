@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using JobRadar.Core.Ingestion;
 using JobRadar.Core.Redaction;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,6 +24,13 @@ public static class TelemetryServiceCollectionExtensions
 
     /// <summary>The worker's <c>service.name</c>.</summary>
     public const string WorkerServiceName = "job-radar-worker";
+
+    /// <summary>The runtime's HttpClient meter (<c>http.client.*</c>).</summary>
+    private const string HttpClientMeterName = "System.Net.Http";
+
+    /// <summary>The only tags exported on <c>http.client.*</c> instruments: none names a host, port, address or path.</summary>
+    private static readonly string[] HttpClientMetricTags =
+        ["http.request.method", "http.response.status_code", "error.type", "network.protocol.version", "url.scheme"];
 
     /// <summary>
     /// Adds tracing, metrics and logs for <paramref name="serviceName"/> with the JobRadar source and meter
@@ -101,8 +109,18 @@ public static class TelemetryServiceCollectionExtensions
 
         return services.AddOpenTelemetry()
             .ConfigureResource(resource => resource.AddService(serviceName))
-            .WithTracing(tracing => tracing.AddSource(JobRadarActivitySources.Name).AddHttpClientInstrumentation())
-            .WithMetrics(metrics => metrics.AddMeter(JobRadarActivitySources.Name).AddHttpClientInstrumentation())
+            // A source fetcher's request is left out of automatic tracing (its URL names the feed); the fetcher
+            // records its own content-free span instead.
+            .WithTracing(tracing => tracing.AddSource(JobRadarActivitySources.Name).AddHttpClientInstrumentation(
+                options => options.FilterHttpRequestMessage = request => !PublicSourceFetcher.IsFetcherRequest(request)))
+            // The HttpClient meter only (not System.Net.NameResolution, whose dns.lookup.duration names the host), with
+            // every instrument limited to tags that name no destination.
+            .WithMetrics(metrics => metrics
+                .AddMeter(JobRadarActivitySources.Name)
+                .AddMeter(HttpClientMeterName)
+                .AddView(instrument => instrument.Meter.Name == HttpClientMeterName
+                    ? new MetricStreamConfiguration { TagKeys = HttpClientMetricTags }
+                    : null))
             .WithLogging();
     }
 

@@ -28,6 +28,8 @@ at worker startup.
 | `Ingestion:Sources:<name>:RateLimit` | requests per minute | `10` | Must be greater than 0. Passed to the source, not enforced by the worker. |
 | `Ingestion:Sources:<name>:Cadence` | time span | `1.00:00:00` | Must be greater than 0. Passed to the source, not enforced by the worker. |
 | `Ingestion:Sources:<name>:Directory` | path | none | Required for an enabled `Fixture` source. |
+| `Ingestion:Sources:<name>:Address` | text | none | Optional. Passed to the source verbatim (e.g. a feed URL); the source's reader interprets it. |
+| `Ingestion:Sources:<name>:Filter` | text | none | Optional. Passed to the source verbatim; the source's reader interprets it. |
 
 `<name>` is stored as `raw_offers.source`, so an enabled source's name may be at most 100 characters. No source
 name, enabled or not, may start with `src-` (in any case): that prefix is reserved for the generated archive keys of
@@ -39,6 +41,17 @@ managed sources (`offer_sources`, see `docs/DATABASE.md`), so configured and man
 `Cadence` and `RateLimit` describe how a
 source wants to be polled. Sources get them through `OfferSourceSettings` and apply them
 themselves (the fixture source makes no requests, so it ignores them).
+
+HTTP sources fetch through the shared `PublicSourceFetcher` (`src/JobRadar.Core/Ingestion/PublicSourceFetcher.cs`),
+one per source from `PublicSourceFetcherFactory.Create(settings)`. It gives each source its pacing: a request
+(each page and each redirect hop) starts at least 60/`RateLimit` seconds after that source's previous one. It sends
+`Ingestion:UserAgent`, reaches only http(s) URLs without credentials whose host resolves to public addresses only
+(resolved once per hop, connected only to the vetted address, never through a proxy), follows at most 5 redirects
+under the same rules and gives each hop 30 seconds, body included. A failure is a `SourceFetchFailedException` with
+a fixed reason (`non_public`, `bad_scheme`, `credentials`, `timeout`, `redirect_limit`, `http_status` with the
+status number, `transport`), never the URL or the response. Its requests are left out of automatic HTTP tracing;
+its own `ingestion.fetch` span and log carry the source name and outcome only, and `http.client.*` metrics keep no
+host, port or path tags.
 
 ## What a run stores
 

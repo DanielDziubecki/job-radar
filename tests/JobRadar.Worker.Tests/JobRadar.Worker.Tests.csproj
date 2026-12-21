@@ -39,6 +39,8 @@
     <Compile Include="../JobRadar.Api.Tests/Support/CvFixtures.cs" Link="Support/CvFixtures.cs" />
     <!-- The EF command counter, for the refusals that must not query the database. -->
     <Compile Include="../JobRadar.Api.Tests/Support/CountingCommandInterceptor.cs" Link="Support/CountingCommandInterceptor.cs" />
+    <!-- The port-scoped proxy and counting proxy listener, for the source fetcher's no-proxy test. -->
+    <Compile Include="../JobRadar.Api.Tests/Support/TestNetwork.cs" Link="Support/TestNetwork.cs" />
   </ItemGroup>
   <ItemGroup>
     <!-- The synthetic fixture offers the worker image ships (src/JobRadar.Worker/Fixtures), at the path the tests read. -->
