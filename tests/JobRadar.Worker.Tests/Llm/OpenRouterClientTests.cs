@@ -23,6 +23,7 @@ public sealed class OpenRouterClientTests
     private const string ExtractModel = "test/extract";
     private const string RankModel = "test/rank";
     private const string ScreenModel = "test/screen";
+    private const string TailorModel = "test/tailor";
     private const string EmbedModel = "test/embed";
     private const string IgnoredKeyTemplate = "The configured Llm:ApiKey is ignored: the key is read only from the environment variable Llm__ApiKey";
     private const string NotConfiguredTemplate = "LLM embedding model is not configured";
@@ -116,15 +117,24 @@ public sealed class OpenRouterClientTests
     [Fact]
     public async Task UnmarkedChatAndEmbeddingRequestsHaveNoProviderPolicy()
     {
-        await using var host = await LlmHost.StartAsync();
+        await using var host = await LlmHost.StartAsync(new()
+        {
+            ["Llm:Limits:Ranking:MaxOutputTokens"] = "321",
+            ["Llm:Limits:Screening:MaxOutputTokens"] = "123",
+        });
 
         await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello", new ChatOptions());
         await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello");
+        await host.Chat(LlmSteps.Ranking).GetResponseAsync("hello");
+        await host.Chat(LlmSteps.Screening).GetResponseAsync("hello");
         await host.Embeddings.GenerateAsync("text", new EmbeddingGenerationOptions());
         await host.Embeddings.GenerateAsync("text");
 
-        Assert.Equal(4, host.Handler.Requests.Count);
-        Assert.All(host.Handler.Requests, r => Assert.False(Body(r).TryGetProperty("provider", out _)));
+        var bodies = host.Handler.Requests.Select(Body).ToArray();
+        Assert.All(bodies, body => Assert.False(body.TryGetProperty("provider", out _)));
+        Assert.Equal([ExtractModel, ExtractModel, RankModel, ScreenModel, EmbedModel, EmbedModel],
+            bodies.Select(body => body.GetProperty("model").GetString()));
+        Assert.Equal([4096, 4096, 321, 123], bodies.Take(4).Select(body => body.GetProperty("max_tokens").GetInt32()));
     }
 
     // ---- AC23: per-call overrides are rejected --------------------------------------------------------
@@ -141,6 +151,11 @@ public sealed class OpenRouterClientTests
                     data.Add(step, marked, kind);
                 }
             }
+        }
+
+        foreach (var kind in new[] { "ModelId", "provider-zdr", "provider-allow", "RawRepresentationFactory" })
+        {
+            data.Add(LlmSteps.Tailoring, true, kind);
         }
 
         return data;
@@ -321,13 +336,15 @@ public sealed class OpenRouterClientTests
 
     [Theory]
     [MemberData(nameof(Steps))]
+    [InlineData(LlmSteps.Tailoring)]
     public async Task StreamingIsRejectedWithoutARequest(string step)
     {
         await using var host = await LlmHost.StartAsync();
+        var options = step == LlmSteps.Tailoring ? new ChatOptions().WithProfileData() : null;
 
         await Assert.ThrowsAsync<NotSupportedException>(async () =>
         {
-            await foreach (var update in host.Chat(step).GetStreamingResponseAsync("hello"))
+            await foreach (var update in host.Chat(step).GetStreamingResponseAsync("hello", options))
             {
                 Assert.Fail($"unexpected update {update}");
             }
@@ -790,6 +807,7 @@ public sealed class OpenRouterClientTests
         Assert.Equal("https://openrouter.ai/api/v1", configuration["Llm:BaseUrl"]);
         Assert.Equal(string.Empty, configuration["Llm:Steps:Extraction:Model"]);
         Assert.Equal(string.Empty, configuration["Llm:Steps:Ranking:Model"]);
+        Assert.Equal(string.Empty, configuration["Llm:Steps:Tailoring:Model"]);
         Assert.Equal("openai/text-embedding-3-small", configuration["Llm:Embeddings:Model"]);
         Assert.DoesNotContain(
             configuration.GetSection("Llm").GetChildren(),
@@ -1123,6 +1141,171 @@ public sealed class OpenRouterClientTests
         Assert.Empty(host.Handler.Requests);
     }
 
+    // ---- #179: the tailoring step -------------------------------------------------------------------
+
+    [Fact]
+    public async Task AMarkedTailoringRequestUsesTheTailoringModelWithZdrAndDenyAndNotTheMarker()
+    {
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:BaseUrl"] = "https://llm.example.test/v1" });
+
+        await host.Chat(LlmSteps.Tailoring).GetResponseAsync("Synthetic CV: built a demo inventory app", new ChatOptions().WithProfileData());
+
+        var request = Assert.Single(host.Handler.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("https://llm.example.test/v1/chat/completions", request.Uri?.AbsoluteUri);
+        Assert.Equal(TailorModel, Body(request).GetProperty("model").GetString());
+        AssertPrivacyPolicy(request);
+        Assert.True(Body(request).GetProperty("usage").GetProperty("include").GetBoolean());
+        Assert.DoesNotContain(LlmProfileData.MarkerKey, request.Body, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(null, null, 4096)]
+    [InlineData("50", null, 50)]
+    [InlineData("50", 999, 50)]
+    [InlineData(null, 100, 100)]
+    public async Task ATailoringBodyCarriesMaxTokensAtTheTailoringCapOrALowerOneFromTheCaller(string? configured, int? requested, int expected)
+    {
+        await using var host = await LlmHost.StartAsync(configured is null ? null : new() { ["Llm:Limits:Tailoring:MaxOutputTokens"] = configured });
+
+        await host.Chat(LlmSteps.Tailoring).GetResponseAsync("Synthetic CV", new ChatOptions { MaxOutputTokens = requested }.WithProfileData());
+
+        var body = Body(Assert.Single(host.Handler.Requests));
+        Assert.Equal(expected, body.GetProperty("max_tokens").GetInt32());
+        Assert.False(body.TryGetProperty("max_completion_tokens", out _));
+    }
+
+    [Fact]
+    public async Task ATailoringBodyOverTheTailoringInputLimitIsRefusedNamingTheSettingAndNothingIsSent()
+    {
+        var cv = Sentinel("cv");
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:Limits:Tailoring:MaxInputTokens"] = "100" });
+
+        var error = await Assert.ThrowsAsync<LlmInputTooLargeException>(() =>
+            host.Chat(LlmSteps.Tailoring).GetResponseAsync($"Synthetic CV {cv}", new ChatOptions().WithProfileData()));
+
+        Assert.Equal(LlmSteps.Tailoring, error.Step);
+        Assert.Equal("Llm:Limits:Tailoring:MaxInputTokens", error.Setting);
+        Assert.DoesNotContain(cv, error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(host.Handler.Requests);
+        host.AssertNowhere(cv);
+    }
+
+    [Theory]
+    [InlineData("Llm:Limits:Tailoring:MaxInputTokens", "")]
+    [InlineData("Llm:Limits:Tailoring:MaxInputTokens", "0")]
+    [InlineData("Llm:Limits:Tailoring:MaxInputTokens", "-1")]
+    [InlineData("Llm:Limits:Tailoring:MaxInputTokens", "lots")]
+    [InlineData("Llm:Limits:Tailoring:MaxOutputTokens", " ")]
+    [InlineData("Llm:Limits:Tailoring:MaxOutputTokens", "0")]
+    [InlineData("Llm:Limits:Tailoring:MaxOutputTokens", "-1")]
+    [InlineData("Llm:Limits:Tailoring:MaxOutputTokens", "many")]
+    public async Task AnInvalidTailoringLimitThrowsNotConfiguredNamingTheSettingAndSendsNothing(string setting, string value)
+    {
+        await using var host = await LlmHost.StartAsync(new() { [setting] = value });
+
+        var error = await Assert.ThrowsAsync<LlmNotConfiguredException>(() =>
+            host.Chat(LlmSteps.Tailoring).GetResponseAsync("Synthetic CV", new ChatOptions().WithProfileData()));
+
+        Assert.Equal(setting, error.Setting);
+        if (!string.IsNullOrWhiteSpace(value))
+        {
+            Assert.DoesNotContain(value, error.Message, StringComparison.Ordinal);
+        }
+
+        Assert.Empty(host.Handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnmarkedTailoringRequestIsRefusedBeforeSending(bool withOptions)
+    {
+        var cv = Sentinel("cv");
+        await using var host = await LlmHost.StartAsync();
+        host.AssertTraceProbesCaptured();
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            host.Chat(LlmSteps.Tailoring).GetResponseAsync($"Synthetic CV {cv}", withOptions ? new ChatOptions() : null));
+
+        Assert.Contains(LlmSteps.Tailoring, error.Message, StringComparison.Ordinal);
+        Assert.Contains(LlmProfileData.MarkerKey, error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(cv, error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(host.Handler.Requests);
+        host.AssertNowhere(cv);
+    }
+
+    [Fact]
+    public async Task ABlankTailoringModelThrowsNamingItsSettingAndSendsNothing()
+    {
+        var cv = Sentinel("cv");
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:Steps:Tailoring:Model"] = string.Empty });
+
+        var error = await Assert.ThrowsAsync<LlmNotConfiguredException>(() =>
+            host.Chat(LlmSteps.Tailoring).GetResponseAsync($"Synthetic CV {cv}", new ChatOptions().WithProfileData()));
+
+        Assert.Equal("Llm:Steps:Tailoring:Model", error.Setting);
+        Assert.Contains("Llm:Steps:Tailoring:Model", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(cv, error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(host.Handler.Requests);
+        host.AssertNowhere(cv);
+    }
+
+    [Fact]
+    public async Task WithoutKeyATailoringCallThrowsNamingTheKeySettingAndSendsNothing()
+    {
+        var cv = Sentinel("cv");
+        await using var host = await LlmHost.StartAsync(key: null);
+
+        var error = await Assert.ThrowsAsync<LlmNotConfiguredException>(() =>
+            host.Chat(LlmSteps.Tailoring).GetResponseAsync($"Synthetic CV {cv}", new ChatOptions().WithProfileData()));
+
+        Assert.Equal("Llm:ApiKey", error.Setting);
+        Assert.Contains("Llm:ApiKey", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(cv, error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(host.Handler.Requests);
+        host.AssertNowhere(cv);
+    }
+
+    [Fact]
+    public async Task ATailoringCallReportsUsageAndCostWithoutContent()
+    {
+        var cv = Sentinel("cv");
+        var completion = Sentinel("completion");
+        await using var host = await LlmHost.StartAsync();
+        host.AssertTraceProbesCaptured();
+        host.Handler.Respond = _ => RecordingHttpHandler.Json(
+            HttpStatusCode.OK,
+            RecordingHttpHandler.ChatJson(completion, """{"prompt_tokens":120,"completion_tokens":30,"total_tokens":150,"cost":0.00042}"""));
+
+        var response = await host.Chat(LlmSteps.Tailoring).GetResponseAsync($"Synthetic CV {cv}", new ChatOptions().WithProfileData());
+
+        Assert.Equal(completion, response.Text);
+        var span = Assert.Single(host.JobRadarSpans());
+        Assert.Equal("chat", span.Tag("gen_ai.operation.name"));
+        Assert.Equal(TailorModel, span.Tag("gen_ai.request.model"));
+        Assert.Equal(120L, span.Activity.GetTagItem("gen_ai.usage.input_tokens"));
+        Assert.Equal(30L, span.Activity.GetTagItem("gen_ai.usage.output_tokens"));
+        Assert.Equal(0.00042, span.Activity.GetTagItem("gen_ai.usage.cost"));
+        Assert.NotNull(response.AdditionalProperties);
+        Assert.Equal(0.00042, response.AdditionalProperties[LlmUsage.CostKey]);
+        host.AssertNowhere(cv, completion);
+    }
+
+    [Fact]
+    public async Task ATailoringHttpErrorNamesTheStatusAndLeaksNoBody()
+    {
+        var cv = Sentinel("cv");
+        await using var host = await LlmHost.StartAsync();
+        host.AssertTraceProbesCaptured();
+        host.Handler.Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.InternalServerError, "{\"error\":{\"message\":\"bad cv " + cv + "\"}}");
+
+        var error = await Assert.ThrowsAsync<LlmRequestFailedException>(() =>
+            host.Chat(LlmSteps.Tailoring).GetResponseAsync($"Synthetic CV {cv}", new ChatOptions().WithProfileData()));
+
+        AssertFailedWithoutSentinel(host, error, "chat", cv);
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------
 
     private static string Sentinel(string label) => $"{label}-sentinel-{Guid.NewGuid():N}";
@@ -1202,6 +1385,7 @@ public sealed class OpenRouterClientTests
                 ["Llm:Steps:Extraction:Model"] = ExtractModel,
                 ["Llm:Steps:Ranking:Model"] = RankModel,
                 ["Llm:Steps:Screening:Model"] = ScreenModel,
+                ["Llm:Steps:Tailoring:Model"] = TailorModel,
                 ["Llm:Embeddings:Model"] = EmbedModel,
                 ["Logging:LogLevel:Default"] = "Trace",
             };
@@ -1210,6 +1394,7 @@ public sealed class OpenRouterClientTests
                 settings.Remove("Llm:Steps:Extraction:Model");
                 settings.Remove("Llm:Steps:Ranking:Model");
                 settings.Remove("Llm:Steps:Screening:Model");
+                settings.Remove("Llm:Steps:Tailoring:Model");
                 settings.Remove("Llm:Embeddings:Model");
             }
 

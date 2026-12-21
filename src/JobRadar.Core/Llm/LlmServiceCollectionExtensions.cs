@@ -38,7 +38,7 @@ public static partial class LlmServiceCollectionExtensions
             provider.GetRequiredService<LlmOptions>(),
             provider.GetRequiredService<ILlmApiKeyProvider>(),
             provider.GetRequiredService<IHttpClientFactory>()));
-        foreach (var step in new[] { LlmSteps.Extraction, LlmSteps.Ranking, LlmSteps.Screening })
+        foreach (var step in new[] { LlmSteps.Extraction, LlmSteps.Ranking, LlmSteps.Screening, LlmSteps.Tailoring })
         {
             services.AddKeyedSingleton<IChatClient>(step, (provider, _) =>
                 new OpenRouterChatClient(provider.GetRequiredService<OpenRouterConnection>(), step));
