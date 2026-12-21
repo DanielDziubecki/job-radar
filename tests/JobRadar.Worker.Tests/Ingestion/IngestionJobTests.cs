@@ -88,6 +88,35 @@ public sealed class IngestionJobTests
     }
 
     [Fact]
+    public async Task ASourceConfiguredWithAddressAndFilterReceivesBothVerbatimWhileOthersGetNull()
+    {
+        var recording = new RecordingSourceFactory("Recording", _ => []);
+        const string address = "https://feeds.example.test/jobs.xml?lang=pl&q=.NET AI";
+        const string filter = "  category=backend; seniority=senior  ";
+        using var services = IngestionServices.Build(
+            new Dictionary<string, string?>
+            {
+                ["UserAgent"] = UserAgent,
+                ["Sources:feed:Enabled"] = "true",
+                ["Sources:feed:Kind"] = "Recording",
+                ["Sources:feed:Address"] = address,
+                ["Sources:feed:Filter"] = filter,
+                ["Sources:plain:Enabled"] = "true",
+                ["Sources:plain:Kind"] = "Recording",
+            },
+            new InMemoryRawOfferStore(),
+            factories: recording);
+
+        await services.GetRequiredService<IIngestionJob>().RunAsync(CancellationToken.None);
+
+        var created = recording.Created.ToDictionary(s => s.Name, StringComparer.Ordinal);
+        Assert.Equal(address, created["feed"].Address);
+        Assert.Equal(filter, created["feed"].Filter);
+        Assert.Null(created["plain"].Address);
+        Assert.Null(created["plain"].Filter);
+    }
+
+    [Fact]
     public async Task MalformedFixtureFilesAreSkippedCountedAsFailedAndLoggedByNameWithoutContent()
     {
         using var directory = new TempDirectory().WithSyntheticFixtures();
