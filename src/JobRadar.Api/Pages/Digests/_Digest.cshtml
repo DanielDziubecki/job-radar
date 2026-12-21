@@ -1,4 +1,6 @@
+@using System.Globalization
 @using JobRadar.Core.Digest
+@using JobRadar.Core.Storage
 @model JobRadar.Api.Pages.Digests.DigestPartial
 @{
     var view = Model.Page;
@@ -128,6 +130,49 @@
                   <dd>@DigestRenderer.Gaps(item.Gaps ?? [])</dd>
                 </div>
               </dl>
+            }
+            @if (!digest.PrivateDataLocked && item.CvVersions is { Count: > 0 } versions)
+            {
+              var cvLabelId = "cv" + position;
+              <section class="cv" aria-labelledby="@cvLabelId">
+                <h3 class="cv-label" id="@cvLabelId">CV <span class="cv-count">@versions.Count @(versions.Count == 1 ? "version" : "versions")</span></h3>
+                <ol class="cv-list" aria-label="CV versions, newest first">
+                  @foreach (var version in versions)
+                  {
+                    var status = version.Status.ToString();
+                    var timestamp = view.Local(version.QueuedAt).ToString("yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture);
+                    <li>
+                      <time class="cv-time" datetime="@timestamp">@view.ShortDate(version.QueuedAt) · <span class="cv-clock">@view.Time(version.QueuedAt)</span></time>
+                      <span class="status status-@status.ToLowerInvariant()"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                        @switch (version.Status)
+                        {
+                          case CvVersionStatus.Generating:
+                            <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 2.5"/>
+                            break;
+                          case CvVersionStatus.Ready:
+                            <path d="@checkPath" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+                            break;
+                          case CvVersionStatus.Failed:
+                            <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+                            break;
+                        }
+                      </svg>@status</span>
+                    </li>
+                  }
+                </ol>
+              </section>
+            }
+            else if (!digest.PrivateDataLocked && item.CvUploadRequired)
+            {
+              var cvLabelId = "cv" + position;
+              <section class="cv" aria-labelledby="@cvLabelId">
+                <h3 class="cv-label" id="@cvLabelId">CV</h3>
+                <p class="cv-needed">
+                  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 1.75h5.5L12.5 4.75v9.5h-8.5z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M8.5 11.5v-5M6.25 8.5L8.5 6.25 10.75 8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span><strong>A CV must be uploaded first.</strong> Nothing was tailored for this 👍.</span>
+                  <a href="/cv">Upload your CV →</a>
+                </p>
+              </section>
             }
             <form class="rate" method="post" action="@JobRadar.Api.Digests.RatingEndpoint.Path(item.Id)" aria-label="Rate this offer" asp-antiforgery="true">
               <input type="hidden" name="returnUrl" value="@returnUrl">
