@@ -54,10 +54,10 @@ public sealed class OfferSourceOptions
 }
 
 /// <summary>
-/// Rejects invalid ingestion settings at startup, naming the setting. Only Fixture, Rss and NoFluffJobs can be configured
-/// (a disabled source may omit Kind), and no source name may use <see cref="OfferSource.ArchiveKeyPrefix"/>.
+/// Rejects invalid ingestion settings, naming the setting. The manual command allows only Fixture; the worker
+/// also allows Rss and NoFluffJobs. A disabled source may omit Kind, and no name may use <see cref="OfferSource.ArchiveKeyPrefix"/>.
 /// </summary>
-public sealed class IngestionOptionsValidator : IValidateOptions<IngestionOptions>
+public sealed class IngestionOptionsValidator(bool fixtureOnly = false) : IValidateOptions<IngestionOptions>
 {
     /// <inheritdoc />
     public ValidateOptionsResult Validate(string? name, IngestionOptions options)
@@ -89,11 +89,14 @@ public sealed class IngestionOptionsValidator : IValidateOptions<IngestionOption
             }
 
             var isFixture = string.Equals(source.Kind, FixtureOfferSource.KindName, StringComparison.OrdinalIgnoreCase);
-            var isRss = string.Equals(source.Kind, RssOfferSource.KindName, StringComparison.OrdinalIgnoreCase);
-            var isNoFluffJobs = string.Equals(source.Kind, NoFluffJobsOfferSource.KindName, StringComparison.OrdinalIgnoreCase);
+            var isRss = !fixtureOnly && string.Equals(source.Kind, RssOfferSource.KindName, StringComparison.OrdinalIgnoreCase);
+            var isNoFluffJobs = !fixtureOnly && string.Equals(source.Kind, NoFluffJobsOfferSource.KindName, StringComparison.OrdinalIgnoreCase);
             if (!string.IsNullOrWhiteSpace(source.Kind) && !isFixture && !isRss && !isNoFluffJobs)
             {
-                failures.Add($"{prefix}:{nameof(OfferSourceOptions.Kind)} must be '{FixtureOfferSource.KindName}', '{RssOfferSource.KindName}' or '{NoFluffJobsOfferSource.KindName}', even while disabled.");
+                var allowed = fixtureOnly
+                    ? $"'{FixtureOfferSource.KindName}'"
+                    : $"'{FixtureOfferSource.KindName}', '{RssOfferSource.KindName}' or '{NoFluffJobsOfferSource.KindName}'";
+                failures.Add($"{prefix}:{nameof(OfferSourceOptions.Kind)} must be {allowed}, even while disabled.");
             }
 
             if (!source.Enabled)

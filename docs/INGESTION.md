@@ -25,7 +25,7 @@ at worker startup.
 | --- | --- | --- | --- |
 | `Ingestion:UserAgent` | text | none | Required, non-empty. Every source gets it; use an identifiable value with a contact URL. |
 | `Ingestion:Sources:<name>:Enabled` | `true` / `false` | `false` | Disabled sources are skipped. |
-| `Ingestion:Sources:<name>:Kind` | text | none | Required when enabled; `Fixture`, `Rss` or `NoFluffJobs`. Any other kind is rejected, even on a disabled source and even when a factory for it is registered; a disabled source may omit `Kind`. |
+| `Ingestion:Sources:<name>:Kind` | text | none | Required when enabled; `Fixture`, `Rss` or `NoFluffJobs` for the worker, and only `Fixture` for `run-pipeline`, which never reads live or managed sources. Any other kind is rejected, even on a disabled source and even when a factory for it is registered; a disabled source may omit `Kind`. |
 | `Ingestion:Sources:<name>:RateLimit` | requests per minute | `10` | Must be greater than 0. Passed to the source, not enforced by the worker. |
 | `Ingestion:Sources:<name>:Cadence` | time span | `1.00:00:00` | Must be greater than 0. Passed to the source, not enforced by the worker. |
 | `Ingestion:Sources:<name>:Directory` | path | none | Required for an enabled `Fixture` source. |
@@ -129,7 +129,7 @@ resolve to an absolute http(s) URL (`invalid_offer_url`), or it repeats an exter
 
 `NoFluffJobs` uses the shared public-only fetcher for `GET https://nofluffjobs.com/api/posting`, the assumed public,
 login-free search endpoint. Live confirmation of the access method and wire contract is a post-deploy check (#170);
-tests use only synthetic responses. The shipped `nofluffjobs` source is disabled. It needs no `Directory`, `Url` or
+tests use only synthetic responses. The shipped `nofluffjobs` source is disabled and names no kind (so `run-pipeline`, which accepts only `Fixture`, still starts); to read it, set `Ingestion__Sources__nofluffjobs__Kind=NoFluffJobs` with `Enabled=true`. It needs no `Directory`, `Url` or
 private-data guard opt-in.
 
 Set `Ingestion__Sources__nofluffjobs__Technology` and/or `Ingestion__Sources__nofluffjobs__City` to the desired board

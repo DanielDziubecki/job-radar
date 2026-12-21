@@ -16,11 +16,11 @@ public static class IngestionServiceCollectionExtensions
     /// source factories and <see cref="IIngestionJob"/>. Saving needs an <see cref="IRawOfferStore"/>
     /// (the database registration provides one). The daily pipeline runs the job; nothing here schedules it.
     /// </summary>
-    public static IServiceCollection AddJobRadarIngestion(this IServiceCollection services, IConfiguration configuration)
+    public static IServiceCollection AddJobRadarIngestion(this IServiceCollection services, IConfiguration configuration, bool fixtureOnly = false)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         services.TryAddSingleton(TimeProvider.System);
-        services.AddSingleton<IValidateOptions<IngestionOptions>, IngestionOptionsValidator>();
+        services.AddSingleton<IValidateOptions<IngestionOptions>>(new IngestionOptionsValidator(fixtureOnly));
         services.AddOptions<IngestionOptions>()
             .Bind(configuration.GetSection(IngestionOptions.SectionName))
             .ValidateOnStart();

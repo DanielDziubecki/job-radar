@@ -44,7 +44,7 @@ public static class WorkerHost
     /// Everything a daily pipeline run needs (options, telemetry, the private-data guard, the database, every stage, the
     /// pipeline and the run gate), without the worker's own hosted services.
     /// </summary>
-    private static void AddPipelineServices(HostApplicationBuilder builder)
+    private static void AddPipelineServices(HostApplicationBuilder builder, bool fixtureOnly = false)
     {
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<IValidateOptions<WorkerOptions>, WorkerOptionsValidator>();
@@ -61,7 +61,7 @@ public static class WorkerHost
         builder.Services.Replace(ServiceDescriptor.Singleton<IDbConnectionFactory>(provider =>
             NpgsqlConnectionFactory.WithDriverLogging(
                 provider.GetRequiredService<IConfiguration>(), provider.GetRequiredService<ILoggerFactory>())));
-        builder.Services.AddJobRadarIngestion(builder.Configuration);
+        builder.Services.AddJobRadarIngestion(builder.Configuration, fixtureOnly);
         builder.Services.AddJobRadarLlm(builder.Configuration);
         builder.Services.AddJobRadarExtraction(builder.Configuration);
         builder.Services.AddJobRadarDeduplication(builder.Configuration);
@@ -143,7 +143,7 @@ public static class WorkerHost
         {
             var arguments = RunPipelineCommand.Parse(args[1..]);
             var builder = Host.CreateApplicationBuilder([]);
-            AddPipelineServices(builder);
+            AddPipelineServices(builder, fixtureOnly: true);
             LogToStandardError(builder);
             configure?.Invoke(builder);
             using var host = builder.Build();
