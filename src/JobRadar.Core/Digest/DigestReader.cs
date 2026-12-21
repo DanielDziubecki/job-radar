@@ -7,12 +7,16 @@ namespace JobRadar.Core.Digest;
 /// <summary>One published digest in the archive: its id, when it was composed (UTC) and how many offers it lists.</summary>
 public sealed record DigestSummary(long Id, DateTimeOffset ComposedAt, int OfferCount);
 
+/// <summary>One CV version's display metadata; the offer and upload together identify it.</summary>
+public sealed record DigestCvVersion(Guid UploadId, DateTimeOffset QueuedAt, CvVersionStatus Status);
+
 /// <summary>
 /// One listed offer as the digest pages show it. <see cref="CurrentOfferData"/> is true for an item recorded before
 /// snapshots existed: its offer fields are the offer's current ones and its reason and gaps were not recorded.
 /// <see cref="Reason"/> and <see cref="Gaps"/> are null when not recorded or while private data is locked.
 /// <see cref="Id"/> is the <c>digest_items</c> id the rating form posts to, and <see cref="Vote"/> the stored rating
 /// (null when unrated), read in both guard states: ratings are not private-data guarded.
+/// <see cref="CvVersions"/> is null and <see cref="CvUploadRequired"/> is false while private data is locked.
 /// </summary>
 public sealed record DigestItemView(
     long Id,
@@ -24,9 +28,11 @@ public sealed record DigestItemView(
     IReadOnlyList<DigestSalarySnapshot> SalaryRanges,
     bool CurrentOfferData,
     string? Reason,
-    IReadOnlyList<string>? Gaps);
+    IReadOnlyList<string>? Gaps,
+    IReadOnlyList<DigestCvVersion>? CvVersions,
+    bool CvUploadRequired);
 
-/// <summary>A digest with its items in position order; <see cref="PrivateDataLocked"/> says reason and gaps were not read.</summary>
+/// <summary>A digest with its items in position order; <see cref="PrivateDataLocked"/> says private fields were not read.</summary>
 public sealed record DigestView(DigestSummary Digest, bool PrivateDataLocked, IReadOnlyList<DigestItemView> Items);
 
 /// <summary>Reads published digests for the owner's pages.</summary>
@@ -45,7 +51,7 @@ public interface IDigestReader
 /// <summary>
 /// Reads digests from <c>digests</c> and <c>digest_items</c>, never from <c>offer_scores</c>. Every call evaluates the
 /// <see cref="PrivateDataGuard"/>: only while it is open (and bound to the context's database) does a query select the
-/// snapshot's reason and gaps; while it is closed the item query names neither column. Items recorded before the
+/// snapshot's reason and gaps or read CV version metadata and the presence of a current CV. Items recorded before the
 /// snapshot (a null title) show the linked offer's current title, company, URL and salary ranges instead.
 /// </summary>
 public sealed class DigestReader(OfferDbContext context, PrivateDataGuard guard) : IDigestReader
@@ -125,30 +131,42 @@ public sealed class DigestReader(OfferDbContext context, PrivateDataGuard guard)
                 .Where(f => itemIds.Contains(f.DigestItemId))
                 .ToDictionaryAsync(f => f.DigestItemId, f => f.Vote, cancellationToken).ConfigureAwait(false);
 
-        var views = rows.Select(r => r.Title is { } title
-            ? new DigestItemView(
+        Dictionary<long, IReadOnlyList<DigestCvVersion>> versionsByOffer = [];
+        if (open && rows.Count > 0)
+        {
+            var offerIds = rows.Select(r => r.OfferId).Distinct().ToArray();
+            var versions = await context.CvVersions.AsNoTracking()
+                .Where(v => offerIds.Contains(v.OfferId))
+                .OrderByDescending(v => v.QueuedAt).ThenBy(v => v.UploadId)
+                .Select(v => new { v.OfferId, Version = new DigestCvVersion(v.UploadId, v.QueuedAt, v.Status) })
+                .ToListAsync(cancellationToken).ConfigureAwait(false);
+            versionsByOffer = versions.GroupBy(v => v.OfferId)
+                .ToDictionary(g => g.Key, g => (IReadOnlyList<DigestCvVersion>)g.Select(v => v.Version).ToList());
+        }
+
+        var cvMissing = open && rows.Any(r => votes.GetValueOrDefault(r.Id) == DigestVote.Up && !versionsByOffer.ContainsKey(r.OfferId))
+            && !await context.OwnerCvs.AnyAsync(c => c.Id == OwnerCv.SingletonId, cancellationToken).ConfigureAwait(false);
+
+        var views = rows.Select(r =>
+        {
+            var current = r.Title is null;
+            var vote = votes.TryGetValue(r.Id, out var storedVote) ? (DigestVote?)storedVote : null;
+            var cvVersions = open ? versionsByOffer.GetValueOrDefault(r.OfferId, []) : null;
+            return new DigestItemView(
                 r.Id,
-                votes.TryGetValue(r.Id, out var vote) ? vote : null,
+                vote,
                 r.Position,
-                title,
-                r.Company,
-                r.Url ?? string.Empty,
-                r.SalaryRanges is { } json ? DigestSalarySnapshot.FromJson(json) : [],
-                CurrentOfferData: false,
-                open ? r.Reason : null,
-                open ? r.Gaps?.ToList() ?? [] : null)
-            : new DigestItemView(
-                r.Id,
-                votes.TryGetValue(r.Id, out var legacyVote) ? legacyVote : null,
-                r.Position,
-                r.OfferTitle,
-                r.OfferCompany,
-                r.OfferUrl,
-                currentSalaries.GetValueOrDefault(r.OfferId, []),
-                CurrentOfferData: true,
-                Reason: null,
-                Gaps: null))
-            .ToList();
+                r.Title ?? r.OfferTitle,
+                current ? r.OfferCompany : r.Company,
+                current ? r.OfferUrl : r.Url ?? string.Empty,
+                current ? currentSalaries.GetValueOrDefault(r.OfferId, [])
+                    : r.SalaryRanges is { } json ? DigestSalarySnapshot.FromJson(json) : [],
+                current,
+                open && !current ? r.Reason : null,
+                open && !current ? r.Gaps?.ToList() ?? [] : null,
+                cvVersions,
+                cvMissing && vote == DigestVote.Up && cvVersions is { Count: 0 });
+        }).ToList();
         return new DigestView(digest, !open, views);
     }
 
