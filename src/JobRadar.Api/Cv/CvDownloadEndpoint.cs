@@ -45,7 +45,7 @@ internal static partial class CvDownloadEndpoint
         CvPdfRenderer renderer,
         ILoggerFactory loggers)
     {
-        var logger = loggers.CreateLogger(typeof(CvDownloadEndpoint).FullName!);
+        var logger = loggers.CreateLogger(typeof(CvDownloadEndpoint).FullName ?? nameof(CvDownloadEndpoint));
         if (!guard.Evaluate().IsOpen)
         {
             return Refuse(logger, StatusCodes.Status503ServiceUnavailable, "locked");
