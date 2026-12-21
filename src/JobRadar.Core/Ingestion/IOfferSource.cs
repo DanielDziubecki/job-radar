@@ -31,7 +31,7 @@ public interface IOfferSourceFactory
 
 /// <summary>
 /// What a source is given: its configured name and kind, the global user agent, and its own rate limit
-/// (requests per minute), cadence and directory, plus optional address, filter and feed URL settings (passed
+/// (requests per minute), cadence and directory, plus optional address, filter, feed URL, technology and city settings (passed
 /// through verbatim; null when not set). Sources apply these themselves (an HTTP source gets per-source pacing from its
 /// <see cref="PublicSourceFetcher"/>); the worker does not enforce them.
 /// </summary>
@@ -44,7 +44,9 @@ public sealed record OfferSourceSettings(
     string? Directory,
     string? Address = null,
     string? Filter = null,
-    string? Url = null);
+    string? Url = null,
+    string? Technology = null,
+    string? City = null);
 
 /// <summary>One offer as read from a source: its id at the source and its raw content, verbatim.</summary>
 public sealed record SourceOffer(string ExternalId, string Payload);
