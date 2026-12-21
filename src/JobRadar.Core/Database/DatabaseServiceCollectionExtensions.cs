@@ -34,7 +34,7 @@ public static class DatabaseServiceCollectionExtensions
 
     /// <summary>
     /// Adds <see cref="IDbConnectionFactory"/> (Npgsql), the <c>database</c> health check,
-    /// <see cref="OfferDbContext"/> and <see cref="RawOfferStore"/> (also as <see cref="IRawOfferStore"/>), all on <c>ConnectionStrings:JobRadar</c>.
+    /// <see cref="OfferDbContext"/>, <see cref="RawOfferStore"/> (also as <see cref="IRawOfferStore"/>) and <see cref="OfferSourceStore"/>, all on <c>ConnectionStrings:JobRadar</c>.
     /// Nothing here applies migrations; that is the worker's explicit <c>migrate</c> command.
     /// The connection factory is the health checks' own, with no driver logging (see <see cref="NpgsqlConnectionFactory"/>).
     /// </summary>
@@ -60,6 +60,7 @@ public static class DatabaseServiceCollectionExtensions
         });
         services.AddScoped<RawOfferStore>();
         services.AddScoped<IRawOfferStore>(provider => provider.GetRequiredService<RawOfferStore>());
+        services.AddScoped<OfferSourceStore>();
         return services;
     }
 }
