@@ -24,12 +24,14 @@ at worker startup.
 | --- | --- | --- | --- |
 | `Ingestion:UserAgent` | text | none | Required, non-empty. Every source gets it; use an identifiable value with a contact URL. |
 | `Ingestion:Sources:<name>:Enabled` | `true` / `false` | `false` | Disabled sources are skipped. |
-| `Ingestion:Sources:<name>:Kind` | text | none | Required when enabled; `Fixture` is the only kind. |
+| `Ingestion:Sources:<name>:Kind` | text | none | Required when enabled; `Fixture` is the only kind. Any other kind is rejected, even on a disabled source and even when a factory for it is registered; a disabled source may omit `Kind`. |
 | `Ingestion:Sources:<name>:RateLimit` | requests per minute | `10` | Must be greater than 0. Passed to the source, not enforced by the worker. |
 | `Ingestion:Sources:<name>:Cadence` | time span | `1.00:00:00` | Must be greater than 0. Passed to the source, not enforced by the worker. |
 | `Ingestion:Sources:<name>:Directory` | path | none | Required for an enabled `Fixture` source. |
 
-`<name>` is stored as `raw_offers.source`, so an enabled source's name may be at most 100 characters. Invalid settings stop the worker at startup with an
+`<name>` is stored as `raw_offers.source`, so an enabled source's name may be at most 100 characters. No source
+name, enabled or not, may start with `src-` (in any case): that prefix is reserved for the generated archive keys of
+managed sources (`offer_sources`, see `docs/DATABASE.md`), so configured and managed archives never share a key. Invalid settings stop the worker at startup with an
 `OptionsValidationException` naming the setting. The shipped `appsettings.json` has the
 `fixture` source disabled. To use it, set for example
 `Ingestion__Sources__fixture__Enabled=true` and `Ingestion__Sources__fixture__Directory=/path`.

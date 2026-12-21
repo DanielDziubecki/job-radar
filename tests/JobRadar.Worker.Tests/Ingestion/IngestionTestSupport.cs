@@ -7,7 +7,9 @@ using JobRadar.Core.Storage;
 using JobRadar.Worker.Ingestion;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace JobRadar.Worker.Tests.Ingestion;
 
@@ -140,7 +142,29 @@ public static class IngestionServices
         IRawOfferStore store,
         CollectingLoggerProvider? logs = null,
         PrivateDataGuard? guard = null,
-        params IOfferSourceFactory[] factories)
+        params IOfferSourceFactory[] factories) =>
+        BuildCore(ingestionSettings, store, logs, guard, factories, validated: true);
+
+    /// <summary>
+    /// The same registration without options validation: <see cref="IngestionOptions"/> is bound and supplied
+    /// through <see cref="Options.Create"/>, so adapter-behavior tests can use external source kinds that startup
+    /// validation rejects. Validation tests use <see cref="Build"/>.
+    /// </summary>
+    public static ServiceProvider BuildUnvalidated(
+        IDictionary<string, string?> ingestionSettings,
+        IRawOfferStore store,
+        CollectingLoggerProvider? logs = null,
+        PrivateDataGuard? guard = null,
+        params IOfferSourceFactory[] factories) =>
+        BuildCore(ingestionSettings, store, logs, guard, factories, validated: false);
+
+    private static ServiceProvider BuildCore(
+        IDictionary<string, string?> ingestionSettings,
+        IRawOfferStore store,
+        CollectingLoggerProvider? logs,
+        PrivateDataGuard? guard,
+        IOfferSourceFactory[] factories,
+        bool validated)
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(ingestionSettings.Select(p => new KeyValuePair<string, string?>($"Ingestion:{p.Key}", p.Value)))
@@ -155,7 +179,21 @@ public static class IngestionServices
             }
         });
         services.AddSingleton(guard ?? OpenGuard());
-        services.AddJobRadarIngestion(configuration);
+        if (validated)
+        {
+            services.AddJobRadarIngestion(configuration);
+        }
+        else
+        {
+            var options = new IngestionOptions();
+            configuration.GetSection(IngestionOptions.SectionName).Bind(options);
+            services.AddSingleton(Options.Create(options));
+            services.AddSingleton(TimeProvider.System);
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<IOfferSourceFactory, FixtureOfferSourceFactory>());
+            services.AddSingleton<OfferSourceRegistry>();
+            services.AddSingleton<IIngestionJob, IngestionJob>();
+        }
+
         services.AddSingleton(store);
         foreach (var factory in factories)
         {

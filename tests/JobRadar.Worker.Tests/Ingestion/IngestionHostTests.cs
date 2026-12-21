@@ -17,6 +17,8 @@ public sealed class IngestionHostTests
         { "Ingestion:UserAgent", null, "Ingestion:UserAgent" },
         { "Ingestion:UserAgent", "", "Ingestion:UserAgent" },
         { "Ingestion:Sources:fixture:Enabled", "true", "Ingestion:Sources:fixture:Directory" },
+        { "Ingestion:Sources:src-board:Enabled", "false", "Ingestion:Sources:src-board" },
+        { "Ingestion:Sources:fixture:Kind", "Recording", "Ingestion:Sources:fixture:Kind" },
     };
 
     [Theory]
@@ -85,6 +87,41 @@ public sealed class IngestionHostTests
 
         await host.StartAsync();
         await host.StopAsync();
+    }
+
+    [Fact]
+    public async Task StartupFailsNamingTheSourceWhenAnEnabledFixtureSourceUsesTheManagedPrefix()
+    {
+        var job = new RecordingIngestionJob();
+        using var host = BuildHost(new FakeTimeProvider(), job, new Dictionary<string, string?>
+        {
+            ["Ingestion:Sources:SRC-board:Enabled"] = "true",
+            ["Ingestion:Sources:SRC-board:Kind"] = "Fixture",
+            ["Ingestion:Sources:SRC-board:Directory"] = AppContext.BaseDirectory,
+        });
+
+        var error = await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
+
+        Assert.Contains("Ingestion:Sources:SRC-board", error.Message, StringComparison.Ordinal);
+        await Task.Delay(TimeSpan.FromMilliseconds(100));
+        Assert.Equal(0, job.Runs);
+    }
+
+    [Fact]
+    public async Task StartupFailsNamingTheKindWhenAnEnabledSourceUsesAnExternalKind()
+    {
+        var job = new RecordingIngestionJob();
+        using var host = BuildHost(new FakeTimeProvider(), job, new Dictionary<string, string?>
+        {
+            ["Ingestion:Sources:board:Enabled"] = "true",
+            ["Ingestion:Sources:board:Kind"] = "Recording",
+        });
+
+        var error = await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
+
+        Assert.Contains("Ingestion:Sources:board:Kind", error.Message, StringComparison.Ordinal);
+        await Task.Delay(TimeSpan.FromMilliseconds(100));
+        Assert.Equal(0, job.Runs);
     }
 
     [Fact]

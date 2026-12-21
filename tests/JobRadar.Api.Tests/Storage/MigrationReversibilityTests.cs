@@ -10,7 +10,8 @@ namespace JobRadar.Api.Tests.Storage;
 
 public sealed class MigrationReversibilityTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
-    private static readonly string[] LatestTables = ["cost_approvals", "cv_versions", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_material", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
+    private static readonly string[] LatestTables = ["cost_approvals", "cv_versions", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offer_sources", "offers", "owner_cv", "owner_material", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
+    private static readonly string[] CvVersionsTables = ["cost_approvals", "cv_versions", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_material", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
     private static readonly string[] OwnerMaterialTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_material", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
     private static readonly string[] PgvectorTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
     private static readonly string[] SchedulerTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_profile", "pipeline_scheduler", "raw_offers"];
@@ -769,6 +770,100 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         Assert.Equal(schemaBefore, (await SchemaColumnsAsync(connectionString)).Where(c => !c.StartsWith("owner_material.", StringComparison.Ordinal)).ToList());
     }
 
+    // ---- #163 AC8: AddOfferSources adds and drops only offer_sources ------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddOfferSourcesDropsOnlyItsTableAndReapplyingRecreatesItEmpty()
+    {
+        // Seed the predecessor before Up so the snapshot also exposes any changes made by Up itself.
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddCvVersions");
+        Assert.Equal(CvVersionsTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(16, await HistoryCountAsync(connectionString));
+        await SeedEveryTableWithSearchEmbeddingsAsync(connectionString);
+        await SeedProfileEmbeddingAsync(connectionString);
+        await ExecuteAsync(connectionString, "UPDATE pipeline_scheduler SET paused = true, last_run_started_at = now();");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO owner_material (kind, title, body, updated_at) VALUES ('Project', 'Fictional project.', 'Fictional project body.', now());");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO owner_material (kind, title, body, updated_at) VALUES ('Note', 'Fictional note.', 'Fictional note body.', now());");
+        await ExecuteAsync(connectionString,
+            "INSERT INTO cv_versions (offer_id, upload_id, status, source_text, queued_at) "
+            + "SELECT 1, upload_id, 'Generating', 'Fictional text.', now() FROM owner_cv;");
+        var rowsBefore = await EveryTableRowSnapshotWithMaterialAsync(connectionString);
+        var schemaBefore = await SchemaColumnsAsync(connectionString);
+
+        await MigrateToAsync(connectionString, "AddOfferSources");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryTableRowSnapshotWithMaterialAsync(connectionString));
+        var addedColumns = (await SchemaColumnsAsync(connectionString)).Except(schemaBefore).ToList();
+        Assert.Equal(13, addedColumns.Count);
+        Assert.All(addedColumns, column => Assert.StartsWith("offer_sources.", column, StringComparison.Ordinal));
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO offer_sources (display_name, archive_key, kind, url, filter, enabled, created_at, updated_at, last_run_at, last_status, offers_read, failure_reason) "
+            + "VALUES ('Board', 'src-111111111111', 'Rss', 'https://example.test/feed', NULL, true, now(), now(), now(), 'Succeeded', 3, NULL);");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO offer_sources (display_name, archive_key, kind, url, filter, enabled, created_at, updated_at) "
+            + "VALUES ('Other board', 'src-222222222222', 'JustJoinIt', 'https://example.test/api', 'remote ok', false, now(), now());");
+        Assert.Equal(2L, await OfferSourceCountAsync(connectionString));
+
+        await MigrateToAsync(connectionString, "AddCvVersions");
+
+        Assert.Equal(CvVersionsTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(16, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryTableRowSnapshotWithMaterialAsync(connectionString));
+
+        await MigrateToAsync(connectionString, "AddOfferSources");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(0L, await OfferSourceCountAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryTableRowSnapshotWithMaterialAsync(connectionString));
+    }
+
+    /// <summary>Every column of every row of the sixteen tables AddOfferSources must keep.</summary>
+    private static async Task<List<string>> EveryTableRowSnapshotWithMaterialAsync(string connectionString)
+    {
+        var rows = await RowsAsync(
+            connectionString,
+            """
+            SELECT 'raw ' || to_jsonb(r)::text FROM raw_offers r
+            UNION ALL SELECT 'offer ' || to_jsonb(o)::text FROM offers o
+            UNION ALL SELECT 'range ' || to_jsonb(s)::text FROM offer_salary_ranges s
+            UNION ALL SELECT 'extraction ' || to_jsonb(e)::text FROM offer_extractions e
+            UNION ALL SELECT 'embedding ' || to_jsonb(m)::text FROM offer_embeddings m
+            UNION ALL SELECT 'score ' || to_jsonb(c)::text FROM offer_scores c
+            UNION ALL SELECT 'digest ' || to_jsonb(d)::text FROM digests d
+            UNION ALL SELECT 'item ' || to_jsonb(i)::text FROM digest_items i
+            UNION ALL SELECT 'feedback ' || to_jsonb(f)::text FROM digest_feedback f
+            UNION ALL SELECT 'approval ' || to_jsonb(a)::text FROM cost_approvals a
+            UNION ALL SELECT 'profile ' || to_jsonb(p)::text FROM owner_profile p
+            UNION ALL SELECT 'cv ' || to_jsonb(v)::text FROM owner_cv v
+            UNION ALL SELECT 'cv_version ' || to_jsonb(cv)::text FROM cv_versions cv
+            UNION ALL SELECT 'material ' || to_jsonb(mat)::text FROM owner_material mat
+            UNION ALL SELECT 'scheduler ' || to_jsonb(ps)::text FROM pipeline_scheduler ps
+            UNION ALL SELECT 'profile_embedding ' || to_jsonb(pe)::text FROM profile_embeddings pe
+            ORDER BY 1
+            """);
+        Assert.Equal(20, rows.Count);
+        return rows;
+    }
+
+    private static async Task<long> OfferSourceCountAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT count(*) FROM offer_sources", connection);
+        return Assert.IsType<long>(await command.ExecuteScalarAsync());
+    }
+
     [Fact]
     [Trait("Category", "Integration")]
     public async Task AnOwnerMaterialRowWithAnotherKindIsRejectedByTheCheck()
@@ -807,7 +902,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
 
         await MigrateToAsync(connectionString, "AddCvVersions");
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(CvVersionsTables, await AllAppTablesAsync(connectionString));
         Assert.Equal(16, await HistoryCountAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryTableRowSnapshotAsync(connectionString));
         Assert.Equal(materialBefore, await RowsAsync(connectionString, "SELECT to_jsonb(m)::text FROM owner_material m ORDER BY id"));
@@ -835,7 +930,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
 
         await MigrateToAsync(connectionString, "AddCvVersions");
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(CvVersionsTables, await AllAppTablesAsync(connectionString));
         Assert.Equal(16, await HistoryCountAsync(connectionString));
         Assert.Empty(await RowsAsync(connectionString, "SELECT to_jsonb(v)::text FROM cv_versions v"));
         var secondUploadId = Assert.Single(await RowsAsync(connectionString, "SELECT upload_id::text FROM owner_cv WHERE upload_id IS NOT NULL"));
@@ -957,9 +1052,9 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         var schemaBefore = await SchemaColumnsAsync(connectionString);
         var rowsBefore = await OriginalColumnRowsAsync(connectionString);
 
-        await MigrateToLatestAsync(connectionString);
+        await MigrateToAsync(connectionString, "AddOfferSearchIndexes");
 
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(12, await HistoryCountAsync(connectionString));
         await AssertSearchColumnsFilledAsync(connectionString);
         Assert.Equal(rowsBefore, await OriginalColumnRowsAsync(connectionString));
 
@@ -976,9 +1071,9 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         Assert.Empty(await RowsAsync(connectionString,
             "SELECT proname FROM pg_proc WHERE proname IN ('sync_offer_embedding_vector', 'offer_search_skills_text')"));
 
-        await MigrateToLatestAsync(connectionString);
+        await MigrateToAsync(connectionString, "AddOfferSearchIndexes");
 
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(12, await HistoryCountAsync(connectionString));
         await AssertSearchColumnsFilledAsync(connectionString);
         Assert.Equal(rowsBefore, await OriginalColumnRowsAsync(connectionString));
     }
@@ -1020,9 +1115,9 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         var schemaBefore = await SchemaColumnsAsync(connectionString);
         var rowsBefore = await EveryRowBeforeLastRunAsync(connectionString);
 
-        await MigrateToLatestAsync(connectionString);
+        await MigrateToAsync(connectionString, "AddPipelineSchedulerLastRun");
 
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(14, await HistoryCountAsync(connectionString));
         Assert.Equal(["1 True"], await SchedulerRowsAsync(connectionString));
         // Expand-only: the new column starts null for the seeded row, and every earlier row is unchanged.
         Assert.Equal(["null"], await RowsAsync(connectionString,
@@ -1035,9 +1130,9 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryRowBeforeLastRunAsync(connectionString));
 
-        await MigrateToLatestAsync(connectionString);
+        await MigrateToAsync(connectionString, "AddPipelineSchedulerLastRun");
 
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(14, await HistoryCountAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryRowBeforeLastRunAsync(connectionString));
     }
 
