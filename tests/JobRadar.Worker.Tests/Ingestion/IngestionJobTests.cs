@@ -324,6 +324,68 @@ public sealed class IngestionJobTests
         Assert.DoesNotContain(logs.Entries, e => e.Level == LogLevel.Error);
     }
 
+    [Fact]
+    public async Task AnRssEntryWithAnOverlongIdIsStoredUnderABoundedStableKeyAndIsUnchangedOnTheNextRun()
+    {
+        var longLink = "https://jobs.example.test/offers/" + new string('a', 250);
+        var fetcher = new FakeFeedFetcher(() => Task.FromResult($"""
+            <rss version="2.0"><channel><item><link>{longLink}</link><title>Long</title></item></channel></rss>
+            """));
+        var store = new InMemoryRawOfferStore();
+        using var services = IngestionServices.BuildUnvalidated(
+            RssSettings("feed"), store, factories: new RssOfferSourceFactory(fetcher.FetchAsync));
+        var job = services.GetRequiredService<IIngestionJob>();
+
+        var first = await job.RunAsync(CancellationToken.None);
+        var second = await job.RunAsync(CancellationToken.None);
+
+        Assert.Equal(new SourceRunSummary("feed", 1, 0, 0, 0, SourceFailed: false), Assert.Single(first.Sources));
+        Assert.Equal(new SourceRunSummary("feed", 0, 0, 1, 0, SourceFailed: false), Assert.Single(second.Sources));
+        var row = Assert.Single(store.Rows);
+        Assert.True(row.ExternalId.Length <= 200, $"external id has {row.ExternalId.Length} characters");
+        using var payload = System.Text.Json.JsonDocument.Parse(row.Payload);
+        Assert.Equal(longLink, payload.RootElement.GetProperty("url").GetString());
+    }
+
+    [Theory]
+    [InlineData(null, nameof(SourceFetchFailedException))]
+    [InlineData("not xml at all: {0}", nameof(System.Xml.XmlException))]
+    [InlineData("<html><body>not a feed: {0}</body></html>", nameof(System.Xml.XmlException))]
+    public async Task AnUnreadableOrInvalidFeedFailsOnlyItsSourceAndLogsTheExceptionTypeOnly(string? body, string expectedExceptionType)
+    {
+        const string marker = "feed-body-marker";
+        var fetcher = new FakeFeedFetcher(() => body is null
+            ? Task.FromException<string>(new SourceFetchFailedException(SourceFetchFailedException.Reasons.Transport))
+            : Task.FromResult(body.Replace("{0}", marker, StringComparison.Ordinal)));
+        var store = new InMemoryRawOfferStore();
+        var logs = new CollectingLoggerProvider();
+        var recording = new RecordingSourceFactory("Recording", s => [new SourceOffer($"{s.Name}-1", $"{{\"from\":\"{s.Name}\"}}")]);
+        var settings = RssSettings("alpha-feed");
+        settings["Sources:beta-healthy:Enabled"] = "true";
+        settings["Sources:beta-healthy:Kind"] = "Recording";
+        using var services = IngestionServices.BuildUnvalidated(
+            settings, store, logs, null, new RssOfferSourceFactory(fetcher.FetchAsync), recording);
+
+        var summary = await services.GetRequiredService<IIngestionJob>().RunAsync(CancellationToken.None);
+
+        Assert.True(summary.Sources.Single(s => s.Source == "alpha-feed").SourceFailed);
+        Assert.Equal(new SourceRunSummary("beta-healthy", 1, 0, 0, 0, SourceFailed: false), summary.Sources.Single(s => s.Source == "beta-healthy"));
+        Assert.Equal("beta-healthy", Assert.Single(store.Rows).Source);
+        var error = Assert.Single(logs.Entries, e => e.Level == LogLevel.Error);
+        Assert.Equal(expectedExceptionType, error.State.Single(p => p.Key == "ExceptionType").Value);
+        Assert.Equal($"Ingestion source alpha-feed failed ({expectedExceptionType})", error.Message);
+        Assert.Null(error.Exception);
+        Assert.DoesNotContain(logs.Entries.SelectMany(e => e.AllText()), text => text.Contains(marker, StringComparison.Ordinal));
+    }
+
+    private static Dictionary<string, string?> RssSettings(string name) => new()
+    {
+        ["UserAgent"] = UserAgent,
+        [$"Sources:{name}:Enabled"] = "true",
+        [$"Sources:{name}:Kind"] = "Rss",
+        [$"Sources:{name}:Url"] = "https://feeds.example.test/jobs.xml",
+    };
+
     private static Dictionary<string, string?> FixtureSettings(string directory) => new()
     {
         ["UserAgent"] = UserAgent,

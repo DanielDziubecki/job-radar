@@ -1,9 +1,8 @@
 # Ingestion: sources, settings and the ingestion job
 
 The worker pulls raw offers from every **enabled** source and stores them in `raw_offers`
-(see `docs/DATABASE.md`). No real job-board adapter exists yet: those wait for M0's
-`docs/DATA_SOURCES.md`. The only source kind is `Fixture`, which reads synthetic offers from a
-directory.
+(see `docs/DATABASE.md`). Two source kinds exist: `Fixture`, which reads synthetic offers from a
+directory, and `Rss`, which reads one public RSS 2.0 or Atom feed (see "RSS and Atom feeds" below).
 
 ## Code
 
@@ -12,6 +11,7 @@ directory.
 | `src/JobRadar.Core/Ingestion/IOfferSource.cs` | `IOfferSource` (a source), `IOfferSourceFactory` (creates sources of one `Kind`), `OfferSourceSettings` (what a source is given) |
 | `src/JobRadar.Core/Ingestion/OfferSourceRegistry.cs` | Creates every enabled source from configuration; disabled sources are never created |
 | `src/JobRadar.Core/Ingestion/FixtureOfferSource.cs` | The `Fixture` source |
+| `src/JobRadar.Core/Ingestion/RssOfferSource.cs` | The `Rss` source (RSS 2.0 and Atom) |
 | `src/JobRadar.Core/Ingestion/IngestionJob.cs` | One run over every enabled source, with a per-source summary |
 
 The job is the first stage of the daily pipeline (`src/JobRadar.Core/Pipeline/DailyPipeline.cs`), which the
@@ -24,12 +24,13 @@ at worker startup.
 | --- | --- | --- | --- |
 | `Ingestion:UserAgent` | text | none | Required, non-empty. Every source gets it; use an identifiable value with a contact URL. |
 | `Ingestion:Sources:<name>:Enabled` | `true` / `false` | `false` | Disabled sources are skipped. |
-| `Ingestion:Sources:<name>:Kind` | text | none | Required when enabled; `Fixture` is the only kind. Any other kind is rejected, even on a disabled source and even when a factory for it is registered; a disabled source may omit `Kind`. |
+| `Ingestion:Sources:<name>:Kind` | text | none | Required when enabled; `Fixture` or `Rss`. Any other kind is rejected, even on a disabled source and even when a factory for it is registered; a disabled source may omit `Kind`. |
 | `Ingestion:Sources:<name>:RateLimit` | requests per minute | `10` | Must be greater than 0. Passed to the source, not enforced by the worker. |
 | `Ingestion:Sources:<name>:Cadence` | time span | `1.00:00:00` | Must be greater than 0. Passed to the source, not enforced by the worker. |
 | `Ingestion:Sources:<name>:Directory` | path | none | Required for an enabled `Fixture` source. |
 | `Ingestion:Sources:<name>:Address` | text | none | Optional. Passed to the source verbatim (e.g. a feed URL); the source's reader interprets it. |
 | `Ingestion:Sources:<name>:Filter` | text | none | Optional. Passed to the source verbatim; the source's reader interprets it. |
+| `Ingestion:Sources:<name>:Url` | absolute http(s) URL | none | Required for an enabled `Rss` source: the feed it reads. |
 
 `<name>` is stored as `raw_offers.source`, so an enabled source's name may be at most 100 characters. No source
 name, enabled or not, may start with `src-` (in any case): that prefix is reserved for the generated archive keys of
@@ -98,6 +99,28 @@ Information and does not fail the Ingestion stage; the run's report names the ou
 `src/JobRadar.Worker/Fixtures/`: the worker image ships them in `/app/Fixtures` for staging rehearsals
 (docs/RAILWAY.md, "Staging rehearsal"), and the worker and API tests copy them to `Ingestion/Fixtures/` in their
 output.
+
+## RSS and Atom feeds
+
+An `Rss` source fetches its `Url` once per run through its `PublicSourceFetcher` and reads RSS 2.0 (`rss/channel/item`)
+or Atom (`feed/entry`); the root element picks the format. The XML is parsed with DTDs prohibited and no resolver, so
+parsing never makes a request. A fetch failure, a body that is not well-formed XML (including any DTD) or a root that is
+neither `rss` nor an Atom `feed` fails the source (`SourceFailed`).
+
+Each item/entry is stored with:
+
+- external id: the `guid` (RSS) or `id` (Atom), else the link. One longer than 200 characters is stored as
+  `sha256:` + the lowercase SHA-256 hex of its text, so the key fits `raw_offers.external_id` and stays the same
+  across runs;
+- payload: a JSON object `{ "externalId", "url", "title", "content", "publishedAt" }`. `url` is the offer link (RSS
+  `link`; Atom: the first `link` whose `rel` is `alternate` or absent), resolved against the feed URL. `content` is
+  RSS `description` or Atom `content`, else `summary`, verbatim (HTML kept). `publishedAt` is RSS `pubDate` or Atom
+  `published`, else `updated`, in UTC. A missing title, content or unparseable date is `null`.
+
+An entry is skipped and counted **failed**, with a warning naming only its 1-based ordinal (`entry 3`) and a fixed
+reason code, when it has neither id nor link (`missing_id_and_link`), it has no offer link or the link does not
+resolve to an absolute http(s) URL (`invalid_offer_url`), or it repeats an external id already read in the run
+(`duplicate_id`; the first entry wins). An id never substitutes for the offer link. The other entries are still stored.
 
 ## The daily pipeline
 
