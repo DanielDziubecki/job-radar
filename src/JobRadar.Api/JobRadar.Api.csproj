@@ -9,6 +9,10 @@
     <EmbeddedResource Include="Styles/*.css" LogicalName="JobRadar.Api.Styles.%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Cv/Fonts/LiberationSans-Regular.ttf" LogicalName="JobRadar.Api.Cv.Fonts.LiberationSans-Regular.ttf" />
+    <None Update="Cv/Fonts/OFL.txt" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../JobRadar.Core/JobRadar.Core.csproj" />
   </ItemGroup>
 </Project>

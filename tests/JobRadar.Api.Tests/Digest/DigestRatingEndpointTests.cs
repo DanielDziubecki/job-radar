@@ -426,6 +426,9 @@ public sealed partial class DigestRatingEndpointTests(PostgresContainerFixture p
             Assert.Equal(HttpStatusCode.SeeOther, down.StatusCode);
         }
 
+        // The receiver records a score after closing its response, so the redirect can arrive first.
+        Assert.True(await langfuse.WaitUntilAsync(requests => requests.Count(r => r.Path == "/api/public/scores") >= 2),
+            "Expected two score requests to reach the receiver.");
         var scores = langfuse.On("/api/public/scores");
         Assert.Equal(2, scores.Count);
         Assert.All(scores, s => Assert.Equal(HttpStatusCode.OK, s.Answered));
