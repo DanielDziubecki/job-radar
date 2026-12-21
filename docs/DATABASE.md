@@ -208,7 +208,7 @@ check `SELECT count(*), version FROM owner_profile GROUP BY version;` against th
 
 `POST /profile/cv` (docs/PROFILE.md) replaces the one row, only after the new file's text was read; a refused upload
 leaves every column as it was. The row is private and is read and written only through an open private-data guard.
-Nothing else holds the file, so **back it up before reverting `AddOwnerCv`** (or be ready to upload the CV again):
+Nothing else holds the file, so **back it up before reverting `AddOwnerCv`**:
 
 ```bash
 install -d -m 700 "$HOME/jobradar-backups"
@@ -217,8 +217,9 @@ install -d -m 700 "$HOME/jobradar-backups"
 
 Once `AddOwnerCv` is applied again, restore it with
 `pg_restore --data-only --table=owner_cv --exit-on-error --dbname=… "$HOME/jobradar-backups/owner-cv-before-revert.dump"`,
-check `SELECT file_name, size_bytes, sha256 FROM owner_cv;` against the source, and delete the dump; or skip the
-restore and upload the CV again on `/cv`.
+check `SELECT file_name, size_bytes, sha256 FROM owner_cv;` against the source, and keep the dump until the
+calling rollback has passed its checks. Only a rollback that did not drop `owner_material` may skip the CV restore
+in favor of re-uploading on `/cv` after startup.
 
 ## CV versions: `cv_versions`
 
@@ -291,12 +292,12 @@ dropdb --host=127.0.0.1 --username=jobradar "$SCRATCH"
 trap - EXIT
 ```
 
-The `pg_restore` must succeed and both databases must show the same count and `max(id)`. If any command fails or
-the values differ, stop: do not revert. If `createdb` failed, nothing was created and nothing is dropped. When the
-rollback already took and scratch-verified the one full dump at the latest schema (steps 1–3 of
+**Gate before any `Down`:** If the scratch `pg_restore` fails or the scratch count or `max(id)` differs from the
+pre-revert record, stop: no `Down` runs. Stop on any other error in this block as well. If `createdb` failed,
+nothing was created and nothing is dropped. When the rollback already took and scratch-verified the one full dump at the latest schema (steps 1–3 of
 "Reverting all offer migrations"), that verified dump holds `owner_material` and covers this backup: reuse it and
-skip the table dump and its scratch restore. **Every restore below then reads that same verified dump**, with the
-selective command given below — never an archive that was not scratch-verified.
+skip the table dump and its scratch restore. For a selective restore, use the command below with that same verified
+full dump — never use an archive that was not scratch-verified.
 
 Once `AddOwnerMaterial` is applied again, restore the rows from the archive you scratch-verified. Run exactly one
 of these two commands:
@@ -321,8 +322,10 @@ psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --tuples-only --command \
   "SELECT count(*), max(id) FROM owner_material;"
 ```
 
-The count and `max(id)` must equal the ones written down before the revert. Only then start the writers again, and
-delete the dump.
+**Separate gate before any writer starts:** If the target restore fails, the `setval` fails, or the target count or
+`max(id)` does not match the pre-revert record, do not start the worker or the API. Return to the calling rollback
+with both writers stopped; finish its remaining checks before startup or deleting backups. This applies when any
+step dropped `owner_material`, including a prerequisite revert.
 
 ## Managed offer sources: `offer_sources`
 
@@ -912,12 +915,20 @@ revert. After a deliberate rollback of one migration (the sections below), the t
 their rows are never reloaded: reloading them fails on duplicate keys. Restore only the dropped
 tables, as each section says.
 
-To restore the whole database instead (schema, history and data, for example onto a new server):
+To restore the whole database instead (schema, history and data, for example onto a new server), follow the steps
+below. Keep the worker and the API stopped throughout the restore and checks.
+Use only the full archive scratch-verified in step 3 of "Reverting all offer migrations".
 
 ```bash
 createdb --host=127.0.0.1 --username=jobradar jobradar
 pg_restore --no-owner --exit-on-error --dbname="postgresql://jobradar@127.0.0.1:5432/jobradar" "$HOME/jobradar-backups/jobradar-before-revert.dump"
 ```
+
+The full restore already loads `owner_material`; do not reload its rows. After `pg_restore` succeeds, run the
+`coalesce`-based `setval` and query `count(*)` and `max(id)` on the target (use the final SQL block in "The owner's
+material: `owner_material`"). The count and `max(id)` must match the pre-revert record from step 3 of "Reverting all
+offer migrations". If the whole restore, sequence reset or comparison fails, do not start either writer. This is
+the target-side failure gate in "The owner's material: `owner_material`", separate from scratch verification.
 
 This whole-database restore of a dump taken at the latest schema brings back `cost_approvals` with its rows too. The
 dump recreates the `vector` extension, the search columns and `profile_embeddings` (written by the ranking prefilter, #116), so the target server must provide pgvector (0.8 or
@@ -980,14 +991,16 @@ snapshots and the saved profile before they are saved.
    `AddCostApprovals`, then `AddDigestFeedback`, then `AddDigests`, then each newer migration, in the order of the
    sections below. Their restore steps wait for step 5.
 4. **Revert the migration itself.**
-5. **Reapply and restore**: one `migrate` run applies every reverted migration again, then each dropped table is
-   restored from this same dump, oldest migration first, then **always** `digests` and then `digest_items`
-   ("Restoring `digests` and `digest_items`" below; the dump's rows carry their snapshot columns) and then
-   `digest_feedback` ("Restoring `digest_feedback`" below). Then restore `owner_material` from the archive that was
-   scratch-verified, run the `coalesce`-based `setval` and check its count and `max(id)` against step 2, restore `owner_profile` from its backup and check its
-   count and version against step 2, restore `owner_cv` from its backup and check it against step 2, and run step 4 of
-   "Reverting `AddDigestItemSnapshots`" (it fills only snapshots
-   still empty) and check the snapshot count against step 2. **Restore the scheduler pause**: when step 2 recorded
+5. **Reapply and restore**, with both writers stopped: one `migrate` run applies every reverted migration again.
+   Restore dropped tables only, oldest migration first. When the digest tables were dropped, always restore
+   `digests` and then `digest_items` ("Restoring `digests` and `digest_items`" below; the dump carries their snapshots).
+   If `digest_feedback` was dropped, restore it next ("Restoring `digest_feedback`" below). If dropped, restore
+   `owner_material` from the archive that was scratch-verified, run the `coalesce`-based `setval` and check its
+   count and `max(id)` against step 2. If dropped, restore `owner_profile` from its backup and check its count and
+   version against step 2, and if dropped, restore `owner_cv` from its backup and check it against step 2. If the
+   rollback dropped the snapshots, run only the snapshot restore and check in step 4 of "Reverting `AddDigestItemSnapshots`"
+   (it fills only snapshots still empty) and return here with both writers still stopped.
+   **Restore the scheduler pause**: when step 2 recorded
    `paused = true`, run `scheduler pause` again (or
    `UPDATE pipeline_scheduler SET paused = true, updated_at = now() WHERE id = 1;`) and check
    `SELECT paused FROM pipeline_scheduler WHERE id = 1;` reads `true` — `migrate` reseeded the row as not paused.
@@ -1068,12 +1081,9 @@ Its `Down` **drops only `pipeline_scheduler.last_run_started_at`**: the paused f
 kept, and the column itself needs no backup (it is evidence the next due run records again).
 
 **When `AddOwnerMaterial` is applied**, the EF command below also runs its `Down` and drops every stored project
-and note: before running it, stop every writer, back up `owner_material` and prove the backup restores (the scratch
-restore of "The owner's material: `owner_material`" above, or the verified one dump of "The rollback procedure"),
-and write down `SELECT count(*), max(id) FROM owner_material;`. After `migrate` reapplies the migrations, restore
-`owner_material` from that same verified archive, run the `coalesce`-based `setval` and check the count and
-`max(id)` against the record — only then start the writers. The plain-SQL form below drops only the column and
-never touches `owner_material`. Stop the writers first, then, with the EF Core tools:
+and note. Before any `Down` in a rollback that can drop `owner_material`, complete steps 1–2 of "The rollback procedure".
+The plain-SQL form below drops only the column and never touches `owner_material`. Stop the writers first, then,
+with the EF Core tools:
 
 ```bash
 dotnet ef database update AddPgvectorStorage --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
@@ -1090,9 +1100,12 @@ COMMIT;
 
 When this is a prerequisite of an older rollback, run only the command above and go on with the next section.
 Otherwise `migrate` applies it again: the column comes back null for the kept row, and the next due scheduled run
-records its start; when the EF command also dropped `owner_material`, restore it and pass its count and `max(id)`
-check before starting the writers (the gate above). While the column is gone, `scheduler status` and the final
-staging check cannot run. The API's `/health` answers 503 while the schema is behind the build.
+records its start. While the column is gone, `scheduler status` and the final staging check cannot run. The API's
+`/health` answers 503 while the schema is behind the build.
+
+If any step of this rollback, including a prerequisite revert, dropped `owner_material`, restore it from the
+scratch-verified archive, run the `coalesce`-based `setval`, and match the count and `max(id)` against the
+pre-revert record. Keep the worker and the API stopped until all these checks pass.
 
 ## Reverting `AddPgvectorStorage` (deliberate rollback)
 
@@ -1103,12 +1116,9 @@ ranking prefilter (#116) has run, `profile_embeddings` holds rows: back it up be
 table (its rows can be recomputed by re-embedding the profile, at LLM cost).
 
 **When `AddOwnerMaterial` is applied**, the EF command below also runs its `Down` and drops every stored project
-and note: before running it, stop every writer, back up `owner_material` and prove the backup restores (the scratch
-restore of "The owner's material: `owner_material`" above, or the verified one dump of "The rollback procedure"),
-and write down `SELECT count(*), max(id) FROM owner_material;`. After `migrate` reapplies the migrations, restore
-`owner_material` from that same verified archive, run the `coalesce`-based `setval` and check the count and
-`max(id)` against the record — only then start the writers. The plain-SQL form below drops only
-`profile_embeddings` and never touches `owner_material`. Stop the writers first, then, with the EF Core tools:
+and note. Before any `Down` in a rollback that can drop `owner_material`, complete steps 1–2 of "The rollback procedure".
+The plain-SQL form below drops only `profile_embeddings` and never touches `owner_material`.
+Stop the writers first, then, with the EF Core tools:
 
 ```bash
 dotnet ef database update AddOfferSearchIndexes --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
@@ -1124,8 +1134,12 @@ COMMIT;
 ```
 
 When this is a prerequisite of an older rollback, run only the command above and go on with the next section.
-Otherwise `migrate` applies it again and recreates `profile_embeddings` empty, so no restore is needed. The
-API's `/health` answers 503 while the schema is behind the build.
+Otherwise `migrate` applies it again and recreates `profile_embeddings` empty, so `profile_embeddings` itself needs
+no restore. The API's `/health` answers 503 while the schema is behind the build.
+
+If any step of this rollback, including a prerequisite revert, dropped `owner_material`, restore it from the
+scratch-verified archive, run the `coalesce`-based `setval`, and match the count and `max(id)` against the
+pre-revert record. Keep the worker and the API stopped until all these checks pass.
 
 ## Reverting `AddOfferSearchIndexes` (deliberate rollback)
 
@@ -1138,12 +1152,9 @@ preinstalled before the migration survives too). An operator who wants the exten
 `DROP EXTENSION vector` by hand after the revert; the pgvector image still ships it.
 
 **When `AddOwnerMaterial` is applied**, the EF command below also runs its `Down` and drops every stored project
-and note. Before running it: stop every writer, back up `owner_material` and prove the backup restores (the scratch
-restore of "The owner's material: `owner_material`" above, or the verified one dump of "The rollback procedure"),
-and write down `SELECT count(*), max(id) FROM owner_material;`. After `migrate` reapplies the migrations, restore
-`owner_material` from that same verified archive, run the `coalesce`-based `setval` and check the count and `max(id)`
-against the record — only then start the writers. The plain-SQL form below drops only this migration's own objects
-and never touches `owner_material`. Stop the writers first, then, with the EF Core tools:
+and note. Before any `Down` in a rollback that can drop `owner_material`, complete steps 1–2 of "The rollback procedure".
+The plain-SQL form below drops only this migration's own objects and never touches `owner_material`.
+Stop the writers first, then, with the EF Core tools:
 
 ```bash
 dotnet ef database update AddPipelineScheduler --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
@@ -1165,13 +1176,16 @@ COMMIT;
 ```
 
 When this is a prerequisite of an older rollback, run only the command above and go on with the next section.
-Otherwise, from the latest schema, revert `AddOfferSources`, `AddCvVersions`, `AddOwnerMaterial`, `AddPipelineSchedulerLastRun`
-and `AddPgvectorStorage` in that order: the EF command above would otherwise run their `Down`
-too. Then `migrate` applies it again: it recreates the columns, indexes, trigger and functions, backfills
+Otherwise, from the latest schema, follow the prerequisites in step 3 of "The rollback procedure": revert
+`AddOfferSources`, then `AddCvVersions`, then `AddOwnerMaterial`, then `AddPipelineSchedulerLastRun`, then
+`AddPgvectorStorage`: the EF command above would otherwise run their `Down` too. Then
+`migrate` applies the migrations again: it recreates the columns, indexes, trigger and functions, backfills
 `embedding` from the kept `real[]` vectors and regenerates every `search_vector`, so the search columns need no
-restore; when the EF command also dropped `owner_material`, restore it and pass its count and `max(id)` check
-before starting the writers (the gate above).
-The API's `/health` answers 503 while the schema is behind the build.
+restore. The API's `/health` answers 503 while the schema is behind the build.
+
+If any step of this rollback, including a prerequisite revert, dropped `owner_material`, restore it from the
+scratch-verified archive, run the `coalesce`-based `setval`, and match the count and `max(id)` against the
+pre-revert record. Keep the worker and the API stopped until all these checks pass.
 
 ## Reverting `AddPipelineScheduler` (deliberate rollback)
 
@@ -1180,13 +1194,10 @@ It is reverted right after `AddOfferSearchIndexes` ("The rollback procedure" abo
 and its rows are kept, and the scheduler state itself needs no backup.
 
 **When `AddOwnerMaterial` is applied**, the EF command below also runs the `Down` of `AddOwnerMaterial`,
-`AddPipelineSchedulerLastRun` and `AddOfferSearchIndexes` and drops every stored project and note. Before running it: stop every writer, back up
-`owner_material` and prove the backup restores (the scratch restore of "The owner's material: `owner_material`" above,
-or the verified one dump of "The rollback procedure"), and write down `SELECT count(*), max(id) FROM owner_material;`.
-After `migrate` reapplies the migrations, restore `owner_material` from that same verified archive, run the
-`coalesce`-based `setval` and check the count and `max(id)` against the record — only then start the writers. The
-plain-SQL form below drops only `pipeline_scheduler` and never touches `owner_material`. Stop the worker first, then,
-with the EF Core tools:
+`AddPipelineSchedulerLastRun` and `AddOfferSearchIndexes` and drops every stored project and note.
+Before any `Down` in a rollback that can drop `owner_material`, complete steps 1–2 of "The rollback procedure".
+The plain-SQL form below drops only `pipeline_scheduler` and never touches `owner_material`.
+Stop the writers first, then, with the EF Core tools:
 
 ```bash
 dotnet ef database update AddOwnerCv --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
@@ -1204,9 +1215,12 @@ COMMIT;
 When this is a prerequisite of an older rollback, run only the command above and go on with the next section.
 Otherwise, record the pause before reverting (`SELECT paused FROM pipeline_scheduler WHERE id = 1;`, step 2 of
 "The rollback procedure"): `migrate` applies the migration again and seeds the row as not paused, so when it
-was paused, run `scheduler pause` again and check the flag reads `true` before starting the worker (step 5 of
-"The rollback procedure").
-The API's `/health` answers 503 while the schema is behind the build.
+was paused, run `scheduler pause` again and check the flag reads `true` before either writer starts (step 5 of
+"The rollback procedure"). The API's `/health` answers 503 while the schema is behind the build.
+
+If any step of this rollback, including a prerequisite revert, dropped `owner_material`, restore it from the
+scratch-verified archive, run the `coalesce`-based `setval`, and match the count and `max(id)` against the
+pre-revert record. Keep the worker and the API stopped until all these checks pass.
 
 ## Reverting `AddOwnerCv` (deliberate rollback)
 
@@ -1214,13 +1228,12 @@ It is reverted right after `AddPipelineScheduler` ("The rollback procedure" abov
 `Down` **drops `owner_cv` and the stored CV**; every other table and its rows are kept.
 
 **When `AddOwnerMaterial` is applied**, the EF command below also runs the `Down` of every newer migration,
-`AddOwnerMaterial` included, and drops every stored project and note. Before running it: stop every writer, back up
-`owner_material` and prove the backup restores (the scratch restore of "The owner's material: `owner_material`" above,
-or the verified one dump of "The rollback procedure"), and write down `SELECT count(*), max(id) FROM owner_material;`.
-After `migrate` reapplies the migrations, restore `owner_material` from that same verified archive, run the
-`coalesce`-based `setval` and check the count and `max(id)` against the record — only then start the writers. The
-plain-SQL form below drops only `owner_cv` and never touches `owner_material`. Stop every writer first (the
-API writes the table), back up `owner_cv` ("The owner's CV: `owner_cv`" above), then, with the EF Core tools:
+`AddOwnerMaterial` included, and drops every stored project and note.
+Before any `Down` in a rollback that can drop `owner_material`, complete steps 1–2 of "The rollback procedure".
+The plain-SQL form below drops only `owner_cv` and never touches `owner_material`. Stop every writer first,
+back up `owner_cv` ("The owner's CV: `owner_cv`" above), and record `SELECT file_name, size_bytes, sha256 FROM owner_cv;`.
+If the rollback drops the scheduler table, record its pause before reverting (step 2 of "The rollback procedure").
+Then, with the EF Core tools:
 
 ```bash
 dotnet ef database update AddDigestItemSnapshots --project src/JobRadar.Core --startup-project <a startup project referencing Microsoft.EntityFrameworkCore.Design> --connection "$ConnectionStrings__JobRadar"
@@ -1236,10 +1249,14 @@ COMMIT;
 ```
 
 When this is a prerequisite of an older rollback, run only the command above and go on with the next section.
-Otherwise, apply it again with `migrate`, restore `owner_cv` from its backup (or upload the CV again on `/cv`) and
-check it, and restore the scheduler pause if it was paused (step 5 of "The rollback procedure"); when the EF
-command also dropped `owner_material`, restore it and pass its count and `max(id)` check first (the gate above).
-Only then start the writers.
+Otherwise, apply the migrations again with `migrate`, then restore `owner_cv` from its backup while both writers
+are stopped and check its `file_name`, `size_bytes` and `sha256` against that record.
+If the scheduler table was dropped, restore and verify the recorded scheduler pause (steps 2 and 5 of "The rollback procedure").
+If any step of this rollback, including a prerequisite revert, dropped `owner_material`, restore it from the scratch-verified archive,
+run the `coalesce`-based `setval`, and match the count and `max(id)` against the pre-revert record.
+Start the worker and the API only after the CV, scheduler and any required material restore and checks have passed.
+If no step dropped `owner_material`, you may instead defer CV recovery and re-upload on `/cv` only after startup;
+the scheduler check still applies.
 
 ## Reverting `AddDigestItemSnapshots` (deliberate rollback)
 
@@ -1254,13 +1271,8 @@ dropping every stored project and note **and the stored CV**. Run the EF form on
 follow "The rollback procedure" above — its steps 1–2 take the verified one dump and save `owner_material`, `owner_cv`,
 the snapshots and `owner_profile` before any `Down`, and its step 5 restores and checks them all before the writers
 restart — or use step 3's plain-SQL form, which drops only the snapshot columns and never touches `owner_material` or
-`owner_cv`. Whenever a path you run drops `owner_cv`, back it up ("The owner's CV: `owner_cv`" above) before the `Down`
-and restore it with its `file_name`, `size_bytes` and `sha256` check before any writer restarts. Whenever it drops
-`owner_material`, stop every writer, back it up and prove the backup restores (the scratch restore of "The owner's
-material: `owner_material`" above, or the verified one dump of "The rollback procedure"), write down
-`SELECT count(*), max(id) FROM owner_material;`, and after `migrate` reapplies the migrations restore it from that same
-verified archive, run the `coalesce`-based `setval` and check the count and `max(id)` against the record. Only when every
-restore succeeded and every check passed, start the writers. Reapplying the migration adds the columns back empty (NULL), so
+`owner_cv`. Before any `Down` in a rollback that can drop `owner_material`, complete steps 1–2 of "The rollback procedure".
+Reapplying the migration adds the columns back empty (NULL), so
 without a restore those items would show the offers' current data, labelled "current offer data", and "not recorded"
 for reason and gaps. The snapshots are personal data (reason and gaps come from the profile): keep their copy in the
 private backup directory and delete it once the restore is verified.
@@ -1287,11 +1299,11 @@ private backup directory and delete it once the restore is verified.
    DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddDigestItemSnapshots';
    COMMIT;
    ```
-4. **Reapply and restore**, writers still stopped: `migrate` applies the migration again, then the saved snapshots are
-   written back by digest item id. The update only fills the empty snapshot columns of existing rows: it inserts no
-   row, replaces no other column, and touches neither `digest_feedback` (the ratings) nor any identity sequence.
+4. **Restore and check snapshots only**, with both writers still stopped. For the standalone snapshot rollback,
+   run `migrate` after step 3 before restoring. If another rollback called this step, it has already run `migrate`
+   and restored the `digest_items` rows if needed. The update fills only empty snapshot columns by digest item id:
+   it inserts no row, replaces no other column, and touches neither `digest_feedback` nor any identity sequence.
    ```bash
-   ConnectionStrings__JobRadar='…' dotnet run --project src/JobRadar.Worker -- migrate
    psql "postgresql://jobradar@127.0.0.1:5432/jobradar" --set ON_ERROR_STOP=1 <<SQL
    BEGIN;
    CREATE TEMP TABLE saved_snapshots (id bigint PRIMARY KEY, title text, company text, url text, salary_ranges jsonb, reason text, gaps text[]);
@@ -1302,13 +1314,11 @@ private backup directory and delete it once the restore is verified.
    COMMIT;
    SQL
    ```
-   The count must equal the one from step 2. **When step 3's EF form dropped `owner_material` or `owner_cv`** (it
-   does from any schema newer than this migration): before starting the writers, restore each from its verified
-   backup and pass its check — the material's count and `max(id)`, the CV's `file_name`, `size_bytes` and `sha256`
-   (the gate above). Only the plain-SQL form of step 3, and the EF form at this migration's own boundary, leave both
-   untouched; then the snapshot check alone gates the restart. Restore the scheduler pause if it was paused
-   (step 5 of "The rollback procedure").
-   Then delete `digest-item-snapshots.csv` (and the material and CV backups once their checks passed) and start the writers.
+   The count must equal the recorded snapshot count. If another rollback called this step, return to that procedure
+   with the worker and the API still stopped. Do not restore other tables, delete backups or start writers here.
+5. **Finish a standalone snapshot rollback only.** If any step of this rollback, including a prerequisite revert,
+   dropped `owner_material` or `owner_cv`, finish through steps 5–6 of "The rollback procedure" instead.
+   Otherwise, start the worker and the API only after the snapshot check passes, then delete `digest-item-snapshots.csv`.
 
 When the rollback goes further back (the sections below), follow "The rollback procedure" above: this revert comes
 after the newer reverts (`AddOfferSources`, `AddCvVersions`, `AddOwnerMaterial`, `AddPipelineSchedulerLastRun`, `AddPgvectorStorage`, `AddOfferSearchIndexes`, `AddPipelineScheduler`, `AddOwnerCv`), once the
@@ -1328,13 +1338,8 @@ EF form only when the newest applied migration is `AddOwnerProfile` itself (its 
 `owner_profile`). From any newer schema, follow "The rollback procedure" above — its steps 1–2 take the verified one
 dump and save `owner_material`, `owner_cv`, the snapshots and `owner_profile` before any `Down`, and its step 5 restores
 and checks them all before the writers restart — or use the plain-SQL form below, which drops only `owner_profile` and
-never touches `owner_material`, `owner_cv` or the snapshots. Whenever a path you run drops `owner_cv`, back it up
-("The owner's CV: `owner_cv`" above) before the `Down` and restore it with its `file_name`, `size_bytes` and `sha256`
-check before any writer restarts. Whenever it drops `owner_material`, stop every writer, back it up and prove the
-backup restores (the scratch restore of "The owner's material: `owner_material`" above, or the verified one dump of
-"The rollback procedure"), write down `SELECT count(*), max(id) FROM owner_material;`, and after `migrate` restore it
-from that same verified archive, run the `coalesce`-based `setval` and check the count and `max(id)` against the record.
-Only when every restore succeeded and every check passed, start the writers.
+never touches `owner_material`, `owner_cv` or the snapshots.
+Before any `Down` in a rollback that can drop `owner_material`, complete steps 1–2 of "The rollback procedure".
 Stop every writer first: the API writes the table. With the EF Core tools:
 
 ```bash
@@ -1351,12 +1356,10 @@ COMMIT;
 ```
 
 When this is a prerequisite of an older rollback, run only the command above and go on with the next section.
-Otherwise, apply it again with `migrate` (which also applies `AddDigestItemSnapshots`), restore `owner_profile` from its
-backup and check its count and version against the record, then run step 4 of "Reverting `AddDigestItemSnapshots`",
-and restore the scheduler pause if it was paused (step 5 of "The rollback procedure"), before starting the writers.
-The plain-SQL form, and the EF form at this migration's own boundary, drop nothing else; when a newer schema was
-reverted through "The rollback procedure", its step 5 restores and checks the material, the CV and the snapshots
-too before any writer restarts.
+If any step of this rollback, including a prerequisite revert, dropped `owner_material`, finish through steps 5–6
+of "The rollback procedure". Use those same steps if any other prerequisite reverted a table or the snapshots.
+If only `owner_profile` was dropped, apply the migration again with `migrate`, restore `owner_profile` from its
+backup and check its count and version against the record before starting either writer.
 
 ## Reverting `AddCostApprovals` (deliberate rollback)
 
@@ -1369,7 +1372,7 @@ needs one (and if it rejects the current settings, correct them and run it again
 "The rollback procedure" above: the newer migrations are reverted first, after `owner_material` (backed up and
 proven), `owner_cv`, the snapshots and `owner_profile` are saved and the scheduler pause is recorded, and all of
 them are restored and checked after `migrate`, the `owner_material` count and `max(id)` check included, before any
-writer restarts.
+writer restarts. Before any `Down` in a rollback that can drop `owner_material`, complete steps 1–2 of "The rollback procedure".
 
 When it is a prerequisite revert of an older rollback (the sections below), that rollback has already stopped
 every writer, taken and verified the one dump at the latest schema, saved `owner_material`, `owner_cv`, the snapshots and `owner_profile`,
@@ -1391,7 +1394,9 @@ DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" LIKE '%_AddCostApprovals
 COMMIT;
 ```
 
-`migrate` applies it again (an empty table).
+`migrate` applies it again (an empty table). If any step of this rollback, including a prerequisite revert, dropped
+`owner_material`, finish through steps 5–6 of "The rollback procedure"; leave both writers stopped until those
+restore and verification steps pass.
 
 ## Reverting `AddDigestFeedback` (deliberate rollback)
 
@@ -1431,6 +1436,9 @@ rollback procedure"), then `owner_profile`, the snapshots and the scheduler paus
 ```bash
 ConnectionStrings__JobRadar='…' dotnet run --project src/JobRadar.Worker -- migrate
 ```
+
+Start writers only through step 6 of "The rollback procedure", after every applicable step 5 restore (including
+`owner_cv` if dropped) and check has passed.
 
 ### Restoring `digest_feedback`
 
@@ -1501,6 +1509,9 @@ tables were empty before the revert: the restore also sets back the two sequence
 ```bash
 ConnectionStrings__JobRadar='…' dotnet run --project src/JobRadar.Worker -- migrate
 ```
+
+Start writers only through step 6 of "The rollback procedure", after every applicable step 5 restore (including
+`owner_cv` if dropped) and check has passed.
 
 ### Restoring `digests` and `digest_items`
 
@@ -1645,9 +1656,9 @@ with their sections: they finish with the reapply and restore. Otherwise:
    a lower bound, both counts and sequences checked against step 3 of "Reverting all offer migrations". This is
    required, even if the digest tables were empty. Then restore `digest_feedback` ("Restoring
    `digest_feedback`" above), then `owner_material` from the archive that was scratch-verified (the `coalesce`-based
-   `setval`, its count and `max(id)` checked against step 2 of "The rollback procedure"), then `owner_profile`, the
-   snapshots and the scheduler pause (step 5 of "The rollback procedure"). Start the
-   worker and the API only when all of this holds, and the `owner_material`, `owner_profile`, snapshot and scheduler-pause checks have passed: every
+   `setval`, its count and `max(id)` checked against step 2 of "The rollback procedure"), then `owner_profile`;
+   restore and check `owner_cv` if dropped, then check the snapshots and restore the scheduler pause as in
+   step 5 of "The rollback procedure". Start the worker and the API only when all of this holds: every
    `pg_restore` of steps 4 and 5 (`offer_scores`, `digests`, `digest_items`, `digest_feedback`)
    has succeeded; the `offer_scores` and six offer table count checks of step 4 have passed; and
    the digest counts, the digest sequences and the `digest_feedback` count have passed their
@@ -1750,9 +1761,9 @@ preflight and never enter its standalone path. It finishes with the reapply and 
    a lower bound, both counts and sequences checked against step 3 of "Reverting all offer migrations". This is
    required, even if the digest tables were empty. Then restore `digest_feedback` ("Restoring
    `digest_feedback`" above), then `owner_material` from the archive that was scratch-verified (the `coalesce`-based
-   `setval`, its count and `max(id)` checked against step 2 of "The rollback procedure"), then `owner_profile`, the
-   snapshots and the scheduler pause (step 5 of "The rollback procedure"). Start the
-   worker and the API only when all of this holds, and the `owner_material`, `owner_profile`, snapshot and scheduler-pause checks have passed: every
+   `setval`, its count and `max(id)` checked against step 2 of "The rollback procedure"), then `owner_profile`;
+   restore and check `owner_cv` if dropped, then check the snapshots and restore the scheduler pause as in
+   step 5 of "The rollback procedure". Start the worker and the API only when all of this holds: every
    `pg_restore` of steps 4 and 5 (`offer_embeddings`, `offer_scores`, `digests`, `digest_items`,
    `digest_feedback`) has succeeded; the six offer table count checks of step 4 have passed; and
    the digest counts, the digest sequences and the `digest_feedback` count have passed their
@@ -1887,9 +1898,9 @@ can be brought back only from the combined path's dump. Finish the combined path
    a lower bound, both counts and sequences checked against step 3 of "Reverting all offer migrations". This is
    required, even if the digest tables were empty. Then restore `digest_feedback` ("Restoring
    `digest_feedback`" above), then `owner_material` from the archive that was scratch-verified (the `coalesce`-based
-   `setval`, its count and `max(id)` checked against step 2 of "The rollback procedure"), then `owner_profile`, the
-   snapshots and the scheduler pause (step 5 of "The rollback procedure"). Start the
-   worker and the API only when all of this holds, and the `owner_material`, `owner_profile`, snapshot and scheduler-pause checks have passed: every
+   `setval`, its count and `max(id)` checked against step 2 of "The rollback procedure"), then `owner_profile`;
+   restore and check `owner_cv` if dropped, then check the snapshots and restore the scheduler pause as in
+   step 5 of "The rollback procedure". Start the worker and the API only when all of this holds: every
    `pg_restore` of steps 4 and 5 (`offer_extractions`, `offer_embeddings`, `offer_scores`,
    `digests`, `digest_items`, `digest_feedback`) has succeeded; the six offer table count checks
    of step 4 have passed; and the digest counts, the digest sequences and the `digest_feedback`
@@ -2099,3 +2110,19 @@ A baseline with 0 `offer_extractions` rows matches the third and fourth rows ali
 then (restoring an empty table loads nothing). Restore `offer_extractions` only when the new table
 is empty: rows in it mean the restore committed or a writer ran, and reloading fails on duplicate
 keys.
+
+## Post-deploy staging checklist: owner material rollback gates
+
+- [ ] Walk the full revert and shared rollback, then each named revert from `AddOwnerMaterial` through
+  `AddOfferEmbeddings`, plus the combined `AddOfferExtractions` path. Trace each prerequisite chain, including
+  `AddOwnerMaterial` → `AddPipelineSchedulerLastRun` → `AddPgvectorStorage` before `AddOfferSearchIndexes`.
+- [ ] At each path's first `Down`, verify both writers are stopped and the private backup was scratch-restored with
+  matching `count(*)` and `max(id)` (or reuse the full dump verified that way). Trace a scratch restore error and a
+  mismatch: neither allows a `Down`.
+- [ ] At each path's final restart, verify no intervening instruction waives the gate. If any step dropped material,
+  trace target restore from that archive, the `coalesce`-based `setval`, and the count and `max(id)` check against the
+  pre-revert record. Failure at any one keeps both the worker and the API stopped. Confirm that a called snapshot
+  restore returns with both stopped and that the CV rollback never needs an in-app upload before startup.
+- [ ] Trace both full-revert restore options. For the whole-database option, confirm the verified full archive
+  loads material once and that the target sequence reset and count/`max(id)` comparison still gate startup.
+- [ ] Rehearse one private scratch restore on a staging copy and compare `count(*)` and `max(id)` before any revert.
