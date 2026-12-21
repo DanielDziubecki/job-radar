@@ -105,6 +105,8 @@ internal static partial class RunPipelineCommand
                 return await RefuseAsync(logger, stdout, FixtureOfferSource.FolderMissingReason).ConfigureAwait(false);
             }
 
+            // This host never starts: validate Fixture-only settings before taking the gate or ingesting a batch.
+            _ = services.GetRequiredService<IOptions<IngestionOptions>>().Value;
             var gate = services.GetRequiredService<IPipelineRunGate>();
             var time = services.GetRequiredService<TimeProvider>();
             var lease = await gate.AcquireAsync(cancellationToken).ConfigureAwait(false);

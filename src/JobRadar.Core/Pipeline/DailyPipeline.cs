@@ -41,6 +41,9 @@ public interface IDailyPipeline
 /// </summary>
 public sealed record PipelineRunOptions(bool Preview = false, string? Batch = null)
 {
+    /// <summary>Fetches managed sources; enabled only by the scheduled worker.</summary>
+    public bool IncludeManagedSources { get; init; }
+
     /// <summary>A normal run: publishes a digest of every eligible offer.</summary>
     public static PipelineRunOptions Default { get; } = new();
 }
@@ -287,7 +290,7 @@ public sealed partial class DailyPipeline(
 
         var ok = await StageAsync(PipelineStage.Ingestion, outcomes, async () =>
         {
-            var summary = await ingestion.RunAsync(cancellationToken).ConfigureAwait(false);
+            var summary = await ingestion.RunAsync(options.IncludeManagedSources, cancellationToken).ConfigureAwait(false);
             fixture = summary.Fixture;
             var failed = summary.Sources.Where(s => s.SourceFailed).Select(s => s.Source).ToList();
             if (failed.Count > 0)
