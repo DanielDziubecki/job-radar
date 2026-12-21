@@ -66,6 +66,21 @@ internal sealed class FakeNoFluffJobsFetcher(Func<Uri, Task<string>> respond)
     }
 }
 
+/// <summary>Records the adapter's requests and answers them only with synthetic responses.</summary>
+internal sealed class RecordingPublicSourceFetcher(Func<Uri, string> response) : IPublicSourceFetcher
+{
+    public List<Uri> Requests { get; } = [];
+
+    public Task<string> FetchAsync(Uri uri, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Requests.Add(uri);
+        return Task.FromResult(response(uri));
+    }
+
+    public void Dispose() { }
+}
+
 /// <summary>A source kind whose sources record the settings they got and yield canned offers.</summary>
 public sealed class RecordingSourceFactory(string kind, Func<OfferSourceSettings, IReadOnlyList<SourceOffer>> offers) : IOfferSourceFactory
 {
