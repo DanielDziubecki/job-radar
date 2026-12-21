@@ -192,8 +192,14 @@ public sealed partial class CvDownloadEndpointTests(PostgresContainerFixture pos
             var browser = await SignedInOwnerAsync(factory, google);
             var upload = await UploadCvAsync(db, browser, $"{fileCanary}.docx", "Fictional uploaded CV");
             await SeedVersionAsync(db, offer, "Ready", $"Approved {textCanary}", $"[\"{evidenceCanary}\"]", upload);
+            using (var down = await RateAsync(browser, "down"))
+            {
+                Assert.Equal(HttpStatusCode.SeeOther, down.StatusCode);
+            }
+
             path = DownloadPath(offer, upload);
             var before = await StoredStateAsync(db);
+            Assert.Contains("\"down\"", before, StringComparison.OrdinalIgnoreCase);
 
             using var response = await browser.GetAsync(path);
             AssertPdfAttachment(response);
