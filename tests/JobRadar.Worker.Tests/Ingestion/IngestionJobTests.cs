@@ -13,7 +13,7 @@ public sealed class IngestionJobTests
     {
         var store = new InMemoryRawOfferStore();
         var recording = new RecordingSourceFactory("Recording", s => [new SourceOffer($"{s.Name}-1", $"{{\"from\":\"{s.Name}\"}}")]);
-        using var services = IngestionServices.Build(
+        using var services = IngestionServices.BuildUnvalidated(
             new Dictionary<string, string?>
             {
                 ["UserAgent"] = UserAgent,
@@ -40,7 +40,7 @@ public sealed class IngestionJobTests
     public async Task EachSourceReceivesTheUserAgentAndItsOwnRateLimitAndCadence()
     {
         var recording = new RecordingSourceFactory("Recording", _ => []);
-        using var services = IngestionServices.Build(
+        using var services = IngestionServices.BuildUnvalidated(
             new Dictionary<string, string?>
             {
                 ["UserAgent"] = UserAgent,
@@ -188,7 +188,7 @@ public sealed class IngestionJobTests
         var store = new InMemoryRawOfferStore();
         var logs = new CollectingLoggerProvider();
         var recording = new RecordingSourceFactory("Recording", s => [new SourceOffer($"{s.Name}-1", $"{{\"from\":\"{s.Name}\"}}")]);
-        using var services = IngestionServices.Build(
+        using var services = IngestionServices.BuildUnvalidated(
             new Dictionary<string, string?>
             {
                 ["UserAgent"] = UserAgent,

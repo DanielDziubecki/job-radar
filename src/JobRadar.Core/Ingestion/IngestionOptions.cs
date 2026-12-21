@@ -1,3 +1,4 @@
+using JobRadar.Core.Storage;
 using Microsoft.Extensions.Options;
 
 namespace JobRadar.Core.Ingestion;
@@ -37,14 +38,17 @@ public sealed class OfferSourceOptions
     public string? Directory { get; set; }
 }
 
-/// <summary>Rejects invalid ingestion settings at startup, naming the setting.</summary>
-public sealed class IngestionOptionsValidator(IEnumerable<IOfferSourceFactory> factories) : IValidateOptions<IngestionOptions>
+/// <summary>
+/// Rejects invalid ingestion settings at startup, naming the setting. Configured sources are Fixture-only:
+/// an explicitly configured non-Fixture kind is rejected even while disabled (a disabled source may omit
+/// Kind), and no source name may start with the managed archive-key prefix <see cref="OfferSource.ArchiveKeyPrefix"/>.
+/// </summary>
+public sealed class IngestionOptionsValidator : IValidateOptions<IngestionOptions>
 {
     /// <inheritdoc />
     public ValidateOptionsResult Validate(string? name, IngestionOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        var kinds = factories.Select(f => f.Kind).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var failures = new List<string>();
         const string section = IngestionOptions.SectionName;
         if (string.IsNullOrWhiteSpace(options.UserAgent))
@@ -65,6 +69,17 @@ public sealed class IngestionOptionsValidator(IEnumerable<IOfferSourceFactory> f
                 failures.Add($"{prefix}:{nameof(OfferSourceOptions.Cadence)} must be a positive time span.");
             }
 
+            if (sourceName.StartsWith(OfferSource.ArchiveKeyPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                failures.Add($"{prefix} starts with '{OfferSource.ArchiveKeyPrefix}', the reserved prefix of managed archive keys; configured source names may not use it.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(source.Kind)
+                && !string.Equals(source.Kind, FixtureOfferSource.KindName, StringComparison.OrdinalIgnoreCase))
+            {
+                failures.Add($"{prefix}:{nameof(OfferSourceOptions.Kind)} must be '{FixtureOfferSource.KindName}'; configured sources are Fixture-only, even while disabled.");
+            }
+
             if (!source.Enabled)
             {
                 continue;
@@ -75,9 +90,9 @@ public sealed class IngestionOptionsValidator(IEnumerable<IOfferSourceFactory> f
                 failures.Add($"{prefix} has a source name longer than {IngestionOptions.MaxSourceNameLength} characters, the longest the raw offer store accepts.");
             }
 
-            if (string.IsNullOrWhiteSpace(source.Kind) || !kinds.Contains(source.Kind))
+            if (string.IsNullOrWhiteSpace(source.Kind))
             {
-                failures.Add($"{prefix}:{nameof(OfferSourceOptions.Kind)} must name a known source kind ({string.Join(", ", kinds.Order(StringComparer.Ordinal))}).");
+                failures.Add($"{prefix}:{nameof(OfferSourceOptions.Kind)} must be set for an enabled source ('{FixtureOfferSource.KindName}').");
             }
             else if (string.Equals(source.Kind, FixtureOfferSource.KindName, StringComparison.OrdinalIgnoreCase)
                 && string.IsNullOrWhiteSpace(source.Directory))
