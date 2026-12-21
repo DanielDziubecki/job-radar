@@ -10,7 +10,8 @@ namespace JobRadar.Api.Tests.Storage;
 
 public sealed class MigrationReversibilityTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
-    private static readonly string[] LatestTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_material", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
+    private static readonly string[] LatestTables = ["cost_approvals", "cv_versions", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_material", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
+    private static readonly string[] OwnerMaterialTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_material", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
     private static readonly string[] PgvectorTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
     private static readonly string[] SchedulerTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_profile", "pipeline_scheduler", "raw_offers"];
     private static readonly string[] ProfileEmbeddingColumns = ["profile_version bpchar NO", "model text NO", "text_hash bpchar NO", "embedding vector NO", "embedded_at timestamptz NO"];
@@ -708,7 +709,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             UNION ALL SELECT 'feedback ' || to_jsonb(f)::text FROM digest_feedback f
             UNION ALL SELECT 'approval ' || to_jsonb(a)::text FROM cost_approvals a
             UNION ALL SELECT 'profile ' || to_jsonb(p)::text FROM owner_profile p
-            UNION ALL SELECT 'cv ' || to_jsonb(v)::text FROM owner_cv v
+            UNION ALL SELECT 'cv ' || (to_jsonb(v) - 'upload_id')::text FROM owner_cv v
             UNION ALL SELECT 'scheduler ' || (to_jsonb(ps) - 'last_run_started_at')::text FROM pipeline_scheduler ps
             ORDER BY 1
             """);
@@ -737,8 +738,8 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
 
         await MigrateToAsync(connectionString, "AddOwnerMaterial");
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(OwnerMaterialTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(15, await HistoryCountAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryTableRowSnapshotAsync(connectionString));
         var addedColumns = (await SchemaColumnsAsync(connectionString)).Except(schemaBefore).ToList();
         Assert.Equal(5, addedColumns.Count);
@@ -761,8 +762,8 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
 
         await MigrateToAsync(connectionString, "AddOwnerMaterial");
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(OwnerMaterialTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(15, await HistoryCountAsync(connectionString));
         Assert.Equal(0L, await OwnerMaterialCountAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryTableRowSnapshotAsync(connectionString));
         Assert.Equal(schemaBefore, (await SchemaColumnsAsync(connectionString)).Where(c => !c.StartsWith("owner_material.", StringComparison.Ordinal)).ToList());
@@ -782,7 +783,84 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         Assert.Equal(0L, await OwnerMaterialCountAsync(connectionString));
     }
 
-    /// <summary>Every column of every row of the fourteen tables AddOwnerMaterial must keep, the full scheduler and profile embedding rows included.</summary>
+    // ---- #176 AC9: AddCvVersions adds owner_cv.upload_id and cv_versions, and drops only those -----------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddCvVersionsDropsOnlyCvVersionsAndTheUploadIdAndKeepsTheCvAndMaterial()
+    {
+        // Scoped to its own target schema: the predecessor (AddOwnerMaterial) is seeded and snapshotted before Up, so a
+        // change Up made to an existing row or column would show.
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddOwnerMaterial");
+        Assert.Equal(OwnerMaterialTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(15, await HistoryCountAsync(connectionString));
+        await SeedEveryTableWithSearchEmbeddingsAsync(connectionString);
+        await SeedProfileEmbeddingAsync(connectionString);
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO owner_material (kind, title, body, updated_at) VALUES ('Project', 'Fictional project.', 'Fictional project body.', now()), "
+            + "('Note', 'Fictional note.', 'Fictional note body.', now());");
+        var rowsBefore = await EveryTableRowSnapshotAsync(connectionString);
+        var materialBefore = await RowsAsync(connectionString, "SELECT to_jsonb(m)::text FROM owner_material m ORDER BY id");
+        Assert.Equal(2, materialBefore.Count);
+        var schemaBefore = await SchemaColumnsAsync(connectionString);
+
+        await MigrateToAsync(connectionString, "AddCvVersions");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(16, await HistoryCountAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryTableRowSnapshotAsync(connectionString));
+        Assert.Equal(materialBefore, await RowsAsync(connectionString, "SELECT to_jsonb(m)::text FROM owner_material m ORDER BY id"));
+        var firstUploadId = Assert.Single(await RowsAsync(connectionString, "SELECT upload_id::text FROM owner_cv WHERE upload_id IS NOT NULL"));
+        Assert.Contains("owner_cv.upload_id uuid NO gen_random_uuid()", await SchemaColumnsAsync(connectionString));
+        Assert.Equal(schemaBefore, (await SchemaColumnsAsync(connectionString))
+            .Where(c => !c.StartsWith("cv_versions.", StringComparison.Ordinal) && !c.StartsWith("owner_cv.upload_id ", StringComparison.Ordinal)).ToList());
+        Assert.Equal(
+            ["CREATE UNIQUE INDEX \"PK_cv_versions\" ON public.cv_versions USING btree (offer_id, upload_id)"],
+            await RowsAsync(connectionString, "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'cv_versions' ORDER BY indexname"));
+        Assert.Empty(await RowsAsync(connectionString, "SELECT to_jsonb(v)::text FROM cv_versions v"));
+        await ExecuteAsync(connectionString, $"INSERT INTO cv_versions (offer_id, upload_id, status, source_text, queued_at) VALUES (1, '{firstUploadId}', 'Generating', 'Fictional text.', now());");
+        var duplicate = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(
+            connectionString,
+            $"INSERT INTO cv_versions (offer_id, upload_id, status, source_text, queued_at) VALUES (1, '{firstUploadId}', 'Generating', 'Fictional text.', now());"));
+        Assert.Equal(PostgresErrorCodes.UniqueViolation, duplicate.SqlState);
+
+        await MigrateToAsync(connectionString, "AddOwnerMaterial");
+
+        Assert.Equal(OwnerMaterialTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(15, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryTableRowSnapshotAsync(connectionString));
+        Assert.Equal(materialBefore, await RowsAsync(connectionString, "SELECT to_jsonb(m)::text FROM owner_material m ORDER BY id"));
+
+        await MigrateToAsync(connectionString, "AddCvVersions");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(16, await HistoryCountAsync(connectionString));
+        Assert.Empty(await RowsAsync(connectionString, "SELECT to_jsonb(v)::text FROM cv_versions v"));
+        var secondUploadId = Assert.Single(await RowsAsync(connectionString, "SELECT upload_id::text FROM owner_cv WHERE upload_id IS NOT NULL"));
+        Assert.NotEqual(firstUploadId, secondUploadId);
+        Assert.Equal(rowsBefore, await EveryTableRowSnapshotAsync(connectionString));
+        Assert.Equal(materialBefore, await RowsAsync(connectionString, "SELECT to_jsonb(m)::text FROM owner_material m ORDER BY id"));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task DeletingAnOfferDeletesItsCvVersions()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        await SeedAllFourTablesAsync(connectionString);
+        await ExecuteAsync(connectionString, "INSERT INTO cv_versions (offer_id, upload_id, status, source_text, queued_at) VALUES (1, gen_random_uuid(), 'Generating', 'Fictional text.', now());");
+
+        await DeleteOfferAsync(connectionString);
+
+        Assert.Empty(await RowsAsync(connectionString, "SELECT to_jsonb(v)::text FROM cv_versions v"));
+    }
+
+    /// <summary>
+    /// Every column of every row of the fourteen tables AddOwnerMaterial must keep, the full scheduler and profile
+    /// embedding rows included; the CV without upload_id (added later by AddCvVersions), so it compares across both schemas.
+    /// </summary>
     private static async Task<List<string>> EveryTableRowSnapshotAsync(string connectionString)
     {
         var rows = await RowsAsync(
@@ -799,7 +877,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             UNION ALL SELECT 'feedback ' || to_jsonb(f)::text FROM digest_feedback f
             UNION ALL SELECT 'approval ' || to_jsonb(a)::text FROM cost_approvals a
             UNION ALL SELECT 'profile ' || to_jsonb(p)::text FROM owner_profile p
-            UNION ALL SELECT 'cv ' || to_jsonb(v)::text FROM owner_cv v
+            UNION ALL SELECT 'cv ' || (to_jsonb(v) - 'upload_id')::text FROM owner_cv v
             UNION ALL SELECT 'scheduler ' || to_jsonb(ps)::text FROM pipeline_scheduler ps
             UNION ALL SELECT 'profile_embedding ' || to_jsonb(pe)::text FROM profile_embeddings pe
             ORDER BY 1
@@ -1031,7 +1109,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             UNION ALL SELECT 'feedback ' || to_jsonb(f)::text FROM digest_feedback f
             UNION ALL SELECT 'approval ' || to_jsonb(a)::text FROM cost_approvals a
             UNION ALL SELECT 'profile ' || to_jsonb(p)::text FROM owner_profile p
-            UNION ALL SELECT 'cv ' || to_jsonb(v)::text FROM owner_cv v
+            UNION ALL SELECT 'cv ' || (to_jsonb(v) - 'upload_id')::text FROM owner_cv v
             UNION ALL SELECT 'scheduler ' || (to_jsonb(ps) - 'last_run_started_at')::text FROM pipeline_scheduler ps
             ORDER BY 1
             """);
@@ -1060,7 +1138,7 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
             UNION ALL SELECT 'feedback ' || to_jsonb(f)::text FROM digest_feedback f
             UNION ALL SELECT 'approval ' || to_jsonb(a)::text FROM cost_approvals a
             UNION ALL SELECT 'profile ' || to_jsonb(p)::text FROM owner_profile p
-            UNION ALL SELECT 'cv ' || to_jsonb(v)::text FROM owner_cv v
+            UNION ALL SELECT 'cv ' || (to_jsonb(v) - 'upload_id')::text FROM owner_cv v
             UNION ALL SELECT 'scheduler ' || (to_jsonb(ps) - 'last_run_started_at')::text FROM pipeline_scheduler ps
             UNION ALL SELECT 'profile_embedding ' || to_jsonb(pe)::text FROM profile_embeddings pe
             ORDER BY 1
