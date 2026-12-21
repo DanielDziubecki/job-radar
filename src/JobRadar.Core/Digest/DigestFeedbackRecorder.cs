@@ -1,3 +1,4 @@
+using JobRadar.Core.PrivateData;
 using JobRadar.Core.Storage;
 using Microsoft.EntityFrameworkCore;
 
@@ -33,8 +34,13 @@ public interface IDigestFeedbackRecorder
 /// The time comes from <see cref="TimeProvider"/>, cut to Postgres' microseconds. Logs nothing. Ratings are not
 /// gated by the private-data guard (#67): they are stored in every environment, so later work can reconcile them.
 /// After a vote is committed, one best-effort Langfuse score goes out through <see cref="IFeedbackScoreSender"/>.
+/// Every accepted 👍 (whether or not the stored vote changed) also queues one tailored CV version in the same
+/// transaction (#176): when the private-data guard is open for this context and a CV is stored, one
+/// <c>cv_versions</c> row for the offer and the CV's current upload, in Generating, with the CV's exact extracted text
+/// as its snapshot; an existing row for that offer and upload is left unchanged. While the guard is closed it neither
+/// reads the CV nor queues anything, and the rating behaves exactly as without a CV.
 /// </summary>
-public sealed class DigestFeedbackRecorder(OfferDbContext context, TimeProvider timeProvider, IFeedbackScoreSender scoreSender) : IDigestFeedbackRecorder
+public sealed class DigestFeedbackRecorder(OfferDbContext context, TimeProvider timeProvider, IFeedbackScoreSender scoreSender, PrivateDataGuard guard) : IDigestFeedbackRecorder
 {
     /// <inheritdoc />
     public async Task<DigestRatingResult> RateAsync(long digestItemId, DigestVote vote, CancellationToken cancellationToken)
@@ -73,11 +79,43 @@ public sealed class DigestFeedbackRecorder(OfferDbContext context, TimeProvider 
                 WHERE digest_feedback.vote IS DISTINCT FROM EXCLUDED.vote
             """,
             cancellationToken).ConfigureAwait(false);
+        if (vote == DigestVote.Up && IsPrivateDataOpen())
+        {
+            // One statement reads the current CV and inserts its snapshot, so the version can never pair one upload's
+            // id with another's text; the key makes repeats and concurrent first clicks a no-op, never an error.
+            await context.Database.ExecuteSqlAsync(
+                $"""
+                INSERT INTO cv_versions (offer_id, upload_id, status, source_text, attempts, queued_at)
+                SELECT {items[0].OfferId}, upload_id, {nameof(CvVersionStatus.Generating)}, extracted_text, 0, {recordedAt}
+                  FROM owner_cv
+                 WHERE id = {OwnerCv.SingletonId}
+                ON CONFLICT (offer_id, upload_id) DO NOTHING
+                """,
+                cancellationToken).ConfigureAwait(false);
+        }
+
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
         // Best-effort: the vote is committed, so a Langfuse failure here never fails it (the sender swallows its own).
         await scoreSender.SendAsync(digestItemId, vote, items[0].OfferId, cancellationToken).ConfigureAwait(false);
         return new DigestRatingResult(DigestRatingOutcome.Rated, items[0].DigestId, items[0].Position);
+    }
+
+    /// <summary>
+    /// The guard's <see cref="PrivateDataGuard.EnsureOpenFor"/> decision for this context, without throwing into the
+    /// rating: a closed guard only skips the queueing.
+    /// </summary>
+    private bool IsPrivateDataOpen()
+    {
+        try
+        {
+            guard.EnsureOpenFor(context);
+            return true;
+        }
+        catch (PrivateDataLockedException)
+        {
+            return false;
+        }
     }
 
     private sealed record ItemRow(long DigestId, int Position, long OfferId);

@@ -61,7 +61,8 @@ public static class DigestServiceCollectionExtensions
     /// best-effort Langfuse score through <see cref="IFeedbackScoreSender"/>, which needs the resolved telemetry,
     /// the private-data guard (the send is skipped while it is closed), the environment name and the shared
     /// loopback-only transport. Storing the vote itself needs only the <see cref="Storage.OfferDbContext"/> and
-    /// the clock: no profile and no private-data guard.
+    /// the clock: no profile, and it is never gated by the guard. A 👍 also queues a CV version, only while the
+    /// <see cref="PrivateDataGuard"/> is open (#176).
     /// </summary>
     public static IServiceCollection AddJobRadarDigestFeedback(this IServiceCollection services, IConfiguration configuration)
     {
