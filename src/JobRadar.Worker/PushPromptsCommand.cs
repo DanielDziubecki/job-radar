@@ -9,8 +9,8 @@ using Microsoft.Extensions.Options;
 namespace JobRadar.Worker;
 
 /// <summary>
-/// The <c>push-prompts</c> command: uploads the embedded repo copies of the three step prompts to Langfuse prompt
-/// management (<c>POST /api/public/v2/prompts</c>, type text, no labels). Exits 0 when all three were created,
+/// The <c>push-prompts</c> command: uploads every embedded prompt to Langfuse prompt management
+/// (<c>POST /api/public/v2/prompts</c>, type text, no labels). Exits 0 when all prompts were created,
 /// 2 when the Langfuse keys are missing (nothing sent), and 1 for an invalid <c>Prompts:BaseUrl</c> or any
 /// non-2xx or transport failure. Logs the prompt name and the returned version only, never prompt text.
 /// </summary>
