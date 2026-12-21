@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Cv;
 using JobRadar.Core.Extraction;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Ranking;
@@ -21,7 +22,7 @@ public sealed class PushPromptsCommandTests
     // ---- AC10: a successful push ------------------------------------------------------------------------
 
     [Fact]
-    public async Task ValidKeysPushTheThreeEmbeddedPromptsAsTextWithoutLabelsAndExitZero()
+    public async Task ValidKeysPushTheFourEmbeddedPromptsAsTextWithoutLabelsAndExitZero()
     {
         var keys = SyntheticLangfuseKeys.Create("push-prompts");
         var handler = new RecordingHttpHandler
@@ -32,12 +33,13 @@ public sealed class PushPromptsCommandTests
         var run = await RunAsync(Settings(keys), handler);
 
         Assert.Equal(0, run.ExitCode);
-        Assert.Equal(3, run.Handler.Requests.Count);
+        Assert.Equal(4, run.Handler.Requests.Count);
         var expected = new[]
         {
             ("extraction", ExtractionJob.SystemPrompt),
             ("ranking", RankingJob.SystemPrompt),
             ("screening", OfferScreen.SystemPrompt),
+            ("tailoring", CvTailor.SystemPrompt),
         };
         foreach (var (request, (name, text)) in run.Handler.Requests.Zip(expected))
         {
@@ -57,8 +59,9 @@ public sealed class PushPromptsCommandTests
             Assert.DoesNotContain(ExtractionJob.SystemPrompt, logText, StringComparison.Ordinal);
             Assert.DoesNotContain(RankingJob.SystemPrompt, logText, StringComparison.Ordinal);
             Assert.DoesNotContain(OfferScreen.SystemPrompt, logText, StringComparison.Ordinal);
+            Assert.DoesNotContain(CvTailor.SystemPrompt, logText, StringComparison.Ordinal);
         }));
-        Assert.Equal(3, run.Logs.Count(e => e.Level == LogLevel.Information && e.Message.Contains("version", StringComparison.Ordinal)));
+        Assert.Equal(4, run.Logs.Count(e => e.Level == LogLevel.Information && e.Message.Contains("version", StringComparison.Ordinal)));
     }
 
     // ---- AC10: missing keys send nothing and exit 2 -------------------------------------------------------

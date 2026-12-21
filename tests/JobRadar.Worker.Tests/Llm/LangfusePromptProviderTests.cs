@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Cv;
 using JobRadar.Core.Extraction;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Ranking;
@@ -213,6 +214,10 @@ public sealed class LangfusePromptProviderTests
         Assert.Equal(ExtractionJob.SystemPrompt, (await provider.GetAsync("extraction", CancellationToken.None)).Text);
         Assert.Equal(RankingJob.SystemPrompt, (await provider.GetAsync("ranking", CancellationToken.None)).Text);
         Assert.Equal(OfferScreen.SystemPrompt, (await provider.GetAsync("screening", CancellationToken.None)).Text);
+        var tailoring = await provider.GetAsync("tailoring", CancellationToken.None);
+        Assert.Equal(("tailoring", CvTailor.SystemPrompt, "embedded", "embedded"),
+            (tailoring.Name, tailoring.Text, tailoring.Version, tailoring.Source));
+        Assert.Equal("tailoring", EmbeddedPrompts.Names[^1]);
     }
 
     // ---- AC5: missing or incomplete keys send nothing ------------------------------------------------------
@@ -242,6 +247,9 @@ public sealed class LangfusePromptProviderTests
 
         Assert.Empty(handler.Requests);
         Assert.Equal((ExtractionJob.SystemPrompt, "embedded", "embedded"), (resolution.Text, resolution.Version, resolution.Source));
+        var tailoring = await services.GetRequiredService<IPromptProvider>().GetAsync("tailoring", CancellationToken.None);
+        Assert.Empty(handler.Requests);
+        Assert.Equal((CvTailor.SystemPrompt, "embedded", "embedded"), (tailoring.Text, tailoring.Version, tailoring.Source));
     }
 
     [Theory]
