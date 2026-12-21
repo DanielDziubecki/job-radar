@@ -51,10 +51,16 @@ public sealed class OfferSourceOptions
 
     /// <summary>Optional No Fluff Jobs city slug.</summary>
     public string? City { get; set; }
+
+    /// <summary>Optional comma-separated category slugs for a <c>JustJoinIt</c> source.</summary>
+    public string? Technologies { get; set; }
+
+    /// <summary>Optional comma-separated city names for a <c>JustJoinIt</c> source.</summary>
+    public string? Cities { get; set; }
 }
 
 /// <summary>
-/// Rejects invalid ingestion settings at startup, naming the setting. Only Fixture, Rss and NoFluffJobs can be configured
+/// Rejects invalid ingestion settings at startup, naming the setting. Only Fixture, Rss, NoFluffJobs and JustJoinIt can be configured
 /// (a disabled source may omit Kind), and no source name may use <see cref="OfferSource.ArchiveKeyPrefix"/>.
 /// </summary>
 public sealed class IngestionOptionsValidator : IValidateOptions<IngestionOptions>
@@ -91,9 +97,10 @@ public sealed class IngestionOptionsValidator : IValidateOptions<IngestionOption
             var isFixture = string.Equals(source.Kind, FixtureOfferSource.KindName, StringComparison.OrdinalIgnoreCase);
             var isRss = string.Equals(source.Kind, RssOfferSource.KindName, StringComparison.OrdinalIgnoreCase);
             var isNoFluffJobs = string.Equals(source.Kind, NoFluffJobsOfferSource.KindName, StringComparison.OrdinalIgnoreCase);
-            if (!string.IsNullOrWhiteSpace(source.Kind) && !isFixture && !isRss && !isNoFluffJobs)
+            var isJustJoinIt = string.Equals(source.Kind, JustJoinItOfferSource.KindName, StringComparison.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(source.Kind) && !isFixture && !isRss && !isNoFluffJobs && !isJustJoinIt)
             {
-                failures.Add($"{prefix}:{nameof(OfferSourceOptions.Kind)} must be '{FixtureOfferSource.KindName}', '{RssOfferSource.KindName}' or '{NoFluffJobsOfferSource.KindName}', even while disabled.");
+                failures.Add($"{prefix}:{nameof(OfferSourceOptions.Kind)} must be '{FixtureOfferSource.KindName}', '{RssOfferSource.KindName}', '{NoFluffJobsOfferSource.KindName}' or '{JustJoinItOfferSource.KindName}', even while disabled.");
             }
 
             if (!source.Enabled)
