@@ -1,0 +1,69 @@
+@model SourcesModel
+@using JobRadar.Core.Storage
+@using System.Globalization
+<section class="board" aria-labelledby="board-title">
+  <h2 class="board-head" id="board-title">Your sources · <strong>@Model.Sources.Count</strong></h2>
+  @if (Model.Sources.Count == 0)
+  {
+    <div class="board-empty">
+      <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor" stroke-dasharray="2 3"/><circle cx="24" cy="24" r="2.5" fill="currentColor"/></svg>
+      <div>
+        <h3>No sources yet.</h3>
+        <p>Add a justjoin.it or No Fluff Jobs search, or an RSS or Atom feed, below. The daily run reads each enabled source and its status appears here.</p>
+      </div>
+    </div>
+  }
+  else
+  {
+    <ul class="source-list">
+      @foreach (var source in Model.Sources)
+      {
+        var editing = Model.Editing?.Id == source.Id;
+        <li class="source @(source.Enabled ? null : "source-off") @(editing ? "source-editing" : null)" aria-current="@(editing ? "true" : null)">
+          <div class="source-top">
+            <span class="kind-tag"><partial name="_SourceKind" model="source.Kind" /></span>
+            <span class="state @(source.Enabled ? "state-on" : null)"><span class="dot @(source.Enabled ? "dot-on" : null)" aria-hidden="true"></span>@(source.Enabled ? "Enabled" : "Disabled")</span>
+          </div>
+          <h3 class="source-name">@source.DisplayName</h3>
+          <dl class="settings">
+            <div><dt>Address</dt><dd>@source.Url</dd></div>
+            <div><dt>Filter</dt><dd class="@(source.Filter is null ? "none" : null)">@(source.Filter ?? "None")</dd></div>
+          </dl>
+          @if (source.LastRunAt is { } run)
+          {
+            var failed = source.LastStatus == OfferSourceFetchStatus.Failed;
+            <p class="fetch @(failed ? "fetch-failed" : "fetch-ok")">
+              <span class="fetch-label"><span class="dot @(failed ? "dot-stop" : "dot-on")" aria-hidden="true"></span>@(failed ? "Last fetch failed" : "Last fetch")</span>
+              <time datetime="@run.UtcDateTime.ToString("O", CultureInfo.InvariantCulture)">@run.UtcDateTime.ToString("d MMM yyyy, HH:mm", CultureInfo.InvariantCulture) UTC</time>
+              <span><strong>@source.OffersRead</strong> offers read</span>
+              @if (failed && source.FailureReason is { } reason)
+              {
+                <span>Reason <code class="fetch-code">@reason</code></span>
+              }
+            </p>
+          }
+          else
+          {
+            <p class="fetch fetch-never">
+              <span class="fetch-label"><span class="dot" aria-hidden="true"></span>Never fetched</span>
+              @if (source.Enabled)
+              {
+                <span>Read on the next daily run</span>
+              }
+            </p>
+          }
+          <div class="source-actions">
+            @if (!editing)
+            {
+              <a class="link-btn" href="/sources?edit=@(source.Id)#editor" aria-label="Edit source: @source.DisplayName"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+            }
+            <form method="post" action="/sources?handler=Delete" asp-antiforgery="true">
+              <input type="hidden" name="Id" value="@source.Id">
+              <button class="link-btn link-delete" type="submit" aria-label="Remove source: @source.DisplayName"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Remove</button>
+            </form>
+          </div>
+        </li>
+      }
+    </ul>
+  }
+</section>

@@ -1,0 +1,93 @@
+@page "/sources"
+@model SourcesModel
+@using JobRadar.Api.Pages.Digests
+@{
+    var rejected = Model.Rejected;
+    var empty = Model.Sources.Count == 0 && !rejected;
+    var editing = Model.Editing is not null;
+    ViewData["Title"] = rejected ? "Not saved · Sources" : editing ? "Edit source · Sources" : "Sources";
+    ViewData["Nav"] = DigestNav.Sources;
+    var sidebar = rejected ? "What a save needs" : editing ? "Editing a source" : empty ? "What a source is" : "How fetching works";
+}
+<div class="sources-page">
+  <p class="eyebrow"><span class="dot @(rejected ? "dot-stop" : empty ? null : "dot-on")" aria-hidden="true"></span>Sources · @(rejected ? "Not saved" : editing ? "Editing a source" : empty ? "Nothing yet" : $"{Model.Sources.Count(s => s.Enabled)} of {Model.Sources.Count} enabled")</p>
+  @if (empty)
+  {
+    <h1>Point the radar <em>at a job board.</em></h1>
+  }
+  else
+  {
+    <h1>Where the radar <em>looks each morning.</em></h1>
+  }
+  <p class="lead">The job boards and feeds the daily run reads. Each row shows its settings and how its last fetch went.</p>
+
+  @if (Model.Saved || Model.Removed)
+  {
+    <div class="notice" role="status">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      @if (Model.Removed)
+      {
+        <p><strong>Removed.</strong> Previously archived offers are kept.</p>
+      }
+      else
+      {
+        <p><strong>Saved.</strong> The source is in the list. @(Model.SavedEnabled ? "It will be read on the next daily run." : "It is disabled.")</p>
+      }
+    </div>
+  }
+  @if (rejected)
+  {
+    <div class="notice notice-stop" role="alert">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 7v6.5M12 16.6v.1" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+      <p><strong>Nothing was saved.</strong> Fix the marked fields and save again. Your stored sources are unchanged.</p>
+    </div>
+    <partial name="_SourceEditor" model="Model" />
+    <partial name="_SourcesBoard" model="Model" />
+  }
+  else
+  {
+    <partial name="_SourcesBoard" model="Model" />
+    <partial name="_SourceEditor" model="Model" />
+  }
+</div>
+<aside class="usage" aria-labelledby="usage-title">
+  <div class="usage-head">
+    <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/><line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/><circle class="blip" cx="24" cy="24" r="2.5"/></svg>
+    <span class="panel-label" id="usage-title">@sidebar</span>
+  </div>
+  @if (rejected)
+  {
+    <dl class="facts">
+      <div><dt>Name</dt><dd>“Write a name.” Up to 100 characters.</dd></div>
+      <div><dt>Kind</dt><dd>“Choose justjoin.it, No Fluff Jobs or RSS / Atom.”</dd></div>
+      <div><dt>Address</dt><dd>“Enter an absolute http or https address.” Up to 2,000 characters.</dd></div>
+      <div><dt>Nothing saved</dt><dd>A refused save changes <strong>no</strong> stored source, and what you typed is never logged.</dd></div>
+    </dl>
+  }
+  else if (editing)
+  {
+    <dl class="facts">
+      <div><dt>Same source</dt><dd>Saving updates this source in place; it does not add a copy.</dd></div>
+      <div><dt>Enable · disable</dt><dd>Flip the switch and save. A disabled source keeps its settings and its <strong>archive</strong>.</dd></div>
+      <div><dt>Fetch history</dt><dd>A new kind, address or filter means a new search, so its last fetch starts at “Never fetched”.</dd></div>
+    </dl>
+  }
+  else if (empty)
+  {
+    <dl class="facts">
+      <div><dt>justjoin.it</dt><dd>A search on the board: its listing address and, if you like, a filter.</dd></div>
+      <div><dt>No Fluff Jobs</dt><dd>The same: a listing address and an optional filter.</dd></div>
+      <div><dt>RSS / Atom</dt><dd>Any public job feed, by its URL.</dd></div>
+      <div><dt>Public only</dt><dd>Sources are read without signing in, at a polite rate, once a day.</dd></div>
+    </dl>
+  }
+  else
+  {
+    <dl class="facts">
+      <div><dt>When</dt><dd>Once a day, before the digest is composed. Only <strong>enabled</strong> sources are read.</dd></div>
+      <div><dt>Last fetch</dt><dd>When the source last ran and how many offers it read.</dd></div>
+      <div><dt>Failed</dt><dd>A short reason code, such as <strong>http-status-429</strong>. The next run tries again.</dd></div>
+      <div><dt>Disabled</dt><dd>Kept with its settings and archive, but skipped until you enable it.</dd></div>
+    </dl>
+  }
+</aside>
