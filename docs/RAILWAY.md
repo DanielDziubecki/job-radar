@@ -267,6 +267,24 @@ What it needs, all as worker variables in Railway:
   4. If `cost-project` refuses and the settings cannot be fixed, delete `Ranking__PrefilterTopN` (or set it to 0)
      and redeploy before resuming.
 
+- **CV tailoring.** A nonblank `Llm__Steps__Tailoring__Model` or a set
+  `CostProjection__Volumes__TailoringAttemptsPerMonth` opts in to combined approval. Set both: use a pinned
+  lowercase `vendor/model` slug and an explicit allowance from 1 through 10,000,000. The allowance is for the
+  whole deployment: first attempts, retries, backlog and potentially billable failures all count toward that
+  one monthly limit. It is not a per-version retry limit or a remaining balance.
+  Set `Llm__Limits__Tailoring__MaxInputTokens` and `Llm__Limits__Tailoring__MaxOutputTokens` explicitly to positive
+  whole numbers. Declare the model under `CostProjection__Prices__<n>__…` as a chat model, with both positive
+  token rates, request overhead, flat request charge, `TokenBound=utf8-bytes` and `Coverage=all-charges`.
+  The `tailoring` step prices every allowed attempt at the full input cap plus overhead, full output cap and
+  flat charge, using the highest declared value for each price field. If the model is blank or absent and the
+  allowance is absent, no tailoring step is added and the existing approval behavior is unchanged. All declared
+  prices are still validated and hashed, even with tailoring off.
+
+  Set the variables on the Railway worker (the existing ignore patterns in `.railway/railway.ts` preserve them),
+  redeploy so the client binds them, and run `dotnet JobRadar.Worker.dll cost-project` in that environment. Check
+  for exit `0` and the `tailoring` breakdown. Run it again after changing the model, either limit, the allowance
+  or any price declaration, or to renew before the 30-day expiry. This approval does not reserve or consume attempts.
+
 How it prices a 31-day month: each extraction or ranking attempt at MaxInputTokens + RequestOverheadTokens input
 tokens, MaxOutputTokens output tokens and RequestUsd, × MaxAttempts; rescoring after CV replacements the same way, at
 the ranking model; with the cascade on, one screening call per ranked and per rescored offer at the screening
