@@ -1,5 +1,6 @@
 using JobRadar.Core.Cv;
 using JobRadar.Core.Extraction;
+using JobRadar.Core.Grounding;
 using JobRadar.Core.Market;
 using JobRadar.Core.Ranking;
 
@@ -35,9 +36,12 @@ public static class EmbeddedPrompts
     /// <summary>The market-question answer prompt's name.</summary>
     public const string MarketAnswer = "market-answer";
 
+    /// <summary>The application helper prompt's name.</summary>
+    public const string ApplicationHelper = "application-helper";
+
     /// <summary>Every prompt name, in upload order.</summary>
     public static IReadOnlyList<string> Names { get; } =
-        [Extraction, Ranking, Screening, Tailoring, MarketClassify, MarketFilters, MarketRerank, MarketAnswer];
+        [Extraction, Ranking, Screening, Tailoring, MarketClassify, MarketFilters, MarketRerank, MarketAnswer, ApplicationHelper];
 
     /// <summary>The embedded text of <paramref name="name"/>.</summary>
     public static string Text(string name) => name switch
@@ -47,6 +51,7 @@ public static class EmbeddedPrompts
         Screening => OfferScreen.SystemPrompt,
         Tailoring => CvTailor.SystemPrompt,
         MarketClassify or MarketFilters or MarketRerank or MarketAnswer => MarketPrompts.Text(name),
+        ApplicationHelper => Grounding.ApplicationHelper.SystemPrompt,
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown prompt name."),
     };
 }
