@@ -164,6 +164,40 @@ public sealed class IngestionHostTests
     }
 
     [Fact]
+    public async Task HostStartsWithAnEnabledJustJoinItSourceWithoutADirectory()
+    {
+        using var host = BuildHost(new FakeTimeProvider(), new RecordingIngestionJob(), new Dictionary<string, string?>
+        {
+            ["Ingestion:Sources:board:Enabled"] = "true",
+            ["Ingestion:Sources:board:Kind"] = "JustJoinIt",
+        });
+
+        await host.StartAsync();
+        var configured = Assert.Single(host.Services.GetRequiredService<OfferSourceRegistry>().GetEnabledSources());
+        var source = Assert.IsType<JustJoinItOfferSource>(configured.Create());
+        Assert.Null(source.Settings.Directory);
+        await host.StopAsync();
+    }
+
+    [Theory]
+    [InlineData("RateLimit", "0")]
+    [InlineData("Cadence", "00:00:00")]
+    public async Task StartupRejectsInvalidJustJoinItRateLimitOrCadence(string setting, string value)
+    {
+        using var host = BuildHost(new FakeTimeProvider(), new RecordingIngestionJob(), new Dictionary<string, string?>
+        {
+            ["Ingestion:Sources:board:Enabled"] = "true",
+            ["Ingestion:Sources:board:Kind"] = "JustJoinIt",
+            [$"Ingestion:Sources:board:{setting}"] = value,
+        });
+
+        var error = await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
+
+        Assert.Contains($"Ingestion:Sources:board:{setting}", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("Ingestion:Sources:board:Kind", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task HostStartsWithTheShippedSettingsAndTheFixtureSourceDisabled()
     {
         var job = new RecordingIngestionJob();

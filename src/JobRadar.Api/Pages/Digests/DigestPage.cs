@@ -29,6 +29,9 @@ public enum DigestNav
 
     /// <summary>/ask, the market question box.</summary>
     Ask,
+
+    /// <summary>/sources, the managed sources board.</summary>
+    Sources,
 }
 
 /// <summary>

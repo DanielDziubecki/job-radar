@@ -2,7 +2,8 @@
 
 The worker pulls raw offers from every **enabled** source and stores them in `raw_offers`
 (see `docs/DATABASE.md`). `Fixture` reads synthetic offers from a directory, `Rss` reads one public RSS 2.0 or Atom
-feed, and `NoFluffJobs` searches the No Fluff Jobs board.
+feed, `NoFluffJobs` searches the No Fluff Jobs board, and `JustJoinIt` reads public job offers from the justjoin.it
+search API.
 
 ## Code
 
@@ -13,6 +14,7 @@ feed, and `NoFluffJobs` searches the No Fluff Jobs board.
 | `src/JobRadar.Core/Ingestion/FixtureOfferSource.cs` | The `Fixture` source |
 | `src/JobRadar.Core/Ingestion/RssOfferSource.cs` | The `Rss` source (RSS 2.0 and Atom) |
 | `src/JobRadar.Core/Ingestion/NoFluffJobsOfferSource.cs` | The `NoFluffJobs` board adapter |
+| `src/JobRadar.Core/Ingestion/JustJoinItOfferSource.cs` | The `JustJoinIt` source |
 | `src/JobRadar.Core/Ingestion/IngestionJob.cs` | One run over every enabled source, with a per-source summary |
 
 The job is the first stage of the daily pipeline (`src/JobRadar.Core/Pipeline/DailyPipeline.cs`), which the
@@ -25,7 +27,7 @@ at worker startup.
 | --- | --- | --- | --- |
 | `Ingestion:UserAgent` | text | none | Required, non-empty. Every source gets it; use an identifiable value with a contact URL. |
 | `Ingestion:Sources:<name>:Enabled` | `true` / `false` | `false` | Disabled sources are skipped. |
-| `Ingestion:Sources:<name>:Kind` | text | none | Required when enabled; `Fixture`, `Rss` or `NoFluffJobs` for the worker, and only `Fixture` for `run-pipeline`, which never reads live or managed sources. Any other kind is rejected, even on a disabled source and even when a factory for it is registered; a disabled source may omit `Kind`. |
+| `Ingestion:Sources:<name>:Kind` | text | none | Required when enabled; `Fixture`, `Rss`, `NoFluffJobs` or `JustJoinIt` for the worker, and only `Fixture` for `run-pipeline`, which never reads live or managed sources. Any other kind is rejected, even on a disabled source and even when a factory for it is registered; a disabled source may omit `Kind`. |
 | `Ingestion:Sources:<name>:RateLimit` | requests per minute | `10` | Must be greater than 0. Passed to the source, not enforced by the worker. |
 | `Ingestion:Sources:<name>:Cadence` | time span | `1.00:00:00` | Must be greater than 0. Passed to the source, not enforced by the worker. |
 | `Ingestion:Sources:<name>:Directory` | path | none | Required for an enabled `Fixture` source. |
@@ -34,6 +36,8 @@ at worker startup.
 | `Ingestion:Sources:<name>:Url` | absolute http(s) URL | none | Required for an enabled `Rss` source: the feed it reads. |
 | `Ingestion:Sources:<name>:Technology` | board slug | none | Optional No Fluff Jobs technology filter, e.g. `net`. |
 | `Ingestion:Sources:<name>:City` | board slug | none | Optional No Fluff Jobs city filter, e.g. `warszawa`. |
+| `Ingestion:Sources:<name>:Technologies` | comma-separated category slugs | none | Optional for `JustJoinIt`, for example `net,python`. |
+| `Ingestion:Sources:<name>:Cities` | comma-separated city names | none | Optional for `JustJoinIt`, for example `Warszawa,Łódź`. |
 
 `<name>` is stored as `raw_offers.source`, so an enabled source's name may be at most 100 characters. No source
 name, enabled or not, may start with `src-` (in any case): that prefix is reserved for the generated archive keys of
@@ -100,7 +104,7 @@ Information and does not fail the Ingestion stage; the run's report names the ou
 
 **Fixtures must be synthetic**: made-up offers only, never copied from a job board. The fixtures live in
 `src/JobRadar.Worker/Fixtures/`: the worker image ships them in `/app/Fixtures` for staging rehearsals
-(docs/RAILWAY.md, "Staging rehearsal"), and the worker and API tests copy them to `Ingestion/Fixtures/` in their
+(docs/runbooks/railway.md, "Staging rehearsal"), and the worker and API tests copy them to `Ingestion/Fixtures/` in their
 output.
 
 ## RSS and Atom feeds
@@ -147,6 +151,28 @@ fields. An absolute HTTP(S) `url` is kept verbatim; a relative slug is placed un
 so extraction can copy the full absolute offer URL exactly. Malformed or repeated entries are skipped individually,
 identified by their 1-based ordinal across the run and a fixed reason code: `not_an_object`, `missing_id`,
 `missing_url` (including unusable URLs), or `duplicate_id` (first valid occurrence wins). Valid neighbors still ingest.
+
+## JustJoinIt
+
+The adapter uses the public, login-free JSON search API: `GET https://justjoin.it/api/offers/search`
+through the shared fetcher, with no `Directory` setting and no private-data guard. The live response
+contract is checked on staging (#171); adapter tests use only synthetic responses.
+
+- `Technologies` sends category slugs as `categories=net,python`; `Cities` sends board city names as
+  `cities=Warszawa` (multiple names also use commas). Whitespace around each value is trimmed, empty
+  values are ignored, and each value is URL-escaped. Unset filters are omitted from the request.
+  The adapter also matches returned `category` and `city` values case-insensitively: any value within a
+  filter matches, and when both filters are set, both must match. Non-matches are not failures.
+- Requests start at `page=1` with `pageSize=100`. The response has an offer array in `data` and paging
+  integers in `meta` (`page`, `pageSize`, `totalPages`). The adapter requests pages in order up to
+  `meta.totalPages`, stopping on an empty `data` array or after 20 pages, whichever comes first.
+  A fetch failure or invalid page envelope fails the source; already processed entries are counted.
+- The slug is the stable external id. The raw payload keeps the returned offer fields and sets `url`
+  to `https://justjoin.it/offers/{slug}`, escaping the slug as a path segment.
+- Malformed entries report only their 1-based run ordinal (`entry-2`, for example) and a fixed
+  reason: `not_an_object`, `invalid_slug` (missing, empty, undecodable or unusable as a stored id or
+  path segment), `invalid_entry` (other undecodable fields), or `duplicate_slug` (the first yielded
+  offer wins). Valid neighbors are still processed.
 
 ## The daily pipeline
 

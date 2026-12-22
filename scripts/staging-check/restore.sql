@@ -1,4 +1,4 @@
--- The final staging check's restore (docs/RAILWAY.md, "Final staging check (M1)"): in one transaction, puts back
+-- The final staging check's restore (docs/runbooks/railway.md, "Final staging check (M1)"): in one transaction, puts back
 -- the backed-up owner_profile and owner_cv rows (deleting a row that did not exist before the check) and drops
 -- the staging_check_* tables. Any error rolls the whole transaction back: the owner rows and the backup tables
 -- stay as they were, and finish prints the retry command. Digests, digest_items and digest_feedback are never

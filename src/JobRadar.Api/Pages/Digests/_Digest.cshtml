@@ -157,6 +157,13 @@
                             break;
                         }
                       </svg>@status</span>
+                      @if (version.Status == CvVersionStatus.Ready)
+                      {
+                        <a class="cv-download" href="@JobRadar.Api.Cv.CvDownloadEndpoint.Path(version.OfferId, version.UploadId)">
+                          <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2.5v8M4.75 7.5L8 10.75 11.25 7.5M3 13.25h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                          Download <span class="cv-format">PDF</span><span class="visually-hidden">, CV version of @view.ShortDate(version.QueuedAt), @view.Time(version.QueuedAt)</span>
+                        </a>
+                      }
                     </li>
                   }
                 </ol>
