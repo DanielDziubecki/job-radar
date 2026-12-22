@@ -11,7 +11,7 @@ using Pgvector;
 namespace JobRadar.Core.Storage.Migrations;
 
 [DbContext(typeof(OfferDbContext))]
-[Migration("20261230090000_AddAppSettings")]
+[Migration("20261231090000_AddAppSettings")]
 partial class AddAppSettings
 {
     /// <inheritdoc />
@@ -124,6 +124,10 @@ partial class AddAppSettings
                     .HasMaxLength(100)
                     .HasColumnType("character varying(100)")
                     .HasColumnName("failure_reason");
+
+                b.Property<DateTimeOffset?>("NextAttemptAt")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("next_attempt_at");
 
                 b.Property<DateTimeOffset>("QueuedAt")
                     .HasColumnType("timestamp with time zone")
