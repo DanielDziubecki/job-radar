@@ -4,7 +4,7 @@ using Microsoft.Extensions.Configuration;
 namespace JobRadar.Core.Llm;
 
 /// <summary>
-/// Settings under <c>Llm</c>: <c>Llm:BaseUrl</c>, <c>Llm:Steps:{Extraction,Ranking,Screening,Tailoring,MarketClassify,MarketFilters,MarketRerank,MarketAnswer,ApplicationHelper,GroundingJudge}:Model</c> and
+/// Settings under <c>Llm</c>: <c>Llm:BaseUrl</c>, <c>Llm:Steps:{Extraction,Ranking,Screening,Tailoring,MarketClassify,MarketFilters,MarketRerank,MarketAnswer,ApplicationHelper,GroundingJudge,SourceFilter}:Model</c> and
 /// <c>Llm:Embeddings:Model</c>. The API key is not a setting here: it comes only from
 /// <see cref="ILlmApiKeyProvider"/>. Model settings may be blank; a step fails only when it is used.
 /// </summary>
@@ -68,6 +68,7 @@ public sealed class LlmOptions
             "MarketAnswer" => Steps.MarketAnswer.Model,
             "ApplicationHelper" => Steps.ApplicationHelper.Model,
             "GroundingJudge" => Steps.GroundingJudge.Model,
+            "SourceFilter" => Steps.SourceFilter.Model,
             _ => null,
         };
         return string.IsNullOrWhiteSpace(model) ? null : model.Trim();
@@ -94,6 +95,7 @@ public sealed class LlmOptions
             "MarketAnswer" => (Limits.MarketAnswer, LlmLimits.MarketAnswer),
             "ApplicationHelper" => (Limits.ApplicationHelper, LlmLimits.ApplicationHelper),
             "GroundingJudge" => (Limits.GroundingJudge, LlmLimits.GroundingJudge),
+            "SourceFilter" => (Limits.SourceFilter, LlmLimits.SourceFilter),
             _ => (Limits.Ranking, LlmLimits.Ranking),
         };
         return new LlmChatLimits(
@@ -182,6 +184,7 @@ public sealed class LlmOptions
         LlmSteps.MarketAnswer => "MarketAnswer",
         LlmSteps.ApplicationHelper => "ApplicationHelper",
         LlmSteps.GroundingJudge => "GroundingJudge",
+        LlmSteps.SourceFilter => "SourceFilter",
         _ => throw new ArgumentOutOfRangeException(nameof(step), step, "Unknown LLM step."),
     };
 
@@ -231,6 +234,9 @@ public sealed class LlmLimitsOptions
 
     /// <summary>The grounding eval judge step's chat limits.</summary>
     public LlmChatLimitsOptions GroundingJudge { get; set; } = new();
+
+    /// <summary>The source-filter step's chat limits.</summary>
+    public LlmChatLimitsOptions SourceFilter { get; set; } = new();
 
     /// <summary>The embedding limits.</summary>
     public LlmEmbeddingLimitsOptions Embeddings { get; set; } = new();
@@ -301,6 +307,9 @@ public static class LlmLimits
     /// <summary>The grounding judge defaults: a one-number JSON score.</summary>
     public static LlmChatLimits GroundingJudge { get; } = new(16000, 64);
 
+    /// <summary>The source-filter defaults: a short JSON list of criteria from one sentence.</summary>
+    public static LlmChatLimits SourceFilter { get; } = new(16000, 1024);
+
     /// <summary>The embedding defaults.</summary>
     public static LlmEmbeddingLimits Embeddings { get; } = new(8000, 16);
 
@@ -333,6 +342,7 @@ public static class LlmLimits
         LlmSteps.MarketAnswer => "MarketAnswer",
         LlmSteps.ApplicationHelper => "ApplicationHelper",
         LlmSteps.GroundingJudge => "GroundingJudge",
+        LlmSteps.SourceFilter => "SourceFilter",
         _ => throw new ArgumentOutOfRangeException(nameof(step), step, "Unknown LLM step."),
     };
 }
@@ -369,6 +379,9 @@ public sealed class LlmStepsOptions
 
     /// <summary>The grounding eval's relevance judge (a cheap model).</summary>
     public LlmModelOptions GroundingJudge { get; set; } = new();
+
+    /// <summary>The source-filter step: reads the owner's plain-text board filter into criteria (a cheap model).</summary>
+    public LlmModelOptions SourceFilter { get; set; } = new();
 }
 
 /// <summary>One model setting.</summary>
@@ -410,6 +423,9 @@ public static class LlmSteps
 
     /// <summary>Grounding eval: the 1–5 relevance of one helper claim to the offer.</summary>
     public const string GroundingJudge = "grounding-judge";
+
+    /// <summary>Sources: the owner's plain-text board filter read into criteria.</summary>
+    public const string SourceFilter = "source-filter";
 }
 
 /// <summary>Thrown when an LLM step runs but a setting it needs (key, base URL or model) is missing or invalid.</summary>
