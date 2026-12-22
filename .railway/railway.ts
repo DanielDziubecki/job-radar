@@ -93,6 +93,7 @@ export default defineRailway(() => {
         "api/Llm__Steps__MarketFilters__Model",
         "api/Llm__Steps__MarketRerank__Model",
         "api/Llm__Steps__MarketAnswer__Model",
+        "api/Llm__Steps__SourceFilter__Model",
         "api/Llm__Embeddings__Model",
         "api/Llm__Limits__*",
         // prompt pins, labels and the Langfuse prompt API base, set by hand in Railway (docs/RAILWAY.md, "Prompts")
