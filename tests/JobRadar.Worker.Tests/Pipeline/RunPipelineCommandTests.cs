@@ -685,6 +685,8 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         ["RAILWAY_ENVIRONMENT_NAME"] = "staging",
         ["Llm:Steps:Extraction:Model"] = "synthetic/extract-pinned",
         ["Llm:Steps:Ranking:Model"] = "synthetic/rank-pinned",
+        // The shipped appsettings.json pins a judge model; blank here means no criteria-judge step.
+        ["Llm:Steps:CriteriaJudge:Model"] = string.Empty,
         ["Llm:Limits:Extraction:MaxInputTokens"] = "10000",
         ["Llm:Limits:Extraction:MaxOutputTokens"] = "1000",
         ["Llm:Limits:Ranking:MaxInputTokens"] = "20000",

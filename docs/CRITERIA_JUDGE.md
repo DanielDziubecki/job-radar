@@ -16,6 +16,9 @@ code compares it after extraction.
 
 The key comes from `ILlmApiKeyProvider` (`Llm__ApiKey`), as for every other OpenRouter call.
 
+With a judge model set, the cost approval prices a `criteria-judge` step and needs more settings; see
+[RAILWAY.md](RAILWAY.md), "Cost approval", "Criteria judge".
+
 ## The assumed contract
 
 The Decisions API is alpha; see OpenRouter's docs (https://openrouter.ai/docs). The shape below is the one recorded

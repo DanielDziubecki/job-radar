@@ -381,6 +381,8 @@ public sealed class CvTailoringHostedServiceTests(PostgresContainerFixture postg
             [CostProjection.Volumes.TailoringAttemptsPerMonth] = allowance.ToString(System.Globalization.CultureInfo.InvariantCulture),
             [TelemetryTestSettings.LlmExtractionModel] = "synthetic/extract-pinned",
             [TelemetryTestSettings.LlmRankingModel] = "synthetic/rank-pinned",
+            // The shipped appsettings.json pins a judge model; blank here means no criteria-judge step.
+            ["Llm:Steps:CriteriaJudge:Model"] = string.Empty,
             [TelemetryTestSettings.LlmEmbeddingModel] = "synthetic/embed-pinned",
             ["Llm:Limits:Extraction:MaxInputTokens"] = "10000",
             ["Llm:Limits:Extraction:MaxOutputTokens"] = "1000",
