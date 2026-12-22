@@ -1,3 +1,5 @@
+using System.Globalization;
+using JobRadar.Core.Storage;
 using Microsoft.Extensions.Options;
 
 namespace JobRadar.Core.Ingestion;
@@ -11,16 +13,20 @@ public sealed class ConfiguredSource
     private readonly IOfferSourceFactory? _factory;
     private readonly string? _kind;
 
-    internal ConfiguredSource(string name, string? kind, IOfferSourceFactory? factory, Func<string, OfferSourceSettings> settings)
+    internal ConfiguredSource(string name, string? kind, IOfferSourceFactory? factory, Func<string, OfferSourceSettings> settings, string? managedLogName = null)
     {
         Name = name;
+        ManagedLogName = managedLogName;
         _kind = kind;
         _factory = factory;
         Settings = factory is null ? null : settings(factory.Kind);
     }
 
-    /// <summary>The configured source name, stored as the raw offer's source.</summary>
+    /// <summary>The configured source name or managed archive key, stored as the raw offer's source.</summary>
     public string Name { get; }
+
+    // Managed source names are private. Only this run-local alias may reach adapters, summaries and logs.
+    internal string? ManagedLogName { get; }
 
     /// <summary>The settings the source will be created with; null when no factory matches its kind.</summary>
     public OfferSourceSettings? Settings { get; }
@@ -75,6 +81,29 @@ public sealed class OfferSourceRegistry(IOptions<IngestionOptions> options, IEnu
                     source.City,
                     source.Technologies,
                     source.Cities)));
+        }
+
+        return sources;
+    }
+
+    /// <summary>Snapshots enabled managed sources for one scheduled run without creating any adapters.</summary>
+    public async Task<IReadOnlyList<ConfiguredSource>> GetEnabledManagedSourcesAsync(OfferSourceStore store, CancellationToken cancellationToken)
+    {
+        var userAgent = options.Value.UserAgent ?? string.Empty;
+        var byKind = factories.ToDictionary(f => f.Kind, StringComparer.OrdinalIgnoreCase);
+        var sources = new List<ConfiguredSource>();
+        var defaults = new OfferSourceOptions();
+        foreach (var source in await store.ListAsync(cancellationToken).ConfigureAwait(false))
+        {
+            if (!source.Enabled)
+            {
+                continue;
+            }
+
+            var logName = "managed-" + (sources.Count + 1).ToString(CultureInfo.InvariantCulture);
+            sources.Add(new ConfiguredSource(source.ArchiveKey, source.Kind, byKind.GetValueOrDefault(source.Kind),
+                kind => new OfferSourceSettings(logName, kind, userAgent, defaults.RateLimit, defaults.Cadence,
+                    Directory: null, Filter: source.Filter, Url: source.Url), logName));
         }
 
         return sources;

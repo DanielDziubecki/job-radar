@@ -8,13 +8,16 @@ using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Cv;
 using JobRadar.Core.Digest;
 using JobRadar.Core.Extraction;
+using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Pipeline;
 using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
 using JobRadar.Core.Storage;
 using JobRadar.Core.Telemetry;
+using JobRadar.Worker.Tests.Ingestion;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -46,6 +49,113 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
 
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData("normal", false)]
+    [InlineData("normal", true)]
+    [InlineData("rehearsal", false)]
+    [InlineData("rehearsal", true)]
+    [InlineData("batch", false)]
+    [InlineData("batch", true)]
+    public async Task ManualFixtureModesDoNotReadOrFetchManagedSources(string mode, bool preview)
+    {
+        var database = await postgres.CreateMigratedDatabaseAsync();
+        await SaveProfileAsync(database);
+        var factory = new RecordingSourceFactory(OfferSource.RssKind, _ => []);
+        await using var context = PostgresContainerFixture.NewContext(database);
+        var store = new OfferSourceStore(context);
+        var source = await store.AddAsync("Example feed", factory.Kind, "https://example.test/feed", null, true, CancellationToken.None);
+        var previous = new OfferSourceFetchResult(new DateTimeOffset(2027, 6, 1, 6, 0, 0, TimeSpan.Zero), OfferSourceFetchStatus.Failed, 2, "source_failed");
+        await store.RecordFetchResultAsync(source.ArchiveKey, previous, CancellationToken.None);
+        var args = new List<string> { "run-pipeline" };
+        var settings = new Dictionary<string, string?>();
+        string? batch = null;
+        var fixtures = ShippedFixtures();
+        if (mode == "batch")
+        {
+            var seed = await RunAsync(["run-pipeline", "--rehearsal", "--preview"], database, fixtures: fixtures, externalFactory: factory);
+            Assert.Equal(0, seed.ExitCode);
+            batch = seed.Report["rehearsal_id"];
+            args.AddRange(["--batch", batch]);
+        }
+        else if (mode == "rehearsal")
+        {
+            args.Add("--rehearsal");
+        }
+        else
+        {
+            fixtures = Directory.CreateDirectory(Path.Combine(_root, "regular-fixture")).FullName;
+            await File.WriteAllTextAsync(Path.Combine(fixtures, "offer.json"), new JsonObject
+            {
+                ["externalId"] = UnrelatedMarker,
+                ["url"] = UnrelatedUrl,
+                ["content"] = $"Made-up offer {UnrelatedMarker} for tests.",
+            }.ToJsonString());
+            settings["Ingestion:Sources:fixture:Enabled"] = "true";
+        }
+
+        if (preview)
+        {
+            args.Add("--preview");
+        }
+
+        var capture = new CapturingCommandInterceptor();
+        var run = await RunAsync([.. args], database, fixtures: fixtures, interceptor: capture, settings: settings, externalFactory: factory);
+
+        Assert.NotEmpty(capture.Commands);
+        Assert.DoesNotContain(capture.Commands, sql => sql.Contains("offer_sources", StringComparison.OrdinalIgnoreCase));
+        Assert.Empty(factory.Created);
+        Assert.Empty(factory.Fetched);
+        var after = Assert.IsType<OfferSource>(await store.FindAsync(source.Id, CancellationToken.None));
+        Assert.Equal(previous, new OfferSourceFetchResult(after.LastRunAt.GetValueOrDefault(), after.LastStatus.GetValueOrDefault(), after.OffersRead.GetValueOrDefault(), after.FailureReason));
+        Assert.Equal(0, run.ExitCode);
+        Assert.Equal("succeeded", run.Report["status"]);
+        Assert.Equal(mode switch { "rehearsal" => "rehearsal", "batch" => "off", _ => "ingested" }, run.Report["fixture"]);
+        Assert.Equal("fallback", run.Report["input_mode"]);
+        Assert.Equal(preview, run.Report.Keys.Contains("preview_offer_ids"));
+        Assert.Equal(preview, run.Report["digest_id"] == "none");
+        if (preview)
+        {
+            Assert.NotEmpty(run.Report["preview_offer_ids"]);
+        }
+
+        if (mode == "normal")
+        {
+            Assert.DoesNotContain("rehearsal_id", run.Report.Keys);
+        }
+        else
+        {
+            Assert.Matches("^[0-9a-f]{12}$", run.Report["rehearsal_id"]);
+            Assert.Equal("3", run.Report["batch_offers"]);
+            if (batch is not null)
+            {
+                Assert.Equal(batch, run.Report["rehearsal_id"]);
+            }
+        }
+    }
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData("true")]
+    [InlineData("false")]
+    public async Task ManualCommandRejectsConfiguredRssWithoutCreatingAnAdapter(string enabled)
+    {
+        var database = await postgres.CreateMigratedDatabaseAsync();
+        var factory = new RecordingSourceFactory(OfferSource.RssKind, _ => []);
+
+        var run = await RunAsync(["run-pipeline"], database, externalFactory: factory, settings: new()
+        {
+            ["Ingestion:Sources:board:Kind"] = factory.Kind,
+            ["Ingestion:Sources:board:Enabled"] = enabled,
+            ["Ingestion:Sources:board:Url"] = "https://example.test/feed",
+        });
+
+        Assert.Equal(1, run.ExitCode);
+        Assert.Equal("failed", run.Report["status"]);
+        Assert.Empty(factory.Created);
+        Assert.Empty(factory.Fetched);
+    }
+
     // ---- AC5: the content-free report and exit codes ------------------------------------------------------------------
 
     [Fact]
@@ -56,7 +166,7 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
 
         var run = await RunAsync(["run-pipeline"], database);
 
-        Assert.Equal(0, run.ExitCode);
+        Assert.True(run.ExitCode == 0, run.StandardError);
         Assert.Equal(["run_id", "digest_id", "fixture", "input_mode", "hard_filter_rejections", "hard_filter_rejection_ids", "status"], run.Report.Keys);
         Assert.True(Guid.TryParse(run.Report["run_id"], out _));
         Assert.Equal("none", run.Report["digest_id"]);
@@ -503,11 +613,12 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
         string? fixtures = null,
         FixedEnvironmentVariables? railway = null,
         ScriptedChatClient? extraction = null,
-        CountingCommandInterceptor? interceptor = null,
+        IInterceptor? interceptor = null,
         ScriptedChatClient? ranking = null,
         RecordingSender? sender = null,
         Dictionary<string, string?>? settings = null,
-        InMemorySpans? spans = null)
+        InMemorySpans? spans = null,
+        RecordingSourceFactory? externalFactory = null)
     {
         var all = Settings(database, fixtures, sender is not null, settings);
 
@@ -528,6 +639,13 @@ public sealed partial class RunPipelineCommandTests(PostgresContainerFixture pos
             if (sender is not null)
             {
                 builder.Services.AddSingleton<IDigestSender>(sender);
+            }
+
+            if (externalFactory is not null)
+            {
+                var rss = builder.Services.Single(service => service.ImplementationType == typeof(RssOfferSourceFactory));
+                builder.Services.Remove(rss);
+                builder.Services.AddSingleton<IOfferSourceFactory>(externalFactory);
             }
 
             if (interceptor is not null)
