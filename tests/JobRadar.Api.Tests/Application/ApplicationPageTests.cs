@@ -322,9 +322,10 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
         Assert.Contains(chunkCanary.Value, page, StringComparison.Ordinal);
         Assert.Contains(claimCanary.Value, page, StringComparison.Ordinal);
         var forms = FormTag().Matches(page).Select(m => m.Value).ToList();
-        Assert.Equal(2, forms.Count);
+        Assert.Equal(3, forms.Count);
         Assert.Contains(forms, f => f.Contains("class=\"prepare\"", StringComparison.Ordinal) && f.Contains($"action=\"/offers/{offerId}/application\"", StringComparison.Ordinal));
         Assert.Contains(forms, f => f.Contains("action=\"/signout\"", StringComparison.Ordinal));
+        Assert.Contains(forms, f => f.Contains("action=\"/language\"", StringComparison.Ordinal));
         Assert.DoesNotContain("mailto:", page, StringComparison.OrdinalIgnoreCase);
 
         Assert.Contains(logs.Entries, e => e.Message.StartsWith("application prepared: status Answered", StringComparison.Ordinal));
