@@ -242,11 +242,37 @@ public sealed class LangfusePromptProviderTests
     }
 
     [Fact]
-    public void TheEmbeddedPromptNamesListTheMarketPromptsThenTheApplicationHelperAndTheGroundingJudgeAfterTheExistingOnes()
+    public void TheEmbeddedPromptNamesListTheMarketPromptsThenTheApplicationHelperTheGroundingJudgeAndTheSourceFilterAfterTheExistingOnes()
     {
         Assert.Equal(
-            ["extraction", "ranking", "screening", "tailoring", "market-classify", "market-filters", "market-rerank", "market-answer", "application-helper", "grounding-judge"],
+            ["extraction", "ranking", "screening", "tailoring", "market-classify", "market-filters", "market-rerank", "market-answer", "application-helper", "grounding-judge", "source-filter"],
             EmbeddedPrompts.Names);
+    }
+
+    // ---- #238 AC10: the source-filter prompt is embedded and has no phrase table ---------------------------
+
+    [Fact]
+    public async Task WithoutLangfuseKeysTheSourceFilterPromptResolvesToItsEmbeddedCopy()
+    {
+        var handler = new RecordingHttpHandler();
+        await using var services = Build(new Dictionary<string, string?>(), handler, new FakeTimeProvider(), new CollectingLoggerProvider());
+
+        var resolution = await services.GetRequiredService<IPromptProvider>().GetAsync("source-filter", CancellationToken.None);
+
+        Assert.False(string.IsNullOrWhiteSpace(EmbeddedPrompts.Text("source-filter")));
+        Assert.Equal(("source-filter", EmbeddedPrompts.Text("source-filter"), "embedded", "embedded"),
+            (resolution.Name, resolution.Text, resolution.Version, resolution.Source));
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public void TheSourceFilterPromptHasNoSynonymListOrPhraseTable()
+    {
+        var lines = EmbeddedPrompts.Text("source-filter").Split('\n');
+
+        Assert.DoesNotContain(lines, line => line.Contains('=', StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, line => line.Contains('→', StringComparison.Ordinal) || line.Contains("->", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, line => line.TrimStart().StartsWith('|'));
     }
 
     // ---- #140 AC9: the application helper prompt is embedded and tells the model to stay grounded -----------

@@ -17,6 +17,7 @@ public sealed record DigestCvVersion(long OfferId, Guid UploadId, DateTimeOffset
 /// <see cref="Id"/> is the <c>digest_items</c> id the rating form posts to, and <see cref="Vote"/> the stored rating
 /// (null when unrated), read in both guard states: ratings are not private-data guarded.
 /// <see cref="CvVersions"/> is null and <see cref="CvUploadRequired"/> is false while private data is locked.
+/// <see cref="OfferId"/> is the <c>offers</c> id the item points to (the application page's id).
 /// </summary>
 public sealed record DigestItemView(
     long Id,
@@ -30,7 +31,8 @@ public sealed record DigestItemView(
     string? Reason,
     IReadOnlyList<string>? Gaps,
     IReadOnlyList<DigestCvVersion>? CvVersions,
-    bool CvUploadRequired);
+    bool CvUploadRequired,
+    long OfferId);
 
 /// <summary>A digest with its items in position order; <see cref="PrivateDataLocked"/> says private fields were not read.</summary>
 public sealed record DigestView(DigestSummary Digest, bool PrivateDataLocked, IReadOnlyList<DigestItemView> Items);
@@ -165,7 +167,8 @@ public sealed class DigestReader(OfferDbContext context, PrivateDataGuard guard)
                 open && !current ? r.Reason : null,
                 open && !current ? r.Gaps?.ToList() ?? [] : null,
                 cvVersions,
-                cvMissing && vote == DigestVote.Up && cvVersions is { Count: 0 });
+                cvMissing && vote == DigestVote.Up && cvVersions is { Count: 0 },
+                r.OfferId);
         }).ToList();
         return new DigestView(digest, !open, views);
     }
