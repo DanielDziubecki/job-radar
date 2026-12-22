@@ -51,6 +51,26 @@ namespace JobRadar.Core.Storage.Migrations
                         });
                 });
 
+            modelBuilder.Entity("JobRadar.Core.Storage.ApplicationHelperSubmit", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTimeOffset>("SubmittedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("submitted_at");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SubmittedAt");
+
+                    b.ToTable("application_helper_submits", (string)null);
+                });
+
             modelBuilder.Entity("JobRadar.Core.Storage.CostApproval", b =>
                 {
                     b.Property<long>("Id")
@@ -59,6 +79,10 @@ namespace JobRadar.Core.Storage.Migrations
                         .HasColumnName("id");
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<long?>("ApplicationHelperSubmitsPerMonth")
+                        .HasColumnType("bigint")
+                        .HasColumnName("application_helper_submits_per_month");
 
                     b.Property<string>("AssumptionsHash")
                         .IsRequired()

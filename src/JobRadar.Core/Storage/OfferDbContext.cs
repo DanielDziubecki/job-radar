@@ -89,6 +89,9 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
     /// <summary>The app's non-private settings: one row holding the language.</summary>
     public DbSet<AppSettings> AppSettings => Set<AppSettings>();
 
+    /// <summary>The counted application helper submits.</summary>
+    public DbSet<ApplicationHelperSubmit> ApplicationHelperSubmits => Set<ApplicationHelperSubmit>();
+
     /// <inheritdoc />
     public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
@@ -280,6 +283,14 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             approval.Property(a => a.CreatedAt).HasColumnType("timestamp with time zone");
             approval.Property(a => a.ExpiresAt).HasColumnType("timestamp with time zone");
             approval.HasIndex(a => new { a.Environment, a.AssumptionsHash });
+        });
+
+        modelBuilder.Entity<ApplicationHelperSubmit>(submit =>
+        {
+            submit.ToTable("application_helper_submits");
+            submit.HasKey(s => s.Id);
+            submit.Property(s => s.SubmittedAt).HasColumnType("timestamp with time zone");
+            submit.HasIndex(s => s.SubmittedAt);
         });
 
         modelBuilder.Entity<OwnerProfile>(profile =>

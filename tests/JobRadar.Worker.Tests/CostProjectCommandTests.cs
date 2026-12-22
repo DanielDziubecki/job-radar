@@ -774,4 +774,58 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         await using var context = PostgresContainerFixture.NewContext(connectionString);
         return await CostApprovals.FindValidAsync(context, configuration, environment, clock.GetUtcNow(), CancellationToken.None);
     }
+
+    // ---- M1-T1 (#297): the application helper allowance ----------------------------------------------------------
+
+    private const string HelperModel = "vendor-g/helper-1";
+
+    /// <summary>Approvable plus a priced helper: 40 submits of (8000 + 200) × 1/1e6 + 1000 × 2/1e6 + 0.001 = 0.0112, 0.448.</summary>
+    private static Dictionary<string, string?> WithApplicationHelper() => With(
+        ("Llm:Steps:ApplicationHelper:Model", HelperModel),
+        ("Llm:Limits:ApplicationHelper:MaxInputTokens", "8000"),
+        ("Llm:Limits:ApplicationHelper:MaxOutputTokens", "1000"),
+        ("CostProjection:Volumes:ApplicationHelperSubmitsPerMonth", "40"),
+        ("CostProjection:Prices:5:Model", HelperModel),
+        ("CostProjection:Prices:5:InputUsdPerMillionTokens", "1"),
+        ("CostProjection:Prices:5:OutputUsdPerMillionTokens", "2"),
+        ("CostProjection:Prices:5:RequestOverheadTokens", "200"),
+        ("CostProjection:Prices:5:RequestUsd", "0.001"),
+        ("CostProjection:Prices:5:TokenBound", "utf8-bytes"),
+        ("CostProjection:Prices:5:Coverage", "all-charges"));
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheApplicationHelperAllowanceIsStoredOnTheApprovalWithItsBreakdownStep()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+
+        var run = await RunAsync(db, WithApplicationHelper());
+
+        Assert.Equal(0, run.ExitCode);
+        var row = Assert.Single(await ApprovalsAsync(db));
+        Assert.Equal(40L, row.ApplicationHelperSubmitsPerMonth);
+        Assert.Equal(23.91373m + 0.448m, row.ProjectedMonthlyUsd);
+        using var breakdown = JsonDocument.Parse(row.Breakdown);
+        var helper = Assert.Single(breakdown.RootElement.EnumerateArray(), e => e.GetProperty("step").GetString() == "application-helper");
+        Assert.Equal(40L, helper.GetProperty("requests").GetInt64());
+        Assert.Equal(0.448m, helper.GetProperty("usd").GetDecimal());
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithTheApplicationHelperOffTheApprovalHasNoAllowanceAndTodaysBreakdown()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+
+        var run = await RunAsync(db, Approvable());
+
+        Assert.Equal(0, run.ExitCode);
+        var row = Assert.Single(await ApprovalsAsync(db));
+        Assert.Null(row.ApplicationHelperSubmitsPerMonth);
+        Assert.Equal(23.91373m, row.ProjectedMonthlyUsd);
+        using var breakdown = JsonDocument.Parse(row.Breakdown);
+        Assert.Equal(
+            new List<string?> { "extraction", "ranking", "rescoring", "embeddings" },
+            breakdown.RootElement.EnumerateArray().Select(e => e.GetProperty("step").GetString()).ToList());
+    }
 }
