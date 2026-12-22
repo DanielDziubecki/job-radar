@@ -11,8 +11,8 @@ verified: 2026-12-22
 ## Role
 Once a day the worker fetches offers, extracts them, removes duplicates, ranks them and publishes a digest. The owner
 manages the sources on `/sources`: a website (justjoin.it or No Fluff Jobs), a name and a plain-text filter that
-'Check filter' reads into criteria and the owner confirms before it is saved. Older RSS / Atom rows can only be
-listed, toggled (`?handler=Toggle`) or removed.
+'Check filter' reads into criteria and the owner confirms before it is saved. Older RSS / Atom rows can only be listed,
+toggled (`?handler=Toggle`) or removed. A job board added by its address is coming in milestone M1 (docs/INGESTION.md).
 
 ## How to get there
 - Stages in order: `DailyPipeline.cs`. The schedule: `PipelineHostedService.cs`. A manual run: `RunPipelineCommand.cs`.
