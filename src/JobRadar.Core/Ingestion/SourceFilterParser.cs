@@ -59,9 +59,9 @@ public sealed class SourceFilterParser(IChatClient client, IPromptProvider promp
 
     private static readonly Dictionary<string, string[]> BoardFields = new(StringComparer.OrdinalIgnoreCase)
     {
-        // The query parameters the adapters already send.
-        [JustJoinItOfferSource.KindName] = ["categories", "cities"],
-        [NoFluffJobsOfferSource.KindName] = ["technology", "city"],
+        // The search fields each adapter may send for a full-cover criterion.
+        [JustJoinItOfferSource.KindName] = [.. JustJoinItOfferSource.SearchFields],
+        [NoFluffJobsOfferSource.KindName] = [.. NoFluffJobsOfferSource.SearchFields],
     };
 
     private const string SchemaJson = """
