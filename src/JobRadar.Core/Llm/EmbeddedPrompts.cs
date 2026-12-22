@@ -39,9 +39,12 @@ public static class EmbeddedPrompts
     /// <summary>The application helper prompt's name.</summary>
     public const string ApplicationHelper = "application-helper";
 
+    /// <summary>The grounding eval's relevance judge prompt's name.</summary>
+    public const string GroundingJudge = "grounding-judge";
+
     /// <summary>Every prompt name, in upload order.</summary>
     public static IReadOnlyList<string> Names { get; } =
-        [Extraction, Ranking, Screening, Tailoring, MarketClassify, MarketFilters, MarketRerank, MarketAnswer, ApplicationHelper];
+        [Extraction, Ranking, Screening, Tailoring, MarketClassify, MarketFilters, MarketRerank, MarketAnswer, ApplicationHelper, GroundingJudge];
 
     /// <summary>The embedded text of <paramref name="name"/>.</summary>
     public static string Text(string name) => name switch
@@ -52,6 +55,7 @@ public static class EmbeddedPrompts
         Tailoring => CvTailor.SystemPrompt,
         MarketClassify or MarketFilters or MarketRerank or MarketAnswer => MarketPrompts.Text(name),
         ApplicationHelper => Grounding.ApplicationHelper.SystemPrompt,
+        GroundingJudge => Grounding.GroundingEval.JudgePrompt,
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown prompt name."),
     };
 }

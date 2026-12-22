@@ -36,6 +36,7 @@
     <EmbeddedResource Include="Market/Prompts/market-rerank.md" LogicalName="JobRadar.Core.Market.Prompts.market-rerank.md" />
     <EmbeddedResource Include="Market/Prompts/market-answer.md" LogicalName="JobRadar.Core.Market.Prompts.market-answer.md" />
     <EmbeddedResource Include="Grounding/Prompts/application-helper.md" LogicalName="JobRadar.Core.Grounding.Prompts.application-helper.md" />
+    <EmbeddedResource Include="Grounding/Prompts/grounding-judge.md" LogicalName="JobRadar.Core.Grounding.Prompts.grounding-judge.md" />
     <!-- Pinned Unicode full case folding table for the dedup text key. -->
     <EmbeddedResource Include="Deduplication/CaseFolding.txt" LogicalName="JobRadar.Core.Deduplication.CaseFolding.txt" />
   </ItemGroup>

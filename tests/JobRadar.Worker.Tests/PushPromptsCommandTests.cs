@@ -34,7 +34,7 @@ public sealed class PushPromptsCommandTests
         var run = await RunAsync(Settings(keys), handler);
 
         Assert.Equal(0, run.ExitCode);
-        Assert.Equal(9, run.Handler.Requests.Count);
+        Assert.Equal(10, run.Handler.Requests.Count);
         var expected = new[]
         {
             ("extraction", ExtractionJob.SystemPrompt),
@@ -46,6 +46,7 @@ public sealed class PushPromptsCommandTests
             ("market-rerank", EmbeddedPrompts.Text("market-rerank")),
             ("market-answer", EmbeddedPrompts.Text("market-answer")),
             ("application-helper", ApplicationHelper.SystemPrompt),
+            ("grounding-judge", GroundingEval.JudgePrompt),
         };
         foreach (var (request, (name, text)) in run.Handler.Requests.Zip(expected))
         {
@@ -68,7 +69,7 @@ public sealed class PushPromptsCommandTests
             Assert.DoesNotContain(CvTailor.SystemPrompt, logText, StringComparison.Ordinal);
             Assert.DoesNotContain(ApplicationHelper.SystemPrompt, logText, StringComparison.Ordinal);
         }));
-        Assert.Equal(9, run.Logs.Count(e => e.Level == LogLevel.Information && e.Message.Contains("version", StringComparison.Ordinal)));
+        Assert.Equal(10, run.Logs.Count(e => e.Level == LogLevel.Information && e.Message.Contains("version", StringComparison.Ordinal)));
     }
 
     // ---- AC10: missing keys send nothing and exit 2 -------------------------------------------------------
