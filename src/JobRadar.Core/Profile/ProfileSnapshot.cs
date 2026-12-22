@@ -258,6 +258,7 @@ public sealed class EffectiveLlmSettings(LlmOptions llm, IOptions<RankingOptions
             [LlmOptions.StepModelSetting(LlmSteps.MarketRerank)] = llm.Steps.MarketRerank.Model,
             [LlmOptions.StepModelSetting(LlmSteps.MarketAnswer)] = llm.Steps.MarketAnswer.Model,
             [LlmOptions.StepModelSetting(LlmSteps.Tailoring)] = llm.Steps.Tailoring.Model,
+            [LlmOptions.StepModelSetting(LlmSteps.ApplicationHelper)] = llm.Steps.ApplicationHelper.Model,
             [LlmOptions.EmbeddingModelSetting] = llm.Embeddings.Model,
             [LlmLimits.MaxInputTokensSetting(LlmSteps.Extraction)] = llm.Limits.Extraction.MaxInputTokens,
             [LlmLimits.MaxOutputTokensSetting(LlmSteps.Extraction)] = llm.Limits.Extraction.MaxOutputTokens,
@@ -275,6 +276,8 @@ public sealed class EffectiveLlmSettings(LlmOptions llm, IOptions<RankingOptions
             [LlmLimits.MaxOutputTokensSetting(LlmSteps.MarketAnswer)] = llm.Limits.MarketAnswer.MaxOutputTokens,
             [LlmLimits.MaxInputTokensSetting(LlmSteps.Tailoring)] = llm.Limits.Tailoring.MaxInputTokens,
             [LlmLimits.MaxOutputTokensSetting(LlmSteps.Tailoring)] = llm.Limits.Tailoring.MaxOutputTokens,
+            [LlmLimits.MaxInputTokensSetting(LlmSteps.ApplicationHelper)] = llm.Limits.ApplicationHelper.MaxInputTokens,
+            [LlmLimits.MaxOutputTokensSetting(LlmSteps.ApplicationHelper)] = llm.Limits.ApplicationHelper.MaxOutputTokens,
             [LlmLimits.EmbeddingMaxInputTokensSetting] = llm.Limits.Embeddings.MaxInputTokens,
             [LlmLimits.EmbeddingMaxBatchSizeSetting] = llm.Limits.Embeddings.MaxBatchSize,
             [RankingOptions.SectionName + ":" + nameof(RankingOptions.MaxAttempts)] =
