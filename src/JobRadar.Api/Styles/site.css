@@ -1324,6 +1324,56 @@ a.source-title:hover { color: var(--color-accent-strong); }
 }
 .nodata p { margin: 0; color: var(--color-ink-soft); }
 
+/* ---------- #130: the answer service failed ----------
+   One notice, in the place the answer would take, built from the existing red .notice-stop.
+   A fixed sentence, then the exception's short type name in a mono chip. Never its message. */
+.failure {
+  margin-top: var(--space-xl);
+  padding: var(--space-lg);
+  gap: var(--space-lg);
+  border-left: var(--space-xs) solid var(--color-stop);
+}
+.failure svg { width: var(--space-xl); height: var(--space-xl); margin-top: 0; }
+.failure-body { min-width: 0; }
+.failure-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-weight: var(--font-weight-regular);
+  font-size: var(--font-size-lead);
+  line-height: var(--line-height-tight);
+  color: var(--color-ink);
+}
+.failure .failure-text { margin: var(--space-sm) 0 0; color: var(--color-ink-soft); }
+.failure-type {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+  margin: var(--space-md) 0 0;
+  padding-top: var(--space-md);
+  border-top: var(--space-hair) dashed var(--color-line-strong);
+}
+.failure-type dt {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+.failure-type dd { margin: 0; min-width: 0; }
+.failure-type code {
+  display: inline-block;
+  padding: 0 var(--space-sm);
+  border: var(--space-hair) solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-field);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  line-height: var(--line-height-body);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 720px) {
   .answer { margin-top: var(--space-xl); }
   .answer-text { font-size: var(--font-size-body); }
@@ -1332,6 +1382,9 @@ a.source-title:hover { color: var(--color-accent-strong); }
   .nodata { grid-template-columns: minmax(0, 1fr); gap: var(--space-md); padding: var(--space-md); }
   .nodata svg { width: var(--space-xl); height: var(--space-xl); }
   .nodata h2 { font-size: var(--font-size-lead); }
+  .failure { padding: var(--space-md); gap: var(--space-md); }
+  .failure svg { width: var(--space-lg); height: var(--space-lg); }
+  .failure-title { font-size: var(--font-size-body); font-weight: var(--font-weight-medium); }
 }
 
 /* /material (#136): the add/edit form and the shelf of stored items. Tokens only. */
