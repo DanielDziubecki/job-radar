@@ -14,6 +14,12 @@ public interface IIngestionJob
 
     /// <summary>Optionally includes managed sources for the scheduled worker.</summary>
     Task<IngestionRunSummary> RunAsync(bool includeManagedSources, CancellationToken cancellationToken) => RunAsync(cancellationToken);
+
+    /// <summary>
+    /// A run-now: reads only the enabled managed source stored under <paramref name="archiveKey"/> (no configured source)
+    /// and records its fetch result as a scheduled run does. A key no enabled source has any more reads nothing.
+    /// </summary>
+    Task<IngestionRunSummary> RunManagedSourceAsync(string archiveKey, CancellationToken cancellationToken) => RunAsync(cancellationToken);
 }
 
 /// <summary>
@@ -46,7 +52,7 @@ public sealed record SourceRunSummary(string Source, int New, int Updated, int U
 /// Pulls every enabled source from the <see cref="OfferSourceRegistry"/> and saves each offer through the
 /// <see cref="IRawOfferStore"/>, resolved in a new DI scope per source: new offers are inserted, offers with a new
 /// content hash are updated and the rest are left unchanged. A source that throws is logged and marked failed;
-/// the others still run. Only scheduled runs read or record results in the managed source store.
+/// the others still run. Only scheduled runs and run-now runs read or record results in the managed source store.
 /// </summary>
 public sealed partial class IngestionJob(
     OfferSourceRegistry registry,
@@ -62,18 +68,35 @@ public sealed partial class IngestionJob(
     /// <inheritdoc />
     public async Task<IngestionRunSummary> RunAsync(bool includeManagedSources, CancellationToken cancellationToken)
     {
-        IReadOnlyList<ConfiguredSource> managed = [];
-        if (includeManagedSources)
-        {
-            var scope = scopes.CreateAsyncScope();
-            await using var lifetime = scope.ConfigureAwait(false);
-            managed = await registry.GetEnabledManagedSourcesAsync(scope.ServiceProvider.GetRequiredService<OfferSourceStore>(), cancellationToken)
-                .ConfigureAwait(false);
-        }
+        var managed = includeManagedSources ? await ManagedSourcesAsync(cancellationToken).ConfigureAwait(false) : [];
+        return await RunSourcesAsync(registry.GetEnabledSources(), managed, cancellationToken).ConfigureAwait(false);
+    }
 
+    /// <inheritdoc />
+    public async Task<IngestionRunSummary> RunManagedSourceAsync(string archiveKey, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(archiveKey);
+        // The same snapshot as a scheduled run, so the source keeps the managed-N alias it has there.
+        var managed = (await ManagedSourcesAsync(cancellationToken).ConfigureAwait(false))
+            .Where(s => string.Equals(s.Name, archiveKey, StringComparison.Ordinal))
+            .ToList();
+        return await RunSourcesAsync([], managed, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<IReadOnlyList<ConfiguredSource>> ManagedSourcesAsync(CancellationToken cancellationToken)
+    {
+        var scope = scopes.CreateAsyncScope();
+        await using var lifetime = scope.ConfigureAwait(false);
+        return await registry.GetEnabledManagedSourcesAsync(scope.ServiceProvider.GetRequiredService<OfferSourceStore>(), cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<IngestionRunSummary> RunSourcesAsync(
+        IReadOnlyList<ConfiguredSource> configured, IReadOnlyList<ConfiguredSource> managed, CancellationToken cancellationToken)
+    {
         var summaries = new List<SourceRunSummary>();
         string? fixture = null;
-        foreach (var source in registry.GetEnabledSources())
+        foreach (var source in configured)
         {
             var summary = await RunSourceAsync(source, cancellationToken).ConfigureAwait(false);
             summaries.Add(summary);

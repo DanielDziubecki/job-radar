@@ -23,6 +23,13 @@ public interface IExtractionJob
 {
     /// <summary>Extracts every new or changed raw offer into a typed <see cref="Offer"/>; returns the run's counts and cost.</summary>
     Task<ExtractionRunSummary> RunAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Like <see cref="RunAsync(CancellationToken)"/>, but with <paramref name="archiveKey"/> set only the raw offers stored
+    /// under that source key are judged and extracted (a run-now); the other due offers wait for the next full run. Null
+    /// reads every due offer.
+    /// </summary>
+    Task<ExtractionRunSummary> RunAsync(string? archiveKey, CancellationToken cancellationToken) => RunAsync(cancellationToken);
 }
 
 /// <summary>
@@ -96,7 +103,10 @@ public sealed partial class ExtractionJob(
     public static string SystemPrompt { get; } = LoadPrompt();
 
     /// <inheritdoc />
-    public async Task<ExtractionRunSummary> RunAsync(CancellationToken cancellationToken)
+    public Task<ExtractionRunSummary> RunAsync(CancellationToken cancellationToken) => RunAsync(null, cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<ExtractionRunSummary> RunAsync(string? archiveKey, CancellationToken cancellationToken)
     {
         var maxAttempts = options.Value.MaxAttempts;
         var tally = new Tally();
@@ -113,9 +123,10 @@ public sealed partial class ExtractionJob(
             // ends before any model call.
             var snapshot = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
             await using var snapshotScope = snapshot.ConfigureAwait(false);
-            total = await context.RawOffers.CountAsync(cancellationToken).ConfigureAwait(false);
+            var scoped = archiveKey is null ? context.RawOffers : context.RawOffers.Where(r => r.Source == archiveKey);
+            total = await scoped.CountAsync(cancellationToken).ConfigureAwait(false);
             due = await (
-                from raw in context.RawOffers
+                from raw in scoped
                 join extraction in context.OfferExtractions on raw.Id equals extraction.RawOfferId into extractions
                 from extraction in extractions.DefaultIfEmpty()
                 where extraction == null || extraction.ContentHash != raw.ContentHash
