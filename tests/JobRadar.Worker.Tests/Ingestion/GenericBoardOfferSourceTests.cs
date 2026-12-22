@@ -168,18 +168,6 @@ public sealed class GenericBoardOfferSourceTests
     }
 
     [Fact]
-    public async Task AnHtmlListingPlanFailsAsNotSupportedWithoutAnyRequest()
-    {
-        using var fetcher = new RecordingPublicSourceFetcher(_ => "<html></html>");
-        var plan = new ReadPlan(ReadMethod.HtmlListing, Host, "https://board.example.test/jobs?page={page}", new ReadPaging(1, 1, 2), null, [], null);
-
-        var error = await Assert.ThrowsAsync<NotSupportedException>(() => ReadAsync(Source(plan, fetcher)));
-
-        Assert.DoesNotContain("board.example.test", error.Message, StringComparison.Ordinal);
-        Assert.Empty(fetcher.Requests);
-    }
-
-    [Fact]
     public async Task EveryRequestGoesThroughTheFetcherCreatedFromTheSourcesSettings()
     {
         OfferSourceSettings? used = null;

@@ -39,13 +39,18 @@ public sealed class GenericBoardOfferSource : IOfferSource
     /// <inheritdoc />
     public async IAsyncEnumerable<SourceItem> FetchAsync([EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        if (_plan.Method is not (ReadMethod.JsonApi or ReadMethod.Feed))
-        {
-            throw new NotSupportedException("This read method is not supported yet.");
-        }
-
         using var fetcher = _createFetcher(Settings);
         var state = new FeedEntries.State();
+        if (_plan.Method == ReadMethod.HtmlListing)
+        {
+            await foreach (var item in ReadHtmlListingAsync(fetcher, state, cancellationToken).ConfigureAwait(false))
+            {
+                yield return item;
+            }
+
+            yield break;
+        }
+
         for (var page = 1; page <= _plan.Paging.MaxPages; page++)
         {
             var url = PageUrl(page);
@@ -64,6 +69,69 @@ public sealed class GenericBoardOfferSource : IOfferSource
                 yield return item;
             }
         }
+    }
+
+    /// <summary>
+    /// Reads HTML listing pages: by the page token (pages 1.. up to the limit) or by following the next-page link, which
+    /// stops quietly when it is missing, off the board's hosts or already fetched. A page with no item stops the reading.
+    /// </summary>
+    private async IAsyncEnumerable<SourceItem> ReadHtmlListingAsync(IPublicSourceFetcher fetcher, FeedEntries.State state, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var selectors = _plan.Listing!;
+        var fetched = new HashSet<string>(StringComparer.Ordinal);
+        Uri? url = PageUrl(1);
+        for (var page = 1; url is not null && page <= _plan.Paging.MaxPages; page++)
+        {
+            fetched.Add(url.AbsoluteUri);
+            var body = await fetcher.FetchAsync(url, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            var html = HtmlSelectors.Parse(body, url);
+            var matches = html.Select(selectors.ItemSelector);
+            if (matches.Count == 0)
+            {
+                yield break;
+            }
+
+            foreach (var match in matches)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var name = $"entry {(++state.Ordinal).ToString(CultureInfo.InvariantCulture)}";
+                yield return ReadHtmlItem(match, name, selectors, state.Seen);
+            }
+
+            url = selectors.NextPageSelector is null ? PageUrl(page + 1) : NextPage(html, selectors.NextPageSelector, fetched);
+        }
+    }
+
+    private Uri? NextPage(HtmlPage html, string selector, HashSet<string> fetched) =>
+        html.SelectFirst(selector)?.ResolveLink("href") is { } next && _plan.IsOnBoardHost(next) && !fetched.Contains(next.AbsoluteUri)
+            ? next
+            : null;
+
+    private SourceItem ReadHtmlItem(HtmlMatch item, string name, ListingSelectors selectors, HashSet<string> seen)
+    {
+        var link = item.SelectFirst(selectors.LinkSelector) ?? (item.TagName == "a" ? item : null);
+        if (string.IsNullOrWhiteSpace(link?.Attribute("href")))
+        {
+            return SourceItem.Failed(name, RssOfferSource.MissingIdAndLinkReason);
+        }
+
+        if (link.ResolveLink("href") is not { } resolved || !_plan.IsOnBoardHost(resolved))
+        {
+            return SourceItem.Failed(name, RssOfferSource.InvalidOfferUrlReason);
+        }
+
+        var url = resolved.AbsoluteUri;
+        var externalId = FeedEntries.Bounded(url);
+        if (!seen.Add(externalId))
+        {
+            return SourceItem.Failed(name, RssOfferSource.DuplicateIdReason);
+        }
+
+        var title = selectors.TitleSelector is { } t ? item.SelectFirst(t)?.Text : null;
+        var content = selectors.ContentSelector is { } c ? item.SelectFirst(c)?.Text : null;
+        var html = item.OuterHtml;
+        return SourceItem.Fetched(new SourceOffer(externalId, JsonSerializer.Serialize(new { externalId, url, title, content, html })));
     }
 
     private Uri PageUrl(int page)
