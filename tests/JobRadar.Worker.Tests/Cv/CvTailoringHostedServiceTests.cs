@@ -98,6 +98,9 @@ public sealed class CvTailoringHostedServiceTests(PostgresContainerFixture postg
         Assert.Equal(("Failed", 3, null, null), (last.Status, last.Attempts, last.NextAttemptAt, last.SourceText));
         Assert.Single(run.Chat);
         Assert.Equal(2, restarted.Chat.Count);
+        Assert.Equal(
+            [(key.OfferId, key.UploadId, 1, Start), (key.OfferId, key.UploadId, 2, Start.AddMinutes(1)), (key.OfferId, key.UploadId, 3, Start.AddMinutes(6))],
+            await ReadAttemptRowsAsync(restarted));
     }
 
     [Fact]
@@ -131,8 +134,11 @@ public sealed class CvTailoringHostedServiceTests(PostgresContainerFixture postg
         var run = await ArrangeAsync(locked: gate == "locked", allowance: gate == "exhausted" ? 1 : 10, approve: gate != "unapproved");
         if (gate == "exhausted")
         {
-            await QueueAsync(run, Cv("spent"), attempts: 1, status: "Ready");
+            var spent = await QueueAsync(run, Cv("spent"), attempts: 1, status: "Ready");
+            await AddAttemptRowAsync(run, spent, 1, Start.AddMinutes(-5));
         }
+
+        var attemptRows = (await ReadAttemptRowsAsync(run)).Count;
 
         var key = await QueueAsync(run, Cv("gated"));
         if (gate == "expired")
@@ -148,6 +154,44 @@ public sealed class CvTailoringHostedServiceTests(PostgresContainerFixture postg
         Assert.Empty(run.Http.Requests);
         Assert.DoesNotContain(run.Sql.Commands, c => c.Contains("source_text", StringComparison.Ordinal) && c.Contains("SELECT", StringComparison.Ordinal) && !c.Contains("UPDATE", StringComparison.Ordinal));
         Assert.DoesNotContain(run.Sql.Commands, c => c.Contains("attempts + 1", StringComparison.Ordinal));
+        Assert.Equal(attemptRows, (await ReadAttemptRowsAsync(run)).Count);
+    }
+
+    [Fact]
+    public async Task AVersionQueuedFortyDaysAgoTakesTheLastAttemptOfTheAllowanceAndTheNextVersionIsNotSent()
+    {
+        var run = await ArrangeAsync(allowance: 1);
+        var old = await QueueAsync(run, Cv("old"), queuedAt: Start.AddDays(-40));
+        var next = await QueueAsync(run, Cv("next"), queuedAt: Start);
+        run.Http.Respond = _ => Selection(("b2", Line1));
+
+        await run.PollAsync();
+
+        Assert.Single(run.Chat);
+        Assert.Equal(1, (await ReadAsync(run, old)).Attempts);
+        var waiting = await ReadAsync(run, next);
+        Assert.Equal(("Generating", 0), (waiting.Status, waiting.Attempts));
+        Assert.Equal([(old.OfferId, old.UploadId, 1, Start)], await ReadAttemptRowsAsync(run));
+    }
+
+    [Fact]
+    public async Task AnAttemptReservedYesterdayForAnOldVersionUsesUpTheAllowanceSoNeitherItsRetryNorANewVersionIsSent()
+    {
+        var run = await ArrangeAsync(allowance: 1);
+        var old = await QueueAsync(run, Cv("old"), attempts: 1, queuedAt: Start.AddDays(-40));
+        await ExecuteAsync(run.Database, retryDue: true, old.OfferId);
+        await AddAttemptRowAsync(run, old, 1, Start.AddDays(-1));
+        var fresh = await QueueAsync(run, Cv("fresh"), queuedAt: Start);
+        run.Http.Respond = _ => Selection(("b2", Line1));
+
+        await run.PollAsync();
+
+        Assert.Empty(run.Chat);
+        var retry = await ReadAsync(run, old);
+        Assert.Equal(("Failed", 1), (retry.Status, retry.Attempts));
+        var waiting = await ReadAsync(run, fresh);
+        Assert.Equal(("Generating", 0), (waiting.Status, waiting.Attempts));
+        Assert.Equal([(old.OfferId, old.UploadId, 1, Start.AddDays(-1))], await ReadAttemptRowsAsync(run));
     }
 
     [Fact]
@@ -222,6 +266,7 @@ public sealed class CvTailoringHostedServiceTests(PostgresContainerFixture postg
         Assert.Equal(1, run.Chat.Count + other.Chat.Count);
         var attempts = (await ReadAsync(run, first)).Attempts + (await ReadAsync(run, second)).Attempts;
         Assert.Equal(1, attempts);
+        Assert.Single(await ReadAttemptRowsAsync(run));
     }
 
     [Theory]
@@ -448,7 +493,8 @@ public sealed class CvTailoringHostedServiceTests(PostgresContainerFixture postg
         return arranged;
     }
 
-    private static async Task<(long OfferId, Guid UploadId)> QueueAsync(Arranged run, string cv, int attempts = 0, string status = "Generating")
+    private static async Task<(long OfferId, Guid UploadId)> QueueAsync(
+        Arranged run, string cv, int attempts = 0, string status = "Generating", DateTimeOffset? queuedAt = null)
     {
         var externalId = $"offer-{Guid.NewGuid():N}";
         var payload = $$"""{ "externalId": "{{externalId}}" }""";
@@ -469,9 +515,40 @@ public sealed class CvTailoringHostedServiceTests(PostgresContainerFixture postg
         command.Parameters.AddWithValue("s", status);
         command.Parameters.AddWithValue("t", status == "Ready" ? DBNull.Value : cv);
         command.Parameters.AddWithValue("a", attempts);
-        command.Parameters.AddWithValue("q", run.Time.GetUtcNow());
+        command.Parameters.AddWithValue("q", queuedAt ?? run.Time.GetUtcNow());
         await command.ExecuteNonQueryAsync();
         return (offer.Id, upload);
+    }
+
+    /// <summary>Records a committed attempt of the version in cv_tailoring_attempts, as an earlier reservation did.</summary>
+    private static async Task AddAttemptRowAsync(Arranged run, (long OfferId, Guid UploadId) key, int attempt, DateTimeOffset reservedAt)
+    {
+        await using var connection = new NpgsqlConnection(run.Database);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "INSERT INTO cv_tailoring_attempts (offer_id, upload_id, attempt, reserved_at) VALUES (@o, @u, @a, @r)", connection);
+        command.Parameters.AddWithValue("o", key.OfferId);
+        command.Parameters.AddWithValue("u", key.UploadId);
+        command.Parameters.AddWithValue("a", attempt);
+        command.Parameters.AddWithValue("r", reservedAt);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>Every row of cv_tailoring_attempts, in key order.</summary>
+    private static async Task<List<(long OfferId, Guid UploadId, int Attempt, DateTimeOffset ReservedAt)>> ReadAttemptRowsAsync(Arranged run)
+    {
+        await using var connection = new NpgsqlConnection(run.Database);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "SELECT offer_id, upload_id, attempt, reserved_at FROM cv_tailoring_attempts ORDER BY offer_id, upload_id, attempt", connection);
+        await using var reader = await command.ExecuteReaderAsync();
+        var rows = new List<(long, Guid, int, DateTimeOffset)>();
+        while (await reader.ReadAsync())
+        {
+            rows.Add((reader.GetInt64(0), reader.GetGuid(1), reader.GetInt32(2), new DateTimeOffset(reader.GetDateTime(3), TimeSpan.Zero)));
+        }
+
+        return rows;
     }
 
     private static async Task SaveCvAsync(string database, string text)

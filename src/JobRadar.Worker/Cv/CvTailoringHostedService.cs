@@ -20,8 +20,8 @@ namespace JobRadar.Worker.Cv;
 /// The tailoring queue consumer (#181): polls <c>cv_versions</c> independently of the daily digest and tailors each queued
 /// or retry-due version with <see cref="CvTailor"/> from its own captured CV snapshot. Before every attempt it checks
 /// the private-data guard and the tailoring cost approval, then, under the version's own session advisory lock,
-/// commits the attempt (the paid reservation) by incrementing <see cref="CvVersion.Attempts"/> against the approved
-/// monthly allowance, before the CV text is read or a request is sent. A transient failure is stored as
+/// commits the attempt (the paid reservation) by incrementing <see cref="CvVersion.Attempts"/> and recording a
+/// <see cref="CvTailoringAttempt"/> row, counted by its reservation time against the approved monthly allowance, before the CV text is read or a request is sent. A transient failure is stored as
 /// <see cref="CvVersionStatus.Failed"/> with the snapshot and a retry time (1 minute after the first, 5 after the
 /// second); at most <see cref="MaxAttempts"/> attempts. A counted attempt whose worker stopped is recorded as
 /// <see cref="InterruptedReason"/> and never replayed. Logs carry only status codes, counts and exception types.
@@ -220,8 +220,10 @@ public sealed partial class CvTailoringHostedService(
     }
 
     /// <summary>
-    /// Commits the attempt: under the reservation lock, the committed attempts of the allowance window must be below the
-    /// allowance; then the version's <see cref="CvVersion.Attempts"/> is incremented. Returns the attempt number, or null.
+    /// Commits the attempt: under the reservation lock, the <c>cv_tailoring_attempts</c> rows reserved within the allowance
+    /// window must be below the allowance; then the version's <see cref="CvVersion.Attempts"/> is incremented and the
+    /// attempt's row is inserted with <paramref name="now"/>, all in one transaction. Returns the attempt number, or null
+    /// (nothing committed).
     /// </summary>
     private static async Task<int?> ReserveAsync(
         OfferDbContext context, VersionKey key, CvVersionStatus status, int attempts, long allowance, DateTimeOffset now, CancellationToken cancellationToken)
@@ -231,7 +233,7 @@ public sealed partial class CvTailoringHostedService(
         await using (transaction.ConfigureAwait(false))
         {
             await context.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({ReservationLockKey})", cancellationToken).ConfigureAwait(false);
-            var used = await context.CvVersions.Where(v => v.QueuedAt >= since).SumAsync(v => (long)v.Attempts, cancellationToken).ConfigureAwait(false);
+            var used = await context.CvTailoringAttempts.LongCountAsync(a => a.ReservedAt >= since, cancellationToken).ConfigureAwait(false);
             if (used >= allowance)
             {
                 return null;
@@ -250,8 +252,15 @@ public sealed partial class CvTailoringHostedService(
                 return null;
             }
 
+            var attempt = attempts + 1;
+            await context.Database.ExecuteSqlAsync(
+                $"""
+                INSERT INTO cv_tailoring_attempts (offer_id, upload_id, attempt, reserved_at)
+                VALUES ({key.OfferId}, {key.UploadId}, {attempt}, {now})
+                """,
+                cancellationToken).ConfigureAwait(false);
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-            return attempts + 1;
+            return attempt;
         }
     }
 
