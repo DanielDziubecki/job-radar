@@ -1,8 +1,9 @@
 @page "/digests/latest"
 @model JobRadar.Api.Pages.Digests.LatestModel
 @{
-    ViewData["Title"] = "Latest digest";
+    ViewData["Title"] = Model.Text["TitleLatest"].Value;
     ViewData["Nav"] = Model.Nav;
+    var nothing = new JobRadar.Api.Pages.Digests.NothingPublishedPartial(Model.Text, Model.Text["EyebrowLatest"].Value);
 }
 @if (Model.Digest is { } digest)
 {
@@ -10,5 +11,5 @@
 }
 else
 {
-  <partial name="Digests/_NothingPublished" model="@("Latest digest")" />
+  <partial name="Digests/_NothingPublished" model="nothing" />
 }

@@ -10,39 +10,40 @@
     var id = summary.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
     var lockPath = "M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3";
     var checkPath = "M3 8.5l3 3 7-7";
+    var T = view.Text;
 }
 <div>
   @if (!Model.IsLatest)
   {
-    <a class="back" href="/digests">← All digests</a>
+    <a class="back" href="/digests">@T["AllDigestsBack"]</a>
   }
   @if (Model.IsLatest)
   {
-    <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Latest digest · Published @view.Time(summary.ComposedAt)</p>
+    <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>@T["EyebrowLatestPublished", view.Time(summary.ComposedAt)]</p>
   }
   else if (digest.PrivateDataLocked)
   {
-    <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Digest #@id · Private data locked</p>
+    <p class="eyebrow"><span class="dot" aria-hidden="true"></span>@T["EyebrowDigestLocked", id]</p>
   }
   else
   {
-    <p class="eyebrow"><span class="dot@(summary.OfferCount == 0 ? "" : " dot-on")" aria-hidden="true"></span>Digest #@id · @JobRadar.Api.Pages.Digests.DigestPageModel.Offers(summary.OfferCount)</p>
+    <p class="eyebrow"><span class="dot@(summary.OfferCount == 0 ? "" : " dot-on")" aria-hidden="true"></span>@T["EyebrowDigestOffers", id, JobRadar.Api.Pages.Digests.DigestPageModel.Offers(T, summary.OfferCount)]</p>
   }
   <h1>@weekday, <em>@dayMonth</em></h1>
   <ul class="digest-meta">
     @if (summary.OfferCount > 0)
     {
-      <li><strong>@summary.OfferCount</strong> @(summary.OfferCount == 1 ? "offer" : "offers"), ranked by fit</li>
+      <li><strong>@summary.OfferCount</strong> @JobRadar.Api.Pages.Digests.DigestPageModel.OfferWord(T, summary.OfferCount)@T["RankedByFit"]</li>
     }
     @if (Model.IsLatest)
     {
-      <li>Digest #@id</li>
+      <li>@T["DigestNumber", id]</li>
     }
     else
     {
-      <li>Published @view.Time(summary.ComposedAt)</li>
+      <li>@T["PublishedAt", view.Time(summary.ComposedAt)]</li>
     }
-    <li>Times in @view.TimeZoneId</li>
+    <li>@T["TimesIn", view.TimeZoneId]</li>
   </ul>
 
   @if (digest.PrivateDataLocked && digest.Items.Count > 0)
@@ -52,18 +53,18 @@
         <rect x="5" y="10.5" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/>
         <path d="@lockPath" fill="none" stroke="currentColor" stroke-width="1.5"/>
       </svg>
-      <p><strong>Reasons and gaps are hidden here.</strong> They come from your profile, and private data stays locked in this environment. Offers, companies and salaries are shown as published. You can still rate every offer.</p>
+      <p><strong>@T["LockedBannerStrong"]</strong> @T["LockedBannerText"]</p>
     </div>
   }
 
   @if (digest.Items.Count == 0)
   {
     <section class="panel" aria-labelledby="empty-title">
-      <span class="panel-label">Quiet morning</span>
-      <h2 id="empty-title">@DigestRenderer.EmptyMessage</h2>
-      <p>The run finished and checked every new offer; none passed your hard filters and ranking.</p>
+      <span class="panel-label">@T["QuietMorning"]</span>
+      <h2 id="empty-title">@T["EmptyMessage"]</h2>
+      <p>@T["EmptyText"]</p>
       <div class="actions">
-        <a class="btn btn-quiet" href="/digests">Earlier digests</a>
+        <a class="btn btn-quiet" href="/digests">@T["EarlierDigests"]</a>
       </div>
     </section>
   }
@@ -77,31 +78,31 @@
         var titleId = "t" + position;
         var rateLabelId = "r" + position;
         var returnUrl = (Model.IsLatest ? "/digests/latest" : "/digests/" + id) + "#" + anchor;
-        var company = DigestRenderer.Company(item.Company);
-        var salary = DigestRenderer.Salary(item.SalaryRanges);
+        var companyGiven = !string.IsNullOrWhiteSpace(item.Company);
+        var salaryGiven = item.SalaryRanges.Count > 0;
         <li class="offer" id="@anchor">
           <article aria-labelledby="@titleId">
             <h2 id="@titleId">@item.Title</h2>
             <p class="offer-sub">
-              <span class="company@(company == DigestRenderer.CompanyNotGiven ? " not-given" : "")">@company</span>
-              <span class="salary@(salary == DigestRenderer.SalaryNotGiven ? " not-given" : "")">@salary</span>
+              <span class="company@(companyGiven ? "" : " not-given")">@(companyGiven ? item.Company : T["CompanyNotGiven"])</span>
+              <span class="salary@(salaryGiven ? "" : " not-given")">@view.Salary(item.SalaryRanges)</span>
               @if (item.CriteriaMarks.Count > 0)
               {
-                <span class="marks"><span class="visually-hidden">Source criteria: </span>
+                <span class="marks"><span class="visually-hidden">@T["SourceCriteriaHidden"]</span>
                   @foreach (var mark in item.CriteriaMarks)
                   {
                     if (mark.StartsWith(DigestRenderer.UncertainMarkPrefix, StringComparison.Ordinal))
                     {
-                      <span class="mark mark-uncertain" title="The source's criterion could not be settled from the offer text">
+                      <span class="mark mark-uncertain" title="@T["MarkUncertainTitle"]">
                         <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.25" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 2.75a5.25 5.25 0 0 1 0 10.5z" fill="currentColor"/></svg>
-                        <span><span class="mark-kind">@DigestRenderer.UncertainMarkPrefix.TrimEnd()</span> @mark[DigestRenderer.UncertainMarkPrefix.Length..]</span>
+                        <span><span class="mark-kind">@T["MarkUncertain"]</span> @mark[DigestRenderer.UncertainMarkPrefix.Length..]</span>
                       </span>
                     }
                     else
                     {
-                      <span class="mark mark-unchecked" title="The source's criteria were not checked for this offer">
+                      <span class="mark mark-unchecked" title="@T["MarkNotCheckedTitle"]">
                         <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.25" fill="none" stroke="currentColor" stroke-width="1.25" stroke-dasharray="2.5 2"/><path d="M5.75 8h4.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>
-                        <span>@mark</span>
+                        <span>@(mark == DigestRenderer.NotCheckedMark ? T["MarkNotChecked"] : mark)</span>
                       </span>
                     }
                   }
@@ -109,7 +110,7 @@
               }
               @if (item.CurrentOfferData)
               {
-                <span class="tag" title="This item was published before snapshots existed; it shows the offer as it is now.">current offer data</span>
+                <span class="tag" title="@T["CurrentDataTitle"]">@T["CurrentDataTag"]</span>
               }
             </p>
             @if (DigestRenderer.IsHttpUrl(item.Url))
@@ -124,12 +125,12 @@
             {
               <dl class="why">
                 <div class="unrecorded">
-                  <dt>Why</dt>
-                  <dd>not recorded</dd>
+                  <dt>@T["Why"]</dt>
+                  <dd>@T["NotRecorded"]</dd>
                 </div>
                 <div class="unrecorded">
-                  <dt>Gaps</dt>
-                  <dd>not recorded</dd>
+                  <dt>@T["Gaps"]</dt>
+                  <dd>@T["NotRecorded"]</dd>
                 </div>
               </dl>
             }
@@ -137,35 +138,35 @@
             {
               <p class="locked">
                 <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="10.5" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="@lockPath" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
-                Reason and gaps hidden while private data is locked.
+                @T["LockedNotice"]
               </p>
             }
             else
             {
               <dl class="why">
                 <div>
-                  <dt>Why</dt>
+                  <dt>@T["Why"]</dt>
                   <dd>@item.Reason</dd>
                 </div>
                 <div class="gaps">
-                  <dt>Gaps</dt>
-                  <dd>@DigestRenderer.Gaps(item.Gaps ?? [])</dd>
+                  <dt>@T["Gaps"]</dt>
+                  <dd>@view.Gaps(item.Gaps ?? [])</dd>
                 </div>
               </dl>
             }
             <p class="apply">
-              <span class="apply-label">Apply</span>
+              <span class="apply-label">@T["ApplyLabel"]</span>
               <a class="apply-link" href="/offers/@item.OfferId.ToString(CultureInfo.InvariantCulture)/application">
                 <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 2.5h6l3 3v8h-9z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M5.75 8h4.5M5.75 10.5h3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>
-                Prepare application<span class="visually-hidden">: @item.Title</span>
+                @T["PrepareApplication"]<span class="visually-hidden">: @item.Title</span>
               </a>
             </p>
             @if (!digest.PrivateDataLocked && item.CvVersions is { Count: > 0 } versions)
             {
               var cvLabelId = "cv" + position;
               <section class="cv" aria-labelledby="@cvLabelId">
-                <h3 class="cv-label" id="@cvLabelId">CV <span class="cv-count">@versions.Count @(versions.Count == 1 ? "version" : "versions")</span></h3>
-                <ol class="cv-list" aria-label="CV versions, newest first">
+                <h3 class="cv-label" id="@cvLabelId">CV <span class="cv-count">@JobRadar.Api.Pages.Digests.DigestPageModel.Versions(T, versions.Count)</span></h3>
+                <ol class="cv-list" aria-label="@T["CvVersionsLabel"]">
                   @foreach (var version in versions)
                   {
                     var status = version.Status.ToString();
@@ -185,12 +186,12 @@
                             <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
                             break;
                         }
-                      </svg>@status</span>
+                      </svg>@T["Status_" + status]</span>
                       @if (version.Status == CvVersionStatus.Ready)
                       {
                         <a class="cv-download" href="@JobRadar.Api.Cv.CvDownloadEndpoint.Path(version.OfferId, version.UploadId)">
                           <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2.5v8M4.75 7.5L8 10.75 11.25 7.5M3 13.25h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                          Download <span class="cv-format">PDF</span><span class="visually-hidden">, CV version of @view.ShortDate(version.QueuedAt), @view.Time(version.QueuedAt)</span>
+                          @T["Download"] <span class="cv-format">PDF</span><span class="visually-hidden">@T["DownloadHidden", view.ShortDate(version.QueuedAt), view.Time(version.QueuedAt)]</span>
                         </a>
                       }
                     </li>
@@ -205,35 +206,35 @@
                 <h3 class="cv-label" id="@cvLabelId">CV</h3>
                 <p class="cv-needed">
                   <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 1.75h5.5L12.5 4.75v9.5h-8.5z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M8.5 11.5v-5M6.25 8.5L8.5 6.25 10.75 8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                  <span><strong>A CV must be uploaded first.</strong> Nothing was tailored for this 👍.</span>
-                  <a href="/cv">Upload your CV →</a>
+                  <span><strong>@T["CvNeededStrong"]</strong> @T["CvNeededText"]</span>
+                  <a href="/cv">@T["UploadCv"]</a>
                 </p>
               </section>
             }
-            <form class="rate" method="post" action="@JobRadar.Api.Digests.RatingEndpoint.Path(item.Id)" aria-label="Rate this offer" asp-antiforgery="true">
+            <form class="rate" method="post" action="@JobRadar.Api.Digests.RatingEndpoint.Path(item.Id)" aria-label="@T["RateThisOffer"]" asp-antiforgery="true">
               <input type="hidden" name="returnUrl" value="@returnUrl">
-              <span class="rate-label" id="@rateLabelId">Your rating</span>
+              <span class="rate-label" id="@rateLabelId">@T["YourRating"]</span>
               <span class="rate-buttons" role="group" aria-labelledby="@rateLabelId">
                 <button class="vote vote-up" type="submit" name="vote" value="up" aria-pressed="@(item.Vote == DigestVote.Up ? "true" : "false")">
                   <svg class="check" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="@checkPath" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                  <span class="glyph" aria-hidden="true">👍</span> Good fit
+                  <span class="glyph" aria-hidden="true">👍</span> @T["GoodFit"]
                 </button>
                 <button class="vote vote-down" type="submit" name="vote" value="down" aria-pressed="@(item.Vote == DigestVote.Down ? "true" : "false")">
                   <svg class="check" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="@checkPath" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                  <span class="glyph" aria-hidden="true">👎</span> Not for me
+                  <span class="glyph" aria-hidden="true">👎</span> @T["NotForMe"]
                 </button>
               </span>
               @if (item.Vote == DigestVote.Up)
               {
-                <span class="rate-state">Rated <strong>👍</strong> · tap 👎 to change</span>
+                <span class="rate-state">@T["Rated"] <strong>👍</strong> @T["TapDownToChange"]</span>
               }
               else if (item.Vote == DigestVote.Down)
               {
-                <span class="rate-state">Rated <strong>👎</strong> · tap 👍 to change</span>
+                <span class="rate-state">@T["Rated"] <strong>👎</strong> @T["TapUpToChange"]</span>
               }
               else
               {
-                <span class="rate-state">Not rated yet</span>
+                <span class="rate-state">@T["NotRatedYet"]</span>
               }
             </form>
           </article>
@@ -249,26 +250,26 @@
 }
 else
 {
-  <aside class="rail" aria-label="About this digest">
+  <aside class="rail" aria-label="@T["AboutThisDigest"]">
     <section class="panel">
-      <span class="panel-label">This digest</span>
+      <span class="panel-label">@T["ThisDigest"]</span>
       <dl>
-        <div><dt>Date</dt><dd>@view.Local(summary.ComposedAt).ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture)</dd></div>
-        <div><dt>Published</dt><dd>@view.Time(summary.ComposedAt)</dd></div>
-        <div><dt>Offers</dt><dd>@summary.OfferCount</dd></div>
+        <div><dt>@T["RailDate"]</dt><dd>@view.Date(summary.ComposedAt)</dd></div>
+        <div><dt>@T["RailPublished"]</dt><dd>@view.Time(summary.ComposedAt)</dd></div>
+        <div><dt>@T["RailOffers"]</dt><dd>@summary.OfferCount</dd></div>
         @if (digest.PrivateDataLocked)
         {
-          <div><dt>Private data</dt><dd>locked</dd></div>
+          <div><dt>@T["RailPrivateData"]</dt><dd>@T["RailLocked"]</dd></div>
         }
       </dl>
       <div class="actions">
         @if (Model.IsLatest)
         {
-          <a class="btn btn-quiet" href="/digests">Earlier digests</a>
+          <a class="btn btn-quiet" href="/digests">@T["EarlierDigests"]</a>
         }
         else
         {
-          <a class="btn btn-quiet" href="/digests/latest">Latest digest</a>
+          <a class="btn btn-quiet" href="/digests/latest">@T["LatestDigestButton"]</a>
         }
       </div>
     </section>

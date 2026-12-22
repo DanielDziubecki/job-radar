@@ -1,12 +1,13 @@
 using JobRadar.Core.Digest;
 using JobRadar.Core.Pipeline;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Localization;
 using Microsoft.Extensions.Options;
 
 namespace JobRadar.Api.Pages.Digests;
 
 /// <summary>GET /digests/{id}: one digest; 404 when there is no such digest.</summary>
-public sealed class DetailsModel(IDigestReader reader, IOptions<PipelineOptions> pipeline) : DigestPageModel(reader, pipeline)
+public sealed class DetailsModel(IDigestReader reader, IOptions<PipelineOptions> pipeline, IStringLocalizer<DigestPageModel> text) : DigestPageModel(reader, pipeline, text)
 {
     /// <summary>The digest.</summary>
     public DigestView? Digest { get; private set; }

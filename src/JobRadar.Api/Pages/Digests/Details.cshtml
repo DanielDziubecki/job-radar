@@ -1,7 +1,7 @@
 @page "/digests/{id:long}"
 @model JobRadar.Api.Pages.Digests.DetailsModel
 @{
-    ViewData["Title"] = "Digest";
+    ViewData["Title"] = Model.Text["TitleDetails"].Value;
     ViewData["Nav"] = Model.Nav;
 }
 @if (Model.Digest is { } digest)
