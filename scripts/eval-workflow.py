@@ -16,6 +16,14 @@ Usage:
                        --ranking-dataset <dir> --profile <file>
       Classifies again (same SHAs), runs `eval extraction` and `eval ranking` with the stage overrides, posts one
       metrics-only comment naming the head SHA, and exits 1 when either runner exits nonzero.
+  eval-workflow.py manual-check --scratch <dir>
+      The manual dispatch guard (.github/workflows/eval-dispatch.yml, #123): refuses (exit 1, a fixed `refused=` line,
+      no comment) a malformed EVAL_PR_NUMBER or EVAL_HEAD_SHA, a missing, closed or fork PR, a head that is no longer
+      EVAL_HEAD_SHA, a pinned prompt missing at that SHA or an invalid model pin. Never runs an eval.
+  eval-workflow.py manual-run (same arguments as run)
+      Guards again, runs both evals with the PR's pinned prompt files and model pins at EVAL_HEAD_SHA (main's paths,
+      thresholds and pipeline values), checks the head once more and posts one metrics-only comment (none when the
+      head moved); exits 1 when either runner exits nonzero.
 
 Environment: GITHUB_REPOSITORY, EVAL_PR_NUMBER, EVAL_BASE_SHA, EVAL_HEAD_SHA, GH_TOKEN (for gh), Llm__ApiKey (run
 only; passed to the runners and never to gh).
@@ -31,7 +39,7 @@ import sys
 from pathlib import Path
 
 CONFIG_PATH = "src/JobRadar.Worker/Evals/eval-config.json"
-MANUAL_WORKFLOW = ".github/workflows/eval-manual.yml"
+MANUAL_WORKFLOW = ".github/workflows/eval-dispatch.yml"
 MODEL_STAGES = ("extraction", "screening", "ranking", "embeddings")
 PROMPT_STAGES = ("extraction", "screening", "ranking")
 # GitHub's compare API lists at most 300 files; a list that long may be cut, so it is never trusted as complete.
@@ -60,7 +68,11 @@ RANKING_METRICS = (
 
 
 class Refused(Exception):
-    """A content-free refusal: the reason is a fixed code, never PR content."""
+    """A content-free refusal: the reason is a fixed code, never PR content (a detail is only a path from main)."""
+
+    def __init__(self, code, detail=None):
+        super().__init__(code)
+        self.detail = detail
 
 
 def is_slug(value, allow_preset):
@@ -143,10 +155,10 @@ def is_regular(tree, path):
     return mode in REGULAR_FILE_MODES and isinstance(sha, str) and BLOB_SHA.fullmatch(sha) is not None
 
 
-def fetch_file(repo, tree, path, refusal):
+def fetch_file(repo, tree, path, refusal, detail=None):
     """The bytes of a regular file in the head tree; a symlink, submodule, directory or missing path is refused."""
     if not is_regular(tree, path):
-        raise Refused(refusal)
+        raise Refused(refusal, detail)
     data = gh_get(f"repos/{repo}/git/blobs/{tree[path][1]}")
     if not isinstance(data, dict) or data.get("encoding") != "base64" or not isinstance(data.get("content"), str):
         raise Refused("candidate_unavailable")
@@ -196,25 +208,30 @@ def classify(scratch):
             plan["models"] = candidate_models(fetch_file(repo, tree, CONFIG_PATH, "config_invalid"), main_config)
         elif name in pinned_prompts:
             if status in ("removed", "renamed") or not is_current:
-                raise Refused("pinned_prompt_not_regular_file")
-            content = fetch_file(repo, tree, name, "pinned_prompt_not_regular_file")
-            if len(content) > MAX_PROMPT_BYTES:
-                raise Refused("prompt_too_large")
-            try:
-                text = content.decode("utf-8")
-            except UnicodeDecodeError as error:
-                raise Refused("prompt_not_utf8") from error
-            if not text.strip():
-                raise Refused("prompt_empty")
+                raise Refused("pinned_prompt_not_regular_file", name)
             stage = pinned_prompts[name]
-            prompt_file = scratch / "prompts" / f"{stage}.md"
-            prompt_file.parent.mkdir(parents=True, exist_ok=True)
-            prompt_file.write_text(text, encoding="utf-8")
-            plan["prompts"][stage] = str(prompt_file)
+            plan["prompts"][stage] = candidate_prompt(repo, tree, name, stage, scratch)
         elif is_current and status != "removed" and not is_regular(tree, name):
             # Only regular prompt files are eval inputs; a symlink or submodule under Prompts/ is refused.
             raise Refused("prompt_not_regular_file")
     return "eligible", plan
+
+
+def candidate_prompt(repo, tree, path, stage, scratch):
+    """Validates the prompt at main's pinned path in the head tree and writes it to scratch; returns that file."""
+    content = fetch_file(repo, tree, path, "pinned_prompt_not_regular_file", path)
+    if len(content) > MAX_PROMPT_BYTES:
+        raise Refused("prompt_too_large", path)
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise Refused("prompt_not_utf8", path) from error
+    if not text.strip():
+        raise Refused("prompt_empty", path)
+    prompt_file = scratch / "prompts" / f"{stage}.md"
+    prompt_file.parent.mkdir(parents=True, exist_ok=True)
+    prompt_file.write_text(text, encoding="utf-8")
+    return str(prompt_file)
 
 
 def candidate_models(content, main_config):
@@ -342,6 +359,23 @@ def cmd_run(args):
         return 1
 
     prompts, models = plan["prompts"], plan["models"]
+    extraction_code, ranking_code, sections = run_evals(args, scratch, prompts, models)
+    tested = [f"{stage} prompt" for stage in PROMPT_STAGES if stage in prompts]
+    tested += [f"{stage} model `{models[stage]}`" for stage in MODEL_STAGES if stage in models]
+    body = "\n\n".join([
+        "### Eval results",
+        f"Head commit: `{plan['head']}`",
+        "Proposed changes evaluated: " + (", ".join(tested) if tested else "none (main's pins)") + ".",
+        *sections,
+    ])
+    posted = post_comment(repo, pr, body, scratch)
+    if not posted:
+        print("comment=failed")
+    return 0 if posted and extraction_code == 0 and ranking_code == 0 else 1
+
+
+def run_evals(args, scratch, prompts, models):
+    """Runs `eval extraction` then `eval ranking` with the overrides; returns both exit codes and the comment sections."""
     extraction_out, ranking_out = scratch / "extraction-metrics.json", scratch / "ranking-metrics.json"
     for out in (extraction_out, ranking_out):
         out.unlink(missing_ok=True)
@@ -367,17 +401,113 @@ def cmd_run(args):
     ranking_code = run_runner(ranking)
     print(f"extraction_exit={extraction_code}")
     print(f"ranking_exit={ranking_code}")
-
-    tested = [f"{stage} prompt" for stage in PROMPT_STAGES if stage in prompts]
-    tested += [f"{stage} model `{models[stage]}`" for stage in MODEL_STAGES if stage in models]
-    body = "\n\n".join([
-        "### Eval results",
-        f"Head commit: `{plan['head']}`",
-        "Proposed changes evaluated: " + (", ".join(tested) if tested else "none (main's pins)") + ".",
+    return extraction_code, ranking_code, [
         section("Extraction eval", extraction_code, read_metrics(extraction_out, EXTRACTION_METRICS)),
         section("Ranking eval", ranking_code, read_metrics(ranking_out, RANKING_METRICS)),
+    ]
+
+
+BAD_INPUT = "bad_input: pr_number must be a positive integer and sha a 40-character lowercase hex commit"
+HEAD_MOVED = "head_moved: the PR head is no longer the reviewed commit; review the new head and dispatch again"
+
+
+def refusal_line(refusal):
+    return f"refused={refusal}" + (f" ({refusal.detail})" if refusal.detail else "")
+
+
+def pull_request_at(repo, pr, sha):
+    """Refuses unless the PR exists, is open, comes from this repository and its head is still the reviewed SHA."""
+    try:
+        pull = gh_get(f"repos/{repo}/pulls/{pr}")
+    except Refused as error:
+        raise Refused("pr_not_found") from error
+    if not isinstance(pull, dict) or not isinstance(pull.get("head"), dict):
+        raise Refused("pr_not_found")
+    if pull.get("state") != "open":
+        raise Refused("pr_not_open")
+    head_repo = pull["head"].get("repo")
+    if not isinstance(head_repo, dict) or head_repo.get("full_name") != repo:
+        raise Refused("fork_pr")
+    if pull["head"].get("sha") != sha:
+        raise Refused(HEAD_MOVED)
+
+
+def manual_models(content, main_config):
+    """The PR's model pins that differ from main's; the rest of the PR's eval config is ignored (main's stays)."""
+    try:
+        candidate = strict_json(content.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as error:
+        raise Refused("config_invalid") from error
+    if not isinstance(candidate, dict) or not isinstance(candidate.get("models"), dict):
+        raise Refused("config_invalid")
+    models = candidate["models"]
+    if set(models) != set(main_config["models"]):
+        raise Refused("config_invalid")
+    overrides = {}
+    for stage in MODEL_STAGES:
+        if not is_slug(models[stage], allow_preset=False):
+            raise Refused("config_invalid_model")
+        if models[stage] != main_config["models"][stage]:
+            overrides[stage] = models[stage]
+    return overrides
+
+
+def manual_inputs():
+    repo = env("GITHUB_REPOSITORY", REPO)
+    pr, sha = os.environ.get("EVAL_PR_NUMBER", ""), os.environ.get("EVAL_HEAD_SHA", "")
+    if PR_NUMBER.fullmatch(pr) is None or SHA.fullmatch(sha) is None:
+        raise Refused(BAD_INPUT)
+    return repo, pr, sha
+
+
+def manual_plan(scratch):
+    """Guards a manual dispatch and reads the PR's pinned prompts and model pins at the reviewed SHA, as data."""
+    repo, pr, sha = manual_inputs()
+    pull_request_at(repo, pr, sha)
+    main_config = json.loads(Path(CONFIG_PATH).read_text(encoding="utf-8"))
+    tree = head_tree(repo, sha)
+    plan = {"repo": repo, "pr": pr, "head": sha, "prompts": {}}
+    for stage in PROMPT_STAGES:
+        plan["prompts"][stage] = candidate_prompt(repo, tree, main_config["prompts"][stage], stage, scratch)
+    plan["models"] = manual_models(fetch_file(repo, tree, CONFIG_PATH, "config_invalid"), main_config)
+    return plan
+
+
+def cmd_manual_check(args):
+    scratch = Path(args.scratch)
+    scratch.mkdir(parents=True, exist_ok=True)
+    try:
+        manual_plan(scratch)
+    except Refused as refusal:
+        print(refusal_line(refusal))
+        return 1
+    print("manual=eligible")
+    return 0
+
+
+def cmd_manual_run(args):
+    scratch = Path(args.scratch)
+    scratch.mkdir(parents=True, exist_ok=True)
+    try:
+        plan = manual_plan(scratch)
+    except Refused as refusal:
+        print(refusal_line(refusal))
+        return 1
+    extraction_code, ranking_code, sections = run_evals(args, scratch, plan["prompts"], plan["models"])
+    try:
+        pull_request_at(plan["repo"], plan["pr"], plan["head"])
+    except Refused as refusal:
+        print(refusal_line(refusal))
+        return 1
+    tested = [f"{stage} model `{plan['models'][stage]}`" for stage in MODEL_STAGES if stage in plan["models"]]
+    body = "\n\n".join([
+        "### Manual eval results",
+        f"Head commit: `{plan['head']}`",
+        "Main's eval runners with this commit's prompt files"
+        + (" and " + ", ".join(tested) if tested else " and main's model pins") + ".",
+        *sections,
     ])
-    posted = post_comment(repo, pr, body, scratch)
+    posted = post_comment(plan["repo"], plan["pr"], body, scratch)
     if not posted:
         print("comment=failed")
     return 0 if posted and extraction_code == 0 and ranking_code == 0 else 1
@@ -388,11 +518,15 @@ def main(argv):
     commands = parser.add_subparsers(dest="command", required=True)
     classify_parser = commands.add_parser("classify")
     classify_parser.add_argument("--scratch", required=True)
-    run_parser = commands.add_parser("run")
-    for name in ("--scratch", "--worker", "--extraction-dataset", "--ranking-dataset", "--profile"):
-        run_parser.add_argument(name, required=True)
+    manual_check_parser = commands.add_parser("manual-check")
+    manual_check_parser.add_argument("--scratch", required=True)
+    for command in ("run", "manual-run"):
+        run_parser = commands.add_parser(command)
+        for name in ("--scratch", "--worker", "--extraction-dataset", "--ranking-dataset", "--profile"):
+            run_parser.add_argument(name, required=True)
     args = parser.parse_args(argv)
-    return cmd_classify(args) if args.command == "classify" else cmd_run(args)
+    handlers = {"classify": cmd_classify, "run": cmd_run, "manual-check": cmd_manual_check, "manual-run": cmd_manual_run}
+    return handlers[args.command](args)
 
 
 if __name__ == "__main__":
