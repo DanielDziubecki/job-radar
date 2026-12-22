@@ -1,0 +1,48 @@
+/* Design tokens for #245, written by the factory from the design (ADR-063). Use these; don't add raw values. */
+:root {
+  --color-paper: #0e1013;
+  --color-surface: #16191e;
+  --color-field: #0b0d10;
+  --color-ink: #ecebe6;
+  --color-ink-soft: #c4c6c9;
+  --color-muted: #959aa3;
+  --color-line: #262a31;
+  --color-line-strong: #3a404a;
+  --color-accent: #3ccf91;
+  --color-accent-strong: #6fe0ae;
+  --color-accent-soft: #3ccf9126;
+  --color-on-accent: #06140e;
+  --color-stop: #ff6b6b;
+  --color-stop-soft: #ff6b6b26;
+  --font-serif: Georgia, 'Times New Roman', Times, serif;
+  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
+  --font-size-display: 3.5rem;
+  --font-size-title: 2.25rem;
+  --font-size-lead: 1.25rem;
+  --font-size-body: 1rem;
+  --font-size-small: 0.938rem;
+  --font-size-meta: 0.75rem;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-bold: 700;
+  --line-height-tight: 1.1;
+  --line-height-body: 1.6;
+  --space-hair: 1px;
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 40px;
+  --space-xxl: 48px;
+  --space-xxxl: 96px;
+  --space-label: 160px;
+  --space-measure: 640px;
+  --space-radar: 400px;
+  --space-page: 70rem;
+  --radius-sm: 4px;
+  --radius-md: 12px;
+  --radius-pill: 999px;
+  --shadow-panel: 0 1px 2px #0000004d, 0 12px 32px #00000066;
+  --shadow-focus: 0 0 0 4px #3ccf9140;
+}
