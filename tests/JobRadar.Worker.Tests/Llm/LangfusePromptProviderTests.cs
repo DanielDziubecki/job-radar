@@ -217,7 +217,35 @@ public sealed class LangfusePromptProviderTests
         var tailoring = await provider.GetAsync("tailoring", CancellationToken.None);
         Assert.Equal(("tailoring", CvTailor.SystemPrompt, "embedded", "embedded"),
             (tailoring.Name, tailoring.Text, tailoring.Version, tailoring.Source));
-        Assert.Equal("tailoring", EmbeddedPrompts.Names[^1]);
+        Assert.Equal("tailoring", EmbeddedPrompts.Names[3]);
+    }
+
+    // ---- #129 AC8: the market prompts fall back to their embedded copies ---------------------------------
+
+    [Theory]
+    [InlineData("market-classify")]
+    [InlineData("market-filters")]
+    [InlineData("market-rerank")]
+    [InlineData("market-answer")]
+    public async Task WithoutLangfuseKeysEachMarketPromptResolvesToItsEmbeddedCopy(string name)
+    {
+        var handler = new RecordingHttpHandler();
+        await using var services = Build(new Dictionary<string, string?>(), handler, new FakeTimeProvider(), new CollectingLoggerProvider());
+        var provider = services.GetRequiredService<IPromptProvider>();
+
+        var resolution = await provider.GetAsync(name, CancellationToken.None);
+
+        Assert.Equal((name, "embedded", "embedded"), (resolution.Name, resolution.Version, resolution.Source));
+        Assert.False(string.IsNullOrWhiteSpace(resolution.Text));
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public void TheEmbeddedPromptNamesListTheFourMarketPromptsAfterTheExistingOnes()
+    {
+        Assert.Equal(
+            ["extraction", "ranking", "screening", "tailoring", "market-classify", "market-filters", "market-rerank", "market-answer"],
+            EmbeddedPrompts.Names);
     }
 
     // ---- AC5: missing or incomplete keys send nothing ------------------------------------------------------
