@@ -11,7 +11,7 @@ using Pgvector;
 namespace JobRadar.Core.Storage.Migrations;
 
 [DbContext(typeof(OfferDbContext))]
-[Migration("20261229090000_AddCvVersionRetrySchedule")]
+[Migration("20261230090000_AddCvVersionRetrySchedule")]
 partial class AddCvVersionRetrySchedule
 {
     /// <inheritdoc />
@@ -188,6 +188,10 @@ partial class AddCvVersionRetrySchedule
                 b.Property<string>("Company")
                     .HasColumnType("text")
                     .HasColumnName("company");
+
+                b.Property<string>("CriteriaMarks")
+                    .HasColumnType("jsonb")
+                    .HasColumnName("criteria_marks");
 
                 b.Property<long>("DigestId")
                     .HasColumnType("bigint")
@@ -378,6 +382,47 @@ partial class AddCvVersionRetrySchedule
                 b.ToTable("offers", (string?)null);
             });
 
+        modelBuilder.Entity("JobRadar.Core.Storage.OfferCriteriaCheck", b =>
+            {
+                b.Property<long>("RawOfferId")
+                    .HasColumnType("bigint")
+                    .HasColumnName("raw_offer_id");
+
+                b.Property<DateTimeOffset>("CheckedAt")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("checked_at");
+
+                b.Property<string>("ContentHash")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("character(64)")
+                    .HasColumnName("content_hash")
+                    .IsFixedLength();
+
+                b.Property<decimal?>("CostUsd")
+                    .HasColumnType("numeric")
+                    .HasColumnName("cost_usd");
+
+                b.Property<string>("Outcome")
+                    .IsRequired()
+                    .HasMaxLength(10)
+                    .HasColumnType("character varying(10)")
+                    .HasColumnName("outcome");
+
+                b.Property<string>("ReasonCode")
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)")
+                    .HasColumnName("reason_code");
+
+                b.Property<string>("Verdicts")
+                    .HasColumnType("jsonb")
+                    .HasColumnName("verdicts");
+
+                b.HasKey("RawOfferId");
+
+                b.ToTable("offer_criteria_checks", (string?)null);
+            });
+
         modelBuilder.Entity("JobRadar.Core.Storage.OfferEmbedding", b =>
             {
                 b.Property<long>("OfferId")
@@ -529,6 +574,10 @@ partial class AddCvVersionRetrySchedule
                     .HasColumnType("timestamp with time zone")
                     .HasColumnName("created_at");
 
+                b.Property<string>("Criteria")
+                    .HasColumnType("jsonb")
+                    .HasColumnName("criteria");
+
                 b.Property<string>("DisplayName")
                     .IsRequired()
                     .HasMaxLength(100)
@@ -566,6 +615,10 @@ partial class AddCvVersionRetrySchedule
                 b.Property<int?>("OffersRead")
                     .HasColumnType("integer")
                     .HasColumnName("offers_read");
+
+                b.Property<DateTimeOffset?>("RunRequestedAt")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("run_requested_at");
 
                 b.Property<DateTimeOffset>("UpdatedAt")
                     .HasColumnType("timestamp with time zone")
@@ -910,6 +963,15 @@ partial class AddCvVersionRetrySchedule
                 b.HasOne("JobRadar.Core.Storage.RawOffer", null)
                     .WithOne()
                     .HasForeignKey("JobRadar.Core.Storage.Offer", "RawOfferId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+            });
+
+        modelBuilder.Entity("JobRadar.Core.Storage.OfferCriteriaCheck", b =>
+            {
+                b.HasOne("JobRadar.Core.Storage.RawOffer", null)
+                    .WithOne()
+                    .HasForeignKey("JobRadar.Core.Storage.OfferCriteriaCheck", "RawOfferId")
                     .OnDelete(DeleteBehavior.Restrict)
                     .IsRequired();
             });

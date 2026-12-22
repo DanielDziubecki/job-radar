@@ -92,6 +92,12 @@ public sealed partial class CvTailoringHostedService(
     /// <summary>One poll: every queued or retry-due version, one at a time, while the gates stay open.</summary>
     internal async Task ProcessDueAsync(CancellationToken cancellationToken)
     {
+        // A closed guard touches nothing, not even the database.
+        if (!guard.Evaluate().IsOpen)
+        {
+            return;
+        }
+
         List<VersionKey> due;
         var scope = scopes.CreateAsyncScope();
         await using (scope.ConfigureAwait(false))

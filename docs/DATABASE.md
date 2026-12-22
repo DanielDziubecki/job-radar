@@ -160,7 +160,18 @@ The Ready payload contract (written by the job runner, M1-T6; read by the downlo
 - `Ready`: `result_text` (`text`, the tailored CV) and `evidence` (`jsonb`, an array of exact excerpts of
   `source_text`, in output order) set; `source_text` and `failure_reason` null.
 - `Failed` (final): `failure_reason` set (a fixed code, at most 100 characters, never model output); `source_text`,
-  `result_text` and `evidence` null.
+  `result_text`, `evidence` and `next_attempt_at` null.
+- `Failed` (retry scheduled, `AddCvVersionRetrySchedule`): as final, but `source_text` kept and `next_attempt_at` set
+  to the earliest retry time. Readers that only show `status` treat both alike.
+
+The worker's `CvTailoringHostedService` polls this table on its own (not on the digest schedule). For each
+`Generating` or retry-due row, while the guard is open and the tailoring cost approval holds, it takes a per-version
+session advisory lock and commits `attempts + 1` (the attempt's reservation: committed attempts of rows queued in the
+last 31 days must stay below the approved `TailoringAttemptsPerMonth`) before it reads `source_text` or sends. A
+transient failure (no HTTP status, 408, 429, 5xx) schedules the next attempt 1 minute after the first and 5 minutes
+after the second; at most 3 attempts. A `Generating` row with `attempts > 0` that nobody holds the lock for was
+interrupted: it is recorded `Failed` (`attempt_interrupted`) without replaying the call, with the remaining wait
+below the cap. Outcome updates are conditioned on `attempts`, so a stale worker can't overwrite a newer attempt.
 
 ## The owner's material: `owner_material`
 
