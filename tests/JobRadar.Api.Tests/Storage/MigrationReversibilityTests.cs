@@ -10,7 +10,8 @@ namespace JobRadar.Api.Tests.Storage;
 
 public sealed class MigrationReversibilityTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
-    private static readonly string[] LatestTables = ["cost_approvals", "cv_versions", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offer_sources", "offers", "owner_cv", "owner_material", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
+    private static readonly string[] LatestTables = ["cost_approvals", "cv_versions", "digest_feedback", "digest_items", "digests", "material_chunks", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offer_sources", "offers", "owner_cv", "owner_material", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
+    private static readonly string[] OfferSourcesTables = ["cost_approvals", "cv_versions", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offer_sources", "offers", "owner_cv", "owner_material", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
     private static readonly string[] CvVersionsTables = ["cost_approvals", "cv_versions", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_material", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
     private static readonly string[] OwnerMaterialTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_material", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
     private static readonly string[] PgvectorTables = ["cost_approvals", "digest_feedback", "digest_items", "digests", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offers", "owner_cv", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
@@ -797,8 +798,8 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
 
         await MigrateToAsync(connectionString, "AddOfferSources");
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(OfferSourcesTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(17, await HistoryCountAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryTableRowSnapshotWithMaterialAsync(connectionString));
         var addedColumns = (await SchemaColumnsAsync(connectionString)).Except(schemaBefore).ToList();
         Assert.Equal(13, addedColumns.Count);
@@ -822,8 +823,8 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
 
         await MigrateToAsync(connectionString, "AddOfferSources");
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(OfferSourcesTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(17, await HistoryCountAsync(connectionString));
         Assert.Equal(0L, await OfferSourceCountAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryTableRowSnapshotWithMaterialAsync(connectionString));
     }
@@ -861,6 +862,129 @@ public sealed class MigrationReversibilityTests(PostgresContainerFixture postgre
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync();
         await using var command = new NpgsqlCommand("SELECT count(*) FROM offer_sources", connection);
+        return Assert.IsType<long>(await command.ExecuteScalarAsync());
+    }
+
+    // ---- #137 AC3: AddMaterialChunks adds and drops only material_chunks ------------------------------------
+
+    private static readonly string[] MaterialChunkColumns =
+    [
+        "id int8 NO", "source_kind varchar NO", "source_id int8 NO", "ordinal int4 NO", "text text NO",
+        "text_hash bpchar NO", "model text NO", "embedding _float4 NO", "embedded_at timestamptz NO",
+    ];
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddMaterialChunksDropsOnlyItsTableAndReapplyingRecreatesItEmpty()
+    {
+        // Seed the predecessor (AddOfferSources) before Up so the snapshot also exposes any change Up made itself.
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddOfferSources");
+        Assert.Equal(OfferSourcesTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(17, await HistoryCountAsync(connectionString));
+        await SeedEveryTableWithSearchEmbeddingsAsync(connectionString);
+        await SeedProfileEmbeddingAsync(connectionString);
+        await ExecuteAsync(connectionString, "UPDATE pipeline_scheduler SET paused = true, last_run_started_at = now();");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO owner_material (kind, title, body, updated_at) VALUES ('Project', 'Fictional project.', 'Fictional project body.', now()), "
+            + "('Note', 'Fictional note.', 'Fictional note body.', now());");
+        await ExecuteAsync(connectionString,
+            "INSERT INTO cv_versions (offer_id, upload_id, status, source_text, queued_at) "
+            + "SELECT 1, upload_id, 'Generating', 'Fictional text.', now() FROM owner_cv;");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO offer_sources (display_name, archive_key, kind, url, filter, enabled, created_at, updated_at) "
+            + "VALUES ('Board', 'src-333333333333', 'Rss', 'https://example.test/feed', NULL, true, now(), now());");
+        var rowsBefore = await EveryTableRowSnapshotWithSourcesAsync(connectionString);
+        var schemaBefore = await SchemaColumnsAsync(connectionString);
+
+        await MigrateToAsync(connectionString, "AddMaterialChunks");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryTableRowSnapshotWithSourcesAsync(connectionString));
+        var addedColumns = (await SchemaColumnsAsync(connectionString)).Except(schemaBefore).ToList();
+        Assert.All(addedColumns, column => Assert.StartsWith("material_chunks.", column, StringComparison.Ordinal));
+        Assert.Equal(schemaBefore, (await SchemaColumnsAsync(connectionString)).Where(c => !c.StartsWith("material_chunks.", StringComparison.Ordinal)).ToList());
+        Assert.Equal(MaterialChunkColumns, await RowsAsync(connectionString,
+            "SELECT column_name || ' ' || udt_name || ' ' || is_nullable FROM information_schema.columns "
+            + "WHERE table_schema = 'public' AND table_name = 'material_chunks' ORDER BY ordinal_position"));
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO material_chunks (source_kind, source_id, ordinal, text, text_hash, model, embedding, embedded_at) "
+            + $"VALUES ('Cv', 1, 0, 'Fictional CV chunk.', '{new string('a', 64)}', 'test/embedding-model', '{{0.5,0.25}}', now()), "
+            + $"('Material', 1, 0, 'Fictional material chunk.', '{new string('b', 64)}', 'test/embedding-model', '{{0.125}}', now());");
+        Assert.Equal(2L, await MaterialChunkCountAsync(connectionString));
+        var duplicate = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(
+            connectionString,
+            "INSERT INTO material_chunks (source_kind, source_id, ordinal, text, text_hash, model, embedding, embedded_at) "
+            + $"VALUES ('Cv', 1, 0, 'Another fictional chunk.', '{new string('c', 64)}', 'test/embedding-model', '{{1}}', now());"));
+        Assert.Equal(PostgresErrorCodes.UniqueViolation, duplicate.SqlState);
+
+        await MigrateToAsync(connectionString, "AddOfferSources");
+
+        Assert.Equal(OfferSourcesTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(17, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryTableRowSnapshotWithSourcesAsync(connectionString));
+
+        await MigrateToAsync(connectionString, "AddMaterialChunks");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(0L, await MaterialChunkCountAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryTableRowSnapshotWithSourcesAsync(connectionString));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AMaterialChunkRowWithAnotherSourceKindIsRejectedByTheCheck()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(
+            connectionString,
+            "INSERT INTO material_chunks (source_kind, source_id, ordinal, text, text_hash, model, embedding, embedded_at) "
+            + $"VALUES ('Other', 1, 0, 'Fictional chunk.', '{new string('a', 64)}', 'test/embedding-model', '{{0.5}}', now());"));
+
+        Assert.Equal(PostgresErrorCodes.CheckViolation, error.SqlState);
+        Assert.Equal(0L, await MaterialChunkCountAsync(connectionString));
+    }
+
+    /// <summary>Every column of every row of the seventeen tables AddMaterialChunks must keep.</summary>
+    private static async Task<List<string>> EveryTableRowSnapshotWithSourcesAsync(string connectionString)
+    {
+        var rows = await RowsAsync(
+            connectionString,
+            """
+            SELECT 'raw ' || to_jsonb(r)::text FROM raw_offers r
+            UNION ALL SELECT 'offer ' || to_jsonb(o)::text FROM offers o
+            UNION ALL SELECT 'range ' || to_jsonb(s)::text FROM offer_salary_ranges s
+            UNION ALL SELECT 'extraction ' || to_jsonb(e)::text FROM offer_extractions e
+            UNION ALL SELECT 'embedding ' || to_jsonb(m)::text FROM offer_embeddings m
+            UNION ALL SELECT 'score ' || to_jsonb(c)::text FROM offer_scores c
+            UNION ALL SELECT 'digest ' || to_jsonb(d)::text FROM digests d
+            UNION ALL SELECT 'item ' || to_jsonb(i)::text FROM digest_items i
+            UNION ALL SELECT 'feedback ' || to_jsonb(f)::text FROM digest_feedback f
+            UNION ALL SELECT 'approval ' || to_jsonb(a)::text FROM cost_approvals a
+            UNION ALL SELECT 'profile ' || to_jsonb(p)::text FROM owner_profile p
+            UNION ALL SELECT 'cv ' || to_jsonb(v)::text FROM owner_cv v
+            UNION ALL SELECT 'cv_version ' || to_jsonb(cv)::text FROM cv_versions cv
+            UNION ALL SELECT 'material ' || to_jsonb(mat)::text FROM owner_material mat
+            UNION ALL SELECT 'source ' || to_jsonb(os)::text FROM offer_sources os
+            UNION ALL SELECT 'scheduler ' || to_jsonb(ps)::text FROM pipeline_scheduler ps
+            UNION ALL SELECT 'profile_embedding ' || to_jsonb(pe)::text FROM profile_embeddings pe
+            ORDER BY 1
+            """);
+        Assert.Equal(21, rows.Count);
+        return rows;
+    }
+
+    private static async Task<long> MaterialChunkCountAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT count(*) FROM material_chunks", connection);
         return Assert.IsType<long>(await command.ExecuteScalarAsync());
     }
 
