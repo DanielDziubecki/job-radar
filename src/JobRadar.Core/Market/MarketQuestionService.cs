@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using JobRadar.Core.Llm;
+using JobRadar.Core.Storage;
 using JobRadar.Core.Telemetry;
 using Microsoft.Agents.AI.Workflows;
 using Microsoft.Extensions.AI;
@@ -19,12 +20,15 @@ public sealed record MarketStepClients(IChatClient Classify, IChatClient Filters
 /// typed <see cref="MarketAggregates"/>) → rerank (lookups only) → answer → <see cref="MarketCitationValidator"/>.
 /// Only claims citing a retrieved offer URL or an SQL result id survive; aggregate numbers are rendered from the typed
 /// SQL results with the invariant culture, never from model text. Too little evidence, or no surviving claim, gives
-/// NotEnoughData. Spans carry the step, prompt name/version/source, counts, status, error type and token and cost usage
+/// NotEnoughData. The owner's language (<see cref="AppSettingsStore"/>; none stored means Polish) is read once per
+/// question, by the answer step, and sent to that step only as <c>language</c> ('pl' or 'en') so its claims are written
+/// in it. Spans carry the step, prompt name/version/source, counts, status, error type and token and cost usage
 /// (per model step, summed on the ask span); never question, prompt, model or offer text. The workflow's own telemetry is not enabled.
 /// </summary>
 public sealed class MarketQuestionService(
     IHybridRetriever retriever,
     MarketAggregates aggregates,
+    AppSettingsStore settings,
     IPromptProvider prompts,
     MarketStepClients clients,
     IOptions<MarketOptions> options,
@@ -309,9 +313,11 @@ public sealed class MarketQuestionService(
     private async ValueTask<MarketAnswer> AnswerAsync(MarketRun run, UsageTotals usage, CancellationToken cancellationToken)
     {
         var sqlResults = run.SqlResults;
+        var language = await settings.GetLanguageAsync(cancellationToken).ConfigureAwait(false) ?? AppLanguage.Pl;
         var reply = await CallAsync(clients.Answer, usage, EmbeddedPrompts.MarketAnswer, new
         {
             question = run.Question,
+            language = AppSettingsStore.ToCode(language),
             offers = run.Offers.Select(o => new { url = o.Url, title = o.Title, company = o.Company, snippet = o.Snippet }),
             sqlResults = sqlResults.Select((t, i) => new { id = MarketCitationValidator.SqlId(i), title = t.Title, columns = t.Columns, rows = t.Rows }),
         }, cancellationToken).ConfigureAwait(false);
