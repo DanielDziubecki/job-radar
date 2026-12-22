@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -46,6 +47,7 @@ public sealed partial class CvUploadEndpointTests(PostgresContainerFixture postg
         var db = await postgres.CreateMigratedDatabaseAsync();
         await using var google = new FakeGoogle();
         await using var host = await CvHost.StartAsync(db, google);
+        await SetLanguageAsync(db, "en");
         var pdf = CvFixtures.Pdf("Fictional engineer builds synthetic pipelines");
 
         using var upload = await host.UploadAsync("fictional-cv.pdf", pdf);
@@ -67,8 +69,8 @@ public sealed partial class CvUploadEndpointTests(PostgresContainerFixture postg
         Assert.Equal(HttpStatusCode.OK, page.StatusCode);
         Assert.Contains(">fictional-cv.pdf</h2>", html, StringComparison.Ordinal);
         Assert.Contains("<dt>Type</dt><dd>PDF</dd>", html, StringComparison.Ordinal);
-        Assert.Contains($"<dt>Size</dt><dd>{SizeText(pdf.LongLength)}</dd>", html, StringComparison.Ordinal);
-        Assert.Contains(uploadedAt.UtcDateTime.ToString("d MMM yyyy, HH:mm", System.Globalization.CultureInfo.InvariantCulture) + " UTC", html, StringComparison.Ordinal);
+        Assert.Contains($"<dt>Size</dt><dd>{EnglishSizeText(pdf.LongLength)}</dd>", html, StringComparison.Ordinal);
+        Assert.Contains(uploadedAt.UtcDateTime.ToString("d MMM yyyy, HH:mm", English) + " UTC", html, StringComparison.Ordinal);
     }
 
     // ---- AC2: a DOCX upload replaces the PDF ------------------------------------------------------------------------
@@ -80,6 +82,7 @@ public sealed partial class CvUploadEndpointTests(PostgresContainerFixture postg
         var db = await postgres.CreateMigratedDatabaseAsync();
         await using var google = new FakeGoogle();
         await using var host = await CvHost.StartAsync(db, google);
+        await SetLanguageAsync(db, "en");
         using (var first = await host.UploadAsync("first.pdf", CvFixtures.Pdf("Fictional first version")))
         {
             Assert.Equal(HttpStatusCode.OK, first.StatusCode);
@@ -101,7 +104,7 @@ public sealed partial class CvUploadEndpointTests(PostgresContainerFixture postg
         Assert.True(row.UploadedAt > before.UploadedAt, "the replacing upload kept the earlier upload time");
         Assert.Contains(">second-version.docx</h2>", html, StringComparison.Ordinal);
         Assert.Contains("<dt>Type</dt><dd>DOCX</dd>", html, StringComparison.Ordinal);
-        Assert.Contains($"<dt>Size</dt><dd>{SizeText(docx.LongLength)}</dd>", html, StringComparison.Ordinal);
+        Assert.Contains($"<dt>Size</dt><dd>{EnglishSizeText(docx.LongLength)}</dd>", html, StringComparison.Ordinal);
         Assert.DoesNotContain("first.pdf", html, StringComparison.Ordinal);
     }
 
@@ -368,6 +371,7 @@ public sealed partial class CvUploadEndpointTests(PostgresContainerFixture postg
         var railway = new FixedEnvironmentVariables(new Dictionary<string, string> { [PrivateDataGuard.EnvironmentNameVariable] = railwayEnvironment });
         await using var host = await CvHost.StartAsync(db, google, extractor: extractor, railway: railway, privateDataEnabled: enabled);
         await SeedThroughSqlAsync(db, $"{canary}.pdf");
+        await SetLanguageAsync(db, "en");
 
         var before = await RowJsonAsync(db);
         var token = await host.TokenAsync("/digests/latest");
@@ -496,12 +500,37 @@ public sealed partial class CvUploadEndpointTests(PostgresContainerFixture postg
             .Where(s => s.Attributes.TryGetValue("url.path", out var path) && path.Text == "/profile/cv"
                 && s.Attributes.TryGetValue("http.request.method", out var method) && method.Text == "POST");
 
-    private static string SizeText(long bytes) => bytes switch
+    private static readonly CultureInfo English = CultureInfo.GetCultureInfo("en-GB");
+
+    private static readonly CultureInfo Polish = CultureInfo.GetCultureInfo("pl-PL");
+
+    /// <summary>The English card's size: 'bytes', whole KB, or MB with a decimal point.</summary>
+    private static string EnglishSizeText(long bytes) => bytes switch
     {
         < 1024 => $"{bytes} bytes",
         < 1024 * 1024 => $"{Math.Max(1, (long)Math.Round(bytes / 1024d))} KB",
-        _ => (bytes / (1024d * 1024d)).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " MB",
+        _ => (bytes / (1024d * 1024d)).ToString("0.0", English) + " MB",
     };
+
+    /// <summary>Stores the owner's language ('pl' or 'en') in app_settings, as the header switch would.</summary>
+    private static async Task SetLanguageAsync(string db, string language)
+    {
+        await using var connection = new NpgsqlConnection(db);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "INSERT INTO app_settings (id, language, updated_at) VALUES (1, @language, now()) "
+            + "ON CONFLICT (id) DO UPDATE SET language = EXCLUDED.language, updated_at = EXCLUDED.updated_at;",
+            connection);
+        command.Parameters.AddWithValue("language", language);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>The page with entities decoded, so Polish letters read as written.</summary>
+    private static async Task<(HttpStatusCode Status, string Html)> PageAsync(CvHost host, string path)
+    {
+        using var response = await host.Owner.GetAsync(path);
+        return (response.StatusCode, WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync()));
+    }
 
     /// <summary>A file of <paramref name="length"/> bytes that starts like a PDF (so only its size or parse can refuse it).</summary>
     private static byte[] PdfShaped(int length)
@@ -549,16 +578,21 @@ public sealed partial class CvUploadEndpointTests(PostgresContainerFixture postg
     }
 
     /// <summary>Stores a CV row straight through SQL (as an earlier upload would have), for tests whose host can't upload.</summary>
-    private static async Task SeedThroughSqlAsync(string db, string fileName = "seeded.pdf")
+    private static async Task SeedThroughSqlAsync(
+        string db, string fileName = "seeded.pdf", long sizeBytes = 5, DateTimeOffset? uploadedAt = null, string contentType = "Pdf", string text = "Fictional seeded text.")
     {
         await using var connection = new NpgsqlConnection(db);
         await connection.OpenAsync();
         await using var command = new NpgsqlCommand(
             "INSERT INTO owner_cv (id, content, file_name, extracted_text, content_type, size_bytes, sha256, uploaded_at) "
-            + "VALUES (1, @content, @name, 'Fictional seeded text.', 'Pdf', 5, repeat('a', 64), now());",
+            + "VALUES (1, @content, @name, @text, @type, @size, repeat('a', 64), coalesce(@uploaded, now()));",
             connection);
         command.Parameters.AddWithValue("content", "%PDF-"u8.ToArray());
         command.Parameters.AddWithValue("name", fileName);
+        command.Parameters.AddWithValue("text", text);
+        command.Parameters.AddWithValue("type", contentType);
+        command.Parameters.AddWithValue("size", sizeBytes);
+        command.Parameters.Add(new NpgsqlParameter("uploaded", NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = uploadedAt is { } at ? at : DBNull.Value });
         await command.ExecuteNonQueryAsync();
     }
 
