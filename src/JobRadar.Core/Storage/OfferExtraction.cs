@@ -16,6 +16,12 @@ public enum ExtractionStatus
 /// </summary>
 public sealed class OfferExtraction
 {
+    /// <summary>
+    /// The failure reason of an offer its source's criteria dropped before extraction: recorded Failed with 0 attempts,
+    /// so it is skipped until its content changes. It is a criteria drop, not an extraction failure.
+    /// </summary>
+    public const string CriteriaFailedReason = "criteria_failed";
+
     /// <summary>Creates the outcome row of <paramref name="rawOfferId"/>.</summary>
     public OfferExtraction(long rawOfferId, string contentHash, ExtractionStatus status, int attempts, string? failureReason, decimal? costUsd, DateTimeOffset extractedAt)
     {
@@ -32,7 +38,7 @@ public sealed class OfferExtraction
     /// <summary>Whether the extraction succeeded.</summary>
     public ExtractionStatus Status { get; private set; }
 
-    /// <summary>How many model calls the extraction took.</summary>
+    /// <summary>How many model calls the extraction took; 0 only for a <see cref="CriteriaFailedReason"/> drop.</summary>
     public int Attempts { get; private set; }
 
     /// <summary>A fixed reason code when the extraction failed; never model output.</summary>
@@ -48,7 +54,8 @@ public sealed class OfferExtraction
     public void Record(string contentHash, ExtractionStatus status, int attempts, string? failureReason, decimal? costUsd, DateTimeOffset extractedAt)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(contentHash);
-        ArgumentOutOfRangeException.ThrowIfLessThan(attempts, 1);
+        var criteriaDrop = status == ExtractionStatus.Failed && failureReason == CriteriaFailedReason;
+        ArgumentOutOfRangeException.ThrowIfLessThan(attempts, criteriaDrop ? 0 : 1);
         if (extractedAt.Offset != TimeSpan.Zero)
         {
             throw new ArgumentException("The extraction time must be in UTC.", nameof(extractedAt));

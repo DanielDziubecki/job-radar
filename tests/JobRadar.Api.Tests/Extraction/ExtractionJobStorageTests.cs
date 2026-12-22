@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Criteria;
+using JobRadar.Core.Ingestion;
 using JobRadar.Core.Extraction;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Storage;
@@ -469,7 +471,7 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         var summary = await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
 
         Assert.Empty(fake.Calls);
-        Assert.Equal(new ExtractionRunSummary(0, 0, 0, 0, 0, 0m, 0, null), summary);
+        Assert.Equal(new ExtractionRunSummary(0, 0, 0, 0, 0, 0m, 0, null, 0, 0, 0m), summary);
     }
 
     // ---- AC14: a deferred offer is tried again --------------------------------------------------------
@@ -609,6 +611,259 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         Assert.All(logs.Entries, e => Assert.All(e.AllText(), text => Assert.DoesNotContain(sentinel, text, StringComparison.Ordinal)));
     }
 
+    // ---- M1-T6: offers from a source with criteria are judged before extraction ---------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnOfferWhoseB2BCriterionFailsAtHighProbabilityIsDroppedWithoutAnExtractionCall()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var key = await SeedSourceAsync(db, B2BCriteria());
+        var offer = await SeedAsync(db, "dropped", source: key);
+        var judge = new FakeCriteriaJudge().On(offer.Marker, _ => new CriteriaJudgment([Fails("c1", 0.95), Meets("c2", 0.9)], 0.0004m, null));
+        var fake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(offer, "Engineer").ToJsonString()));
+        await using var services = BuildServices(db, fake, judge: judge);
+
+        var summary = await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Single(judge.Calls);
+        Assert.Empty(fake.Calls);
+        Assert.Equal((1, 0, 0, 1), (summary.Processed, summary.Succeeded, summary.Failed, summary.CriteriaDropped));
+        var check = await CheckOfAsync(db, offer.Id);
+        Assert.NotNull(check);
+        Assert.Equal((CriteriaCheckOutcome.Dropped, offer.ContentHash), (check.Outcome, check.ContentHash));
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var outcome = await context.OfferExtractions.AsNoTracking().SingleAsync(e => e.RawOfferId == offer.Id);
+        Assert.Equal((ExtractionStatus.Failed, "criteria_failed", 0), (outcome.Status, outcome.FailureReason, outcome.Attempts));
+        Assert.False(await context.Offers.AnyAsync(o => o.RawOfferId == offer.Id));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnOfferWhoseB2BCriterionFailsAtLowProbabilityIsCheckedAndExtracted()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var key = await SeedSourceAsync(db, B2BCriteria());
+        var offer = await SeedAsync(db, "kept", source: key);
+        var judge = new FakeCriteriaJudge().On(offer.Marker, _ => new CriteriaJudgment([Fails("c1", 0.6), Unclear("c2", 0.7)], 0m, null));
+        var fake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(offer, "Engineer").ToJsonString()));
+        await using var services = BuildServices(db, fake, judge: judge);
+
+        var summary = await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+
+        var (_, judged) = Assert.Single(judge.Calls);
+        Assert.Equal(["c1", "c2", "c3"], judged.Criteria.Select(c => c.Id));
+        Assert.Single(fake.Calls);
+        Assert.Equal((1, 1, 0), (summary.Processed, summary.Succeeded, summary.CriteriaDropped));
+        var check = await CheckOfAsync(db, offer.Id);
+        Assert.NotNull(check);
+        Assert.Equal(CriteriaCheckOutcome.Checked, check.Outcome);
+        var verdicts = JsonNode.Parse(check.Verdicts!)!.AsArray();
+        Assert.Equal(
+            ["c1:fails:0.6", "c2:unclear:0.7"],
+            verdicts.Select(v => $"{v!["criterion"]}:{v["verdict"]}:{v["probability"]!.GetValue<double>().ToString(System.Globalization.CultureInfo.InvariantCulture)}"));
+        Assert.All(verdicts, v => Assert.Equal(["criterion", "probability", "verdict"], v!.AsObject().Select(p => p.Key).Order(StringComparer.Ordinal)));
+        await using var context = PostgresContainerFixture.NewContext(db);
+        Assert.Equal(ExtractionStatus.Succeeded, (await context.OfferExtractions.AsNoTracking().SingleAsync(e => e.RawOfferId == offer.Id)).Status);
+        Assert.True(await context.Offers.AnyAsync(o => o.RawOfferId == offer.Id));
+    }
+
+    public static TheoryData<string> JudgeFailures => new() { "request_failed", "not_configured", "unknown_shape" };
+
+    [Theory]
+    [MemberData(nameof(JudgeFailures))]
+    [Trait("Category", "Integration")]
+    public async Task AJudgeFailureStoresNotCheckedWithAReasonAndTheOfferIsExtracted(string kind)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var key = await SeedSourceAsync(db, B2BCriteria());
+        var offer = await SeedAsync(db, "unjudged", source: key);
+        var judge = new FakeCriteriaJudge().On(offer.Marker, _ => kind switch
+        {
+            "request_failed" => throw new LlmRequestFailedException(503, "error status"),
+            "not_configured" => new CriteriaJudgment([], 0m, CriteriaJudgeFailure.NotConfigured, Setting: "Llm:Steps:CriteriaJudge:Model"),
+            _ => new CriteriaJudgment([], 0m, CriteriaJudgeFailure.UnknownAnswerShape),
+        });
+        var fake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(offer, "Engineer").ToJsonString()));
+        await using var services = BuildServices(db, fake, judge: judge);
+
+        var summary = await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Equal((1, 1, 0), (summary.Succeeded, summary.CriteriaNotChecked, summary.CriteriaDropped));
+        Assert.Single(fake.Calls);
+        var check = await CheckOfAsync(db, offer.Id);
+        Assert.NotNull(check);
+        Assert.Equal(CriteriaCheckOutcome.NotChecked, check.Outcome);
+        Assert.False(string.IsNullOrWhiteSpace(check.ReasonCode));
+        await using var context = PostgresContainerFixture.NewContext(db);
+        Assert.Equal(ExtractionStatus.Succeeded, (await context.OfferExtractions.AsNoTracking().SingleAsync(e => e.RawOfferId == offer.Id)).Status);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task UnchangedJudgedOffersAreNotJudgedOrExtractedAgainOnTheNextRun()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var key = await SeedSourceAsync(db, B2BCriteria());
+        var dropped = await SeedAsync(db, "dropped", source: key);
+        var checkedOffer = await SeedAsync(db, "checked", source: key);
+        var notChecked = await SeedAsync(db, "not-checked", source: key);
+        var judge = new FakeCriteriaJudge()
+            .On(dropped.Marker, _ => new CriteriaJudgment([Fails("c1", 0.95), Meets("c2", 0.9)], 0m, null))
+            .On(checkedOffer.Marker, _ => new CriteriaJudgment([Meets("c1", 0.9), Meets("c2", 0.9)], 0m, null))
+            .On(notChecked.Marker, _ => new CriteriaJudgment([], 0m, CriteriaJudgeFailure.Unreachable));
+        var fake = new ScriptedChatClient()
+            .On(checkedOffer.Marker, ScriptedAnswer.Reply(Answer(checkedOffer, "Checked").ToJsonString()))
+            .On(notChecked.Marker, ScriptedAnswer.Reply(Answer(notChecked, "Not checked").ToJsonString()));
+        await using var services = BuildServices(db, fake, judge: judge);
+        var job = services.GetRequiredService<IExtractionJob>();
+        await job.RunAsync(CancellationToken.None);
+        var (judgeCalls, modelCalls) = (judge.Calls.Count, fake.Calls.Count);
+        var before = await SnapshotAsync(db);
+        Assert.Contains(before, row => row.StartsWith($"check {dropped.Id} ", StringComparison.Ordinal));
+
+        var summary = await job.RunAsync(CancellationToken.None);
+
+        Assert.Equal((judgeCalls, modelCalls), (judge.Calls.Count, fake.Calls.Count));
+        Assert.Equal((0, 3), (summary.Processed, summary.Skipped));
+        Assert.Equal(before, await SnapshotAsync(db));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ADroppedOfferWithNewContentIsJudgedAgainAndItsCheckReplaced()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var key = await SeedSourceAsync(db, B2BCriteria());
+        var offer = await SeedAsync(db, "rejudged", source: key);
+        var firstJudge = new FakeCriteriaJudge().On(offer.Marker, _ => new CriteriaJudgment([Fails("c1", 0.95), Meets("c2", 0.9)], 0m, null));
+        await using (var first = BuildServices(db, new ScriptedChatClient(), judge: firstJudge))
+        {
+            await first.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+        }
+
+        var updated = await ReingestAsync(db, offer, "now on B2B");
+        var judge = new FakeCriteriaJudge().On(updated.Marker, _ => new CriteriaJudgment([Meets("c1", 0.95), Meets("c2", 0.9)], 0m, null));
+        var fake = new ScriptedChatClient().On(updated.Marker, ScriptedAnswer.Reply(Answer(updated, "Engineer").ToJsonString()));
+        await using var services = BuildServices(db, fake, judge: judge);
+
+        await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Contains(updated.Marker, Assert.Single(judge.Calls).OfferText, StringComparison.Ordinal);
+        var check = await CheckOfAsync(db, offer.Id);
+        Assert.NotNull(check);
+        Assert.Equal((CriteriaCheckOutcome.Checked, updated.ContentHash), (check.Outcome, check.ContentHash));
+        Assert.Single(fake.Calls);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task OffersFromConfiguredSourcesSourcesWithoutCriteriaAndSalaryOnlySourcesAreNotJudged()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var noCriteria = await SeedSourceAsync(db, null);
+        var salaryOnly = await SeedSourceAsync(db, new SourceCriteria(
+            [new SourceCriterion("c1", SourceCriterionKind.SalaryFloor, "At least 150 PLN per hour", new SalaryFloor(150m, "PLN", SalaryPeriod.Hour))]));
+        var configured = await SeedAsync(db, "configured");
+        var plain = await SeedAsync(db, "plain", source: noCriteria);
+        var salary = await SeedAsync(db, "salary", source: salaryOnly);
+        var judge = new FakeCriteriaJudge();
+        var fake = new ScriptedChatClient()
+            .On(configured.Marker, ScriptedAnswer.Reply(Answer(configured, "A").ToJsonString()))
+            .On(plain.Marker, ScriptedAnswer.Reply(Answer(plain, "B").ToJsonString()))
+            .On(salary.Marker, ScriptedAnswer.Reply(Answer(salary, "C").ToJsonString()));
+        await using var services = BuildServices(db, fake, judge: judge);
+
+        var summary = await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Empty(judge.Calls);
+        Assert.Equal((3, 3, 0, 0), (summary.Processed, summary.Succeeded, summary.CriteriaDropped, summary.CriteriaNotChecked));
+        Assert.Equal(3, fake.Calls.Count);
+        Assert.All(fake.Calls, call => Assert.Equal(ExtractionJob.SystemPrompt, call.Messages[0].Text));
+        await using var context = PostgresContainerFixture.NewContext(db);
+        Assert.Equal(0, await context.OfferCriteriaChecks.CountAsync());
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheRunCostIncludesTheJudgesReportedCostAndTheSummaryLogCarriesTheCriteriaCounts()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var key = await SeedSourceAsync(db, B2BCriteria());
+        var offer = await SeedAsync(db, "costed", source: key);
+        var judge = new FakeCriteriaJudge().On(offer.Marker, _ => new CriteriaJudgment([Meets("c1", 0.9), Meets("c2", 0.9)], 0.0004m, null));
+        var fake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(offer, "Engineer").ToJsonString(), 0.001));
+        var logs = new CollectingLoggerProvider();
+        await using var services = BuildServices(db, fake, logs: logs, judge: judge);
+
+        var summary = await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Equal(0.0014m, summary.TotalCostUsd);
+        Assert.Equal(0.0004m, summary.CriteriaJudgeCostUsd);
+        Assert.Equal(0.0004m, (await CheckOfAsync(db, offer.Id))?.CostUsd);
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            Assert.Equal(0.001m, (await context.OfferExtractions.AsNoTracking().SingleAsync(e => e.RawOfferId == offer.Id)).CostUsd);
+        }
+
+        var info = Assert.Single(logs.Entries, e => e.Level == LogLevel.Information && e.State.Any(p => p.Key == "CriteriaJudgeCostUsd"));
+        var state = info.State.ToDictionary(p => p.Key, p => p.Value);
+        Assert.Equal(0, state["CriteriaDropped"]);
+        Assert.Equal(0, state["CriteriaNotChecked"]);
+        Assert.Equal(0.0004m, state["CriteriaJudgeCostUsd"]);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task NoOfferOrCriterionTextAppearsInLogsOrSpansAndTheDroppedSpanCarriesTheCriteriaOutcome()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var criterionMarker = $"criterion-marker-{Guid.NewGuid():N}";
+        var key = await SeedSourceAsync(db, B2BCriteria($"B2B contract {criterionMarker}"));
+        var dropped = await SeedAsync(db, "dropped", source: key);
+        var unjudged = await SeedAsync(db, "unjudged", source: key);
+        var judge = new FakeCriteriaJudge()
+            .On(dropped.Marker, _ => new CriteriaJudgment([Fails("c1", 0.95), Meets("c2", 0.9)], 0m, null))
+            .On(unjudged.Marker, _ => new CriteriaJudgment([], 0m, CriteriaJudgeFailure.Unreachable));
+        var fake = new ScriptedChatClient().On(unjudged.Marker, ScriptedAnswer.Reply(Answer(unjudged, "Engineer").ToJsonString()));
+        var exporter = new CollectingExporter();
+        IReadOnlyList<Activity> spans;
+        using var tracing = Sdk.CreateTracerProviderBuilder()
+            .AddSource(JobRadarActivitySources.Name)
+            .AddProcessor(new SimpleActivityExportProcessor(exporter))
+            .Build();
+        var logs = new CollectingLoggerProvider();
+        await using var services = BuildServices(db, fake, logs: logs, judge: judge);
+
+        using (var run = new Activity("extraction-criteria-test-run"))
+        {
+            run.ActivityTraceFlags = ActivityTraceFlags.Recorded;
+            run.Start();
+            await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+            run.Stop();
+            tracing.ForceFlush();
+            spans = [.. exporter.Spans.Where(s => s.TraceId == run.TraceId)];
+        }
+
+        var span = Assert.Single(spans, s => s.OperationName == ExtractionJob.SpanName && Equals(s.GetTagItem("jobradar.raw_offer.id"), dropped.Id));
+        Assert.Equal("Dropped", span.GetTagItem(ExtractionJob.CriteriaOutcomeTag));
+        Assert.Equal(ExtractionJob.FailsHighProbabilityReason, span.GetTagItem(ExtractionJob.CriteriaReasonTag));
+        var markers = new[] { dropped.Marker, unjudged.Marker, criterionMarker };
+        Assert.All(logs.Entries, e => Assert.All(e.AllText(), text => Assert.All(markers, m => Assert.DoesNotContain(m, text, StringComparison.Ordinal))));
+        foreach (var activity in spans)
+        {
+            var texts = new List<string> { activity.DisplayName, activity.StatusDescription ?? string.Empty };
+            texts.AddRange(activity.TagObjects.Select(t => $"{t.Key}={t.Value}"));
+            foreach (var activityEvent in activity.Events)
+            {
+                texts.Add(activityEvent.Name);
+                texts.AddRange(activityEvent.Tags.Select(t => $"{t.Key}={t.Value}"));
+            }
+
+            Assert.All(texts, text => Assert.All(markers, m => Assert.DoesNotContain(m, text, StringComparison.Ordinal)));
+        }
+    }
+
     // ---- helpers ----------------------------------------------------------------------------------------
 
     /// <summary>Keeps every finished span of this test's own tracer provider.</summary>
@@ -629,7 +884,68 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         }
     }
 
-    private sealed record Seeded(long Id, string ExternalId, string Marker, string Url, string Payload, string ContentHash);
+    private sealed record Seeded(long Id, string ExternalId, string Marker, string Url, string Payload, string ContentHash, string Source = Source);
+
+    /// <summary>
+    /// A fake criteria judge scripted per payload marker; it records every call. Unscripted offers get an
+    /// UnknownAnswerShape failure, so a call nobody expected still shows up in <see cref="Calls"/>.
+    /// </summary>
+    private sealed class FakeCriteriaJudge : ICriteriaJudge
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<(string OfferText, SourceCriteria Criteria)> _calls = new();
+        private readonly List<(string Marker, Func<SourceCriteria, CriteriaJudgment> Answer)> _scripts = [];
+
+        public List<(string OfferText, SourceCriteria Criteria)> Calls => [.. _calls];
+
+        public FakeCriteriaJudge On(string marker, Func<SourceCriteria, CriteriaJudgment> answer)
+        {
+            _scripts.Add((marker, answer));
+            return this;
+        }
+
+        public Task<CriteriaJudgment> JudgeAsync(string offerText, SourceCriteria criteria, CancellationToken cancellationToken)
+        {
+            _calls.Enqueue((offerText, criteria));
+            var script = _scripts.FirstOrDefault(s => offerText.Contains(s.Marker, StringComparison.Ordinal));
+            return Task.FromResult(script.Answer is null
+                ? new CriteriaJudgment([], 0m, CriteriaJudgeFailure.UnknownAnswerShape)
+                : script.Answer(criteria));
+        }
+    }
+
+    private static CriterionVerdict Fails(string id, double probability) =>
+        new(id, CriterionVerdictStatus.Answered, CriterionAnswer.Fails, new CriterionProbabilities(1 - probability, probability, 0));
+
+    private static CriterionVerdict Meets(string id, double probability) =>
+        new(id, CriterionVerdictStatus.Answered, CriterionAnswer.Meets, new CriterionProbabilities(probability, 1 - probability, 0));
+
+    private static CriterionVerdict Unclear(string id, double probability) =>
+        new(id, CriterionVerdictStatus.Answered, CriterionAnswer.Unclear, new CriterionProbabilities(0, 1 - probability, probability));
+
+    /// <summary>B2B contract (c1), remote work (c2) and a salary floor (c3); the floor is never sent to the judge.</summary>
+    private static SourceCriteria B2BCriteria(string description = "B2B contract") => new(
+    [
+        new SourceCriterion("c1", SourceCriterionKind.Contract, description),
+        new SourceCriterion("c2", SourceCriterionKind.WorkMode, "Remote work"),
+        new SourceCriterion("c3", SourceCriterionKind.SalaryFloor, "At least 150 PLN per hour", new SalaryFloor(150m, "PLN", SalaryPeriod.Hour)),
+    ]);
+
+    /// <summary>Saves a managed justjoin.it source with <paramref name="criteria"/> (null: none) and returns its archive key.</summary>
+    private static async Task<string> SeedSourceAsync(string connectionString, SourceCriteria? criteria, bool enabled = true)
+    {
+        var key = OfferSource.NewArchiveKey();
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        context.OfferSources.Add(new OfferSource(
+            "Test board", key, OfferSource.JustJoinItKind, "https://justjoin.it/", "made-up filter", enabled, DateTimeOffset.UtcNow, criteria?.ToJson()));
+        await context.SaveChangesAsync();
+        return key;
+    }
+
+    private static async Task<OfferCriteriaCheck?> CheckOfAsync(string connectionString, long rawOfferId)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        return await context.OfferCriteriaChecks.AsNoTracking().SingleOrDefaultAsync(c => c.RawOfferId == rawOfferId);
+    }
 
     private static ServiceProvider BuildServices(
         string connectionString,
@@ -637,7 +953,8 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         int? maxAttempts = null,
         CollectingLoggerProvider? logs = null,
         RecordingHttpHandler? langfuse = null,
-        Dictionary<string, string?>? extraSettings = null)
+        Dictionary<string, string?>? extraSettings = null,
+        ICriteriaJudge? judge = null)
     {
         var settings = new Dictionary<string, string?>();
         if (maxAttempts is { } attempts)
@@ -657,6 +974,7 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         services.AddScoped<IRawOfferStore, RawOfferStore>();
         services.AddSingleton(TimeProvider.System);
         services.AddKeyedSingleton(LlmSteps.Extraction, extraction);
+        services.AddSingleton(judge ?? new FakeCriteriaJudge());
         services.AddJobRadarExtraction(configuration);
         if (langfuse is not null)
         {
@@ -675,13 +993,13 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
     };
 
     /// <summary>Saves a synthetic raw offer through <see cref="IRawOfferStore"/>; its payload carries a unique marker and its URL.</summary>
-    private static async Task<Seeded> SeedAsync(string connectionString, string label, string extra = "")
+    private static async Task<Seeded> SeedAsync(string connectionString, string label, string extra = "", string source = Source)
     {
         var externalId = $"{label}-{Guid.NewGuid():N}";
         var marker = $"marker-{Guid.NewGuid():N}";
         var url = $"https://example.test/offers/{externalId}";
         var payload = $$"""{ "externalId": "{{externalId}}", "url": "{{url}}", "content": "Made-up offer for tests {{marker}}. {{extra}}" }""";
-        return await SaveAsync(connectionString, externalId, marker, url, payload);
+        return await SaveAsync(connectionString, externalId, marker, url, payload, source);
     }
 
     /// <summary>Saves new content under the same raw offer, as ingestion does when an offer changes.</summary>
@@ -690,18 +1008,18 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         var marker = $"marker-{Guid.NewGuid():N}";
         var url = newUrl ?? offer.Url;
         var payload = $$"""{ "externalId": "{{offer.ExternalId}}", "url": "{{url}}", "content": "Made-up offer for tests {{marker}}, {{change}}." }""";
-        var saved = await SaveAsync(connectionString, offer.ExternalId, marker, url, payload);
+        var saved = await SaveAsync(connectionString, offer.ExternalId, marker, url, payload, offer.Source);
         Assert.Equal(offer.Id, saved.Id);
         return saved;
     }
 
-    private static async Task<Seeded> SaveAsync(string connectionString, string externalId, string marker, string url, string payload)
+    private static async Task<Seeded> SaveAsync(string connectionString, string externalId, string marker, string url, string payload, string source = Source)
     {
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
         await using var context = PostgresContainerFixture.NewContext(connectionString);
-        var raw = new RawOffer(Source, externalId, DateTimeOffset.UtcNow, payload, hash);
+        var raw = new RawOffer(source, externalId, DateTimeOffset.UtcNow, payload, hash);
         await new RawOfferStore(context).SaveAsync(raw, CancellationToken.None);
-        return new Seeded(raw.Id, externalId, marker, url, payload, hash);
+        return new Seeded(raw.Id, externalId, marker, url, payload, hash, source);
     }
 
     private static JsonObject Answer(Seeded offer, string title) => new()
@@ -792,6 +1110,8 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         await using var context = PostgresContainerFixture.NewContext(connectionString);
         rows.AddRange((await context.OfferExtractions.AsNoTracking().OrderBy(e => e.RawOfferId).ToListAsync())
             .Select(e => $"extraction {e.RawOfferId} {e.ContentHash} {e.Status} {e.Attempts} {e.FailureReason} {e.CostUsd} {e.ExtractedAt:O}"));
+        rows.AddRange((await context.OfferCriteriaChecks.AsNoTracking().OrderBy(c => c.RawOfferId).ToListAsync())
+            .Select(c => $"check {c.RawOfferId} {c.ContentHash} {c.Outcome} {c.Verdicts} {c.ReasonCode} {c.CostUsd} {c.CheckedAt:O}"));
         return rows;
     }
 

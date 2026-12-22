@@ -12,6 +12,7 @@ code compares it after extraction.
 | `Llm:Steps:CriteriaJudge:Model` | The model, pinned to `typesafe/jev-1.14-20261014` in the worker's `appsettings.json`. Blank means `NotConfigured`. |
 | `Llm:Limits:CriteriaJudge:MaxInputTokens` | The largest request body in UTF-8 bytes (default 16000). A larger body is not sent (`InputTooLarge`); the offer is never shortened. |
 | `Llm:BaseUrl` | Only its scheme and host are used; the path is always `/api/alpha/decisions`. |
+| `Criteria:DropProbability` | The lowest 'fails' probability that drops an offer before extraction (`CriteriaDropRule`), in (0, 1], default 0.9. |
 
 The key comes from `ILlmApiKeyProvider` (`Llm__ApiKey`), as for every other OpenRouter call.
 
