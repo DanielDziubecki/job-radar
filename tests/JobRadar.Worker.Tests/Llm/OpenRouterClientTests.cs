@@ -1349,6 +1349,54 @@ public sealed class OpenRouterClientTests
         AssertFailedWithoutSentinel(host, error, "chat", cv);
     }
 
+    // ---- #140 AC10: the application helper step ---------------------------------------------------------
+
+    [Fact]
+    public async Task AMarkedApplicationHelperRequestUsesItsOwnModelWithZdrAndDeny()
+    {
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:Steps:ApplicationHelper:Model"] = "test/helper" });
+
+        await host.Chat(LlmSteps.ApplicationHelper).GetResponseAsync("Synthetic material chunk", new ChatOptions().WithProfileData());
+
+        var request = Assert.Single(host.Handler.Requests);
+        Assert.Equal("test/helper", Body(request).GetProperty("model").GetString());
+        Assert.Equal(4096, Body(request).GetProperty("max_tokens").GetInt32());
+        AssertPrivacyPolicy(request);
+        Assert.DoesNotContain(LlmProfileData.MarkerKey, request.Body, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnmarkedApplicationHelperRequestIsRefusedBeforeSending(bool withOptions)
+    {
+        var material = Sentinel("material");
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:Steps:ApplicationHelper:Model"] = "test/helper" });
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            host.Chat(LlmSteps.ApplicationHelper).GetResponseAsync($"Synthetic material {material}", withOptions ? new ChatOptions() : null));
+
+        Assert.Contains(LlmSteps.ApplicationHelper, error.Message, StringComparison.Ordinal);
+        Assert.Contains(LlmProfileData.MarkerKey, error.Message, StringComparison.Ordinal);
+        Assert.Empty(host.Handler.Requests);
+        host.AssertNowhere(material);
+    }
+
+    [Fact]
+    public async Task ABlankApplicationHelperModelThrowsNamingItsSettingAndSendsNothing()
+    {
+        var material = Sentinel("material");
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:Steps:ApplicationHelper:Model"] = " " });
+
+        var error = await Assert.ThrowsAsync<LlmNotConfiguredException>(() =>
+            host.Chat(LlmSteps.ApplicationHelper).GetResponseAsync($"Synthetic material {material}", new ChatOptions().WithProfileData()));
+
+        Assert.Equal("Llm:Steps:ApplicationHelper:Model", error.Setting);
+        Assert.Contains("Llm:Steps:ApplicationHelper:Model", error.Message, StringComparison.Ordinal);
+        Assert.Empty(host.Handler.Requests);
+        host.AssertNowhere(material);
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------
 
     private static string Sentinel(string label) => $"{label}-sentinel-{Guid.NewGuid():N}";
