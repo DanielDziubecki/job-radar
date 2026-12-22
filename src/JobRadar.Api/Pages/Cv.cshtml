@@ -1,32 +1,33 @@
 @page "/cv"
 @model CvModel
 @using System.Globalization
+@inject Microsoft.AspNetCore.Mvc.Localization.IViewLocalizer L
 @{
-    ViewData["Title"] = "CV";
+    ViewData["Title"] = L["Title"].Value;
     ViewData["Nav"] = JobRadar.Api.Pages.Digests.DigestNav.Cv;
-    var culture = CultureInfo.InvariantCulture;
+    var invariant = CultureInfo.InvariantCulture;
+    var culture = CultureInfo.CurrentCulture;
     var refused = Model.Refusal is not null;
-    var alert = refused ? CvModel.Refusals[Model.Refusal!] : default;
 }
 @if (Model.State == CvPageState.Locked)
 {
   <div>
-    <p class="eyebrow"><span class="dot" aria-hidden="true"></span>CV · Not available</p>
-    <h1>@CvModel.LockedHeadline</h1>
-    <p class="lead">Private data is read and written only in local Development or in opted-in staging. Here, nothing stored is shown and uploads are refused.</p>
+    <p class="eyebrow"><span class="dot" aria-hidden="true"></span>@L["LockedEyebrow"]</p>
+    <h1>@L["LockedHeadline"]</h1>
+    <p class="lead">@L["LockedLead"]</p>
 
     <section class="panel" aria-labelledby="locked-title">
       <div class="lock-mark" aria-hidden="true">
         <svg viewBox="0 0 24 24" focusable="false"><rect x="5" y="10.5" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="15.5" r="1.25" fill="currentColor"/></svg>
       </div>
-      <span class="panel-label">Current CV</span>
-      <h2 id="locked-title">Not shown here.</h2>
-      <p>The page did not read your CV, so it shows no file, and an upload from here is refused. Open /cv where private data is enabled.</p>
-      <div class="locked-box">CV hidden · uploads refused</div>
+      <span class="panel-label">@L["CurrentCv"]</span>
+      <h2 id="locked-title">@L["LockedTitle"]</h2>
+      <p>@L["LockedText"]</p>
+      <div class="locked-box">@L["LockedBox"]</div>
     </section>
 
     <div class="actions">
-      <a class="btn btn-quiet" href="/">Back to home</a>
+      <a class="btn btn-quiet" href="/">@L["BackHome"]</a>
     </div>
   </div>
 
@@ -37,16 +38,16 @@
         <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
         <circle cx="24" cy="24" r="2.5" fill="currentColor"/>
       </svg>
-      <span class="panel-label" id="usage-title">Why it's locked</span>
+      <span class="panel-label" id="usage-title">@L["LockedWhy"]</span>
     </div>
     <dl class="facts">
       <div>
-        <dt>Where it opens</dt>
-        <dd>Local Development, and staging when it is opted in.</dd>
+        <dt>@L["LockedWhereTitle"]</dt>
+        <dd>@L["LockedWhereText"]</dd>
       </div>
       <div>
-        <dt>Production</dt>
-        <dd>Stays locked until private data is encrypted at rest.</dd>
+        <dt>@L["LockedProductionTitle"]</dt>
+        <dd>@L["LockedProductionText"]</dd>
       </div>
     </dl>
   </aside>
@@ -57,51 +58,51 @@ else
   <div>
     @if (refused)
     {
-      <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>CV · Upload refused</p>
+      <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>@L["EyebrowRefused"]</p>
     }
     else if (current is not null)
     {
-      <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>CV · On file</p>
+      <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>@L["EyebrowOnFile"]</p>
     }
     else
     {
-      <p class="eyebrow"><span class="dot" aria-hidden="true"></span>CV · Not uploaded yet</p>
+      <p class="eyebrow"><span class="dot" aria-hidden="true"></span>@L["EyebrowEmpty"]</p>
     }
     @if (current is null)
     {
-      <h1>Give the radar <em>your CV.</em></h1>
-      <p class="lead">Upload a PDF or DOCX. Its text is read once and kept in your database, so later runs can rank offers against it.</p>
+      <h1>@L["HeadlineEmpty"] <em>@L["HeadlineEmptyAccent"]</em></h1>
+      <p class="lead">@L["LeadEmpty"]</p>
     }
     else
     {
-      <h1>The CV the radar <em>reads you by.</em></h1>
-      <p class="lead">One CV at a time. Upload a new one to replace it; if the new file can't be read, this one stays.</p>
+      <h1>@L["HeadlineOnFile"] <em>@L["HeadlineOnFileAccent"]</em></h1>
+      <p class="lead">@L["LeadOnFile"]</p>
     }
 
     @if (Model.Stored)
     {
       <div class="notice" role="status">
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <p><strong>Stored.</strong> This CV replaced the previous one.</p>
+        <p><strong>@L["StoredTitle"]</strong> @L["StoredText"]</p>
       </div>
     }
     @if (refused)
     {
       <div class="notice notice-stop" role="alert">
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 7v6.5M12 16.6v.1" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
-        <p><strong>@alert.Alert</strong> Your current CV is unchanged.</p>
+        <p><strong>@L["Alert." + Model.Refusal]</strong> @L["Unchanged"]</p>
       </div>
     }
 
     @if (current is null)
     {
       <section class="panel doc-empty" aria-labelledby="doc-name">
-        <span class="panel-label">Current CV</span>
+        <span class="panel-label">@L["CurrentCv"]</span>
         <div class="doc">
           <div class="doc-mark" aria-hidden="true"><span>CV</span></div>
           <div>
-            <h2 class="doc-name" id="doc-name">No CV on file.</h2>
-            <p>Once you upload one, its name, type, size and date appear here.</p>
+            <h2 class="doc-name" id="doc-name">@L["EmptyTitle"]</h2>
+            <p>@L["EmptyText"]</p>
           </div>
         </div>
       </section>
@@ -113,31 +114,32 @@ else
       <section class="panel" aria-labelledby="doc-name">
         @if (refused)
         {
-          <span class="kept"><span class="dot dot-on" aria-hidden="true"></span>Still in use</span>
+          <span class="kept"><span class="dot dot-on" aria-hidden="true"></span>@L["StillInUse"]</span>
         }
         else
         {
-          <span class="panel-label">Current CV</span>
+          <span class="panel-label">@L["CurrentCv"]</span>
         }
         <div class="doc">
           <div class="doc-mark" aria-hidden="true"><span>@type</span></div>
           <div>
             <h2 class="doc-name" id="doc-name">@current.FileName</h2>
             <dl class="doc-meta">
-              <div><dt>Type</dt><dd>@type</dd></div>
-              <div><dt>Size</dt><dd>@CvModel.FormatSize(current.SizeBytes)</dd></div>
-              <div><dt>Uploaded</dt><dd><time datetime="@utc.ToString("yyyy-MM-ddTHH:mm:ssZ", culture)">@(utc.ToString("d MMM yyyy, HH:mm", culture)) UTC</time></dd></div>
+              <div><dt>@L["MetaType"]</dt><dd>@type</dd></div>
+              <div><dt>@L["MetaSize"]</dt><dd>@CvModel.FormatSize(current.SizeBytes, culture, L["BytesUnit"].Value)</dd></div>
+              <div><dt>@L["MetaUploaded"]</dt><dd><time datetime="@utc.ToString("yyyy-MM-ddTHH:mm:ssZ", invariant)">@(utc.ToString("d MMM yyyy, HH:mm", culture)) UTC</time></dd></div>
             </dl>
           </div>
         </div>
       </section>
     }
 
-    <form class="upload" id="cv-form" method="post" action="/profile/cv" enctype="multipart/form-data">
+    <form class="upload" id="cv-form" method="post" action="/profile/cv" enctype="multipart/form-data"
+          data-msg-busy="@L["ScriptBusy"]" data-msg-refused="@L["ScriptRefused"]" data-msg-failed="@L["ScriptFailed"]">
       @Html.AntiForgeryToken()
       <div class="panel">
-        <label class="upload-title" for="cv-file">@(current is null ? "Choose your CV" : "Replace the CV")</label>
-        <p class="upload-hint" id="cv-hint">@(current is null ? "A text PDF or a Word document. Scanned, image-only files can't be read." : "The new file takes this one's place only if its text can be read.")</p>
+        <label class="upload-title" for="cv-file">@(current is null ? L["ChooseTitle"] : L["ReplaceTitle"])</label>
+        <p class="upload-hint" id="cv-hint">@(current is null ? L["ChooseHint"] : L["ReplaceHint"])</p>
         <div class="@(refused ? "well well-invalid" : "well")">
           <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path d="M9 4h10l6 6v18H9z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M19 4v6h6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M17 23v-8m-3.5 3.5L17 15l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
           @if (refused)
@@ -151,11 +153,11 @@ else
         </div>
         <p class="field-error" id="cv-error" @(refused ? string.Empty : "hidden")>
           <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 4.5V9M8 11.4v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-          <span>@(refused ? alert.Short + "." : string.Empty)</span>
+          <span>@(refused ? L["Short." + Model.Refusal].Value + "." : string.Empty)</span>
         </p>
         <div class="upload-foot">
-          <p class="limits" id="cv-limits"><strong>PDF or DOCX</strong> · up to 5 MB · text, not scans</p>
-          <button class="btn btn-primary" type="submit">Upload CV</button>
+          <p class="limits" id="cv-limits"><strong>@L["LimitsFormats"]</strong> @L["LimitsRest"]</p>
+          <button class="btn btn-primary" type="submit">@L["UploadButton"]</button>
         </div>
       </div>
     </form>
@@ -169,25 +171,24 @@ else
         <line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/>
         <circle class="blip" cx="24" cy="24" r="2.5"/>
       </svg>
-      <span class="panel-label" id="usage-title">@(refused ? "Why a file is refused" : "What happens to the file")</span>
+      <span class="panel-label" id="usage-title">@(refused ? L["WhyRefused"] : L["WhatHappens"])</span>
     </div>
     @if (refused)
     {
       <dl class="facts">
-        <div><dt>Not PDF or DOCX</dt><dd>Only PDF and DOCX are read, and the file's content must match its extension.</dd></div>
-        <div><dt>Over 5 MB</dt><dd>The file is too large. Export it without embedded images.</dd></div>
-        <div><dt>Can't be opened</dt><dd>The file is damaged or incomplete. Save it again and retry.</dd></div>
-        <div><dt>No text</dt><dd>A scan or an image-only file. Export it as text.</dd></div>
-        <div><dt>Took too long</dt><dd>Reading stopped after 10 seconds. Try a simpler export.</dd></div>
+        @foreach (var code in CvModel.RefusalCodes)
+        {
+          <div><dt>@L["Short." + code]</dt><dd>@L["Fact." + code]</dd></div>
+        }
       </dl>
     }
     else
     {
       <dl class="facts">
-        <div><dt>Read</dt><dd>Its text is pulled out once, when you upload. Scanned, image-only files have no text and are refused.</dd></div>
-        <div><dt>Kept</dt><dd><strong>One CV.</strong> A new upload replaces it only when it succeeds.</dd></div>
-        <div><dt>Ranking</dt><dd>Later runs will rank offers against its text.</dd></div>
-        <div><dt>Privacy</dt><dd>Stored in your database only. Never written to logs or traces.</dd></div>
+        <div><dt>@L["FactReadTitle"]</dt><dd>@L["FactReadText"]</dd></div>
+        <div><dt>@L["FactKeptTitle"]</dt><dd><strong>@L["FactKeptStrong"]</strong> @L["FactKeptText"]</dd></div>
+        <div><dt>@L["FactRankingTitle"]</dt><dd>@L["FactRankingText"]</dd></div>
+        <div><dt>@L["FactPrivacyTitle"]</dt><dd>@L["FactPrivacyText"]</dd></div>
       </dl>
     }
   </aside>
@@ -217,12 +218,10 @@ else
                 window.location.assign('/cv?refused=' + encodeURIComponent(answer.reason));
               });
             }
-            show(response.status === 429
-              ? 'Another upload is in progress. Try again in a moment. Your current CV is unchanged.'
-              : 'The upload was refused. Reload the page and try again. Your current CV is unchanged.');
+            show(response.status === 429 ? form.dataset.msgBusy : form.dataset.msgRefused);
             return null;
           })
-          .catch(function () { show('The upload did not complete. Try again. Your current CV is unchanged.'); });
+          .catch(function () { show(form.dataset.msgFailed); });
       });
     })();
   </script>

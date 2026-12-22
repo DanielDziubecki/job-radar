@@ -1233,6 +1233,16 @@ footer .frame {
   color: var(--color-accent);
 }
 
+/* #232: culture-formatted numbers. Size and date keep one line and even digit widths, so '1,2 MB' and
+   '22 gru 2026, 09:15 UTC' sit as calmly as their English forms. */
+.doc-meta dd { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* #232: Polish eyebrows and tags run longer ('CV · Przesyłanie odrzucone'); let them wrap, never overflow. */
+.eyebrow, .kept { flex-wrap: wrap; overflow-wrap: anywhere; }
+
+/* #232: Polish words are long ('przesyłanie', 'środowisku'); break the display headline cleanly at 390px. */
+h1 { overflow-wrap: break-word; hyphens: auto; }
+
 
 @media (max-width: 720px) {
   .doc { gap: var(--space-md); }
