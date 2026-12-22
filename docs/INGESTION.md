@@ -155,7 +155,28 @@ key holds only offers from this run.
    `SELECT external_id, fetched_at, payload FROM raw_offers WHERE source = '<archive_key>' ORDER BY id LIMIT 20;`
    **Pass** only if every inspected offer matches the filter (for example its `category` is the one you set).
 
-### No Fluff Jobs
+### HTML listing read plans
+
+A `ReadPlan` with the method `HtmlListing` carries `ListingSelectors`: `itemSelector` (one offer on a listing page),
+`linkSelector` (within an item; its `href` is the offer link, or the item's own `href` when the item is an `<a>` and
+nothing matches), optional `titleSelector` and `contentSelector`, and optional `nextPageSelector`. Paging is either
+the next-page link (`nextPageSelector`; the listing URL has no `{page}` token) or a page parameter (the `{page}` token,
+first page = the paging's start); a plan with both, or with an invalid CSS selector, is refused when it is built.
+Pages are fetched through the source's `PublicSourceFetcher` and parsed by `HtmlSelectors` with no loader and no
+scripting, so parsing never fetches a script, image, stylesheet or frame and never runs a script.
+
+Reading stops at the first of: the paging's `maxPages` (at most 20); a page where the item selector matches nothing
+(on the first page this yields zero items without failing); no next-page link; a next-page link that is not http(s),
+is off the board's host (and its subdomains) or was already fetched. A bad next link stops quietly. A fetch failure
+fails the source.
+
+Each item yields an offer with external id = the absolute offer URL (resolved against the page URL; `sha256:` + hex
+when longer than 200 characters) and the payload `{ "externalId", "url", "title", "content", "html" }`: the trimmed
+text of the title and content matches (`null` when absent) and the item's raw outer HTML. A bad item fails with
+`entry N` (1-based across pages) and the RSS codes: `missing_id_and_link` (no link match or an empty `href`),
+`invalid_offer_url` (not http(s), or a host off the board's host) or `duplicate_id` (the first is kept).
+
+## No Fluff Jobs
 
 1. Confirm that the board's current terms and robots.txt permit automated reading and storage.
 2. In `/sources`, add a source: Website **No Fluff Jobs** and a filter sentence (for example "only .NET offers"),
@@ -179,6 +200,8 @@ offer must be remote, or the board ignored the field name.
 | `src/JobRadar.Core/Ingestion/OfferSourceRegistry.cs` | Creates every enabled source from configuration; disabled sources are never created |
 | `src/JobRadar.Core/Ingestion/FixtureOfferSource.cs` | The `Fixture` source |
 | `src/JobRadar.Core/Ingestion/RssOfferSource.cs` | The `Rss` source (RSS 2.0 and Atom) |
+| `src/JobRadar.Core/Ingestion/GenericBoardOfferSource.cs` | Reads a board from its saved `ReadPlan` (`ReadPlan.cs`): JSON API, feed or HTML listing |
+| `src/JobRadar.Core/Ingestion/HtmlSelectors.cs` | Sandboxed HTML parsing with CSS selectors (AngleSharp; no loader, no scripting), for listings and offer pages |
 | `src/JobRadar.Core/Ingestion/NoFluffJobsOfferSource.cs` | The `NoFluffJobs` board adapter |
 | `src/JobRadar.Core/Ingestion/JustJoinItOfferSource.cs` | The `JustJoinIt` source |
 | `src/JobRadar.Core/Ingestion/IngestionJob.cs` | One run over every enabled source, with a per-source summary |
