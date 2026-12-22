@@ -224,7 +224,12 @@ What it needs, all as worker variables in Railway:
   bound the offers **due before the prefilter**, the backlog and the offers it later marks `Cut` included: the
   ranking step prices every declared due candidate (worst case: a fail-soft skip of the prefilter ranks them all),
   and the prefilter step separately prices the embeddings for that same pool, so declaring only the kept offers
-  would leave both ranking calls and paid embedding inputs out of the approval.
+  would leave both ranking calls and paid embedding inputs out of the approval. For example, with
+  `Ranking__PrefilterTopN=3`, 10 candidates due a day (new offers plus backlog) and five due again after each CV
+  replacement, declare `__RankedOffersPerDay=10` and `__OffersRescoredPerCvReplacement=5`, not 3 for either: the 7
+  and 2 offers the prefilter marks `Cut` are still embedded and paid. These are declarations for the projection, not
+  runtime limits: nothing stops a run from processing more candidates than declared, so set them to the most you
+  expect.
 - **The ranking cascade.** `Ranking__Cascade__Enabled` (default false when absent; a non-boolean value gives
   `invalid_cascade`) turns on the cheap screening model before strong ranking. While it is on, `cost-project`
   also requires `Llm__Steps__Screening__Model` (pinned), both `Llm__Limits__Screening__*` limits and a price entry
