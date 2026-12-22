@@ -23,6 +23,7 @@ backup, `Down` and restore is in [runbooks/database-rollback.md](runbooks/databa
 | `owner_material` | The owner's projects and notes, one row per item. Private data: never logged. |
 | `material_chunks` | The embedded chunks of the CV and of each project or note, derived from `owner_cv` and `owner_material` (`source_kind`, `source_id`, `ordinal`, unique together). No foreign key; `MaterialIndexer` replaces stale chunks and removes orphans. Private data: never logged. |
 | `cv_versions` | One tailored CV version per offer and CV upload. Private data: never logged. |
+| `cv_tailoring_attempts` | One row per committed paid tailoring attempt (offer, upload, attempt 1–3, `reserved_at`); the monthly allowance counts these. No foreign key. |
 | `offer_sources` | The offer sources the owner manages in the app, with each one's last fetch result (null until the first), optional confirmed `criteria` (jsonb), a `Board` source's `read_plan` (jsonb, canonical `ReadPlan` JSON; null for every other kind) and a pending run-now request (`run_requested_at`, null when none) and the saved filter it uses (`filter_id`, nullable, restricting foreign key to `source_filters`). No foreign key to `raw_offers`. |
 | `source_filters` | The saved filters (#290): a `name` (not unique, at most 100 characters), the owner's `sentence` and its confirmed `criteria` (jsonb, `SourceCriteria` without any `boardField` key), and created and updated times. A filter a source's `filter_id` points to can't be deleted. |
 | `offer_criteria_checks` | The last criteria check of a raw offer from a source with criteria, keyed by `raw_offer_id` (foreign key to `raw_offers`, restrict): the content hash it was judged on, `outcome` (`Checked`, `Dropped` or `NotChecked`), `verdicts` (jsonb: criterion id, meets/fails/unclear, probability), a fixed reason code, cost and `checked_at`. |
@@ -180,8 +181,14 @@ The Ready payload contract (written by the job runner, M1-T6; read by the downlo
 
 The worker's `CvTailoringHostedService` polls this table on its own (not on the digest schedule). For each
 `Generating` or retry-due row, while the guard is open and the tailoring cost approval holds, it takes a per-version
-session advisory lock and commits `attempts + 1` (the attempt's reservation: committed attempts of rows queued in the
-last 31 days must stay below the approved `TailoringAttemptsPerMonth`) before it reads `source_text` or sends. A
+session advisory lock and commits `attempts + 1` before it reads `source_text` or sends. That reservation, under
+`pg_advisory_xact_lock`, counts the `cv_tailoring_attempts` rows with `reserved_at` in the last 31 days (by when each
+attempt was reserved, not by `queued_at`), which must stay below the approved `TailoringAttemptsPerMonth`; then it
+increments `attempts` and inserts the attempt's row with the reservation time, all in one transaction. A version
+queued long ago therefore still counts when it is tried. The table has no foreign key, so deleting an offer keeps its
+spent attempts. `AddCvTailoringAttempts` backfilled one row per attempt committed before it, dated at the migration
+time because `cv_versions` stores no attempt time: those attempts count for 31 days after the deploy, so tailoring may
+stop until they leave the window. A
 transient failure (no HTTP status, 408, 429, 5xx) schedules the next attempt 1 minute after the first and 5 minutes
 after the second; at most 3 attempts. A `Generating` row with `attempts > 0` that nobody holds the lock for was
 interrupted: it is recorded `Failed` (`attempt_interrupted`) without replaying the call, with the remaining wait
