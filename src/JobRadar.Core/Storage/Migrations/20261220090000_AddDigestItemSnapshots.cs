@@ -6,7 +6,7 @@ namespace JobRadar.Core.Storage.Migrations;
 /// Adds the publication snapshot to digest_items: six nullable columns (title, company, url, salary_ranges jsonb,
 /// reason, gaps text[]) the composer fills when it records a digest and never updates. Expand-only: existing rows keep
 /// their values and get NULLs (a NULL title marks a pre-snapshot item). Down drops only these six columns, and with
-/// them the snapshots of every item composed since (see docs/DATABASE.md, "Reverting AddDigestItemSnapshots", for
+/// them the snapshots of every item composed since (see docs/runbooks/database-rollback.md, "Reverting AddDigestItemSnapshots", for
 /// saving and restoring them); every other column and table keeps its rows.
 /// </summary>
 public partial class AddDigestItemSnapshots : Migration
