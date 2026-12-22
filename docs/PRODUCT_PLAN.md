@@ -223,8 +223,9 @@ Every bug fix starts with a failing test; every prompt change runs the eval sets
    (projects, notes) lives in Postgres too (`owner_material`, #136), behind PrivateDataGuard.
 
 ## Follow-up ideas (not in M1)
-- CV tailoring: a tailored CV for an offer I rate 👍, with grounding, gap questions, confirmed
-  facts and PDF download.
+- CV tailoring, for an offer I rate 👍. In the app: the queue (#176), the CV history (#177) and the PDF
+  download (#183). In progress: the job that writes each version (#181). Still ideas: gap questions and
+  confirmed facts.
 - Encryption of private data at rest; production private data stays locked until it ships.
 
 ## Blocked
