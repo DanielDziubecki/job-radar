@@ -244,6 +244,115 @@ public sealed partial class MigrationReversibilityTests
         Assert.Equal(rowsBefore, await EveryTableRowSnapshotWithSourcesAsync(connectionString));
     }
 
+    // ---- #229 AC9, AC10: AddAppSettings adds and drops only app_settings ---------------------------------------
+
+    private static readonly string[] AppSettingsColumns = ["id int4 NO", "language varchar NO", "updated_at timestamptz NO"];
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddAppSettingsDropsOnlyItsTableAndReapplyingRecreatesItEmpty()
+    {
+        // Seed the predecessor (AddSourceCriteria) before Up so the snapshot also exposes any change Up made itself.
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddSourceCriteria");
+        Assert.Equal(SourceCriteriaTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(19, await HistoryCountAsync(connectionString));
+        await SeedEveryTableWithSearchEmbeddingsAsync(connectionString);
+        await SeedProfileEmbeddingAsync(connectionString);
+        await ExecuteAsync(connectionString, "UPDATE pipeline_scheduler SET paused = true, last_run_started_at = now();");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO owner_material (kind, title, body, updated_at) VALUES ('Project', 'Fictional project.', 'Fictional project body.', now()), "
+            + "('Note', 'Fictional note.', 'Fictional note body.', now());");
+        await ExecuteAsync(connectionString,
+            "INSERT INTO cv_versions (offer_id, upload_id, status, source_text, queued_at) "
+            + "SELECT 1, upload_id, 'Generating', 'Fictional text.', now() FROM owner_cv;");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO offer_sources (display_name, archive_key, kind, url, filter, enabled, created_at, updated_at, criteria, run_requested_at) "
+            + "VALUES ('Feed', 'src-333333333333', 'Rss', 'https://example.test/feed', NULL, true, now(), now(), NULL, NULL), "
+            + """('Board', 'src-444444444444', 'JustJoinIt', 'https://example.test/api', 'remote ok', false, now(), now(), '{"criteria": [{"id": "c1"}]}', now());""");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO material_chunks (source_kind, source_id, ordinal, text, text_hash, model, embedding, embedded_at) "
+            + $"VALUES ('Cv', 1, 0, 'Fictional CV chunk.', '{new string('a', 64)}', 'test/embedding-model', '{{0.5,0.25}}', now()), "
+            + $"('Material', 1, 0, 'Fictional material chunk.', '{new string('b', 64)}', 'test/embedding-model', '{{0.125}}', now());");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO offer_criteria_checks (raw_offer_id, content_hash, outcome, verdicts, reason_code, cost_usd, checked_at) "
+            + """VALUES (1, repeat('a', 64), 'Dropped', '[{"criterion": "c1", "verdict": "fails", "probability": 0.9}]', 'fails', 0.00004, now());""");
+        var rowsBefore = await EveryRowBeforeAppSettingsAsync(connectionString);
+        var schemaBefore = await SchemaColumnsAsync(connectionString);
+
+        await MigrateToAsync(connectionString, "AddAppSettings");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(20, await HistoryCountAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowBeforeAppSettingsAsync(connectionString));
+        Assert.Equal(schemaBefore, (await SchemaColumnsAsync(connectionString)).Where(c => !c.StartsWith("app_settings.", StringComparison.Ordinal)).ToList());
+        Assert.Equal(AppSettingsColumns, await RowsAsync(connectionString,
+            "SELECT column_name || ' ' || udt_name || ' ' || is_nullable FROM information_schema.columns "
+            + "WHERE table_schema = 'public' AND table_name = 'app_settings' ORDER BY ordinal_position"));
+        Assert.Equal(0L, await AppSettingsCountAsync(connectionString));
+        await ExecuteAsync(connectionString, "INSERT INTO app_settings (id, language, updated_at) VALUES (1, 'en', now());");
+        var secondRow = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(
+            connectionString, "INSERT INTO app_settings (id, language, updated_at) VALUES (2, 'pl', now());"));
+        Assert.Equal(PostgresErrorCodes.CheckViolation, secondRow.SqlState);
+        var otherLanguage = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(
+            connectionString, "UPDATE app_settings SET language = 'de' WHERE id = 1;"));
+        Assert.Equal(PostgresErrorCodes.CheckViolation, otherLanguage.SqlState);
+        Assert.Equal(1L, await AppSettingsCountAsync(connectionString));
+
+        await MigrateToAsync(connectionString, "AddSourceCriteria");
+
+        Assert.Equal(SourceCriteriaTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(19, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowBeforeAppSettingsAsync(connectionString));
+
+        await MigrateToAsync(connectionString, "AddAppSettings");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(20, await HistoryCountAsync(connectionString));
+        Assert.Equal(0L, await AppSettingsCountAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowBeforeAppSettingsAsync(connectionString));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnAppSettingsRowWithAnotherLanguageIsRejectedByTheCheck()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(
+            connectionString, "INSERT INTO app_settings (id, language, updated_at) VALUES (1, 'de', now());"));
+
+        Assert.Equal(PostgresErrorCodes.CheckViolation, error.SqlState);
+        Assert.Equal(0L, await AppSettingsCountAsync(connectionString));
+    }
+
+    /// <summary>Every column of every row of the nineteen tables AddAppSettings must keep.</summary>
+    private static async Task<List<string>> EveryRowBeforeAppSettingsAsync(string connectionString)
+    {
+        var rows = await RowsAsync(
+            connectionString,
+            """
+            SELECT 'source ' || to_jsonb(os)::text FROM offer_sources os
+            UNION ALL SELECT 'item ' || to_jsonb(i)::text FROM digest_items i
+            UNION ALL SELECT 'check ' || to_jsonb(cc)::text FROM offer_criteria_checks cc
+            ORDER BY 1
+            """);
+        rows.AddRange(await EveryRowWithoutSourceCriteriaAsync(connectionString));
+        return rows;
+    }
+
+    private static async Task<long> AppSettingsCountAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT count(*) FROM app_settings", connection);
+        return Assert.IsType<long>(await command.ExecuteScalarAsync());
+    }
+
     [Fact]
     [Trait("Category", "Integration")]
     public async Task AMaterialChunkRowWithAnotherSourceKindIsRejectedByTheCheck()

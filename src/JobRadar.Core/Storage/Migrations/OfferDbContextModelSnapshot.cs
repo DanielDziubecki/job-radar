@@ -25,6 +25,32 @@ namespace JobRadar.Core.Storage.Migrations
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "vector");
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("JobRadar.Core.Storage.AppSettings", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Language")
+                        .IsRequired()
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)")
+                        .HasColumnName("language");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("app_settings", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_app_settings_language", "language IN ('pl', 'en')");
+
+                            t.HasCheckConstraint("CK_app_settings_single_row", "id = 1");
+                        });
+                });
+
             modelBuilder.Entity("JobRadar.Core.Storage.CostApproval", b =>
                 {
                     b.Property<long>("Id")

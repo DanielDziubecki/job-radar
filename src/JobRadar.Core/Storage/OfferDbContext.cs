@@ -9,7 +9,7 @@ namespace JobRadar.Core.Storage;
 /// The offer tables (raw_offers, offers, offer_salary_ranges, offer_extractions, offer_criteria_checks, offer_embeddings
 /// and offer_scores),
 /// the digest tables (digests, digest_items and digest_feedback), cost_approvals, owner_profile, owner_cv,
-/// owner_material, material_chunks, cv_versions, offer_sources, pipeline_scheduler and profile_embeddings.
+/// owner_material, material_chunks, cv_versions, offer_sources, pipeline_scheduler, profile_embeddings and app_settings.
 /// </summary>
 public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : DbContext(options)
 {
@@ -82,6 +82,9 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
 
     /// <summary>The daily pipeline's scheduler state: at most one row.</summary>
     public DbSet<PipelineScheduler> PipelineSchedulers => Set<PipelineScheduler>();
+
+    /// <summary>The app's non-private settings: one row holding the language.</summary>
+    public DbSet<AppSettings> AppSettings => Set<AppSettings>();
 
     /// <inheritdoc />
     public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
@@ -366,6 +369,19 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             scheduler.Property(p => p.Id).ValueGeneratedNever();
             scheduler.Property(p => p.UpdatedAt).HasColumnType("timestamp with time zone");
             scheduler.Property(p => p.LastRunStartedAt).HasColumnType("timestamp with time zone");
+        });
+
+        modelBuilder.Entity<AppSettings>(settings =>
+        {
+            settings.ToTable("app_settings", table =>
+            {
+                table.HasCheckConstraint("CK_app_settings_single_row", "id = 1");
+                table.HasCheckConstraint("CK_app_settings_language", "language IN ('pl', 'en')");
+            });
+            settings.HasKey(s => s.Id);
+            settings.Property(s => s.Id).ValueGeneratedNever();
+            settings.Property(s => s.Language).HasMaxLength(2);
+            settings.Property(s => s.UpdatedAt).HasColumnType("timestamp with time zone");
         });
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())
