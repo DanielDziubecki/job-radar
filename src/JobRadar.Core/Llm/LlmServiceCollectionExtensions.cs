@@ -1,3 +1,4 @@
+using JobRadar.Core.Criteria;
 using JobRadar.Core.Telemetry;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
@@ -51,6 +52,10 @@ public static partial class LlmServiceCollectionExtensions
 
         services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(provider =>
             new OpenRouterEmbeddingGenerator(provider.GetRequiredService<OpenRouterConnection>()));
+        services.AddSingleton<ICriteriaJudge>(provider => new OpenRouterDecisionsJudge(
+            provider.GetRequiredService<LlmOptions>(),
+            provider.GetRequiredService<ILlmApiKeyProvider>(),
+            provider.GetRequiredService<IHttpClientFactory>()));
         services.AddHostedService(provider => new LlmStatusLogger(
             provider.GetRequiredService<LlmOptions>(),
             ConfiguredKeyOutsideEnvironment(configuration),
