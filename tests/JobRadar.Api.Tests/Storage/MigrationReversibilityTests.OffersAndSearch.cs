@@ -200,7 +200,7 @@ public sealed partial class MigrationReversibilityTests
 
     /// <summary>
     /// Every column of every row of all thirteen tables, the search columns included and minus the scheduler's
-    /// last-run column (added by a later expand-only migration), so applying and reverting AddPgvectorStorage
+    /// last-run column and the digest items' criteria marks (added by later expand-only migrations), so applying and reverting AddPgvectorStorage
     /// can be shown to keep the complete AddOfferSearchIndexes state.
     /// </summary>
     private static async Task<List<string>> EveryRowIncludingSearchColumnsAsync(string connectionString)
@@ -215,7 +215,7 @@ public sealed partial class MigrationReversibilityTests
             UNION ALL SELECT 'embedding ' || to_jsonb(m)::text FROM offer_embeddings m
             UNION ALL SELECT 'score ' || to_jsonb(c)::text FROM offer_scores c
             UNION ALL SELECT 'digest ' || to_jsonb(d)::text FROM digests d
-            UNION ALL SELECT 'item ' || to_jsonb(i)::text FROM digest_items i
+            UNION ALL SELECT 'item ' || (to_jsonb(i) - 'criteria_marks')::text FROM digest_items i
             UNION ALL SELECT 'feedback ' || to_jsonb(f)::text FROM digest_feedback f
             UNION ALL SELECT 'approval ' || to_jsonb(a)::text FROM cost_approvals a
             UNION ALL SELECT 'profile ' || to_jsonb(p)::text FROM owner_profile p
