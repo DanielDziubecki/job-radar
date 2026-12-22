@@ -1,6 +1,8 @@
+using System.Globalization;
 using JobRadar.Core.Market;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
+using Microsoft.Extensions.Localization;
 
 namespace JobRadar.Api.Pages;
 
@@ -23,22 +25,19 @@ public enum AskPageState
 /// <summary>
 /// GET and POST /ask, owner only (the fallback policy): one market question to <see cref="IMarketQuestionService"/>.
 /// The question is posted with the form's antiforgery token, never in a query string, and is validated on the server
-/// (1–1,000 characters after trimming). A refused question re-renders the form with 200 and a fixed message; a valid
+/// (1–1,000 characters after trimming). A refused question re-renders the form with 200 and a fixed, localized message; a valid
 /// one shows the answer. When the service fails (an LLM error or a timeout, anything but the request's own
 /// cancellation), the form comes back with 200 and a fixed notice naming only the exception's type. Each POST logs one
 /// content-free event (the answer's status, the refusal reason or the exception type, and the length), never the
 /// question text or an exception message. Market questions read the offer archive, so no private-data guard applies.
 /// </summary>
-public sealed partial class AskModel(IMarketQuestionService questions, ILogger<AskModel> logger) : PageModel
+public sealed partial class AskModel(IMarketQuestionService questions, IStringLocalizerFactory localizers, ILogger<AskModel> logger) : PageModel
 {
+    /// <summary>The page's texts: the same resources (Resources/Pages/Ask*.resx) its view reads.</summary>
+    private readonly IStringLocalizer texts = localizers.Create("Pages.Ask", typeof(AskModel).Assembly.GetName().Name ?? "JobRadar.Api");
+
     /// <summary>The most characters a question may hold after trimming.</summary>
     public const int MaxQuestionLength = 1000;
-
-    /// <summary>The message of a blank question.</summary>
-    public const string BlankMessage = "Write a question first.";
-
-    /// <summary>The message of a too-long question.</summary>
-    public const string TooLongMessage = "The question is longer than 1,000 characters.";
 
     /// <summary>What the page shows.</summary>
     public AskPageState State { get; private set; }
@@ -51,7 +50,7 @@ public sealed partial class AskModel(IMarketQuestionService questions, ILogger<A
     /// <summary>The answer the service gave, or null when none was asked.</summary>
     public MarketAnswer? Answer { get; private set; }
 
-    /// <summary>The validation message of a refused question.</summary>
+    /// <summary>The validation message of a refused question, in the current UI culture.</summary>
     public string? Error { get; private set; }
 
     /// <summary>The short type name of the exception the service threw, or null when it did not fail.</summary>
@@ -75,7 +74,7 @@ public sealed partial class AskModel(IMarketQuestionService questions, ILogger<A
         {
             LogQuestionRejected(logger, "blank", Length);
             State = AskPageState.Rejected;
-            Error = BlankMessage;
+            Error = texts["Blank"];
             return Page();
         }
 
@@ -83,7 +82,7 @@ public sealed partial class AskModel(IMarketQuestionService questions, ILogger<A
         {
             LogQuestionRejected(logger, "too_long", Length);
             State = AskPageState.Rejected;
-            Error = TooLongMessage;
+            Error = texts["TooLong", MaxQuestionLength.ToString("N0", CultureInfo.CurrentCulture)];
             return Page();
         }
 

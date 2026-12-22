@@ -1,4 +1,5 @@
 using System.Net;
+using System.Resources;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -15,7 +16,9 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Localization;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using OpenTelemetry;
 using OpenTelemetry.Logs;
 using OpenTelemetry.Trace;
@@ -39,6 +42,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     public async Task TheDefaultRegistrationResolvesTheRealWorkflowWhichFailsOnlyWhenCalledWithoutAnLlmKey()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         using var environment = AmbientLlmEnvironment.WithoutKey();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google);
@@ -58,6 +62,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     public async Task TheOwnerOpensAskAndSeesTheQuestionFormWithItsOwnTokenAndTheCurrentAskLink()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google);
         var browser = new TestBrowser(CreateClient(factory));
@@ -74,7 +79,8 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
         Assert.Contains("<textarea class=\"field\" id=\"question\" name=\"Question\"", form.Value, StringComparison.Ordinal);
         Assert.Contains("<button class=\"btn btn-primary\" type=\"submit\">Ask</button>", form.Value, StringComparison.Ordinal);
         Assert.False(string.IsNullOrEmpty(AskFormToken(page)), "the ask form carries no antiforgery token of its own");
-        Assert.Contains("<a href=\"/ask\" aria-current=\"page\">Zapytaj</a>", WebUtility.HtmlDecode(page), StringComparison.Ordinal);
+        Assert.Contains("<a href=\"/ask\" aria-current=\"page\">Ask</a>", WebUtility.HtmlDecode(page), StringComparison.Ordinal);
+        Assert.Contains("Up to <strong>1,000</strong> characters", page, StringComparison.Ordinal);
     }
 
     // ---- AC2: a valid POST shows the fake's not-enough-data answer and the question again -------------------------
@@ -84,6 +90,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     public async Task TheOwnerPostsAQuestionAndSeesTheNotEnoughDataAnswerWithTheQuestionAgain()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, service: new NotEnoughDataMarketQuestionService());
         var browser = new TestBrowser(CreateClient(factory));
@@ -110,6 +117,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     public async Task AnonymousAndNonOwnerRequestsAreSentToSignInWithoutCallingTheQuestionService()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var counting = new CountingMarketQuestionService();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, service: counting);
@@ -147,6 +155,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     public async Task AQuestionOfExactly1000CharactersIsAskedAndAnswered()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, service: new NotEnoughDataMarketQuestionService());
         var browser = new TestBrowser(CreateClient(factory));
@@ -168,6 +177,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     public async Task AnAnsweredQuestionShowsItsTextHttpsCitationLinksThePlainJavascriptCitationAndTheSqlTable()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var stub = new CountingMarketQuestionService
         {
             Answer = new MarketAnswer(
@@ -227,6 +237,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     public async Task BlankAndOverlongQuestionsAreRefusedWithTheirOwnMessageAndNeverCallTheService()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var counting = new CountingMarketQuestionService();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, service: counting);
@@ -263,6 +274,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     public async Task AQuestionSentOnlyInTheQueryStringIsRefusedAsBlankAndNeverCallsTheService()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var counting = new CountingMarketQuestionService();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, service: counting);
@@ -288,6 +300,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     public async Task ACanaryQuestionValidAndOverlongNeverReachesSpansExportedLogsOrTheConsole()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var canary = TelemetryCanary.Create();
         await using var otlp = new OtlpTestReceiver();
         await using var google = new FakeGoogle();
@@ -334,6 +347,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     public async Task TheOwnerAsksTheRealWorkflowAndSeesTheAnswerWithALinkToEachCitedOffer()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var first = await SeedOfferAsync(db, "Senior .NET Engineer, AI Platform");
         var second = await SeedOfferAsync(db, "LLM Backend Developer (.NET)");
         var steps = MarketSteps.Lookup(Claims(
@@ -365,6 +379,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     public async Task AnAggregateQuestionShowsTheSqlCountAsATableUnderComputedFromTheArchive()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         for (var i = 0; i < 3; i++)
         {
             await SeedOfferAsync(db, $"Synthetic .NET offer {i}");
@@ -392,6 +407,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     public async Task AQuestionTheArchiveCannotBackShowsNotEnoughDataWithNoLinksAndNoTable()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var steps = MarketSteps.Lookup(Claims(("Never shown.", ["https://jobs.example.test/never"])));
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, steps: steps);
@@ -418,6 +434,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     public async Task AFailingModelCallShowsAFriendlyNoticeWithOnlyTheExceptionTypeAndLeaksNoContent(string failure)
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var canary = TelemetryCanary.Create();
         var messageCanary = TelemetryCanary.Create();
         Exception exception = failure == nameof(TimeoutException)
@@ -483,6 +500,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     public async Task AnAnsweredRunExportsSummedUsageOnTheAskSpanAndEachStepsUsageOnItsSpanWithNoContent()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var questionCanary = TelemetryCanary.Create();
         var offerCanary = TelemetryCanary.Create();
         var answerCanary = TelemetryCanary.Create();
@@ -546,7 +564,8 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
         await aborted.CancelAsync();
         var logs = new CollectingLoggerProvider();
         using var loggers = LoggerFactory.Create(logging => logging.AddProvider(logs).SetMinimumLevel(LogLevel.Trace));
-        var model = new JobRadar.Api.Pages.AskModel(new CancelledMarketQuestionService(), loggers.CreateLogger<JobRadar.Api.Pages.AskModel>())
+        var localizers = new ResourceManagerStringLocalizerFactory(Options.Create(new LocalizationOptions { ResourcesPath = "Resources" }), loggers);
+        var model = new JobRadar.Api.Pages.AskModel(new CancelledMarketQuestionService(), localizers, loggers.CreateLogger<JobRadar.Api.Pages.AskModel>())
         {
             Question = "Which companies hire .NET engineers for AI work?",
         };
@@ -558,7 +577,242 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
         Assert.DoesNotContain(logs.Entries, e => e.Message.StartsWith("market question failed", StringComparison.Ordinal));
     }
 
+    // ---- #235: /ask in Polish ------------------------------------------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheOwnerInPolishOpensAskAndSeesPolishTexts()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "pl");
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var get = await browser.GetAsync("/ask");
+        var page = WebUtility.HtmlDecode(await get.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.OK, get.StatusCode);
+        Assert.StartsWith(Pl("Title"), TitleText().Match(page).Groups["text"].Value, StringComparison.Ordinal);
+        foreach (var expected in new[]
+        {
+            "Zapytaj · Archiwum ofert</p>",
+            "<h1>Zadaj rynkowi <em>pytanie.</em></h1>",
+            "<p class=\"lead\">" + Pl("Lead") + "</p>",
+            ">Twoje pytanie</label>",
+            "<span>" + Pl("QuestionHint") + "</span>",
+            "placeholder=\"" + Pl("Placeholder") + "\"",
+            "id=\"question-limit\">Do <strong>1\u00a0000</strong> znaków</span>",
+            "<button class=\"btn btn-primary\" type=\"submit\">Zapytaj</button>",
+            "id=\"usage-title\">Jak powstają odpowiedzi</span>",
+            Pl("FactSourcesText"), Pl("FactNumbersText"), Pl("FactNoGuessText"), Pl("FactPrivacyText"),
+        })
+        {
+            Assert.Contains(expected, page, StringComparison.Ordinal);
+        }
+
+        foreach (var english in new[] { "Ask the market", "Your question", "Up to", "How answers work", "Name what matters", "For example:", "The offer archive", "Every claim links" })
+        {
+            Assert.DoesNotContain(english, page, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnAnsweredQuestionInPolishShowsPolishHeadingsAndTheAnswerCitationsAndTableAsReturned()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "pl");
+        var stub = new CountingMarketQuestionService
+        {
+            Answer = new MarketAnswer(
+                MarketAnswerStatus.Answered,
+                "Three companies posted matching offers in the last 30 days; Northwind Analytics pays the most.",
+                [
+                    new MarketCitation("https://jobs.example.test/offers/northwind-dotnet-ai", "Senior .NET Engineer, AI Platform · Northwind Analytics"),
+                    new MarketCitation("https://jobs.example.test/offers/contoso-llm-dotnet", "Programista backend LLM (.NET) · Contoso Labs"),
+                    new MarketCitation("javascript:alert(1)", "Lead Engineer, Applied AI · Fabrikam Systems"),
+                ],
+                [
+                    new MarketSqlResult(
+                        "B2B rates per hour, .NET + AI, Warsaw, last 30 days",
+                        ["Company", "Offers", "Min PLN/h", "Max PLN/h"],
+                        [["Northwind Analytics", "2", "210", "260"], ["Contoso Labs", "1", "200", "240"]]),
+                ]),
+        };
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, service: stub);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        const string question = "Które firmy zatrudniają inżynierów .NET do pracy z AI?";
+
+        using var post = await browser.PostFormAsync("/ask", [new("__RequestVerificationToken", await AskFormTokenAsync(browser)), new("Question", question)]);
+        var raw = await post.Content.ReadAsStringAsync();
+        var page = WebUtility.HtmlDecode(raw);
+
+        Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+        foreach (var expected in new[]
+        {
+            "Zapytaj · Odpowiedziano</p>",
+            "<p class=\"answer-head\" id=\"answer-title\">Odpowiedź</p>",
+            "<h2 id=\"sources-title\">Źródła</h2>",
+            "<h2>Wyliczone z archiwum</h2>",
+            "<button class=\"btn btn-primary\" type=\"submit\">Zapytaj ponownie</button>",
+            "<span class=\"unlinked-tag\">bez linku</span>",
+            $"id=\"question-limit\"><strong>{question.Length.ToString("N0", ProfileTexts.Polish)}</strong> z 1\u00a0000 znaków</span>",
+            Pl("FactSourcesAnsweredText"),
+        })
+        {
+            Assert.Contains(expected, page, StringComparison.Ordinal);
+        }
+
+        // The model's answer, the citations and the SQL cells are shown exactly as returned, with today's encoding.
+        Assert.Contains("<p class=\"answer-text\">Three companies posted matching offers in the last 30 days; Northwind Analytics pays the most.</p>", raw, StringComparison.Ordinal);
+        Assert.Contains("<a class=\"source-title\" href=\"https://jobs.example.test/offers/northwind-dotnet-ai\">Senior .NET Engineer, AI Platform &#xB7; Northwind Analytics</a>", raw, StringComparison.Ordinal);
+        Assert.Contains("<span class=\"source-url\">jobs.example.test/offers/northwind-dotnet-ai</span>", raw, StringComparison.Ordinal);
+        Assert.Contains("<a class=\"source-title\" href=\"https://jobs.example.test/offers/contoso-llm-dotnet\">Programista backend LLM (.NET) &#xB7; Contoso Labs</a>", raw, StringComparison.Ordinal);
+        Assert.Contains("<span class=\"source-title\">Lead Engineer, Applied AI &#xB7; Fabrikam Systems</span>", raw, StringComparison.Ordinal);
+        Assert.Contains("<span class=\"source-url\">javascript:alert(1)</span>", raw, StringComparison.Ordinal);
+        Assert.False(JavascriptHref().IsMatch(raw), "a href on the page carries a javascript: URL");
+        var table = Assert.Single(ResultTable().Matches(raw));
+        Assert.Contains("<caption id=\"result-1\">B2B rates per hour, .NET &#x2B; AI, Warsaw, last 30 days</caption>", table.Value, StringComparison.Ordinal);
+        Assert.Equal(
+            ["Company", "Offers", "Min PLN/h", "Max PLN/h"],
+            HeaderCell().Matches(table.Value).Select(m => WebUtility.HtmlDecode(m.Groups["text"].Value)));
+        Assert.Equal(
+            ["Northwind Analytics", "2", "210", "260", "Contoso Labs", "1", "200", "240"],
+            BodyCell().Matches(table.Value).Select(m => WebUtility.HtmlDecode(m.Groups["text"].Value)));
+        foreach (var english in new[] { "Ask · Answered", ">Answer</p>", ">Sources</h2>", "Computed from the archive", "Ask again", "no link", "of 1,000 characters" })
+        {
+            Assert.DoesNotContain(english, page, StringComparison.Ordinal);
+        }
+    }
+
+    public static TheoryData<bool> NotEnoughDataServices => new() { true, false };
+
+    [Theory]
+    [MemberData(nameof(NotEnoughDataServices))]
+    [Trait("Category", "Integration")]
+    public async Task ANotEnoughDataAnswerInPolishShowsThePolishResourceTextAndNeverTheServicesText(bool walkingSkeleton)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "pl");
+        IMarketQuestionService service = walkingSkeleton ? new NotEnoughDataMarketQuestionService() : new CountingMarketQuestionService();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, service: service);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var post = await browser.PostFormAsync("/ask", [new("__RequestVerificationToken", await AskFormTokenAsync(browser)), new("Question", "Jaka jest mediana stawek Rust w Gdańsku?")]);
+        var page = WebUtility.HtmlDecode(await post.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+        Assert.Contains("Zapytaj · Za mało danych</p>", page, StringComparison.Ordinal);
+        Assert.Contains("<h2 id=\"nodata-title\">Za mało danych</h2>", page, StringComparison.Ordinal);
+        Assert.Contains("<p>" + Pl("NoDataText") + "</p>", page, StringComparison.Ordinal);
+        Assert.DoesNotContain(NotEnoughDataMarketQuestionService.NotEnoughDataText, page, StringComparison.Ordinal);
+        Assert.DoesNotContain("Fictional answer text.", page, StringComparison.Ordinal);
+        Assert.DoesNotContain(">Not enough data<", page, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task BlankAndOverlongQuestionsInPolishAreRefusedWithPolishMessagesAndAPolishCount()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "pl");
+        var counting = new CountingMarketQuestionService();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, service: counting);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await AskFormTokenAsync(browser);
+
+        using var blank = await browser.PostFormAsync("/ask", [new("__RequestVerificationToken", token), new("Question", " \r\n\t ")]);
+        using var tooLong = await browser.PostFormAsync("/ask", [new("__RequestVerificationToken", token), new("Question", new string('q', 1001))]);
+        using var muchTooLong = await browser.PostFormAsync("/ask", [new("__RequestVerificationToken", token), new("Question", new string('q', 1234))]);
+        var blankPage = WebUtility.HtmlDecode(await blank.Content.ReadAsStringAsync());
+        var tooLongPage = WebUtility.HtmlDecode(await tooLong.Content.ReadAsStringAsync());
+        var muchTooLongPage = WebUtility.HtmlDecode(await muchTooLong.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.OK, blank.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, tooLong.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, muchTooLong.StatusCode);
+        Assert.Contains("<span>Najpierw wpisz pytanie.</span>", blankPage, StringComparison.Ordinal);
+        Assert.Contains("<p><strong>Nic nie zostało wysłane.</strong> Wpisz pytanie poniżej i zapytaj ponownie.</p>", blankPage, StringComparison.Ordinal);
+        Assert.Contains("<span>Pytanie ma więcej niż 1\u00a0000 znaków.</span>", tooLongPage, StringComparison.Ordinal);
+        Assert.Contains("<p><strong>Nic nie zostało wysłane.</strong> Skróć pytanie poniżej i zapytaj ponownie.</p>", tooLongPage, StringComparison.Ordinal);
+        foreach (var page in new[] { blankPage, tooLongPage })
+        {
+            Assert.Contains("Zapytaj · Nie zadano</p>", page, StringComparison.Ordinal);
+            Assert.Contains("id=\"usage-title\">Czego wymaga pytanie</span>", page, StringComparison.Ordinal);
+            Assert.Contains("„Pytanie ma więcej niż 1\u00a0000 znaków.” Podziel je na dwa.", page, StringComparison.Ordinal);
+            foreach (var english in new[] { "Write a question first.", "The question is longer than 1,000 characters.", "Nothing was asked.", "What a question needs", "Ask · Not asked" })
+            {
+                Assert.DoesNotContain(english, page, StringComparison.Ordinal);
+            }
+        }
+
+        var count = 1234.ToString("N0", ProfileTexts.Polish);
+        Assert.NotEqual("1,234", count);
+        Assert.Contains($"<span class=\"count count-over\" id=\"question-limit\"><strong>{count}</strong> z 1\u00a0000 znaków</span>", muchTooLongPage, StringComparison.Ordinal);
+        Assert.DoesNotContain("1,234", muchTooLongPage, StringComparison.Ordinal);
+        Assert.Equal(0, counting.Calls);
+    }
+
+    [Theory]
+    [MemberData(nameof(Failures))]
+    [Trait("Category", "Integration")]
+    public async Task AFailingModelCallInPolishShowsThePolishNoticeWithTheExceptionTypeUnchanged(string failure)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "pl");
+        var messageCanary = TelemetryCanary.Create();
+        Exception exception = failure == nameof(TimeoutException)
+            ? new TimeoutException($"Synthetic timeout {messageCanary.Value}")
+            : new LlmRequestFailedException(null, messageCanary.Value);
+        var steps = MarketSteps.Lookup(Claims(("Never shown.", []))) with
+        {
+            Classify = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Throw(exception)),
+        };
+        const string question = "Jak zmieniała się liczba ofert z LangGraph w tym roku?";
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, steps: steps);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var post = await browser.PostFormAsync("/ask", [new("__RequestVerificationToken", await AskFormTokenAsync(browser)), new("Question", question)]);
+        var page = WebUtility.HtmlDecode(await post.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+        var notice = FailureNotice().Match(page);
+        Assert.True(notice.Success, "the page has no failure notice");
+        Assert.Contains("<p class=\"failure-title\"><strong>Usługa odpowiedzi zawiodła.</strong> Tym razem bez odpowiedzi.</p>", notice.Value, StringComparison.Ordinal);
+        Assert.Contains("<p class=\"failure-text\">" + Pl("FailureText") + "</p>", notice.Value, StringComparison.Ordinal);
+        Assert.Contains("<dt>Typ błędu</dt>", notice.Value, StringComparison.Ordinal);
+        Assert.Contains($"<dd><code>{failure}</code></dd>", notice.Value, StringComparison.Ordinal);
+        Assert.DoesNotContain(question, notice.Value, StringComparison.Ordinal);
+        Assert.DoesNotContain(messageCanary.Value, page, StringComparison.Ordinal);
+        Assert.Contains("Zapytaj · Bez odpowiedzi</p>", page, StringComparison.Ordinal);
+        Assert.Contains("<button class=\"btn btn-primary\" type=\"submit\">Zapytaj ponownie</button>", page, StringComparison.Ordinal);
+        foreach (var english in new[] { "The answer service failed.", "Error type", "Ask · Not answered", "Ask again" })
+        {
+            Assert.DoesNotContain(english, page, StringComparison.Ordinal);
+        }
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------
+
+    private static readonly ResourceManager AskResources = new("JobRadar.Api.Resources.Pages.Ask", typeof(Program).Assembly);
+
+    /// <summary>The Polish text of the /ask resource <paramref name="key"/>.</summary>
+    private static string Pl(string key) =>
+        AskResources.GetString(key, ProfileTexts.Polish) ?? throw new InvalidOperationException($"No resource '{key}'.");
+
+    [GeneratedRegex("<title>(?<text>[^<]*)</title>")]
+    private static partial Regex TitleText();
+
 
     private static IEnumerable<Otlp.DetailedLog> AskLogs(IEnumerable<OtlpRequest> requests) =>
         Otlp.DetailedLogs(requests.Where(r => r.Path == "/v1/logs"))
