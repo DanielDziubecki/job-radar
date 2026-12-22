@@ -1,6 +1,7 @@
 using JobRadar.Core.Cv;
 using JobRadar.Core.Extraction;
 using JobRadar.Core.Grounding;
+using JobRadar.Core.Ingestion;
 using JobRadar.Core.Market;
 using JobRadar.Core.Ranking;
 
@@ -42,9 +43,12 @@ public static class EmbeddedPrompts
     /// <summary>The grounding eval's relevance judge prompt's name.</summary>
     public const string GroundingJudge = "grounding-judge";
 
+    /// <summary>The source-filter prompt's name.</summary>
+    public const string SourceFilter = "source-filter";
+
     /// <summary>Every prompt name, in upload order.</summary>
     public static IReadOnlyList<string> Names { get; } =
-        [Extraction, Ranking, Screening, Tailoring, MarketClassify, MarketFilters, MarketRerank, MarketAnswer, ApplicationHelper, GroundingJudge];
+        [Extraction, Ranking, Screening, Tailoring, MarketClassify, MarketFilters, MarketRerank, MarketAnswer, ApplicationHelper, GroundingJudge, SourceFilter];
 
     /// <summary>The embedded text of <paramref name="name"/>.</summary>
     public static string Text(string name) => name switch
@@ -56,6 +60,7 @@ public static class EmbeddedPrompts
         MarketClassify or MarketFilters or MarketRerank or MarketAnswer => MarketPrompts.Text(name),
         ApplicationHelper => Grounding.ApplicationHelper.SystemPrompt,
         GroundingJudge => Grounding.GroundingEval.JudgePrompt,
+        SourceFilter => SourceFilterParser.SystemPrompt,
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown prompt name."),
     };
 }
