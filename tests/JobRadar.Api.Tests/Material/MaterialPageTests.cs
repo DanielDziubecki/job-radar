@@ -47,7 +47,7 @@ public sealed partial class MaterialPageTests(PostgresContainerFixture postgres)
     [Trait("Category", "Integration")]
     public async Task TheOwnerAddsAProjectAndANoteAndSeesThemListedNewestFirst(string mode)
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         var time = new FakeTimeProvider(FixedStart);
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, mode: mode, time: time);
@@ -103,7 +103,7 @@ public sealed partial class MaterialPageTests(PostgresContainerFixture postgres)
     [Trait("Category", "Integration")]
     public async Task TheOwnerEditsAProjectInPlaceWithALaterUpdatedAt(string mode)
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         var time = new FakeTimeProvider(FixedStart);
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, mode: mode, time: time);
@@ -163,7 +163,7 @@ public sealed partial class MaterialPageTests(PostgresContainerFixture postgres)
     [Trait("Category", "Integration")]
     public async Task TheOwnerDeletesANoteAndTheProjectStaysUnchanged(string mode)
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, mode: mode);
         var browser = new TestBrowser(CreateClient(factory));
@@ -195,7 +195,7 @@ public sealed partial class MaterialPageTests(PostgresContainerFixture postgres)
     [Trait("Category", "Integration")]
     public async Task ItemsSavedThroughOneHostAreListedAndEditableThroughTheNextHostOnTheSameDatabase()
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         long projectId;
         await using (var google = new FakeGoogle())
         await using (var first = CreateFactory(db, google))
@@ -246,7 +246,7 @@ public sealed partial class MaterialPageTests(PostgresContainerFixture postgres)
         // TTTT/BBBB stand for overlong values, built here so the inline data stays readable.
         var submittedTitle = title == "TTTT" ? new string('t', 201) : title;
         var submittedBody = body == "BBBB" ? new string('b', 20001) : body;
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         var seeded = await SeedAsync(db, "Project", "Fictional stored title", "Fictional stored body.");
         var logs = new CollectingLoggerProvider();
         await using var google = new FakeGoogle();
@@ -261,6 +261,11 @@ public sealed partial class MaterialPageTests(PostgresContainerFixture postgres)
         Assert.Equal(HttpStatusCode.OK, save.StatusCode);
         Assert.Contains(message, page, StringComparison.Ordinal);
         Assert.Contains("Nothing was saved.", page, StringComparison.Ordinal);
+        if (reason == "body_too_long")
+        {
+            Assert.Contains("<strong>20,001</strong> of 20,000 characters sent", page, StringComparison.Ordinal);
+        }
+
         if (titleLength > 200)
         {
             Assert.DoesNotContain(submittedTitle, page, StringComparison.Ordinal);
@@ -286,7 +291,7 @@ public sealed partial class MaterialPageTests(PostgresContainerFixture postgres)
     [Trait("Category", "Integration")]
     public async Task AnUnknownIdOnEditSaveOrDeleteAnswers404AndChangesNoRow()
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         var seeded = await SeedAsync(db, "Note", "Fictional stored note", "Fictional stored body.");
         var before = Assert.Single(await RowsAsync(db));
         await using var google = new FakeGoogle();
@@ -342,7 +347,7 @@ public sealed partial class MaterialPageTests(PostgresContainerFixture postgres)
     [Trait("Category", "Integration")]
     public async Task WithTheGuardClosedTheOwnerSeesTheLockedPageWith503AndSavesAndDeletesAreRefusedWith403()
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         var canary = TelemetryCanary.Create();
         var id = await SeedAsync(db, "Project", $"Fictional title {canary}", $"Fictional body {canary}");
         var before = Assert.Single(await RowsAsync(db));
@@ -410,7 +415,7 @@ public sealed partial class MaterialPageTests(PostgresContainerFixture postgres)
     [Trait("Category", "Integration")]
     public async Task AnAnonymousRequestIsSentToSignInAndANonOwnerIsDeniedWithoutQueryingOwnerMaterial()
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         var canary = TelemetryCanary.Create();
         await SeedAsync(db, "Project", $"Fictional title {canary}", $"Fictional body {canary}");
         var sql = new OwnerMaterialSqlRecorder();
@@ -446,7 +451,7 @@ public sealed partial class MaterialPageTests(PostgresContainerFixture postgres)
     [Trait("Category", "Integration")]
     public async Task MaterialRequestsExportTheirServerSpansAndTheOneRejectedLogAndNeverTheCanary()
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         var canary = TelemetryCanary.Create();
         await using var otlp = new OtlpTestReceiver();
         await using var google = new FakeGoogle();
@@ -527,7 +532,261 @@ public sealed partial class MaterialPageTests(PostgresContainerFixture postgres)
         canary.AssertAbsentFrom(output);
     }
 
+    // ---- #233: /material in Polish ----------------------------------------------------------------------------------
+
+    private static readonly CultureInfo PolishCulture = new("pl-PL");
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task InPolishTheEmptyPageShowsPolishTextsAndNoEnglishOnes()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await StoreLanguageAsync(db, "pl");
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var response = await browser.GetAsync("/material");
+        var page = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        foreach (var polish in new[]
+        {
+            "Materiały · Jeszcze nic", "Pokaż radarowi <em>swoje projekty.</em>", "Projekty i notatki, na które asystent zgłoszeń może się powołać",
+            "Dodaj materiał", "Nowa pozycja", "<legend>Rodzaj</legend>", "Projekt</span>", "Notatka</span>", ">Tytuł</label>", ">Opis</label>",
+            "placeholder=\"np. Usługa deduplikacji ofert\"", "placeholder=\"Czego dotyczył",
+            "Do <strong>200</strong> znaków", $"Do <strong>{20000.ToString("N0", PolishCulture)}</strong> znaków",
+            "Zapisywane w twojej bazie · nigdy w logach", ">Dodaj pozycję</button>", "Twoje materiały · <strong>0</strong>",
+            "Nie ma jeszcze projektów ani notatek.", "Zacznij od projektu", "Do czego służą materiały", "Kto korzysta", "Prywatność",
+        })
+        {
+            Assert.Contains(polish, page, StringComparison.Ordinal);
+        }
+
+        var main = MainContent(page);
+        foreach (var english in new[] { "No projects or notes yet.", "Add item", "What material is for", "Add material", "Up to", "characters", "Description", "Privacy", "Material ·" })
+        {
+            Assert.DoesNotContain(english, main, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task InPolishTheListAndTheEditFormShowPolishTextsDatesAndGroupingAndTheStoredMaterialAsWritten()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await StoreLanguageAsync(db, "pl");
+        var updated = new DateTime(2026, 12, 18, 17, 2, 0, DateTimeKind.Utc);
+        const string projectTitle = "Zażółć gęślą jaźń: fikcyjny projekt & co";
+        var projectBody = string.Concat(Enumerable.Repeat("Fikcyjny opis łąki. ", 70));
+        const string noteTitle = "Fictional English note kept as written";
+        const string noteBody = "Fictional note body.";
+        var projectId = await SeedAsync(db, "Project", projectTitle, projectBody, updated);
+        await SeedAsync(db, "Note", noteTitle, noteBody, updated.AddDays(-16));
+        Assert.True(projectBody.Length >= 1234);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var list = await browser.GetAsync("/material");
+        var listPage = WebUtility.HtmlDecode(await list.Content.ReadAsStringAsync());
+        using var edit = await browser.GetAsync($"/material?edit={projectId}");
+        var editPage = WebUtility.HtmlDecode(await edit.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        Assert.Equal([("Projekt", projectTitle), ("Notatka", noteTitle)], KindTitleRows(listPage));
+        var length = projectBody.Length.ToString("N0", PolishCulture);
+        Assert.Contains("\u00A0", length, StringComparison.Ordinal);
+        foreach (var polish in new[]
+        {
+            "Materiały · pozycje: 2", "Twoje projekty, <em>twoimi słowami.</em>", "Twoje materiały · <strong>2</strong>",
+            $"Zaktualizowano <time datetime=\"2026-12-18T17:02:00Z\">{updated.ToString("d MMM yyyy, HH:mm", PolishCulture)} UTC</time> · znaki: <span class=\"n\">{length}</span>",
+            $"aria-label=\"Edytuj projekt: {projectTitle}\"", $"aria-label=\"Usuń projekt: {projectTitle}\"",
+            $"aria-label=\"Edytuj notatkę: {noteTitle}\"", $"aria-label=\"Usuń notatkę: {noteTitle}\"",
+        })
+        {
+            Assert.Contains(polish, listPage, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("18 gru 2026, 17:02 UTC", listPage, StringComparison.Ordinal);
+        Assert.Matches(@"</svg> Edytuj</a>", listPage);
+        Assert.Matches(@"</svg> Usuń</button>", listPage);
+        Assert.DoesNotContain("Updated", MainContent(listPage), StringComparison.Ordinal);
+        Assert.DoesNotContain("1,4", MainContent(listPage), StringComparison.Ordinal);
+
+        Assert.Equal(HttpStatusCode.OK, edit.StatusCode);
+        foreach (var polish in new[]
+        {
+            "Materiały · Edycja projektu", ">Edytuj projekt</h2>", $"Ostatni zapis {updated.ToString("d MMM yyyy", PolishCulture)}",
+            "Zapis zastępuje tę pozycję · to samo id", ">Anuluj</a>", ">Zapisz zmiany</button>", "Projekt · edytowany powyżej",
+            ">Edycja</span>", "Ta sama pozycja", "Zapis aktualizuje ten projekt w miejscu",
+            $"value=\"{projectTitle}\"", $">{projectBody}</textarea>",
+            $"<strong>{projectTitle.Length.ToString("N0", PolishCulture)}</strong> z 200 znaków",
+            $"<strong>{length}</strong> z {20000.ToString("N0", PolishCulture)} znaków",
+        })
+        {
+            Assert.Contains(polish, editPage, StringComparison.Ordinal);
+        }
+
+        foreach (var english in new[] { "Edit project", "Last saved", "Save changes", "Cancel", "editing above", "Same item" })
+        {
+            Assert.DoesNotContain(english, MainContent(editPage), StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("", "Fictional body.", "Wpisz tytuł.", "blank_title", "project", 0, 15)]
+    [InlineData("Fictional title.", " \r\n\t ", "Wpisz opis.", "blank_body", "project", 16, 0)]
+    [InlineData("TTTT", "Fictional body.", "Tytuł jest dłuższy niż 200 znaków. Został wyczyszczony; napisz krótszy.", "title_too_long", "project", 201, 15)]
+    [InlineData("Fictional title.", "BBBB", "Opis jest dłuższy niż 20\u00A0000 znaków. Został wyczyszczony; napisz krótszy.", "body_too_long", "project", 16, 20001)]
+    [InlineData("Fictional title.", "Fictional body.", "Wybierz projekt albo notatkę.", "unknown_kind", "other", 16, 15)]
+    [Trait("Category", "Integration")]
+    public async Task InPolishARejectedSaveShowsThePolishMessageCounterAndAsideAndLogsTheSameEvent(string title, string body, string message, string reason, string kind, int titleLength, int bodyLength)
+    {
+        var submittedTitle = title == "TTTT" ? new string('t', 201) : title;
+        var submittedBody = body == "BBBB" ? new string('b', 20001) : body;
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await StoreLanguageAsync(db, "pl");
+        var seeded = await SeedAsync(db, "Project", "Fictional stored title", "Fictional stored body.");
+        var logs = new CollectingLoggerProvider();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, logs: logs);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await AntiforgeryTokenAsync(browser, "/material");
+
+        using var save = await browser.PostFormAsync("/material", [new("__RequestVerificationToken", token), new("Kind", kind), new("Title", submittedTitle), new("Body", submittedBody)]);
+        var page = WebUtility.HtmlDecode(await save.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.OK, save.StatusCode);
+        // A kind error has no field of its own: its message is the quoted one in the aside.
+        Assert.Contains(reason == "unknown_kind" ? $"„{message}”" : $"<span>{message}</span>", page, StringComparison.Ordinal);
+        Assert.Contains("Materiały · Nie zapisano", page, StringComparison.Ordinal);
+        Assert.Contains("<strong>Nic nie zostało zapisane.</strong>", page, StringComparison.Ordinal);
+        Assert.Contains(">Czego wymaga zapis</span>", page, StringComparison.Ordinal);
+        Assert.Contains("„Wpisz tytuł.” Do 200 znaków.", page, StringComparison.Ordinal);
+        if (reason == "body_too_long")
+        {
+            Assert.Contains($"Wysłano <strong>{20001.ToString("N0", PolishCulture)}</strong> z {20000.ToString("N0", PolishCulture)} dozwolonych znaków", page, StringComparison.Ordinal);
+        }
+
+        if (reason == "title_too_long")
+        {
+            Assert.Contains("Wysłano <strong>201</strong> z 200 dozwolonych znaków", page, StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotContain("Nothing was saved", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("What a save needs", page, StringComparison.Ordinal);
+        var after = Assert.Single(await RowsAsync(db));
+        Assert.Equal(seeded, after.Id);
+        Assert.Equal(("Project", "Fictional stored title", "Fictional stored body."), (after.Kind, after.Title, after.Body));
+        var rejected = Assert.Single(logs.Entries, e => e.Message.StartsWith("material save rejected", StringComparison.Ordinal));
+        Assert.Equal(
+            [("BodyLength", bodyLength.ToString(CultureInfo.InvariantCulture)), ("Reason", reason), ("TitleLength", titleLength.ToString(CultureInfo.InvariantCulture))],
+            rejected.State.Where(p => p.Key != "{OriginalFormat}").OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => (p.Key, Convert.ToString(p.Value, CultureInfo.InvariantCulture) ?? string.Empty)).ToList());
+        Assert.Equal(
+            $"material save rejected: {reason}, title length {titleLength.ToString(CultureInfo.InvariantCulture)}, body length {bodyLength.ToString(CultureInfo.InvariantCulture)}",
+            rejected.Message);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task InPolishASaveAndADeleteShowThePolishSavedNoticeWithThePolishList()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await StoreLanguageAsync(db, "pl");
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await AntiforgeryTokenAsync(browser, "/material");
+
+        using var save = await browser.PostFormAsync("/material", [new("__RequestVerificationToken", token), new("Kind", "note"), new("Title", "Fikcyjna notatka o mentoringu"), new("Body", "Fikcyjna treść.")]);
+        var savedPage = WebUtility.HtmlDecode(await save.Content.ReadAsStringAsync());
+        var id = Assert.Single(await RowsAsync(db)).Id;
+        var (action, formId, deleteToken) = DeleteFormFor(savedPage, id);
+        using var delete = await browser.PostFormAsync(action, [new("__RequestVerificationToken", deleteToken), new("Id", formId.ToString(CultureInfo.InvariantCulture))]);
+        var deletedPage = WebUtility.HtmlDecode(await delete.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.OK, save.StatusCode);
+        Assert.Contains("<strong>Zapisano.</strong> Lista poniżej pokazuje zapisane materiały.", savedPage, StringComparison.Ordinal);
+        Assert.Equal([("Notatka", "Fikcyjna notatka o mentoringu")], KindTitleRows(savedPage));
+        Assert.Contains("Materiały · pozycje: 1", savedPage, StringComparison.Ordinal);
+        Assert.DoesNotContain("Saved.", savedPage, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.OK, delete.StatusCode);
+        Assert.Contains("<strong>Zapisano.</strong>", deletedPage, StringComparison.Ordinal);
+        Assert.Contains("Nie ma jeszcze projektów ani notatek.", deletedPage, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task InPolishWithTheGuardClosedTheLockedPageIsPolishWith503And403AndShowsNoStoredMaterial()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await StoreLanguageAsync(db, "pl");
+        var canary = TelemetryCanary.Create();
+        var id = await SeedAsync(db, "Project", $"Fictional title {canary}", $"Fictional body {canary}");
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, railway: FixedEnvironmentVariables.Production());
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await AntiforgeryTokenAsync(browser, "/digests/latest");
+
+        using var get = await browser.GetAsync("/material");
+        using var save = await browser.PostFormAsync("/material", [new("__RequestVerificationToken", token), new("Kind", "project"), new("Title", "Fictional replacement"), new("Body", "Fictional replacement body.")]);
+        using var delete = await browser.PostFormAsync("/material?handler=Delete", [new("__RequestVerificationToken", token), new("Id", id.ToString(CultureInfo.InvariantCulture))]);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, get.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, save.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, delete.StatusCode);
+        foreach (var response in new[] { get, save, delete })
+        {
+            var page = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+            foreach (var polish in new[]
+            {
+                "Materiały · Niedostępne", "<h1>Twoje materiały nie są dostępne w tym środowisku.</h1>", "Prywatne dane są czytane i zapisywane tylko lokalnie",
+                ">Projekty i notatki</span>", "Nie pokazujemy ich tutaj.", "Strona nie odczytała twoich materiałów",
+                "Materiały ukryte · zapis i usuwanie odrzucane", ">Wróć na stronę główną</a>", "Dlaczego zablokowane", "Gdzie działa", "Produkcja",
+            })
+            {
+                Assert.Contains(polish, page, StringComparison.Ordinal);
+            }
+
+            Assert.DoesNotContain(LockedHeadline, page, StringComparison.Ordinal);
+            Assert.DoesNotContain("Back to home", page, StringComparison.Ordinal);
+            Assert.DoesNotContain(canary.Value, page, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>The page's own main content, without the shared layout (whose texts belong to #229).</summary>
+    private static string MainContent(string page)
+    {
+        var start = page.IndexOf("<main", StringComparison.Ordinal);
+        var end = page.IndexOf("</main>", StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start, "the page has no <main>");
+        return page[start..end];
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------
+
+    /// <summary>A migrated database whose stored language is English, so the page shows its English texts.</summary>
+    private async Task<string> EnglishDatabaseAsync()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await StoreLanguageAsync(db, "en");
+        return db;
+    }
+
+    private static async Task StoreLanguageAsync(string db, string language)
+    {
+        await using var connection = new NpgsqlConnection(db);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("INSERT INTO app_settings (id, language, updated_at) VALUES (1, @language, now());", connection);
+        command.Parameters.AddWithValue("language", language);
+        await command.ExecuteNonQueryAsync();
+    }
 
     // Razor Pages export their route without the leading slash: the /material page's server spans carry http.route 'material'.
     private static bool IsMaterialServerSpan(Otlp.Span span) =>
@@ -543,7 +802,7 @@ public sealed partial class MaterialPageTests(PostgresContainerFixture postgres)
     private static List<(string Kind, string Title)> KindTitleRows(string page) =>
         KindTitleRow().Matches(page).Select(m => (m.Groups["kind"].Value, m.Groups["title"].Value)).ToList();
 
-    [GeneratedRegex("item-kind\">(?<kind>Project|Note)(?: · editing above)?</span>\\s*<h3 class=\"item-title\">(?<title>[^<]*)</h3>", RegexOptions.Singleline)]
+    [GeneratedRegex("item-kind\">(?<kind>Project|Note|Projekt|Notatka)(?: · editing above| · edytowany powyżej)?</span>\\s*<h3 class=\"item-title\">(?<title>[^<]*)</h3>", RegexOptions.Singleline)]
     private static partial Regex KindTitleRow();
 
     /// <summary>The add/edit form's own antiforgery token, proving the rendered form carries one.</summary>
@@ -614,13 +873,17 @@ public sealed partial class MaterialPageTests(PostgresContainerFixture postgres)
         return rows;
     }
 
-    private static async Task<long> SeedAsync(string db, string kind, string title, string body)
+    private static Task<long> SeedAsync(string db, string kind, string title, string body) =>
+        SeedAsync(db, kind, title, body, null);
+
+    private static async Task<long> SeedAsync(string db, string kind, string title, string body, DateTime? updatedAt)
     {
         await using var connection = new NpgsqlConnection(db);
         await connection.OpenAsync();
         await using var command = new NpgsqlCommand(
-            "INSERT INTO owner_material (kind, title, body, updated_at) VALUES (@kind, @title, @body, now()) RETURNING id;",
+            "INSERT INTO owner_material (kind, title, body, updated_at) VALUES (@kind, @title, @body, COALESCE(@updated, now())) RETURNING id;",
             connection);
+        command.Parameters.Add(new NpgsqlParameter("updated", NpgsqlTypes.NpgsqlDbType.TimestampTz) { Value = (object?)updatedAt ?? DBNull.Value });
         command.Parameters.AddWithValue("kind", kind);
         command.Parameters.AddWithValue("title", title);
         command.Parameters.AddWithValue("body", body);

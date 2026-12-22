@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Title" xml:space="preserve"><value>Materiały</value></data>
+  <data name="LockedEyebrow" xml:space="preserve"><value>Materiały · Niedostępne</value></data>
+  <data name="LockedHeadline" xml:space="preserve"><value>Twoje materiały nie są dostępne w tym środowisku.</value></data>
+  <data name="LockedLead" xml:space="preserve"><value>Prywatne dane są czytane i zapisywane tylko lokalnie w Development albo w stagingu, który ma je włączone. Tutaj nic zapisanego się nie pokazuje, a zapisy są odrzucane.</value></data>
+  <data name="LockedPanelLabel" xml:space="preserve"><value>Projekty i notatki</value></data>
+  <data name="LockedPanelTitle" xml:space="preserve"><value>Nie pokazujemy ich tutaj.</value></data>
+  <data name="LockedPanelText" xml:space="preserve"><value>Strona nie odczytała twoich materiałów, więc niczego nie wyświetla, a zapis lub usunięcie stąd zostanie odrzucone. Otwórz /material tam, gdzie prywatne dane są włączone.</value></data>
+  <data name="LockedBox" xml:space="preserve"><value>Materiały ukryte · zapis i usuwanie odrzucane</value></data>
+  <data name="BackHome" xml:space="preserve"><value>Wróć na stronę główną</value></data>
+  <data name="LockedAside" xml:space="preserve"><value>Dlaczego zablokowane</value></data>
+  <data name="LockedWhereTerm" xml:space="preserve"><value>Gdzie działa</value></data>
+  <data name="LockedWhereText" xml:space="preserve"><value>Lokalnie w Development oraz w stagingu, gdy ma to włączone.</value></data>
+  <data name="LockedProductionTerm" xml:space="preserve"><value>Produkcja</value></data>
+  <data name="LockedProductionText" xml:space="preserve"><value>Pozostaje zablokowana, dopóki prywatne dane nie będą szyfrowane w spoczynku.</value></data>
+  <data name="EyebrowRejected" xml:space="preserve"><value>Materiały · Nie zapisano</value></data>
+  <data name="EyebrowEmpty" xml:space="preserve"><value>Materiały · Jeszcze nic</value></data>
+  <data name="EyebrowEditingProject" xml:space="preserve"><value>Materiały · Edycja projektu</value></data>
+  <data name="EyebrowEditingNote" xml:space="preserve"><value>Materiały · Edycja notatki</value></data>
+  <data name="EyebrowCountOne" xml:space="preserve"><value>Materiały · pozycje: {0}</value></data>
+  <data name="EyebrowCountMany" xml:space="preserve"><value>Materiały · pozycje: {0}</value></data>
+  <data name="HeadlineEmpty" xml:space="preserve"><value>Pokaż radarowi &lt;em&gt;swoje projekty.&lt;/em&gt;</value></data>
+  <data name="Headline" xml:space="preserve"><value>Twoje projekty, &lt;em&gt;twoimi słowami.&lt;/em&gt;</value></data>
+  <data name="Lead" xml:space="preserve"><value>Projekty i notatki, na które asystent zgłoszeń może się powołać obok twojego CV. Dodaj to, czego CV nie mówi.</value></data>
+  <data name="SavedNotice" xml:space="preserve"><value>&lt;strong&gt;Zapisano.&lt;/strong&gt; Lista poniżej pokazuje zapisane materiały.</value></data>
+  <data name="RejectedNotice" xml:space="preserve"><value>&lt;strong&gt;Nic nie zostało zapisane.&lt;/strong&gt; Popraw oznaczone pole i zapisz ponownie. Zapisane pozycje się nie zmieniły.</value></data>
+  <data name="FormTitleAdd" xml:space="preserve"><value>Dodaj materiał</value></data>
+  <data name="FormTitleEditProject" xml:space="preserve"><value>Edytuj projekt</value></data>
+  <data name="FormTitleEditNote" xml:space="preserve"><value>Edytuj notatkę</value></data>
+  <data name="LastSaved" xml:space="preserve"><value>Ostatni zapis {0}</value></data>
+  <data name="NewItem" xml:space="preserve"><value>Nowa pozycja</value></data>
+  <data name="KindLegend" xml:space="preserve"><value>Rodzaj</value></data>
+  <data name="KindProject" xml:space="preserve"><value>Projekt</value></data>
+  <data name="KindNote" xml:space="preserve"><value>Notatka</value></data>
+  <data name="TitleLabel" xml:space="preserve"><value>Tytuł</value></data>
+  <data name="TitlePlaceholder" xml:space="preserve"><value>np. Usługa deduplikacji ofert</value></data>
+  <data name="BodyLabel" xml:space="preserve"><value>Opis</value></data>
+  <data name="BodyPlaceholder" xml:space="preserve"><value>Czego dotyczył, jaka była twoja rola, stos technologiczny i co się dzięki temu zmieniło.</value></data>
+  <data name="CountSent" xml:space="preserve"><value>Wysłano &lt;strong&gt;{0}&lt;/strong&gt; z {1} dozwolonych znaków</value></data>
+  <data name="CountOf" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; z {1} znaków</value></data>
+  <data name="CountUpTo" xml:space="preserve"><value>Do &lt;strong&gt;{0}&lt;/strong&gt; znaków</value></data>
+  <data name="FootEditing" xml:space="preserve"><value>Zapis zastępuje tę pozycję · to samo id</value></data>
+  <data name="FootAdding" xml:space="preserve"><value>Zapisywane w twojej bazie · nigdy w logach</value></data>
+  <data name="Cancel" xml:space="preserve"><value>Anuluj</value></data>
+  <data name="SaveChanges" xml:space="preserve"><value>Zapisz zmiany</value></data>
+  <data name="AddItem" xml:space="preserve"><value>Dodaj pozycję</value></data>
+  <data name="ShelfHeading" xml:space="preserve"><value>Twoje materiały · &lt;strong&gt;{0}&lt;/strong&gt;</value></data>
+  <data name="EmptyHeading" xml:space="preserve"><value>Nie ma jeszcze projektów ani notatek.</value></data>
+  <data name="EmptyText" xml:space="preserve"><value>Zacznij od projektu, o którym najchętniej opowiesz na rozmowie. Każda dodana pozycja pojawi się tutaj, najnowsze na górze.</value></data>
+  <data name="EditingAbove" xml:space="preserve"><value>edytowany powyżej</value></data>
+  <data name="Updated" xml:space="preserve"><value>Zaktualizowano</value></data>
+  <data name="RowCharacters" xml:space="preserve"><value>znaki: &lt;span class="n"&gt;{0}&lt;/span&gt;</value></data>
+  <data name="Edit" xml:space="preserve"><value>Edytuj</value></data>
+  <data name="Delete" xml:space="preserve"><value>Usuń</value></data>
+  <data name="EditProjectLabel" xml:space="preserve"><value>Edytuj projekt: {0}</value></data>
+  <data name="EditNoteLabel" xml:space="preserve"><value>Edytuj notatkę: {0}</value></data>
+  <data name="DeleteProjectLabel" xml:space="preserve"><value>Usuń projekt: {0}</value></data>
+  <data name="DeleteNoteLabel" xml:space="preserve"><value>Usuń notatkę: {0}</value></data>
+  <data name="AsideRejected" xml:space="preserve"><value>Czego wymaga zapis</value></data>
+  <data name="AsideEditing" xml:space="preserve"><value>Edycja</value></data>
+  <data name="AsideDefault" xml:space="preserve"><value>Do czego służą materiały</value></data>
+  <data name="RejectedTitleText" xml:space="preserve"><value>„Wpisz tytuł.” Do {0} znaków.</value></data>
+  <data name="RejectedBodyText" xml:space="preserve"><value>„Wpisz opis.” Do {0} znaków.</value></data>
+  <data name="RejectedKindText" xml:space="preserve"><value>„Wybierz projekt albo notatkę.”</value></data>
+  <data name="RejectedNothingTerm" xml:space="preserve"><value>Nic nie zapisano</value></data>
+  <data name="RejectedNothingText" xml:space="preserve"><value>Odrzucony zapis &lt;strong&gt;nie&lt;/strong&gt; zmienia żadnej pozycji, a jego treść nigdy nie trafia do logów.</value></data>
+  <data name="EditingSameTerm" xml:space="preserve"><value>Ta sama pozycja</value></data>
+  <data name="EditingSameProject" xml:space="preserve"><value>Zapis aktualizuje ten projekt w miejscu; nie tworzy kopii.</value></data>
+  <data name="EditingSameNote" xml:space="preserve"><value>Zapis aktualizuje tę notatkę w miejscu; nie tworzy kopii.</value></data>
+  <data name="EditingGoodTerm" xml:space="preserve"><value>Dobry materiał</value></data>
+  <data name="EditingGoodText" xml:space="preserve"><value>Problem, &lt;strong&gt;twoja&lt;/strong&gt; rola, stos i efekt, za którym możesz się podpisać.</value></data>
+  <data name="PrivacyTerm" xml:space="preserve"><value>Prywatność</value></data>
+  <data name="PrivacyText" xml:space="preserve"><value>Tylko w twojej bazie danych. &lt;strong&gt;Nigdy&lt;/strong&gt; w logach ani w śladach telemetrii.</value></data>
+  <data name="FactProjectText" xml:space="preserve"><value>Coś, co zbudowano lub prowadzono z twoim udziałem: problem, twoja rola, stos, efekt.</value></data>
+  <data name="FactNoteText" xml:space="preserve"><value>Wszystko inne, co warto przytoczyć: motywacja, mentoring, wystąpienia, ograniczenia.</value></data>
+  <data name="FactUsedByTerm" xml:space="preserve"><value>Kto korzysta</value></data>
+  <data name="FactUsedByText" xml:space="preserve"><value>Asystent zgłoszeń, który może twierdzić tylko to, co mówią twoje CV i te materiały.</value></data>
+</root>
