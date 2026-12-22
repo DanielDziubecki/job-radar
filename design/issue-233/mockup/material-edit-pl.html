@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Materiały · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="material.css">
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, strona główna">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="12" cy="12" r="1.75" fill="currentColor"/>
+        </svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Główna">
+        <a href="/digests/latest">Najnowsze</a>
+        <a href="/digests">Archiwum</a>
+        <a href="/profile">Profil</a>
+        <a href="/cv">CV</a>
+        <a href="/material" aria-current="page">Materiały</a>
+        <a href="/sources">Źródła</a>
+        <a href="/ask">Zapytaj</a>
+      </nav>
+      <div class="tools">
+        <form class="lang" method="post" action="/language" aria-label="Język">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <input type="hidden" name="returnUrl" value="/material?edit=3">
+          <button type="submit" name="language" value="pl" lang="pl" aria-pressed="true" title="Polski">PL<span class="visually-hidden"> Polski</span></button>
+          <button type="submit" name="language" value="en" lang="en" aria-pressed="false" title="English">EN<span class="visually-hidden"> English</span></button>
+        </form>
+        <div class="session">
+          <span class="who" title="Zalogowano jako">owner.demo@example.test</span>
+          <form method="post" action="/signout">
+            <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+            <button class="btn btn-quiet" type="submit">Wyloguj</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Materiały · Edycja projektu</p>
+        <h1>Twoje projekty, <em>twoimi słowami.</em></h1>
+        <p class="lead">Projekty i notatki, na które asystent zgłoszeń może się powołać obok twojego CV. Dodaj to, czego CV nie mówi.</p>
+
+        <form class="material-form" id="editor" method="post" action="/material">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <input type="hidden" name="Id" value="3">
+          <div class="panel">
+            <div class="form-head">
+              <h2 class="form-title">Edytuj projekt</h2>
+              <span class="editing-tag">Ostatni zapis 11 gru 2026</span>
+            </div>
+
+            <fieldset class="kind">
+              <legend>Rodzaj</legend>
+              <div class="kind-options">
+                <label>
+                  <input type="radio" name="Kind" value="project" checked>
+                  <span><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2 4.5h4l1.5 1.5H14v7H2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Projekt</span>
+                </label>
+                <label>
+                  <input type="radio" name="Kind" value="note">
+                  <span><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 2.5h9v11h-9z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>Notatka</span>
+                </label>
+              </div>
+            </fieldset>
+
+            <div class="input-row">
+              <label class="input-label" for="title">Tytuł</label>
+              <input class="field input-title" id="title" name="Title" type="text" maxlength="200" required value="Payments reconciliation worker" aria-describedby="title-limit">
+              <div class="input-meta"><span class="count" id="title-limit"><strong>30</strong> z 200 znaków</span></div>
+            </div>
+
+            <div class="input-row">
+              <label class="input-label" for="body">Opis</label>
+              <textarea class="field" id="body" name="Body" rows="10" maxlength="20000" required aria-describedby="body-limit">A .NET 8 worker service for a fictional online shop that matched bank statement lines to orders every night.
+
+My part: I designed the matching rules, moved the job from a cron script to a hosted service with retries, and added OpenTelemetry traces so the finance team could see why a line stayed unmatched.
+
+Stack: C#, EF Core, Postgres, Hangfire, Grafana.
+
+Result: unmatched lines fell from about 600 a week to under 40, and the manual review took one person half a day instead of two.</textarea>
+              <div class="input-meta"><span class="count" id="body-limit"><strong>2&nbsp;431</strong> z 20&nbsp;000 znaków</span></div>
+            </div>
+
+            <div class="editor-foot">
+              <span class="count">Zapis zastępuje tę pozycję · to samo id</span>
+              <div class="form-actions">
+                <a class="btn btn-quiet" href="/material">Anuluj</a>
+                <button class="btn btn-primary" type="submit">Zapisz zmiany</button>
+              </div>
+            </div>
+          </div>
+        </form>
+
+        <section class="shelf" aria-labelledby="shelf-title">
+          <h2 class="shelf-head" id="shelf-title">Twoje materiały · <strong>3</strong></h2>
+          <ul class="items">
+            <li class="item item-project">
+              <span class="item-mark" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><path d="M2 4.5h4l1.5 1.5H14v7H2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg></span>
+              <div>
+                <span class="item-kind">Projekt</span>
+                <h3 class="item-title">Asystent wsparcia z wyszukiwaniem hybrydowym dla fikcyjnej firmy logistycznej: ingestia, wyszukiwanie w 40 000 zgłoszeń, zestaw ewaluacji i panel kosztów</h3>
+                <p class="item-meta">Zaktualizowano <time datetime="2026-12-18T17:02:00Z">18 gru 2026, 17:02 UTC</time> · znaki: <span class="n">6&nbsp;912</span></p>
+              </div>
+              <div class="item-actions">
+                <a class="link-btn" href="/material?edit=5#editor" aria-label="Edytuj projekt: Asystent wsparcia z wyszukiwaniem hybrydowym">
+                  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edytuj</a>
+                <form method="post" action="/material?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="5">
+                  <button class="link-btn link-delete" type="submit" aria-label="Usuń projekt: Asystent wsparcia z wyszukiwaniem hybrydowym">
+                    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Usuń</button>
+                </form>
+              </div>
+            </li>
+            <li class="item item-project item-editing" aria-current="true">
+              <span class="item-mark" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><path d="M2 4.5h4l1.5 1.5H14v7H2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg></span>
+              <div>
+                <span class="item-kind">Projekt · edytowany powyżej</span>
+                <h3 class="item-title">Payments reconciliation worker</h3>
+                <p class="item-meta">Zaktualizowano <time datetime="2026-12-11T10:30:00Z">11 gru 2026, 10:30 UTC</time> · znaki: <span class="n">2&nbsp;431</span></p>
+              </div>
+              <div class="item-actions">
+                <form method="post" action="/material?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="3">
+                  <button class="link-btn link-delete" type="submit" aria-label="Usuń projekt: Payments reconciliation worker">
+                    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Usuń</button>
+                </form>
+              </div>
+            </li>
+            <li class="item item-note">
+              <span class="item-mark" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><path d="M3.5 2.5h9v11h-9z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg></span>
+              <div>
+                <span class="item-kind">Notatka</span>
+                <h3 class="item-title">Mentoring dwóch młodszych programistów — żmudne, ale ważne</h3>
+                <p class="item-meta">Zaktualizowano <time datetime="2026-12-02T19:45:00Z">2 gru 2026, 19:45 UTC</time> · znaki: <span class="n">540</span></p>
+              </div>
+              <div class="item-actions">
+                <a class="link-btn" href="/material?edit=1#editor" aria-label="Edytuj notatkę: Mentoring dwóch młodszych programistów">
+                  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edytuj</a>
+                <form method="post" action="/material?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="1">
+                  <button class="link-btn link-delete" type="submit" aria-label="Usuń notatkę: Mentoring dwóch młodszych programistów">
+                    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Usuń</button>
+                </form>
+              </div>
+            </li>
+          </ul>
+        </section>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+            <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
+            <line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/>
+            <circle class="blip" cx="24" cy="24" r="2.5"/>
+          </svg>
+          <span class="panel-label" id="usage-title">Edycja</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Ta sama pozycja</dt><dd>Zapis aktualizuje ten projekt w miejscu; nie tworzy kopii.</dd></div>
+          <div><dt>Dobry materiał</dt><dd>Problem, <strong>twoja</strong> rola, stos i efekt, za którym możesz się podpisać.</dd></div>
+          <div><dt>Prywatność</dt><dd>Tylko w twojej bazie danych. <strong>Nigdy</strong> w logach ani w śladach telemetrii.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · prywatny, jeden właściciel</div>
+  </footer>
+</body>
+</html>

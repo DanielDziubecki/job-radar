@@ -165,6 +165,7 @@ a:hover { color: var(--color-accent-strong); }
   font-weight: var(--font-weight-medium);
   line-height: var(--line-height-tight);
   text-decoration: none;
+  white-space: nowrap;
   cursor: pointer;
 }
 .btn-primary { background: var(--color-accent); color: var(--color-on-accent); }
@@ -1535,7 +1536,7 @@ a.source-title:hover { color: var(--color-accent-strong); }
   gap: var(--space-md);
   margin-top: var(--space-xs);
 }
-.input-meta .count { margin-left: auto; }
+.input-meta .count { margin-left: auto; text-align: right; }
 
 .form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
 
@@ -1601,6 +1602,7 @@ a.source-title:hover { color: var(--color-accent-strong); }
   font-size: var(--font-size-meta);
   color: var(--color-muted);
 }
+.item-meta time, .item-meta .n { white-space: nowrap; }
 
 .item-actions { display: flex; align-items: center; gap: var(--space-sm); }
 .item-actions form { margin: 0; }
