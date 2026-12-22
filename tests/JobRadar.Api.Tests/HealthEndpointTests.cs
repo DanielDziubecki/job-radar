@@ -140,8 +140,15 @@ public sealed class HealthEndpointTests(PostgresContainerFixture postgres) : ICl
     [Trait("Category", "Integration")]
     public async Task HealthTurns200WithoutRestartOnceTheNewestMigrationIsApplied()
     {
-        // Only AddMaterialChunks is pending; applying it turns /health from 503 to 200 on the same running host.
-        var db = await postgres.CreateDatabaseMigratedToAsync("AddOfferSources");
+        // Only this build's newest migration is pending; applying it turns /health from 503 to 200 on the same running host.
+        string previous, newest;
+        await using (var build = PostgresContainerFixture.NewContext("Host=localhost;Database=unused"))
+        {
+            var migrations = build.Database.GetMigrations().ToList();
+            (previous, newest) = (migrations[^2], migrations[^1]);
+        }
+
+        var db = await postgres.CreateDatabaseMigratedToAsync(previous);
         var logs = new CollectingLoggerProvider();
         await using var factory = CreateFactory(db, logs);
         using var client = factory.CreateClient();
@@ -153,7 +160,7 @@ public sealed class HealthEndpointTests(PostgresContainerFixture postgres) : ICl
 
         await using (var context = PostgresContainerFixture.NewContext(db))
         {
-            await context.GetService<IMigrator>().MigrateAsync("AddMaterialChunks");
+            await context.GetService<IMigrator>().MigrateAsync(newest);
         }
 
         using var after = await client.GetAsync(HealthUri);

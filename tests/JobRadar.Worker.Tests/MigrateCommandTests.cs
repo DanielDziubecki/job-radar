@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
+using JobRadar.Api.Tests.Support;
 using JobRadar.Worker;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -60,11 +62,9 @@ public sealed class MigratePostgresFixture : IAsyncLifetime
 [Collection(ConsoleCaptureGroup.Name)]
 public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClassFixture<MigratePostgresFixture>
 {
-    private static readonly string[] AppTables = ["cost_approvals", "cv_versions", "digest_feedback", "digest_items", "digests", "material_chunks", "offer_embeddings", "offer_extractions", "offer_salary_ranges", "offer_scores", "offer_sources", "offers", "owner_cv", "owner_material", "owner_profile", "pipeline_scheduler", "profile_embeddings", "raw_offers"];
-
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task MigrateOnAnEmptyDatabaseExitsZeroAndCreatesTheEighteenTablesWithEighteenHistoryEntries()
+    public async Task MigrateOnAnEmptyDatabaseExitsZeroAndCreatesEveryTableOfTheModelWithOneHistoryEntryPerMigration()
     {
         var connectionString = await postgres.CreateEmptyDatabaseAsync();
 
@@ -74,11 +74,14 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
         var run = await RunMigrateAsync(connectionString);
 
         Assert.Equal(0, run.ExitCode);
-        Assert.Equal(AppTables, await AppTablesAsync(connectionString));
-        Assert.Equal(18, (await HistoryAsync(connectionString)).Count);
+        var (tables, migrations) = ThisBuild();
+        Assert.NotEmpty(tables);
+        Assert.NotEmpty(migrations);
+        Assert.Equal(tables, await AppTablesAsync(connectionString));
+        Assert.Equal(migrations, await HistoryAsync(connectionString));
         var migrated = Assert.Single(run.Logs, e => e.Level == LogLevel.Information && e.Category.EndsWith("MigrateCommand", StringComparison.Ordinal));
         Assert.StartsWith("Database migrated", migrated.Message, StringComparison.Ordinal);
-        Assert.Contains("18 migration(s) applied", migrated.Message, StringComparison.Ordinal);
+        Assert.Contains($"; {migrations.Count} migration(s) applied", migrated.Message, StringComparison.Ordinal);
         AssertNoPassword(run, password);
     }
 
@@ -100,7 +103,7 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
         Assert.Equal(0, run.ExitCode);
         Assert.Equal(before, await SchemaSnapshotAsync(connectionString));
         Assert.NotEmpty(before);
-        Assert.Equal(18, historyBefore.Count);
+        Assert.Equal(ThisBuild().Migrations.Count, historyBefore.Count);
         Assert.Contains(before, line => line.StartsWith("column pipeline_scheduler.", StringComparison.Ordinal));
         var repeat = Assert.Single(run.Logs, e => e.Level == LogLevel.Information && e.Category.EndsWith("MigrateCommand", StringComparison.Ordinal));
         Assert.Contains("0 migration(s) applied", repeat.Message, StringComparison.Ordinal);
@@ -189,9 +192,25 @@ public sealed class MigrateCommandTests(MigratePostgresFixture postgres) : IClas
         Assert.All(run.Logs, e => Assert.All(e.AllText(), text => Assert.DoesNotContain(password, text, StringComparison.Ordinal)));
     }
 
-    private static Task<List<string>> AppTablesAsync(string connectionString) => QueryStringsAsync(
-        connectionString,
-        connection => new NpgsqlCommand("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('cost_approvals', 'cv_versions', 'raw_offers', 'offers', 'offer_salary_ranges', 'offer_extractions', 'offer_embeddings', 'offer_scores', 'offer_sources', 'digests', 'digest_items', 'digest_feedback', 'material_chunks', 'owner_cv', 'owner_material', 'owner_profile', 'pipeline_scheduler', 'profile_embeddings') ORDER BY table_name", connection));
+    /// <summary>
+    /// The tables this build's EF model maps and the ids of its migrations, so a new migration needs no edit here.
+    /// <c>MigrationReversibilityTests</c> names the tables and fails when the model and the migrations differ.
+    /// </summary>
+    private static (List<string> Tables, List<string> Migrations) ThisBuild()
+    {
+        using var context = PostgresContainerFixture.NewContext("Host=localhost;Database=unused");
+        var tables = context.Model.GetEntityTypes().Select(e => e.GetTableName()).OfType<string>().Distinct().Order(StringComparer.Ordinal).ToList();
+        return (tables, context.Database.GetMigrations().ToList());
+    }
+
+    /// <summary>Every table in the public schema except EF's own migration history.</summary>
+    private static async Task<List<string>> AppTablesAsync(string connectionString)
+    {
+        var tables = await QueryStringsAsync(
+            connectionString,
+            connection => new NpgsqlCommand("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name <> '__EFMigrationsHistory'", connection));
+        return [.. tables.Order(StringComparer.Ordinal)];
+    }
 
     private static async Task<List<string>> HistoryAsync(string connectionString)
     {
