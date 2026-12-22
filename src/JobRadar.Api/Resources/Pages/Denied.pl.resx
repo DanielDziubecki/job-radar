@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Title" xml:space="preserve"><value>Brak dostępu</value></data>
+  <data name="Eyebrow" xml:space="preserve"><value>403 · Odmowa dostępu</value></data>
+  <data name="Headline" xml:space="preserve"><value>To konto nie ma tu dostępu.</value></data>
+  <data name="Lead" xml:space="preserve"><value>Job Radar jest prywatny i ma jednego właściciela. Konto Google, którego użyto, nim nie jest, więc nie rozpoczęto sesji.</value></data>
+  <data name="CausesLabel" xml:space="preserve"><value>Prawdopodobne przyczyny</value></data>
+  <data name="CauseAccountTitle" xml:space="preserve"><value>Inne konto Google.</value></data>
+  <data name="CauseAccountText" xml:space="preserve"><value>Możesz być zalogowany w Google na konto służbowe lub drugie. Zmień konto w oknie wyboru Google i spróbuj ponownie.</value></data>
+  <data name="CauseUnverifiedTitle" xml:space="preserve"><value>Niezweryfikowany e-mail.</value></data>
+  <data name="CauseUnverifiedText" xml:space="preserve"><value>Google nie potwierdził, że ten adres jest zweryfikowany, więc nie można uznać go za właściciela.</value></data>
+  <data name="CauseUnfinishedTitle" xml:space="preserve"><value>Logowanie nie zostało dokończone.</value></data>
+  <data name="CauseUnfinishedText" xml:space="preserve"><value>Zostało anulowane albo wygasło w drodze powrotnej z Google. Zwykle pomaga rozpoczęcie od nowa.</value></data>
+  <data name="TryAnotherAccount" xml:space="preserve"><value>Spróbuj innego konta</value></data>
+  <data name="Note" xml:space="preserve"><value>Nie rozpoczęto sesji.</value></data>
+</root>

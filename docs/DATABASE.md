@@ -26,6 +26,7 @@ backup, `Down` and restore is in [runbooks/database-rollback.md](runbooks/databa
 | `offer_criteria_checks` | The last criteria check of a raw offer from a source with criteria, keyed by `raw_offer_id` (foreign key to `raw_offers`, restrict): the content hash it was judged on, `outcome` (`Checked`, `Dropped` or `NotChecked`), `verdicts` (jsonb: criterion id, meets/fails/unclear, probability), a fixed reason code, cost and `checked_at`. |
 | `pipeline_scheduler` | One row: `paused` (set by `scheduler pause` / `resume`; due runs are then skipped) and `last_run_started_at`, set when a due scheduled run starts, even one then skipped while paused. Manual `run-pipeline` runs never change it. A missing row means not paused. |
 | `profile_embeddings` | The profile embedding for the vector prefilter, one row per profile version and model. No foreign key: the version may be a profile file's hash. |
+| `app_settings` | One row (`id` = 1): `language`, `pl` or `en`, set by the header's language switch when the owner is signed in. A missing row means Polish. Not private and not behind the private-data guard, so it works in production. |
 
 ## Search indexes: `offer_embeddings.embedding` and `offers.search_vector`
 

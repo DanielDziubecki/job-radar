@@ -262,9 +262,50 @@ public sealed partial class OwnerSignInTests
         var page = await response.Content.ReadAsStringAsync();
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
-        Assert.Contains("not allowed", page, StringComparison.Ordinal);
+        var text = WebUtility.HtmlDecode(page);
+        Assert.Contains("<html lang=\"pl\">", text, StringComparison.Ordinal);
+        Assert.Contains("<h1>To konto nie ma tu dostępu.</h1>", text, StringComparison.Ordinal);
+        Assert.Contains("<title>Brak dostępu · Job Radar</title>", text, StringComparison.Ordinal);
+        Assert.Contains("Nie rozpoczęto sesji.", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("not allowed", text, StringComparison.Ordinal);
         Assert.DoesNotContain("/signout", page, StringComparison.Ordinal);
         Assert.Contains("href=\"/signin?selectAccount=true\"", page, StringComparison.Ordinal);
+        Assert.Contains("<form class=\"lang\" method=\"post\" action=\"/language\"", page, StringComparison.Ordinal);
+        Assert.Contains("name=\"returnUrl\" value=\"/denied\"", page, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnAnonymousSwitchToEnglishOnDeniedSetsALanguageCookieForThatBrowserOnly()
+    {
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(google);
+        var browser = new TestBrowser(CreateClient(factory));
+        using var denied = await browser.GetAsync("/denied");
+        var token = AntiforgeryToken(await denied.Content.ReadAsStringAsync());
+
+        using var switched = await browser.PostFormAsync("/language", [new("__RequestVerificationToken", token), new("language", "en"), new("returnUrl", "/denied")]);
+
+        Assert.Equal(HttpStatusCode.SeeOther, switched.StatusCode);
+        Assert.Equal("/denied", switched.Headers.Location?.OriginalString);
+        var cookie = Assert.Single(browser.SetCookieHeaders, h => h.StartsWith("JobRadar.Language=", StringComparison.Ordinal));
+        Assert.StartsWith("JobRadar.Language=en;", cookie, StringComparison.Ordinal);
+        Assert.Contains("secure", cookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("httponly", cookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("samesite=lax", cookie, StringComparison.OrdinalIgnoreCase);
+
+        using var english = await browser.GetAsync("/denied");
+        var englishPage = WebUtility.HtmlDecode(await english.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.Forbidden, english.StatusCode);
+        Assert.Contains("<html lang=\"en\">", englishPage, StringComparison.Ordinal);
+        Assert.Contains("This account is not allowed in.", englishPage, StringComparison.Ordinal);
+        Assert.Contains("No session was started.", englishPage, StringComparison.Ordinal);
+        Assert.Contains("value=\"en\" lang=\"en\" aria-pressed=\"true\"", englishPage, StringComparison.Ordinal);
+
+        var other = new TestBrowser(CreateClient(factory));
+        using var polish = await other.GetAsync("/denied");
+        var polishPage = WebUtility.HtmlDecode(await polish.Content.ReadAsStringAsync());
+        Assert.Contains("<html lang=\"pl\">", polishPage, StringComparison.Ordinal);
+        Assert.Contains("To konto nie ma tu dostępu.", polishPage, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -518,7 +559,8 @@ public sealed partial class OwnerSignInTests
             ? WebUtility.HtmlDecode(match.Groups["href"].Value)
             : throw new InvalidOperationException("The denied page has no \"Try another account\" link.");
 
-    [GeneratedRegex("<a [^>]*href=\"(?<href>[^\"]+)\"[^>]*>Try another account</a>")]
+    // The page's primary action, whatever language it is in.
+    [GeneratedRegex("<a class=\"btn btn-primary\" href=\"(?<href>[^\"]+)\"")]
     private static partial Regex TryAnotherAccountLink();
 
     [GeneratedRegex("name=\"__RequestVerificationToken\" type=\"hidden\" value=\"(?<value>[^\"]+)\"")]

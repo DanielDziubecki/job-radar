@@ -1,6 +1,7 @@
 using JobRadar.Api.Auth;
 using JobRadar.Api.Cv;
 using JobRadar.Api.Digests;
+using JobRadar.Api.Localization;
 using JobRadar.Api.Logging;
 using JobRadar.Core.Database;
 using JobRadar.Core.Digest;
@@ -38,7 +39,9 @@ builder.Services.AddJobRadarMarketQuestions(builder.Configuration);
 // AddJobRadarMarketQuestions above, which calls AddJobRadarLlm and AddJobRadarPrompts (both TryAdd-safe).
 builder.Services.AddJobRadarApplicationHelper();
 builder.Services.AddOwnerAuthentication(builder.Configuration);
-builder.Services.AddRazorPages();
+// The language: pl-PL (default) or en-GB, from app_settings for the owner and a cookie for anyone else.
+builder.Services.AddAppLocalization();
+builder.Services.AddRazorPages().AddViewLocalization();
 
 // The hosting diagnostics log every request's full URL ("Request starting …?token=…"); a feedback token is a
 // capability. Filter rules can be overridden per provider, so the logger factory itself caps that category at
@@ -82,6 +85,7 @@ app.Use(static (context, next) =>
 app.UseForwardedHeaders();
 app.UseRouting();
 app.UseAuthentication();
+app.UseRequestLocalization();
 app.UseAuthorization();
 
 app.MapGet(
@@ -93,6 +97,7 @@ app.MapPost(OwnerAuthentication.SignOutPath, OwnerAuthentication.SignOutAsync);
 app.MapCvUpload();
 app.MapCvDownload();
 app.MapRating();
+app.MapLanguage();
 app.MapRazorPages();
 
 await app.RunAsync();
