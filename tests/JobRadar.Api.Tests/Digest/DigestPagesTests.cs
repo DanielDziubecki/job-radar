@@ -470,6 +470,38 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
         Assert.DoesNotContain("class=\"marks\"", blocks[3], StringComparison.Ordinal);
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task InPolishTheCriteriaMarkLabelsArePolishWhileTheCriterionTextStaysAsStored()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var uncertain = await SeedOfferAsync(db, "uncertain");
+        var unchecked_ = await SeedOfferAsync(db, "not-checked");
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            var digest = new Core.Storage.Digest(new DateTimeOffset(2026, 12, 18, 5, 0, 0, TimeSpan.Zero), Version);
+            digest.Add(uncertain.Id, 90, new DigestItemSnapshot(uncertain.Title, "A Company", uncertain.Url, [], "Fits.", []), """["uncertain: B2B"]""");
+            digest.Add(unchecked_.Id, 80, new DigestItemSnapshot(unchecked_.Title, "B Company", unchecked_.Url, [], "Fits.", []), """["not checked"]""");
+            context.Digests.Add(digest);
+            await context.SaveChangesAsync();
+        }
+
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, language: "pl");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var latest = await browser.GetAsync("/digests/latest");
+
+        var html = await latest.Content.ReadAsStringAsync();
+        var blocks = OfferBlocks().Matches(html).Select(m => m.Groups["body"].Value).ToList();
+        Assert.Equal(["niepewne: B2B"], Marks(blocks[0]));
+        Assert.Equal(["nie sprawdzono"], Marks(blocks[1]));
+        Assert.Contains("Kryteria źródła:", WebUtility.HtmlDecode(blocks[0]), StringComparison.Ordinal);
+        AssertNoEnglishDigestText(html);
+        Assert.DoesNotContain("Source criteria", html, StringComparison.Ordinal);
+    }
+
     /// <summary>The visible text of each criteria mark in an offer block, in order.</summary>
     private static List<string> Marks(string block) =>
         MarkText().Matches(block).Select(m => WebUtility.HtmlDecode(Regex.Replace(m.Groups["text"].Value, "<[^>]+>", string.Empty)).Trim()).ToList();
