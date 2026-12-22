@@ -2309,11 +2309,13 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
 
         // The constraint failure really happened, but the server log must not carry the failing row's text.
         Assert.Equal("23514", failure.SqlState);
-        var logs = await postgres.GetLogsAsync(since);
+        // Docker collects the container's stderr asynchronously, and parallel tests log to the same server: wait
+        // until the constraint failure has reached the collected log instead of reading it once.
+        var serverLog = await WaitForServerLogAsync(since, "CK_owner_profile_single_row");
         // Positive control: the constraint failure itself must be in the server log, or the check below proves nothing.
-        Assert.Contains("CK_owner_profile_single_row", logs.Stdout + logs.Stderr, StringComparison.Ordinal);
-        Assert.DoesNotContain(intruder, logs.Stdout + logs.Stderr, StringComparison.Ordinal);
-        Assert.DoesNotContain(originalPreferences, logs.Stdout + logs.Stderr, StringComparison.Ordinal);
+        Assert.Contains("CK_owner_profile_single_row", serverLog, StringComparison.Ordinal);
+        Assert.DoesNotContain(intruder, serverLog, StringComparison.Ordinal);
+        Assert.DoesNotContain(originalPreferences, serverLog, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -2346,6 +2348,23 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
         Assert.Equal(fictionalPreferences, await ScalarAsync(connectionString, "SELECT preferences AS \"Value\" FROM owner_profile WHERE id = 1"));
         Assert.Equal(originalPreferences, await ScalarAsync(connectionString, "SELECT preferences AS \"Value\" FROM staging_check_owner_profile WHERE id = 1"));
         Assert.Equal("2", await ScalarAsync(connectionString, "SELECT count(*)::text AS \"Value\" FROM pg_tables WHERE tablename LIKE 'staging_check_%'"));
+    }
+
+    /// <summary>The server log since the given time, read again until it holds the expected text or 30 seconds pass.</summary>
+    private async Task<string> WaitForServerLogAsync(DateTime since, string expected)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (true)
+        {
+            var logs = await postgres.GetLogsAsync(since.AddSeconds(-1));
+            var text = logs.Stdout + logs.Stderr;
+            if (text.Contains(expected, StringComparison.Ordinal) || DateTime.UtcNow > deadline)
+            {
+                return text;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(250));
+        }
     }
 
     private static async Task ExecuteSqlFileAsync(string connectionString, string relativePath)
