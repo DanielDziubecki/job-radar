@@ -4,6 +4,7 @@ using JobRadar.Api.Digests;
 using JobRadar.Api.Logging;
 using JobRadar.Core.Database;
 using JobRadar.Core.Digest;
+using JobRadar.Core.Grounding;
 using JobRadar.Core.Health;
 using JobRadar.Core.Market;
 using JobRadar.Core.Pipeline;
@@ -33,6 +34,9 @@ builder.Services.AddCvUpload();
 builder.Services.AddCvDownload();
 // /ask: the market-question workflow (#129) with its OpenRouter step clients and prompts (#130).
 builder.Services.AddJobRadarMarketQuestions(builder.Configuration);
+// /offers/{id}/application: the grounded application helper (#140). Its LLM clients and prompts come from
+// AddJobRadarMarketQuestions above, which calls AddJobRadarLlm and AddJobRadarPrompts (both TryAdd-safe).
+builder.Services.AddJobRadarApplicationHelper();
 builder.Services.AddOwnerAuthentication(builder.Configuration);
 builder.Services.AddRazorPages();
 
