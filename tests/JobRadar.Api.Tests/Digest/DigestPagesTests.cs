@@ -98,6 +98,297 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
             Items(detailsPage));
     }
 
+    // ---- #230: the digest pages in Polish ------------------------------------------------------------------------
+
+    /// <summary>English own texts of the digest pages that must not appear once the owner chose Polish.</summary>
+    private static readonly string[] EnglishDigestTexts =
+    [
+        "Latest digest", "Published", "ranked by fit", "Times in", "Your rating", "Good fit", "Not for me", "Not rated yet",
+        "Rated ", "to change", "Earlier digests", "All digests", "Prepare application", ">Apply<", ">Why<", ">Gaps<", "Missing:",
+        "not given", "not recorded", "current offer data", "This digest", "About this digest", "Rate this offer", ">Date<",
+        ">Offers<", "Private data", "Reason and gaps", "Reasons and gaps", "Quiet morning", "No new offers", "Archive",
+        "Every morning", "Each digest keeps", " offer", "Download", " version", "A CV must be uploaded", "Upload your CV",
+        "What to expect", "None yet", "No digest has been published", "The radar is on", "Generating", "Ready", "Failed",
+    ];
+
+    /// <summary>
+    /// No English own text inside the page's main content (or in a card), nor in its title. The layout's inline
+    /// stylesheet, whose comments are English, is outside main and not checked.
+    /// </summary>
+    private static void AssertNoEnglishDigestText(string html)
+    {
+        var start = html.IndexOf("<main", StringComparison.Ordinal);
+        var main = start < 0 ? html : html[start..html.IndexOf("</main>", start, StringComparison.Ordinal)];
+        var title = Regex.Match(html, "<title>(?<t>[^<]*)</title>").Groups["t"].Value;
+        Assert.All(EnglishDigestTexts, english => Assert.DoesNotContain(english, main + "\n" + title, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task InPolishTheLatestDigestArchiveAndDetailsShowPolishTextsDatesAndPluralsWithStoredOfferDataUnchanged()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var a = await SeedOfferAsync(db, "older-a");
+        var b = await SeedOfferAsync(db, "older-b");
+        var c = await SeedOfferAsync(db, "newer-c");
+        var older = await SeedDigestAsync(db, new DateTimeOffset(2026, 12, 17, 5, 41, 0, TimeSpan.Zero),
+            (a.Id, 90, new DigestItemSnapshot(a.Title, "Acme Synthetic", a.Url,
+                [new DigestSalarySnapshot("B2B", 180.125m, 220m, "PLN", SalaryPeriod.Hour), new DigestSalarySnapshot("UoP", 15000m, null, "EUR", SalaryPeriod.Month)],
+                "Strong fit for retrieval work.", ["LangGraph", "Python"])),
+            (b.Id, 70, new DigestItemSnapshot(b.Title, null, b.Url, [], "Partial fit.", [])));
+        // 23:30 UTC on 18 December is 00:30 on Saturday 19 December in Europe/Warsaw.
+        var newer = await SeedDigestAsync(db, new DateTimeOffset(2026, 12, 18, 23, 30, 0, TimeSpan.Zero),
+            (c.Id, 80, new DigestItemSnapshot(c.Title, "Contoso Synthetic", c.Url, [], "Newest fit.", ["Rust"])));
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, language: "pl");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var latest = await browser.GetAsync("/digests/latest");
+        using var archive = await browser.GetAsync("/digests");
+        using var details = await browser.GetAsync($"/digests/{older}");
+        var latestPage = WebUtility.HtmlDecode(await latest.Content.ReadAsStringAsync());
+        var archivePage = WebUtility.HtmlDecode(await archive.Content.ReadAsStringAsync());
+        var detailsPage = WebUtility.HtmlDecode(await details.Content.ReadAsStringAsync());
+
+        Assert.All([latest, archive, details], r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
+        Assert.Contains("<title>Najnowszy przegląd · Job Radar</title>", latestPage, StringComparison.Ordinal);
+        Assert.Contains("Najnowszy przegląd · Opublikowano 00:30</p>", latestPage, StringComparison.Ordinal);
+        Assert.Contains("<h1>sobota, <em>19 grudnia</em></h1>", latestPage, StringComparison.Ordinal);
+        Assert.Contains("<li><strong>1</strong> oferta, według dopasowania</li>", latestPage, StringComparison.Ordinal);
+        Assert.Contains($"<li>Przegląd #{newer}</li>", latestPage, StringComparison.Ordinal);
+        Assert.Contains("<li>Godziny w strefie Europe/Warsaw</li>", latestPage, StringComparison.Ordinal);
+        Assert.Contains("<dt>Data</dt><dd>19 gru 2026</dd>", latestPage, StringComparison.Ordinal);
+        Assert.Contains("<dt>Opublikowano</dt><dd>00:30</dd>", latestPage, StringComparison.Ordinal);
+        Assert.Contains("<dt>Oferty</dt><dd>1</dd>", latestPage, StringComparison.Ordinal);
+        Assert.Contains("aria-label=\"O tym przeglądzie\"", latestPage, StringComparison.Ordinal);
+        Assert.Contains(">Ten przegląd</span>", latestPage, StringComparison.Ordinal);
+        Assert.Contains(">Wcześniejsze przeglądy</a>", latestPage, StringComparison.Ordinal);
+        Assert.Contains("aria-label=\"Oceń tę ofertę\"", latestPage, StringComparison.Ordinal);
+        Assert.Contains(">Twoja ocena</span>", latestPage, StringComparison.Ordinal);
+        Assert.Contains("👍</span> Pasuje", latestPage, StringComparison.Ordinal);
+        Assert.Contains("👎</span> Nie dla mnie", latestPage, StringComparison.Ordinal);
+        Assert.Contains("<span class=\"rate-state\">Jeszcze nie oceniono</span>", latestPage, StringComparison.Ordinal);
+        Assert.Contains(">Aplikacja</span>", latestPage, StringComparison.Ordinal);
+        Assert.Contains("Przygotuj aplikację<span", latestPage, StringComparison.Ordinal);
+
+        Assert.Contains("<title>Wszystkie przeglądy · Job Radar</title>", archivePage, StringComparison.Ordinal);
+        Assert.Contains("Archiwum · 2 przeglądy</p>", archivePage, StringComparison.Ordinal);
+        Assert.Contains("<h1>Każdy poranek, <em>w archiwum.</em></h1>", archivePage, StringComparison.Ordinal);
+        Assert.Contains(">najnowszy</span>", archivePage, StringComparison.Ordinal);
+        Assert.Equal(
+            [($"/digests/{newer}", "sob., 19 gru 2026", "1 oferta"), ($"/digests/{older}", "czw., 17 gru 2026", "2 oferty")],
+            ArchiveRows(archivePage));
+
+        Assert.Contains("<title>Przegląd · Job Radar</title>", detailsPage, StringComparison.Ordinal);
+        Assert.Contains(">← Wszystkie przeglądy</a>", detailsPage, StringComparison.Ordinal);
+        Assert.Contains($"Przegląd #{older} · 2 oferty</p>", detailsPage, StringComparison.Ordinal);
+        Assert.Contains("<h1>czwartek, <em>17 grudnia</em></h1>", detailsPage, StringComparison.Ordinal);
+        Assert.Contains("<li>Opublikowano 06:41</li>", detailsPage, StringComparison.Ordinal);
+        Assert.Contains(">Najnowszy przegląd</a>", detailsPage, StringComparison.Ordinal);
+        Assert.Equal(
+            [
+                new Shown(a.Title, "Acme Synthetic", "B2B 180.125–220 PLN/godz.; UoP 15000+ EUR/mies.", a.Url, a.Url, "Strong fit for retrieval work.", "Brakuje: LangGraph, Python"),
+                new Shown(b.Title, "Nie podano firmy", "Nie podano wynagrodzenia", b.Url, b.Url, "Partial fit.", "Brakuje: niczego"),
+            ],
+            Items(detailsPage));
+        Assert.Contains("<span class=\"company not-given\">Nie podano firmy</span>", detailsPage, StringComparison.Ordinal);
+        Assert.Contains("<span class=\"salary not-given\">Nie podano wynagrodzenia</span>", detailsPage, StringComparison.Ordinal);
+        Assert.Contains("<span class=\"company\">Acme Synthetic</span>", detailsPage, StringComparison.Ordinal);
+        foreach (var page in new[] { latestPage, archivePage, detailsPage })
+        {
+            AssertNoEnglishDigestText(page);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task InPolishTheArchiveRowsAndTheDigestEyebrowUseEveryPolishPluralForm()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        // The archive shows each digest's stored offer count, so rows with that count are enough here.
+        var counts = new[] { 22, 12, 5, 2, 1, 0 };
+        var ids = new List<long>();
+        await using (var connection = new NpgsqlConnection(db))
+        {
+            await connection.OpenAsync();
+            for (var i = 0; i < counts.Length; i++)
+            {
+                await using var insert = new NpgsqlCommand("INSERT INTO digests (composed_at, profile_version, offer_count) VALUES (@at, @version, @count) RETURNING id;", connection);
+                insert.Parameters.AddWithValue("at", new DateTimeOffset(2026, 12, 14 + i, 5, 0, 0, TimeSpan.Zero));
+                insert.Parameters.AddWithValue("version", Version);
+                insert.Parameters.AddWithValue("count", counts[i]);
+                ids.Add(Assert.IsType<long>(await insert.ExecuteScalarAsync()));
+            }
+        }
+
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, language: "pl");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var archive = await browser.GetAsync("/digests");
+        using var empty = await browser.GetAsync($"/digests/{ids[^1]}");
+        var archivePage = WebUtility.HtmlDecode(await archive.Content.ReadAsStringAsync());
+        var emptyPage = WebUtility.HtmlDecode(await empty.Content.ReadAsStringAsync());
+
+        Assert.Equal(
+            [
+                ($"/digests/{ids[5]}", "sob., 19 gru 2026", "brak ofert"),
+                ($"/digests/{ids[4]}", "pt., 18 gru 2026", "1 oferta"),
+                ($"/digests/{ids[3]}", "czw., 17 gru 2026", "2 oferty"),
+                ($"/digests/{ids[2]}", "śr., 16 gru 2026", "5 ofert"),
+                ($"/digests/{ids[1]}", "wt., 15 gru 2026", "12 ofert"),
+                ($"/digests/{ids[0]}", "pon., 14 gru 2026", "22 oferty"),
+            ],
+            ArchiveRows(archivePage));
+        Assert.Contains("Archiwum · 6 przeglądów</p>", archivePage, StringComparison.Ordinal);
+        Assert.Contains($"Przegląd #{ids[^1]} · brak ofert</p>", emptyPage, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task InPolishTheCvHistoryShowsPolishStatusesCountAndDatesWithInvariantMachineValuesAndAVoteStoresTheSameRow()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offer = await SeedOfferAsync(db, "with-history");
+        var other = await SeedOfferAsync(db, "without-history");
+        var digest = await SeedCvDigestAsync(db, CvDate(17, 5, 0), offer, other);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, language: "pl");
+        var ready = await SeedVersionAsync(db, offer.Id, "Ready", CvDate(20, 20, 3), "Fictional result");
+        await SeedVersionAsync(db, offer.Id, "Failed", CvDate(19, 7, 47), null);
+        await SeedVersionAsync(db, offer.Id, "Generating", CvDate(20, 23, 12), null);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var response = await browser.GetAsync($"/digests/{digest}");
+        var page = await response.Content.ReadAsStringAsync();
+        var card = WebUtility.HtmlDecode(Card(page, offer.Title));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(
+            [("pon., 21 gru 2026", "00:12", "Generowanie"), ("niedz., 20 gru 2026", "21:03", "Gotowe"), ("sob., 19 gru 2026", "08:47", "Nieudane")],
+            CvVersions(card));
+        Assert.Equal([("Generowanie", null), ("Gotowe", DownloadPath(offer.Id, ready)), ("Nieudane", null)], CvRowLinks(card));
+        Assert.Contains("<span class=\"cv-count\">3 wersje</span>", card, StringComparison.Ordinal);
+        Assert.Contains("aria-label=\"Wersje CV, od najnowszej\"", card, StringComparison.Ordinal);
+        Assert.Contains("Pobierz <span class=\"cv-format\">PDF</span><span class=\"visually-hidden\">, wersja CV z niedz., 20 gru 2026, 21:03</span>", card, StringComparison.Ordinal);
+        Assert.Contains("datetime=\"2026-12-21T00:12:00+01:00\"", card, StringComparison.Ordinal);
+        Assert.Contains("datetime=\"2026-12-20T21:03:00+01:00\"", card, StringComparison.Ordinal);
+        foreach (var status in new[] { "status-generating", "status-ready", "status-failed" })
+        {
+            Assert.Contains($"class=\"status {status}\"", card, StringComparison.Ordinal);
+        }
+
+        AssertNoEnglishDigestText(card);
+
+        using var vote = await RateCvCardAsync(browser, other, page, "down");
+        Assert.Equal(HttpStatusCode.SeeOther, vote.StatusCode);
+        Assert.Equal($"/digests/{digest}#o2", vote.Headers.Location?.OriginalString);
+        using var reload = await browser.GetAsync($"/digests/{digest}");
+        var rated = WebUtility.HtmlDecode(Card(await reload.Content.ReadAsStringAsync(), other.Title));
+        Assert.Contains("value=\"down\" aria-pressed=\"true\"", rated, StringComparison.Ordinal);
+        Assert.Contains("<span class=\"rate-state\">Oceniono <strong>👎</strong> · dotknij 👍, aby zmienić</span>", rated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task InPolishAnUpVotedCardWithoutVersionsOrACurrentCvShowsThePolishUploadNoticeLinkingToCv()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var up = await SeedOfferAsync(db, "up-vote");
+        var digest = await SeedCvDigestAsync(db, CvDate(17, 5, 0), up);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, language: "pl");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        using var initial = await browser.GetAsync($"/digests/{digest}");
+        using var upVote = await RateCvCardAsync(browser, up, await initial.Content.ReadAsStringAsync(), "up");
+        Assert.Equal(HttpStatusCode.SeeOther, upVote.StatusCode);
+
+        using var response = await browser.GetAsync($"/digests/{digest}");
+        var card = WebUtility.HtmlDecode(Card(await response.Content.ReadAsStringAsync(), up.Title));
+
+        Assert.Contains("<strong>Najpierw trzeba przesłać CV.</strong> Dla tego 👍 nic nie zostało dopasowane.", card, StringComparison.Ordinal);
+        Assert.Contains("<a href=\"/cv\">Prześlij swoje CV →</a>", card, StringComparison.Ordinal);
+        Assert.Contains("<span class=\"rate-state\">Oceniono <strong>👍</strong> · dotknij 👎, aby zmienić</span>", card, StringComparison.Ordinal);
+        AssertNoEnglishDigestText(card);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task InPolishWithTheGuardClosedTheLockedBannerNoticeAndRailRowArePolishAndReasonAndGapsStayHidden()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var canary = TelemetryCanary.Create();
+        var offer = await SeedOfferAsync(db, "locked");
+        var digest = await SeedDigestAsync(db, new DateTimeOffset(2026, 12, 18, 23, 30, 0, TimeSpan.Zero),
+            (offer.Id, 90, new DigestItemSnapshot(offer.Title, null, offer.Url, [], $"Snapshot reason {canary}", [$"snapshot-gap-{canary}"])));
+        var sql = new SqlRecorder();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, sql, railway: FixedEnvironmentVariables.Production(), language: "pl");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        foreach (var path in new[] { "/digests/latest", $"/digests/{digest}" })
+        {
+            using var response = await browser.GetAsync(path);
+            var page = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Contains("<strong>Uzasadnienia i braki są tu ukryte.</strong> Pochodzą z Twojego profilu", page, StringComparison.Ordinal);
+            Assert.Contains("Uzasadnienie i braki są ukryte, dopóki dane prywatne są zablokowane.", page, StringComparison.Ordinal);
+            Assert.Contains("<dt>Dane prywatne</dt><dd>zablokowane</dd>", page, StringComparison.Ordinal);
+            Assert.DoesNotContain("class=\"why\"", page, StringComparison.Ordinal);
+            Assert.DoesNotContain(canary.Value, page, StringComparison.Ordinal);
+            AssertNoEnglishDigestText(page);
+        }
+
+        using var details = await browser.GetAsync($"/digests/{digest}");
+        Assert.Contains($"Przegląd #{digest} · Dane prywatne zablokowane</p>", WebUtility.HtmlDecode(await details.Content.ReadAsStringAsync()), StringComparison.Ordinal);
+        Assert.NotEmpty(sql.Commands);
+        Assert.DoesNotContain(sql.Commands, NamesReasonOrGaps);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task InPolishTheNothingPublishedAndEmptyDigestStatesArePolish()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, language: "pl");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var latest = await browser.GetAsync("/digests/latest");
+        using var archive = await browser.GetAsync("/digests");
+        var latestPage = WebUtility.HtmlDecode(await latest.Content.ReadAsStringAsync());
+        var archivePage = WebUtility.HtmlDecode(await archive.Content.ReadAsStringAsync());
+        var empty = await SeedDigestAsync(db, new DateTimeOffset(2026, 12, 17, 5, 52, 0, TimeSpan.Zero));
+        using var emptyDigest = await browser.GetAsync($"/digests/{empty}");
+        var emptyPage = WebUtility.HtmlDecode(await emptyDigest.Content.ReadAsStringAsync());
+
+        Assert.Contains("Najnowszy przegląd · Jeszcze nic</p>", latestPage, StringComparison.Ordinal);
+        Assert.Contains("Archiwum · Jeszcze nic</p>", archivePage, StringComparison.Ordinal);
+        foreach (var page in new[] { latestPage, archivePage })
+        {
+            Assert.Contains("<h1>Radar działa. <em>Jeszcze nic nie opublikowano.</em></h1>", page, StringComparison.Ordinal);
+            Assert.Contains("<p class=\"lead\">Nie opublikowano jeszcze żadnego przeglądu. Pierwszy pojawi się tutaj po najbliższym dziennym przebiegu, do 07:00.</p>", page, StringComparison.Ordinal);
+            Assert.Contains(">Czego się spodziewać</span>", page, StringComparison.Ordinal);
+            Assert.Contains("Każdego ranka krótka, uszeregowana lista.", page, StringComparison.Ordinal);
+            AssertNoEnglishDigestText(page);
+        }
+
+        Assert.Contains($"Przegląd #{empty} · brak ofert</p>", emptyPage, StringComparison.Ordinal);
+        Assert.Contains("<h1>czwartek, <em>17 grudnia</em></h1>", emptyPage, StringComparison.Ordinal);
+        Assert.Contains(">Spokojny poranek</span>", emptyPage, StringComparison.Ordinal);
+        Assert.Contains("Dziś żadna nowa oferta nie pasuje do Twojego profilu.", emptyPage, StringComparison.Ordinal);
+        Assert.Contains("Przebieg się zakończył i sprawdził każdą nową ofertę", emptyPage, StringComparison.Ordinal);
+        Assert.Contains(">Wcześniejsze przeglądy</a>", emptyPage, StringComparison.Ordinal);
+        AssertNoEnglishDigestText(emptyPage);
+    }
+
     // ---- #141 AC1: every digest item links to its offer's application page, in both guard states ---------------
 
     [Theory]
@@ -177,6 +468,38 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
         Assert.Contains("Salary not given", blocks[2], StringComparison.Ordinal);
         Assert.Empty(Marks(blocks[3]));
         Assert.DoesNotContain("class=\"marks\"", blocks[3], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task InPolishTheCriteriaMarkLabelsArePolishWhileTheCriterionTextStaysAsStored()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var uncertain = await SeedOfferAsync(db, "uncertain");
+        var unchecked_ = await SeedOfferAsync(db, "not-checked");
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            var digest = new Core.Storage.Digest(new DateTimeOffset(2026, 12, 18, 5, 0, 0, TimeSpan.Zero), Version);
+            digest.Add(uncertain.Id, 90, new DigestItemSnapshot(uncertain.Title, "A Company", uncertain.Url, [], "Fits.", []), """["uncertain: B2B"]""");
+            digest.Add(unchecked_.Id, 80, new DigestItemSnapshot(unchecked_.Title, "B Company", unchecked_.Url, [], "Fits.", []), """["not checked"]""");
+            context.Digests.Add(digest);
+            await context.SaveChangesAsync();
+        }
+
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, language: "pl");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var latest = await browser.GetAsync("/digests/latest");
+
+        var html = await latest.Content.ReadAsStringAsync();
+        var blocks = OfferBlocks().Matches(html).Select(m => m.Groups["body"].Value).ToList();
+        Assert.Equal(["niepewne: B2B"], Marks(blocks[0]));
+        Assert.Equal(["nie sprawdzono"], Marks(blocks[1]));
+        Assert.Contains("Kryteria źródła:", WebUtility.HtmlDecode(blocks[0]), StringComparison.Ordinal);
+        AssertNoEnglishDigestText(html);
+        Assert.DoesNotContain("Source criteria", html, StringComparison.Ordinal);
     }
 
     /// <summary>The visible text of each criteria mark in an offer block, in order.</summary>
@@ -324,9 +647,11 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
 
     [Theory]
     [Trait("Category", "Integration")]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task APreMigrationItemShowsTheOffersCurrentFieldsLabelledAndNotRecordedReasonAndGapsWithoutReadingScores(bool guardOpen)
+    [InlineData(true, "en")]
+    [InlineData(false, "en")]
+    [InlineData(true, "pl")]
+    [InlineData(false, "pl")]
+    public async Task APreMigrationItemShowsTheOffersCurrentFieldsLabelledAndNotRecordedReasonAndGapsWithoutReadingScores(bool guardOpen, string language)
     {
         var db = await postgres.CreateDatabaseMigratedToAsync("AddOwnerProfile");
         var canary = TelemetryCanary.Create();
@@ -357,17 +682,30 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
 
         var sql = new SqlRecorder();
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, sql, railway: guardOpen ? null : FixedEnvironmentVariables.Production());
+        await using var factory = CreateFactory(db, google, sql, railway: guardOpen ? null : FixedEnvironmentVariables.Production(), language: language);
         var browser = new TestBrowser(CreateClient(factory));
         await GoogleSignIn.SignInOwnerAsync(browser, google);
         using var response = await browser.GetAsync($"/digests/{digestId}");
         var page = await response.Content.ReadAsStringAsync();
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal(
-            [new Shown(offer.Title, "Legacy Company", "B2B 150+ PLN/hour; UoP 20000–25000 PLN/month", offer.Url, offer.Url, "not recorded", "not recorded")],
-            Items(page));
-        Assert.Contains(">current offer data</span>", page, StringComparison.Ordinal);
+        if (language == "pl")
+        {
+            Assert.Equal(
+                [new Shown(offer.Title, "Legacy Company", "B2B 150+ PLN/godz.; UoP 20000–25000 PLN/mies.", offer.Url, offer.Url, "nie zapisano", "nie zapisano")],
+                Items(page));
+            Assert.Contains(">bieżące dane oferty</span>", WebUtility.HtmlDecode(page), StringComparison.Ordinal);
+            Assert.Contains("title=\"Ta pozycja została opublikowana, zanim powstały migawki; pokazuje ofertę w obecnej postaci.\"", WebUtility.HtmlDecode(page), StringComparison.Ordinal);
+            AssertNoEnglishDigestText(WebUtility.HtmlDecode(page));
+        }
+        else
+        {
+            Assert.Equal(
+                [new Shown(offer.Title, "Legacy Company", "B2B 150+ PLN/hour; UoP 20000–25000 PLN/month", offer.Url, offer.Url, "not recorded", "not recorded")],
+                Items(page));
+            Assert.Contains(">current offer data</span>", page, StringComparison.Ordinal);
+        }
+
         Assert.DoesNotContain(LockedNotice, page, StringComparison.Ordinal);
         Assert.DoesNotContain(canary.Value, page, StringComparison.Ordinal);
         Assert.NotEmpty(sql.Commands);
@@ -825,7 +1163,7 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
 
     private static string DownloadPath(long offerId, Guid upload) => $"/cv/offers/{offerId}/versions/{upload:D}/download";
 
-    [GeneratedRegex("<li>\\s*<time class=\"cv-time\".*?(?<status>Generating|Ready|Failed)</span>\\s*(?:<a class=\"cv-download\" href=\"(?<href>[^\"]+)\">)?", RegexOptions.Singleline)]
+    [GeneratedRegex("<li>\\s*<time class=\"cv-time\".*?(?<status>Generating|Ready|Failed|Generowanie|Gotowe|Nieudane)</span>\\s*(?:<a class=\"cv-download\" href=\"(?<href>[^\"]+)\">)?", RegexOptions.Singleline)]
     private static partial Regex CvRowLink();
 
     /// <summary>Each CV history row's status and its download href (null without a link), in page order.</summary>
@@ -895,13 +1233,13 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
     [GeneratedRegex("<span class=\"offer-url\">(?:<a class=\"offer-link\" href=\"(?<href>[^\"]*)\">(?<v>.*?)</a>|(?<v>[^<]*))</span>", RegexOptions.Singleline)]
     private static partial Regex UrlField();
 
-    [GeneratedRegex("<dt>Why</dt>\\s*<dd>(?<v>.*?)</dd>", RegexOptions.Singleline)]
+    [GeneratedRegex("<dt>(?:Why|Dlaczego)</dt>\\s*<dd>(?<v>.*?)</dd>", RegexOptions.Singleline)]
     private static partial Regex WhyField();
 
-    [GeneratedRegex("<dt>Gaps</dt>\\s*<dd>(?<v>.*?)</dd>", RegexOptions.Singleline)]
+    [GeneratedRegex("<dt>(?:Gaps|Braki)</dt>\\s*<dd>(?<v>.*?)</dd>", RegexOptions.Singleline)]
     private static partial Regex GapsField();
 
-    [GeneratedRegex("<li><a href=\"(?<href>/digests/\\d+)\"><span class=\"day\">(?<day>[^<]*)(?:<span[^>]*>latest</span>)?</span><span class=\"count[^\"]*\">(?<count>[^<]*)</span>")]
+    [GeneratedRegex("<li><a href=\"(?<href>/digests/\\d+)\"><span class=\"day\">(?<day>[^<]*)(?:<span[^>]*>(?:latest|najnowszy)</span>)?</span><span class=\"count[^\"]*\">(?<count>[^<]*)</span>")]
     private static partial Regex ArchiveRow();
 
     [GeneratedRegex("name=\"__RequestVerificationToken\" type=\"hidden\" value=\"(?<value>[^\"]+)\"")]
@@ -936,7 +1274,7 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
         OfferBlocks().Matches(page).Select(m => m.Groups["body"].Value),
         body => WebUtility.HtmlDecode(TitleField().Match(body).Groups["v"].Value) == title);
 
-    [GeneratedRegex("<time[^>]*>(?<date>[^<]+?) · <span[^>]*>(?<time>[^<]+)</span></time>\\s*<span[^>]*>\\s*<svg[^>]*>.*?</svg>\\s*(?<status>Generating|Ready|Failed)\\s*</span>", RegexOptions.Singleline)]
+    [GeneratedRegex("<time[^>]*>(?<date>[^<]+?) · <span[^>]*>(?<time>[^<]+)</span></time>\\s*<span[^>]*>\\s*<svg[^>]*>.*?</svg>\\s*(?<status>Generating|Ready|Failed|Generowanie|Gotowe|Nieudane)\\s*</span>", RegexOptions.Singleline)]
     private static partial Regex CvVersionRow();
 
     private static (string Date, string Time, string Status)[] CvVersions(string card) =>
@@ -1142,8 +1480,12 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
         FakeGoogle google,
         SqlRecorder? sql = null,
         FixedEnvironmentVariables? railway = null,
-        string? principalEmail = null) =>
-        new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        string? principalEmail = null,
+        string? language = "en")
+    {
+        // The owner's stored language (as the header switch stores it); null leaves none, which means Polish.
+        ChooseLanguage(connectionString, language);
+        return new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Production");
             builder.UseSetting("ConnectionStrings:JobRadar", connectionString);
@@ -1165,6 +1507,24 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
                 }
             });
         });
+    }
+
+    /// <summary>Stores <paramref name="language"/> ('en' or 'pl') as the owner's language, or nothing when null.</summary>
+    private static void ChooseLanguage(string connectionString, string? language)
+    {
+        if (language is null)
+        {
+            return;
+        }
+
+        using var connection = new NpgsqlConnection(connectionString);
+        connection.Open();
+        using var command = new NpgsqlCommand(
+            "INSERT INTO app_settings (id, language, updated_at) VALUES (1, @language, now()) ON CONFLICT (id) DO UPDATE SET language = EXCLUDED.language",
+            connection);
+        command.Parameters.AddWithValue("language", language);
+        command.ExecuteNonQuery();
+    }
 
     /// <summary>Signs every request in as an authenticated, verified <paramref name="email"/> that is not the owner.</summary>
     private sealed class TestPrincipal(string email) : IStartupFilter

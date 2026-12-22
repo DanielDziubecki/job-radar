@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Title" xml:space="preserve"><value>Rating links</value></data>
+  <data name="InvalidEyebrow" xml:space="preserve"><value>Rating link · Not valid</value></data>
+  <data name="InvalidHeadline" xml:space="preserve"><value>This rating link is not valid.</value></data>
+  <data name="InvalidLead" xml:space="preserve"><value>The link was changed or cut short on the way. Nothing was recorded, and any rating you gave earlier is kept as it was.</value></data>
+  <data name="UnavailableEyebrow" xml:space="preserve"><value>Rating link · Unavailable</value></data>
+  <data name="UnavailableHeadline" xml:space="preserve"><value>Rating links are not available right now.</value></data>
+  <data name="UnavailableLead" xml:space="preserve"><value>This environment can't check rating links yet. Nothing was recorded, and any rating you gave earlier is kept as it was.</value></data>
+  <data name="ConfirmEyebrow" xml:space="preserve"><value>Rating link · Waiting for you</value></data>
+  <data name="ConfirmHeadlineBefore" xml:space="preserve"><value>Your</value></data>
+  <data name="ConfirmHeadlineAfter" xml:space="preserve"><value>is not recorded yet.</value></data>
+  <data name="ConfirmLead" xml:space="preserve"><value>This link came from a digest. Opening it changed nothing. Confirm below and the rating is stored, exactly as if you had tapped {0} in the app.</value></data>
+  <data name="RatingToRecord" xml:space="preserve"><value>Rating to record</value></data>
+  <data name="GoodFit" xml:space="preserve"><value>Good fit</value></data>
+  <data name="NotForMe" xml:space="preserve"><value>Not for me</value></data>
+  <data name="ItemNote" xml:space="preserve"><value>Digest item #{0} · you can change it later in the digest</value></data>
+  <data name="RecordRating" xml:space="preserve"><value>Record {0} rating</value></data>
+  <data name="NotNow" xml:space="preserve"><value>Not now</value></data>
+  <data name="StepsLabel" xml:space="preserve"><value>Why a confirmation</value></data>
+  <data name="StepScanners" xml:space="preserve"><value>Mail scanners and link previews open links on their own, so a link alone never writes.</value></data>
+  <data name="StepTap" xml:space="preserve"><value>Your tap on the button above, signed in as the owner, is what stores the rating.</value></data>
+  <data name="WhyLabel" xml:space="preserve"><value>Why the change</value></data>
+  <data name="WhyHeadline" xml:space="preserve"><value>A link should only ever show, never write.</value></data>
+  <data name="WhyText" xml:space="preserve"><value>Mail scanners and link previews open links on their own, so a link that recorded a rating could rate offers you never saw. Rating moves into the app, behind your sign-in, in a later step.</value></data>
+  <data name="BackHome" xml:space="preserve"><value>Back to home</value></data>
+</root>

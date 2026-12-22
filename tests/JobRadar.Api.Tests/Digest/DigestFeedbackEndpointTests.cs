@@ -113,6 +113,133 @@ public sealed partial class DigestFeedbackEndpointTests(PostgresContainerFixture
         Assert.Empty(await FeedbackRowsAsync(db));
     }
 
+    // ---- #230 AC8: in Polish every rating-link page shows only Polish own texts -------------------------------
+
+    /// <summary>English own texts of the rating-link pages that must not appear once the owner chose Polish.</summary>
+    private static readonly string[] EnglishFeedbackTexts =
+    [
+        "Rating link", "is not recorded yet", "This link came from a digest", "Rating to record", "Good fit", "Not for me",
+        "Digest item #", "Record ", "Not now", "Why a confirmation", "Mail scanners", "Your tap", "Why the change",
+        "A link should only ever show", "Back to home", "not valid", "not available right now", "Rating links ·",
+    ];
+
+    [Theory]
+    [InlineData("up", "👍", "Pasuje")]
+    [InlineData("down", "👎", "Nie dla mnie")]
+    [Trait("Category", "Integration")]
+    public async Task InPolishAValidRatingLinkAnswersAPolishConfirmationPageAndStoresNothing(string vote, string glyph, string choice)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var item = await SeedItemAsync(db, HostileTitle);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, language: "pl");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = DigestLinkToken.Create(Signer, item, vote == "up" ? DigestVote.Up : DigestVote.Down);
+
+        using var response = await browser.GetAsync(FeedbackPath(token));
+        var body = await response.Content.ReadAsStringAsync();
+        var page = WebUtility.HtmlDecode(body);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("<title>Linki do oceny · Job Radar</title>", page, StringComparison.Ordinal);
+        Assert.Contains("Link do oceny · Czeka na Ciebie", page, StringComparison.Ordinal);
+        Assert.Contains($"Twoje <em>{glyph}</em> nie jest jeszcze zapisane.", page, StringComparison.Ordinal);
+        Assert.Contains($"tak jakbyś dotknął {glyph} w aplikacji.", page, StringComparison.Ordinal);
+        Assert.Contains(">Ocena do zapisania</span>", page, StringComparison.Ordinal);
+        Assert.Contains($"<h2 id=\"confirm-title\">{choice}</h2>", page, StringComparison.Ordinal);
+        Assert.Contains($"Pozycja przeglądu #{item} · możesz ją później zmienić w przeglądzie", page, StringComparison.Ordinal);
+        Assert.Contains($">Zapisz ocenę {glyph}</button>", page, StringComparison.Ordinal);
+        Assert.Contains(">Nie teraz</a>", page, StringComparison.Ordinal);
+        Assert.Contains("aria-label=\"Dlaczego potwierdzenie\"", page, StringComparison.Ordinal);
+        Assert.Contains("sam link nigdy niczego nie zapisuje.", page, StringComparison.Ordinal);
+        Assert.All(EnglishFeedbackTexts, english => Assert.DoesNotContain(english, page, StringComparison.Ordinal));
+        var form = ConfirmForm(body);
+        Assert.Equal($"/digests/items/{item}/rating", form.Action);
+        Assert.Equal(vote, form.Vote);
+        Assert.DoesNotContain(token, body, StringComparison.Ordinal);
+        Assert.Empty(await FeedbackRowsAsync(db));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task InPolishATamperedLinkIs400WithAPolishPageAndStoresNothing()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var item = await SeedItemAsync(db, HostileTitle);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, language: "pl");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var sent = Tamper(DigestLinkToken.Create(Signer, item, DigestVote.Up), item, "flipped")!;
+
+        using var response = await browser.GetAsync(FeedbackPath(sent));
+        var body = await response.Content.ReadAsStringAsync();
+        var page = WebUtility.HtmlDecode(body);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("Link do oceny · Nieprawidłowy", page, StringComparison.Ordinal);
+        Assert.Contains("<h1>Ten link do oceny jest nieprawidłowy.</h1>", page, StringComparison.Ordinal);
+        Assert.Contains("Link został po drodze zmieniony albo ucięty.", page, StringComparison.Ordinal);
+        AssertPolishWhyTheChange(page);
+        Assert.All(EnglishFeedbackTexts, english => Assert.DoesNotContain(english, page, StringComparison.Ordinal));
+        Assert.DoesNotContain(sent, body, StringComparison.Ordinal);
+        Assert.Empty(await FeedbackRowsAsync(db));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task InPolishABlankSigningKeyIs503WithAPolishPageAndStoresNothing()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var item = await SeedItemAsync(db, HostileTitle);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, signer: string.Empty, language: "pl");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var response = await browser.GetAsync(FeedbackPath(DigestLinkToken.Create(Signer, item, DigestVote.Up)));
+        var page = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Contains("Link do oceny · Niedostępny", page, StringComparison.Ordinal);
+        Assert.Contains("<h1>Linki do oceny są teraz niedostępne.</h1>", page, StringComparison.Ordinal);
+        Assert.Contains("To środowisko nie umie jeszcze sprawdzać linków do oceny.", page, StringComparison.Ordinal);
+        AssertPolishWhyTheChange(page);
+        Assert.All(EnglishFeedbackTexts, english => Assert.DoesNotContain(english, page, StringComparison.Ordinal));
+        Assert.Empty(await FeedbackRowsAsync(db));
+    }
+
+    // ---- #230 AC10: in Polish, confirming a link stores the same row and answers the same 303 --------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task InPolishConfirmingTheLinksFormStoresTheRowAndRedirectsToTheItemsDigest()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var item = await SeedItemAsync(db, HostileTitle);
+        var digest = await DigestOfItemAsync(db, item);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, language: "pl");
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        using var page = await browser.GetAsync(FeedbackPath(DigestLinkToken.Create(Signer, item, DigestVote.Down)));
+        var form = ConfirmForm(await page.Content.ReadAsStringAsync());
+
+        using var confirm = await browser.PostFormAsync(form.Action, form.Fields);
+
+        Assert.Equal(HttpStatusCode.SeeOther, confirm.StatusCode);
+        Assert.Equal($"/digests/{digest}#o1", confirm.Headers.Location?.OriginalString);
+        Assert.Equal([$"{item} Down"], await FeedbackVotesAsync(db));
+    }
+
+    private static void AssertPolishWhyTheChange(string page)
+    {
+        Assert.Contains(">Dlaczego ta zmiana</span>", page, StringComparison.Ordinal);
+        Assert.Contains("Link ma tylko pokazywać, nigdy zapisywać.", page, StringComparison.Ordinal);
+        Assert.Contains(">Wróć na stronę główną</a>", page, StringComparison.Ordinal);
+    }
+
     // ---- #67 AC9: confirming stores the same row as an in-app click -------------------------------------------
 
     [Fact]
@@ -468,8 +595,12 @@ public sealed partial class DigestFeedbackEndpointTests(PostgresContainerFixture
         CollectingLoggerProvider? logs = null,
         InMemorySpans? spans = null,
         bool providerTrace = false,
-        FixedEnvironmentVariables? railway = null) =>
-        new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        FixedEnvironmentVariables? railway = null,
+        string? language = "en")
+    {
+        // The owner's stored language (as the header switch stores it); null leaves none, which means Polish.
+        ChooseLanguage(connectionString, language);
+        return new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             // A deployed (non-Development) API whose substituted process environment marks Railway staging, with the
             // flag on: the private-data guard is open unless a test closes it.
@@ -504,6 +635,24 @@ public sealed partial class DigestFeedbackEndpointTests(PostgresContainerFixture
                 spans?.AttachTo(services);
             });
         });
+    }
+
+    /// <summary>Stores <paramref name="language"/> ('en' or 'pl') as the owner's language, or nothing when null.</summary>
+    private static void ChooseLanguage(string connectionString, string? language)
+    {
+        if (language is null)
+        {
+            return;
+        }
+
+        using var connection = new NpgsqlConnection(connectionString);
+        connection.Open();
+        using var command = new NpgsqlCommand(
+            "INSERT INTO app_settings (id, language, updated_at) VALUES (1, @language, now()) ON CONFLICT (id) DO UPDATE SET language = EXCLUDED.language",
+            connection);
+        command.Parameters.AddWithValue("language", language);
+        command.ExecuteNonQuery();
+    }
 
     /// <summary>
     /// Seeds a raw offer, its offer titled <paramref name="title"/>, a digest and one item; returns the item id. With

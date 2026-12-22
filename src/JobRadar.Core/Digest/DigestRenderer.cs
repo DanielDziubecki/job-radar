@@ -121,11 +121,18 @@ public static class DigestRenderer
             return SalaryNotGiven;
         }
 
-        return string.Join("; ", ranges.Select(r =>
-        {
-            var amount = r.Max is { } max ? $"{Amount(r.Min)}–{Amount(max)}" : $"{Amount(r.Min)}+";
-            return $"{r.ContractType} {amount} {r.Currency}/{r.Period.ToString().ToLowerInvariant()}";
-        }));
+        return string.Join("; ", ranges.Select(r => SalaryRange(r, r.Period.ToString().ToLowerInvariant())));
+    }
+
+    /// <summary>
+    /// One range as <c>&lt;contract&gt; &lt;min&gt;–&lt;max&gt; &lt;currency&gt;/&lt;period&gt;</c> with the given period word, so the
+    /// pages can show it in the owner's language while amounts, currency and contract type stay as stored.
+    /// </summary>
+    public static string SalaryRange(DigestSalarySnapshot range, string periodWord)
+    {
+        ArgumentNullException.ThrowIfNull(range);
+        var amount = range.Max is { } max ? $"{Amount(range.Min)}–{Amount(max)}" : $"{Amount(range.Min)}+";
+        return $"{range.ContractType} {amount} {range.Currency}/{periodWord}";
     }
 
     /// <summary><c>Missing: a, b</c>, or <c>Missing: nothing</c>.</summary>
