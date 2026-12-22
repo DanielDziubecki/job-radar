@@ -10,7 +10,7 @@
 // Deploys: the ai-factory deploys a named commit (staging, smoke tests, production, health,
 // rollback). Railway's IaC creates a GitHub service with an automatic-deploy trigger on the
 // default branch and has no switch for it yet, so the bootstrap asks for one click per service
-// to turn it off (docs/RAILWAY.md, step 4).
+// to turn it off (docs/runbooks/railway.md, "Setting it up (once)", step 7).
 import { database, defineRailway, github, project, service } from "railway/iac";
 
 const repo = "DanielDziubecki/job-radar";
@@ -28,7 +28,7 @@ export default defineRailway(() => {
   // The pgvector image, equal to docker-compose.yml and tests/…/Support/PostgresImage.cs (#114).
   // The database helper keeps the existing resource (name, DATABASE_URL output, volume mount path);
   // only the image changes. It takes no variables, so PGDATA cannot be pinned here:
-  // docs/RAILWAY.md "Postgres image cutover" checks the new image's data directory before any apply.
+  // docs/runbooks/railway.md "Postgres image cutover" checks the new image's data directory before any apply.
   const db = database("postgres", "postgres", {
     image: "pgvector/pgvector:0.8.1-pg17",
     output: "DATABASE_URL",
@@ -99,7 +99,7 @@ export default defineRailway(() => {
         "worker/Prompts__*",
         // set by hand in staging only, never in production (docs/RAILWAY.md, "Private data")
         "PrivateData__*",
-        // the Fixture folder and switch for staging rehearsals (docs/RAILWAY.md, "Staging rehearsal"); staging only
+        // the Fixture folder and switch for staging rehearsals (docs/runbooks/railway.md, "Staging rehearsal"); staging only
         "worker/Ingestion__Sources__fixture__*",
       ],
     },

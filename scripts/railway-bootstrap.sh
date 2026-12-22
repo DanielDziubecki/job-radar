@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sets up Job Radar's Railway project from .railway/railway.ts (docs/RAILWAY.md), once, by Daniel.
+# Sets up Job Radar's Railway project from .railway/railway.ts (docs/runbooks/railway.md), once, by Daniel.
 # Safe to run again: each step looks first and skips what already exists.
 #
 #   railway login                       # your own account, in the browser; nothing is printed here

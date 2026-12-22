@@ -85,7 +85,7 @@ public sealed partial class DatabaseRunbookGatesTests
     {
         var section = Section(Restore);
         var start = section.IndexOf("To restore the whole database instead", StringComparison.Ordinal);
-        Assert.True(start >= 0, "No whole-database restore option in docs/DATABASE.md");
+        Assert.True(start >= 0, "No whole-database restore option in docs/runbooks/database-rollback.md");
 
         InOrder(section[start..],
             "Keep the worker and the API stopped",
@@ -228,7 +228,7 @@ public sealed partial class DatabaseRunbookGatesTests
         var lines = Runbook().Split('\n');
         var level = heading.TakeWhile(c => c == '#').Count();
         var start = Array.FindIndex(lines, line => line.TrimEnd('\r') == heading);
-        Assert.True(start >= 0, $"No section {heading} in docs/DATABASE.md");
+        Assert.True(start >= 0, $"No section {heading} in docs/runbooks/database-rollback.md");
 
         var inFence = false;
         for (var i = start + 1; i < lines.Length; i++)
@@ -257,7 +257,7 @@ public sealed partial class DatabaseRunbookGatesTests
         {
             if (File.Exists(Path.Combine(dir.FullName, "JobRadar.slnx")))
             {
-                return File.ReadAllText(Path.Combine(dir.FullName, "docs", "DATABASE.md"));
+                return File.ReadAllText(Path.Combine(dir.FullName, "docs", "runbooks", "database-rollback.md"));
             }
         }
 
