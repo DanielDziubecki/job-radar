@@ -1462,6 +1462,12 @@ a.source-title:hover { color: var(--color-accent-strong); }
   .failure-title { font-size: var(--font-size-body); font-weight: var(--font-weight-medium); }
 }
 
+/* #235: Polish runs longer. The eyebrow may wrap, the count's number never splits at the group separator, and
+   the heading's two halves break cleanly. */
+.eyebrow { flex-wrap: wrap; }
+.count strong { white-space: nowrap; }
+h1 { overflow-wrap: break-word; hyphens: manual; }
+
 /* /material (#136): the add/edit form and the shelf of stored items. Tokens only. */
 
 .material-form { margin-top: var(--space-xl); }
