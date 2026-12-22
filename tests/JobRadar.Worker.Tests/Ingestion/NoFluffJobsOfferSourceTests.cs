@@ -175,8 +175,53 @@ public sealed class NoFluffJobsOfferSourceTests
         Assert.Single(fetcher.Requests);
     }
 
-    private static NoFluffJobsOfferSource CreateSource(FakeNoFluffJobsFetcher fetcher, string? technology = null, string? city = null) => new NoFluffJobsOfferSource(
-        new OfferSourceSettings("nofluffjobs", "NoFluffJobs", "JobRadarTest/1.0", 10, TimeSpan.FromDays(1), null, Technology: technology, City: city),
+    [Fact]
+    public async Task ManagedCriteriaSendOnlyTheFullCoverTermsInTheCriteriaQuery()
+    {
+        var fetcher = new FakeNoFluffJobsFetcher(_ => Task.FromResult("""{"totalCount":0,"postings":[]}"""));
+        var criteria = Criteria(
+            new SourceCriterion("c1", SourceCriterionKind.WorkMode, "Fully remote work", boardField: new BoardField("city", "remote", coversFully: true)),
+            new SourceCriterion("c2", SourceCriterionKind.Location, "Based in Warsaw", boardField: new BoardField("city", "warszawa", coversFully: true)),
+            new SourceCriterion("c3", SourceCriterionKind.SalaryFloor, "At least 20000 PLN a month", new SalaryFloor(20000, "PLN", Core.Storage.SalaryPeriod.Month)),
+            new SourceCriterion("c4", SourceCriterionKind.Other, "A product company, not outsourcing"),
+            new SourceCriterion("c5", SourceCriterionKind.Skill, ".NET work", boardField: new BoardField("technology", "net", coversFully: false)));
+
+        await ReadAsync(CreateSource(fetcher, criteria: criteria));
+
+        Assert.Equal("?page=1&criteria=city%3Dremote%20city%3Dwarszawa", Assert.Single(fetcher.Requests).Query);
+    }
+
+    [Fact]
+    public async Task AFullCoverForAJustJoinItFieldStaysOutOfTheNoFluffJobsQuery()
+    {
+        var fetcher = new FakeNoFluffJobsFetcher(_ => Task.FromResult("""{"totalCount":0,"postings":[]}"""));
+        var criteria = Criteria(
+            new SourceCriterion("c1", SourceCriterionKind.Location, "Based in Warsaw", boardField: new BoardField("cities", "warszawa", coversFully: true)),
+            new SourceCriterion("c2", SourceCriterionKind.Skill, ".NET work", boardField: new BoardField("technology", "net", coversFully: true)));
+
+        await ReadAsync(CreateSource(fetcher, criteria: criteria));
+
+        Assert.Equal("?page=1&criteria=technology%3Dnet", Assert.Single(fetcher.Requests).Query);
+    }
+
+    [Fact]
+    public async Task ManagedSourceWithoutCriteriaOrWithoutFullCoversRequestsTheUnfilteredListing()
+    {
+        var fetcher = new FakeNoFluffJobsFetcher(_ => Task.FromResult("""{"totalCount":0,"postings":[]}"""));
+        var partial = Criteria(
+            new SourceCriterion("c1", SourceCriterionKind.Location, "Based in Warsaw", boardField: new BoardField("city", "warszawa", coversFully: false)),
+            new SourceCriterion("c2", SourceCriterionKind.Contract, "A B2B contract"));
+
+        await ReadAsync(CreateSource(fetcher, criteria: null));
+        await ReadAsync(CreateSource(fetcher, criteria: partial));
+
+        Assert.Equal(["?page=1", "?page=1"], fetcher.Requests.Select(uri => uri.Query));
+    }
+
+    private static string Criteria(params SourceCriterion[] criteria) => new SourceCriteria(criteria).ToJson();
+
+    private static NoFluffJobsOfferSource CreateSource(FakeNoFluffJobsFetcher fetcher, string? technology = null, string? city = null, string? criteria = null) => new NoFluffJobsOfferSource(
+        new OfferSourceSettings("nofluffjobs", "NoFluffJobs", "JobRadarTest/1.0", 10, TimeSpan.FromDays(1), null, Technology: technology, City: city, Criteria: criteria),
         fetcher.FetchAsync);
 
     private static async Task<List<SourceItem>> ReadAsync(NoFluffJobsOfferSource source)

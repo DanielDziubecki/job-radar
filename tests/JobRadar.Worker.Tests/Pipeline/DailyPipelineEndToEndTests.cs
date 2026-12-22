@@ -14,6 +14,7 @@ using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
 using JobRadar.Core.Ranking;
 using JobRadar.Core.Storage;
+using JobRadar.Worker.Tests.Ingestion;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
@@ -73,7 +74,9 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         await using var context = PostgresContainerFixture.NewContext(run.Database);
         var store = new OfferSourceStore(context);
         var first = await store.AddAsync("First feed", rss.Kind, "https://first.example.test/feed", "backend", true, CancellationToken.None);
-        var second = await store.AddAsync("Second feed", board.Kind, "https://second.example.test/feed", "remote", true, CancellationToken.None);
+        var criteria = new SourceCriteria([new SourceCriterion("c1", SourceCriterionKind.WorkMode, "Fully remote work",
+            boardField: new BoardField("workplaceType", "remote", coversFully: true))]).ToJson();
+        var second = await store.AddAsync("Second feed", board.Kind, "https://second.example.test/feed", "remote", criteria, true, CancellationToken.None);
         var disabled = await store.AddAsync("Disabled feed", rss.Kind, "https://disabled.example.test/feed", null, false, CancellationToken.None);
         var removed = await store.AddAsync("Removed feed", board.Kind, "https://removed.example.test/feed", null, true, CancellationToken.None);
         var previous = new OfferSourceFetchResult(time.GetUtcNow(), OfferSourceFetchStatus.Failed, 5, "source_failed");
@@ -92,10 +95,41 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
 
         var after = Assert.IsType<OfferSource>(await store.FindAsync(disabled.Id, CancellationToken.None));
         Assert.Equal(previous, new OfferSourceFetchResult(after.LastRunAt.GetValueOrDefault(), after.LastStatus.GetValueOrDefault(), after.OffersRead.GetValueOrDefault(), after.FailureReason));
+        Assert.Null(Assert.Single(rss.Fetches).Criteria);
+        // The column is jsonb, so the stored text is compared as JSON.
+        Assert.True(OfferSource.SameJson(criteria, Assert.Single(board.Fetches).Criteria));
         Assert.Null(await store.FindAsync(removed.Id, CancellationToken.None));
         var untouched = await context.RawOffers.AsNoTracking().SingleAsync(r => r.Source == removed.ArchiveKey);
         Assert.Equal((archived.Id, archived.ExternalId, archived.Payload, archived.FetchedAt, archived.ContentHash),
             (untouched.Id, untouched.ExternalId, untouched.Payload, untouched.FetchedAt, untouched.ContentHash));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ScheduledRunSendsOnlyFullCoverCriteriaOfManagedBoardSourcesInTheirSearchRequests()
+    {
+        var time = NewScheduleClock();
+        using var justJoinIt = new RecordingPublicSourceFetcher(_ => """{"data":[],"meta":{"page":1,"pageSize":100,"totalPages":0}}""");
+        var noFluffJobs = new FakeNoFluffJobsFetcher(_ => Task.FromResult("""{"totalCount":0,"postings":[]}"""));
+        var run = await ArrangeManagedAsync(time,
+            new JustJoinItOfferSourceFactory(_ => justJoinIt), new NoFluffJobsOfferSourceFactory(noFluffJobs.FetchAsync));
+        await using var context = PostgresContainerFixture.NewContext(run.Database);
+        var store = new OfferSourceStore(context);
+        var salary = new SourceCriterion("c3", SourceCriterionKind.SalaryFloor, "At least 200 PLN an hour", new JobRadar.Core.Ingestion.SalaryFloor(200, "PLN", SalaryPeriod.Hour));
+        await store.AddAsync("Board one", OfferSource.JustJoinItKind, "https://justjoin.it/", null, new SourceCriteria([
+            new SourceCriterion("c1", SourceCriterionKind.WorkMode, "Fully remote work", boardField: new BoardField("workplaceType", "remote", coversFully: true)),
+            new SourceCriterion("c2", SourceCriterionKind.Location, "Based in Warsaw", boardField: new BoardField("cities", "Warszawa", coversFully: true)),
+            salary]).ToJson(), true, CancellationToken.None);
+        await store.AddAsync("Board two", OfferSource.NoFluffJobsKind, "https://nofluffjobs.com/", null, new SourceCriteria([
+            new SourceCriterion("c1", SourceCriterionKind.WorkMode, "Fully remote work", boardField: new BoardField("city", "remote", coversFully: true)),
+            new SourceCriterion("c2", SourceCriterionKind.Contract, "A B2B contract"),
+            salary]).ToJson(), true, CancellationToken.None);
+
+        await RunScheduledAsync(run, time);
+
+        Assert.Equal("https://justjoin.it/api/offers/search?page=1&pageSize=100&cities=Warszawa&workplaceType=remote",
+            Assert.Single(justJoinIt.Requests).AbsoluteUri);
+        Assert.Equal("https://nofluffjobs.com/api/posting?page=1&criteria=city%3Dremote", Assert.Single(noFluffJobs.Requests).AbsoluteUri);
     }
 
     [Fact]

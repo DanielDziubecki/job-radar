@@ -21,6 +21,18 @@ public sealed class JustJoinItOfferSource : IOfferSource
     /// <summary>The kind of justjoin.it sources.</summary>
     public const string KindName = "JustJoinIt";
 
+    /// <summary>
+    /// The board's own search fields a managed source's criteria may send, each only when its criterion is marked
+    /// 'covers fully'. Each is a full cover because the board matches the offer's own single-valued field exactly:
+    /// <list type="bullet">
+    /// <item><c>categories</c>: the offer's one category slug (e.g. <c>net</c>), the same field the adapter filters on.</item>
+    /// <item><c>cities</c>: the offer's city name (e.g. <c>Warszawa</c>), set by the employer on every offer.</item>
+    /// <item><c>workplaceType</c>: the offer's work mode (<c>remote</c>, <c>hybrid</c> or <c>office</c>), one value per offer.</item>
+    /// </list>
+    /// Contract types, salaries and descriptive wishes have no full-cover field and are judged after fetching.
+    /// </summary>
+    public static readonly IReadOnlyList<string> SearchFields = ["categories", "cities", "workplaceType"];
+
     internal const string NotAnObjectReason = "not_an_object";
     internal const string InvalidSlugReason = "invalid_slug";
     internal const string InvalidEntryReason = "invalid_entry";
@@ -34,7 +46,9 @@ public sealed class JustJoinItOfferSource : IOfferSource
     {
         var technologies = SplitFilter(Settings.Technologies);
         var cities = SplitFilter(Settings.Cities);
-        var filters = QueryFilter("categories", technologies) + QueryFilter("cities", cities);
+        var covers = BoardSearchFields.FullCovers(Settings.Criteria, SearchFields);
+        var filters = QueryFilter("categories", technologies) + QueryFilter("cities", cities)
+            + string.Concat(SearchFields.Select(field => QueryFilter(field, covers.Where(c => c.Name == field).Select(c => c.Value).ToArray())));
         using var fetcher = _createFetcher(Settings);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var ordinal = 0;

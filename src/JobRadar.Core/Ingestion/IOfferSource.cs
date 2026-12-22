@@ -32,7 +32,8 @@ public interface IOfferSourceFactory
 /// <summary>
 /// What a source is given: its configured name and kind, the global user agent, and its own rate limit
 /// (requests per minute), cadence and directory, plus optional reader-specific addresses and filters (passed
-/// through verbatim; null when not set). Sources apply these themselves (an HTTP source gets per-source pacing from its
+/// through verbatim; null when not set). <c>Criteria</c> is a managed source's confirmed <see cref="SourceCriteria"/> JSON,
+/// or null for a source without criteria and for every configured source. Sources apply these themselves (an HTTP source gets per-source pacing from its
 /// <see cref="PublicSourceFetcher"/>); the worker does not enforce them.
 /// </summary>
 public sealed record OfferSourceSettings(
@@ -48,7 +49,8 @@ public sealed record OfferSourceSettings(
     string? Technology = null,
     string? City = null,
     string? Technologies = null,
-    string? Cities = null);
+    string? Cities = null,
+    string? Criteria = null);
 
 /// <summary>One offer as read from a source: its id at the source and its raw content, verbatim.</summary>
 public sealed record SourceOffer(string ExternalId, string Payload);
