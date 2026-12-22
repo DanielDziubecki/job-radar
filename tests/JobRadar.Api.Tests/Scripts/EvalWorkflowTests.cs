@@ -160,7 +160,7 @@ public sealed partial class EvalWorkflowTests
         Assert.Equal(0, classify.ExitCode);
         Assert.Equal("decision=skip", classify.Output);
         var comment = Assert.Single(classify.Comments);
-        Assert.Contains(".github/workflows/eval-manual.yml", comment, StringComparison.Ordinal);
+        Assert.Contains(".github/workflows/eval-dispatch.yml", comment, StringComparison.Ordinal);
         Assert.Contains(HeadSha, comment, StringComparison.Ordinal);
         Assert.NotEqual(0, run.ExitCode);
         Assert.Empty(run.Runners);
@@ -390,7 +390,7 @@ public sealed partial class EvalWorkflowTests
         return args[index + 1];
     }
 
-    private sealed record HelperRun(int ExitCode, string Output, IReadOnlyList<string> ApiCallLines, IReadOnlyList<string> RunnerLines, IReadOnlyList<string> Comments)
+    private sealed record HelperRun(int ExitCode, string Output, IReadOnlyList<string> ApiCallLines, IReadOnlyList<string> RunnerLines, IReadOnlyList<string> Comments, string Stdout = "")
     {
         public IReadOnlyList<string> ApiCalls =>
             [.. ApiCallLines.Select(line => line[..line.LastIndexOf(" | ", StringComparison.Ordinal)])];
@@ -421,6 +421,12 @@ public sealed partial class EvalWorkflowTests
             Directory.CreateDirectory(Path.Combine(Root, Path.GetDirectoryName(ConfigPath)!));
             MainConfig = File.ReadAllText(Path.Combine(repo, ConfigPath));
             File.WriteAllText(Path.Combine(Root, ConfigPath), MainConfig);
+            foreach (var prompt in new[] { RankingPrompt, ScreeningPrompt, ExtractionPrompt })
+            {
+                Directory.CreateDirectory(Path.Combine(Root, Path.GetDirectoryName(prompt)!));
+                File.Copy(Path.Combine(repo, prompt), Path.Combine(Root, prompt));
+            }
+
             _bin = Path.Combine(Root, ".stub-bin");
             _api = Path.Combine(Root, ".stub-api");
             _comments = Path.Combine(Root, ".stub-comments");
@@ -461,6 +467,7 @@ public sealed partial class EvalWorkflowTests
                 runner="$3"; out=""
                 while [[ $# -gt 0 ]]; do [[ "$1" == "--out" ]] && out="$2"; shift; done
                 [[ -f "$STUB_RESULTS/$runner.json" ]] && cp "$STUB_RESULTS/$runner.json" "$out"
+                [[ -f "$STUB_RESULTS/$runner.api" ]] && cp "$STUB_RESULTS/$runner.api" "$(cat "$STUB_RESULTS/$runner.api-target")"
                 exit "$(cat "$STUB_RESULTS/$runner.exit" 2>/dev/null || echo 3)"
                 """);
         }
@@ -508,6 +515,40 @@ public sealed partial class EvalWorkflowTests
             Api($"repos/{Repo}/git/trees/{HeadSha}?recursive=1", new JsonObject { ["truncated"] = false, ["tree"] = tree }.ToJsonString());
         }
 
+        /// <summary>
+        /// The pull request at <c>pulls/7</c> and its head tree at HeadSha: every pinned prompt (main's text unless
+        /// <paramref name="files"/> overrides it) and the eval config (main's unless overridden). A null value drops the file.
+        /// </summary>
+        public void ManualPullRequest(Dictionary<string, string?> files, string state = "open", string headRepo = Repo, string? headSha = null)
+        {
+            var tree = new Dictionary<string, string>();
+            foreach (var path in new[] { ConfigPath, RankingPrompt, ScreeningPrompt, ExtractionPrompt })
+            {
+                var content = files.TryGetValue(path, out var given) ? given : File.ReadAllText(Path.Combine(Root, path));
+                if (content is not null)
+                {
+                    tree[path] = content;
+                }
+            }
+
+            PullRequest(changes: [], files: tree);
+            Api($"repos/{Repo}/pulls/7", PullJson(state, headRepo, headSha ?? HeadSha));
+        }
+
+        public static string PullJson(string state, string headRepo, string headSha) => new JsonObject
+        {
+            ["number"] = 7,
+            ["state"] = state,
+            ["head"] = new JsonObject { ["sha"] = headSha, ["repo"] = new JsonObject { ["full_name"] = headRepo } },
+        }.ToJsonString();
+
+        /// <summary>The PR's head moves to another commit while the named runner runs.</summary>
+        public void HeadMovesDuring(string runner)
+        {
+            File.WriteAllText(Path.Combine(_results, $"{runner}.api"), PullJson("open", Repo, new string('e', 40)));
+            File.WriteAllText(Path.Combine(_results, $"{runner}.api-target"), Path.Combine(_api, NonAlphanumeric().Replace($"repos/{Repo}/pulls/7", "_")));
+        }
+
         public void RunnerResults(int extractionExit, int rankingExit, bool extractionMetrics = true, string? extraMetric = null)
         {
             File.WriteAllText(Path.Combine(_results, "extraction.exit"), extractionExit.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -536,7 +577,7 @@ public sealed partial class EvalWorkflowTests
             File.WriteAllText(Path.Combine(_results, "ranking.json"), ranking.ToJsonString());
         }
 
-        public HelperRun Run(string command)
+        public HelperRun Run(string command, string prNumber = "7", string? headSha = null)
         {
             foreach (var file in Directory.GetFiles(_comments))
             {
@@ -549,7 +590,7 @@ public sealed partial class EvalWorkflowTests
             File.WriteAllText(output, string.Empty);
             var scratch = Path.Combine(Root, ".scratch");
             List<string> args = ["-I", Path.Combine("scripts", "eval-workflow.py"), command, "--scratch", scratch];
-            if (command == "run")
+            if (command is "run" or "manual-run")
             {
                 args.AddRange(["--worker", "worker/JobRadar.Worker.dll", "--extraction-dataset", "evals/extraction",
                     "--ranking-dataset", "evals/ranking", "--profile", "evals/ranking/profile.md"]);
@@ -569,12 +610,12 @@ public sealed partial class EvalWorkflowTests
             start.Environment["STUB_RESULTS"] = _results;
             start.Environment["GITHUB_OUTPUT"] = output;
             start.Environment["GITHUB_REPOSITORY"] = Repo;
-            start.Environment["EVAL_PR_NUMBER"] = "7";
+            start.Environment["EVAL_PR_NUMBER"] = prNumber;
             start.Environment["EVAL_BASE_SHA"] = BaseSha;
-            start.Environment["EVAL_HEAD_SHA"] = HeadSha;
+            start.Environment["EVAL_HEAD_SHA"] = headSha ?? HeadSha;
             start.Environment["GH_TOKEN"] = string.Concat("synthetic", "-gh");
             start.Environment.Remove("GITHUB_TOKEN");
-            if (command == "run")
+            if (command is "run" or "manual-run")
             {
                 start.Environment["Llm__ApiKey"] = string.Concat("synthetic", "-eval");
             }
@@ -593,11 +634,11 @@ public sealed partial class EvalWorkflowTests
             }
 
             process.WaitForExit();
-            _ = stdout.Result + stderr.Result;
+            _ = stderr.Result;
             var comments = Directory.GetFiles(_comments).Order(StringComparer.Ordinal)
                 .Select(f => JsonDocument.Parse(File.ReadAllText(f)).RootElement.GetProperty("body").GetString() ?? string.Empty)
                 .ToList();
-            return new HelperRun(process.ExitCode, File.ReadAllText(output).Trim(), File.ReadAllLines(_log), File.ReadAllLines(_runnerLog), comments);
+            return new HelperRun(process.ExitCode, File.ReadAllText(output).Trim(), File.ReadAllLines(_log), File.ReadAllLines(_runnerLog), comments, stdout.Result);
         }
 
         public void Dispose()
