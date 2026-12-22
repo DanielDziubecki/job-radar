@@ -3,6 +3,10 @@
     <PackageReference Include="Microsoft.Extensions.Hosting" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The tests pass a synthetic eval config to eval ranking; the command line never chooses it. -->
+    <InternalsVisibleTo Include="JobRadar.Worker.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../JobRadar.Core/JobRadar.Core.csproj" />
   </ItemGroup>
   <ItemGroup>

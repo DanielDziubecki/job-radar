@@ -18,6 +18,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
@@ -59,6 +60,300 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         }
 
         Directory.Delete(_root, recursive: true);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ScheduledRunFetchesOnlyEnabledManagedSourcesUsingTheirStoredSettings()
+    {
+        var time = NewScheduleClock();
+        var rss = new ManagedFactory(OfferSource.RssKind);
+        var board = new ManagedFactory(OfferSource.JustJoinItKind);
+        var run = await ArrangeManagedAsync(time, rss, board);
+        await using var context = PostgresContainerFixture.NewContext(run.Database);
+        var store = new OfferSourceStore(context);
+        var first = await store.AddAsync("First feed", rss.Kind, "https://first.example.test/feed", "backend", true, CancellationToken.None);
+        var second = await store.AddAsync("Second feed", board.Kind, "https://second.example.test/feed", "remote", true, CancellationToken.None);
+        var disabled = await store.AddAsync("Disabled feed", rss.Kind, "https://disabled.example.test/feed", null, false, CancellationToken.None);
+        var removed = await store.AddAsync("Removed feed", board.Kind, "https://removed.example.test/feed", null, true, CancellationToken.None);
+        var previous = new OfferSourceFetchResult(time.GetUtcNow(), OfferSourceFetchStatus.Failed, 5, "source_failed");
+        await store.RecordFetchResultAsync(disabled.ArchiveKey, previous, CancellationToken.None);
+        var archived = await SeedManagedOfferAsync(context, removed.ArchiveKey, "old", "{}", time.GetUtcNow());
+        Assert.True(await store.RemoveAsync(removed.Id, CancellationToken.None));
+
+        await RunScheduledAsync(run, time);
+
+        foreach (var (source, factory) in new[] { (first, rss), (second, board) })
+        {
+            var settings = Assert.Single(factory.Fetches);
+            Assert.Equal((source.Kind, source.Url, source.Filter), (settings.Kind, settings.Url, settings.Filter));
+            Assert.Equal(("JobRadarScheduledTest/1.0", 10, TimeSpan.FromDays(1)), (settings.UserAgent, settings.RateLimit, settings.Cadence));
+        }
+
+        var after = Assert.IsType<OfferSource>(await store.FindAsync(disabled.Id, CancellationToken.None));
+        Assert.Equal(previous, new OfferSourceFetchResult(after.LastRunAt.GetValueOrDefault(), after.LastStatus.GetValueOrDefault(), after.OffersRead.GetValueOrDefault(), after.FailureReason));
+        Assert.Null(await store.FindAsync(removed.Id, CancellationToken.None));
+        var untouched = await context.RawOffers.AsNoTracking().SingleAsync(r => r.Source == removed.ArchiveKey);
+        Assert.Equal((archived.Id, archived.ExternalId, archived.Payload, archived.FetchedAt, archived.ContentHash),
+            (untouched.Id, untouched.ExternalId, untouched.Payload, untouched.FetchedAt, untouched.ContentHash));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ScheduledSuccessfulFetchUpsertsUnderArchiveKeyAndRecordsAllValidOffersAtCompletion()
+    {
+        var time = NewScheduleClock();
+        var start = time.GetUtcNow();
+        var fresh = ManagedItem("001");
+        var changed = ManagedItem("002");
+        var unchanged = ManagedItem("003");
+        IEnumerable<SourceItem> Fetch(OfferSourceSettings _)
+        {
+            yield return fresh;
+            yield return changed;
+            yield return unchanged;
+            yield return SourceItem.Failed("malformed", "invalid");
+            time.Advance(TimeSpan.FromSeconds(15));
+        }
+
+        var run = await ArrangeManagedAsync(time, new ManagedFactory(OfferSource.RssKind, Fetch));
+        await using var context = PostgresContainerFixture.NewContext(run.Database);
+        var store = new OfferSourceStore(context);
+        var source = await store.AddAsync("Example feed", OfferSource.RssKind, "https://example.test/feed", null, true, CancellationToken.None);
+        await store.RecordFetchResultAsync(source.ArchiveKey, new(start, OfferSourceFetchStatus.Failed, 5, "source_failed"), CancellationToken.None);
+        var old = await SeedManagedOfferAsync(context, source.ArchiveKey, "002", "{}", start);
+        var same = await SeedManagedOfferAsync(context, source.ArchiveKey, "003", Assert.IsType<SourceOffer>(unchanged.Offer).Payload, start);
+        var elsewhere = await SeedManagedOfferAsync(context, "other-archive", "002", "{}", start);
+
+        await RunScheduledAsync(run, time);
+
+        var rows = await context.RawOffers.AsNoTracking().Where(r => r.Source == source.ArchiveKey).OrderBy(r => r.ExternalId).ToListAsync();
+        Assert.Equal(["001", "002", "003"], rows.Select(r => r.ExternalId));
+        Assert.Equal(Assert.IsType<SourceOffer>(fresh.Offer).Payload, rows[0].Payload);
+        Assert.Equal((old.Id, Assert.IsType<SourceOffer>(changed.Offer).Payload, start.AddMinutes(1)), (rows[1].Id, rows[1].Payload, rows[1].FetchedAt));
+        Assert.Equal((same.Id, same.Payload, same.FetchedAt, same.ContentHash), (rows[2].Id, rows[2].Payload, rows[2].FetchedAt, rows[2].ContentHash));
+        Assert.Equal(elsewhere.Payload, (await context.RawOffers.AsNoTracking().SingleAsync(r => r.Id == elsewhere.Id)).Payload);
+        var result = Assert.IsType<OfferSource>(await store.FindAsync(source.Id, CancellationToken.None));
+        Assert.Equal(start.AddMinutes(1).AddSeconds(15), result.LastRunAt);
+        Assert.Equal(TimeSpan.Zero, result.LastRunAt?.Offset);
+        Assert.Equal(OfferSourceFetchStatus.Succeeded, result.LastStatus);
+        Assert.Equal(3, result.OffersRead);
+        Assert.Null(result.FailureReason);
+    }
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ManagedPartialFailureKeepsOffersAndAttemptsThePendingSourceButStopsThePipeline(bool hosted)
+    {
+        var time = NewScheduleClock();
+        IEnumerable<SourceItem> Fetch(OfferSourceSettings settings)
+        {
+            if (settings.Filter == "partial")
+            {
+                yield return ManagedItem("001");
+                yield return ManagedItem("002");
+                time.Advance(TimeSpan.FromSeconds(15));
+                throw new InvalidOperationException("synthetic adapter failure");
+            }
+
+            yield return ManagedItem("003");
+        }
+
+        var factory = new ManagedFactory(OfferSource.RssKind, Fetch);
+        var run = await ArrangeManagedAsync(time, factory);
+        await using var context = PostgresContainerFixture.NewContext(run.Database);
+        var store = new OfferSourceStore(context);
+        var first = await store.AddAsync("First feed", factory.Kind, "https://first.example.test/feed", "partial", true, CancellationToken.None);
+        var pending = await store.AddAsync("Pending feed", factory.Kind, "https://pending.example.test/feed", null, true, CancellationToken.None);
+        var same = await SeedManagedOfferAsync(context, first.ArchiveKey, "002", Assert.IsType<SourceOffer>(ManagedItem("002").Offer).Payload, time.GetUtcNow());
+        var completed = time.GetUtcNow().AddSeconds(hosted ? 75 : 15);
+
+        if (hosted)
+        {
+            await RunScheduledAsync(run, time);
+        }
+        else
+        {
+            var summary = await run.Pipeline.RunAsync(time.GetUtcNow().AddHours(1), new PipelineRunOptions { IncludeManagedSources = true }, CancellationToken.None);
+            Assert.Equal(PipelineStageStatus.Failed, summary[PipelineStage.Ingestion].Status);
+            Assert.Equal("SourceFailed", summary[PipelineStage.Ingestion].ErrorType);
+            Assert.All(summary.Stages.Skip(1), stage => Assert.Equal(PipelineStageStatus.NotRun, stage.Status));
+        }
+
+        Assert.Equal([first.Url, pending.Url], factory.Fetches.Select(s => s.Url));
+        var rows = await context.RawOffers.AsNoTracking().Where(r => r.Source == first.ArchiveKey).OrderBy(r => r.ExternalId).ToListAsync();
+        Assert.Equal(["001", "002"], rows.Select(r => r.ExternalId));
+        Assert.Equal((same.Id, same.FetchedAt), (rows[1].Id, rows[1].FetchedAt));
+        Assert.Equal("003", (await context.RawOffers.AsNoTracking().SingleAsync(r => r.Source == pending.ArchiveKey)).ExternalId);
+        var failed = Assert.IsType<OfferSource>(await store.FindAsync(first.Id, CancellationToken.None));
+        Assert.Equal(completed, failed.LastRunAt);
+        Assert.Equal(TimeSpan.Zero, failed.LastRunAt?.Offset);
+        Assert.Equal(OfferSourceFetchStatus.Failed, failed.LastStatus);
+        Assert.Equal(2, failed.OffersRead);
+        Assert.Equal("source_failed", failed.FailureReason);
+        var succeeded = Assert.IsType<OfferSource>(await store.FindAsync(pending.Id, CancellationToken.None));
+        Assert.Equal(completed, succeeded.LastRunAt);
+        Assert.Equal(OfferSourceFetchStatus.Succeeded, succeeded.LastStatus);
+        Assert.Equal(1, succeeded.OffersRead);
+        Assert.Null(succeeded.FailureReason);
+        Assert.Empty(run.Extraction.Calls);
+    }
+
+    private static SourceItem ManagedItem(string id) => SourceItem.Fetched(new SourceOffer(id,
+        $$"""{"externalId":"{{id}}","url":"https://example.test/offers/{{id}}","content":"Synthetic offer synthetic-{{id}}"}"""));
+
+    private static async Task<RawOffer> SeedManagedOfferAsync(OfferDbContext context, string archive, string id, string payload, DateTimeOffset fetchedAt)
+    {
+        var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(payload)));
+        var raw = new RawOffer(archive, id, fetchedAt, payload, hash);
+        await new RawOfferStore(context).AddAsync(raw, CancellationToken.None);
+        return raw;
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ScheduledManagedFailuresLogOnlyOrdinalsAndFixedReasonsAcrossIngestionAndFetcher()
+    {
+        var time = NewScheduleClock();
+        const string slug = "synthetic-slug-canary";
+        const string name = "Synthetic Display Name Canary";
+        const string url = "https://synthetic.example.test/synthetic-url-canary";
+        const string refusedUrl = "http://127.0.0.1/synthetic-refused-canary";
+        const string parser = "synthetic-parser-message-canary";
+        const string payload = "synthetic-payload-canary";
+        const string error = "synthetic-exception-canary";
+        static IEnumerable<SourceItem> Fetch(OfferSourceSettings _)
+        {
+            yield return ManagedItem("001");
+            yield return SourceItem.Failed(slug, parser + " " + payload);
+            throw new InvalidOperationException(error);
+        }
+
+        var run = await ArrangeManagedAsync(time, new ManagedFactory(OfferSource.JustJoinItKind, Fetch));
+        await using var context = PostgresContainerFixture.NewContext(run.Database);
+        var store = new OfferSourceStore(context);
+        var fake = await store.AddAsync(name, OfferSource.JustJoinItKind, url, slug, true, CancellationToken.None);
+        // The real fetcher rejects the synthetic loopback URL before connecting.
+        var real = await store.AddAsync("Other Display Name Canary", OfferSource.RssKind, refusedUrl, null, true, CancellationToken.None);
+
+        await RunScheduledAsync(run, time);
+
+        var parse = Assert.Single(run.Logs.Entries, entry => entry.Category == typeof(IngestionJob).FullName
+            && entry.Level == LogLevel.Warning && entry.State.Any(p => p.Key == "Reason" && Equals(p.Value, "parse_failed")));
+        Assert.Equal(2, parse.State.Single(p => p.Key == "Entry").Value);
+        var transport = Assert.Single(run.Logs.Entries, entry => entry.Category == typeof(PublicSourceFetcher).FullName && entry.Level == LogLevel.Warning);
+        Assert.Equal("managed-2", transport.State.Single(p => p.Key == "Source").Value);
+        var logs = run.Logs.Entries.Where(entry => entry.Category == typeof(IngestionJob).FullName || entry.Category == typeof(DailyPipeline).FullName
+            || entry.Category == typeof(PublicSourceFetcher).FullName).ToList();
+        Assert.Contains(logs, entry => entry.Category == typeof(DailyPipeline).FullName && entry.Level == LogLevel.Error);
+        Assert.All(logs, entry => Assert.Null(entry.Exception));
+        foreach (var marker in new[] { slug, name, "synthetic.example.test", "synthetic-url-canary", "synthetic-refused-canary", parser, payload, error, fake.ArchiveKey, real.ArchiveKey, real.DisplayName })
+        {
+            Assert.All(logs.SelectMany(entry => entry.AllText()), text => Assert.DoesNotContain(marker, text, StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EmptyScheduledStorageSucceedsWithoutInvokingAnyAdapter(bool hosted)
+    {
+        var time = NewScheduleClock();
+        var fixture = new ManagedFactory(FixtureOfferSource.KindName);
+        var rss = new ManagedFactory(OfferSource.RssKind);
+        var run = await ArrangeManagedAsync(time, fixture, rss);
+
+        if (hosted)
+        {
+            await RunScheduledAsync(run, time);
+            Assert.Contains(run.Logs.Entries, entry => entry.Category == typeof(DailyPipeline).FullName
+                && entry.Template == "Pipeline stage {Stage} succeeded in {DurationMs} ms; cost {CostUsd} USD"
+                && entry.State.Any(p => p.Key == "Stage" && Equals(p.Value, "ingestion")));
+        }
+        else
+        {
+            var summary = await run.Pipeline.RunAsync(time.GetUtcNow().AddHours(1), new PipelineRunOptions { IncludeManagedSources = true }, CancellationToken.None);
+            Assert.Equal(PipelineStageStatus.Succeeded, summary[PipelineStage.Ingestion].Status);
+            Assert.Equal("off", summary.Fixture);
+        }
+
+        Assert.Empty(fixture.Creates);
+        Assert.Empty(rss.Creates);
+        Assert.Empty(fixture.Fetches);
+        Assert.Empty(rss.Fetches);
+    }
+
+    private static ScheduleClock NewScheduleClock() => new();
+
+    private sealed class ScheduleClock : FakeTimeProvider
+    {
+        public ScheduleClock() : base(new DateTimeOffset(2027, 6, 1, 5, 59, 0, TimeSpan.Zero)) { }
+
+        public TaskCompletionSource Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            // The scheduler's one-shot delay until RunAt; the heartbeat's periodic timer has the same due time.
+            if (dueTime == TimeSpan.FromMinutes(1) && period == Timeout.InfiniteTimeSpan)
+            {
+                Ready.TrySetResult();
+            }
+
+            return timer;
+        }
+    }
+
+    private Task<ArrangedRun> ArrangeManagedAsync(FakeTimeProvider time, params IOfferSourceFactory[] factories) =>
+        ArrangeAsync(sourceEnabled: false, time: time, profileFile: ProfileFileKind.None, sourceFactories: factories,
+            lastSettings: new() { ["Pipeline:TimeZone"] = "UTC", ["Pipeline:RunAt"] = "06:00:00", ["Ingestion:UserAgent"] = "JobRadarScheduledTest/1.0" });
+
+    private static async Task RunScheduledAsync(ArrangedRun run, ScheduleClock time)
+    {
+        await run.Host.StartAsync();
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await time.Ready.Task.WaitAsync(timeout.Token);
+            time.Advance(TimeSpan.FromMinutes(1));
+            while (!run.Spans.Spans.Any(s => s.Activity.DisplayName == DailyPipeline.RunSpanName))
+            {
+                await Task.Delay(10, timeout.Token);
+            }
+        }
+        finally
+        {
+            await run.Host.StopAsync();
+        }
+    }
+
+    private sealed class ManagedFactory(string kind, Func<OfferSourceSettings, IEnumerable<SourceItem>>? read = null) : IOfferSourceFactory
+    {
+        public string Kind => kind;
+        public List<OfferSourceSettings> Creates { get; } = [];
+        public List<OfferSourceSettings> Fetches { get; } = [];
+
+        public IOfferSource Create(OfferSourceSettings settings)
+        {
+            Creates.Add(settings);
+            return new ManagedAdapter(settings, Fetches, read);
+        }
+
+        private sealed class ManagedAdapter(
+            OfferSourceSettings settings, List<OfferSourceSettings> fetches,
+            Func<OfferSourceSettings, IEnumerable<SourceItem>>? read) : IOfferSource
+        {
+            public OfferSourceSettings Settings => settings;
+
+            public IAsyncEnumerable<SourceItem> FetchAsync(CancellationToken cancellationToken)
+            {
+                fetches.Add(settings);
+                return (read?.Invoke(settings) ?? []).ToAsyncEnumerable();
+            }
+        }
     }
 
     // ---- AC1: one digest file with the ranked offers ------------------------------------------------------
@@ -2033,6 +2328,50 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         }
     }
 
+    [Theory]
+    [InlineData("Llm:Steps:Tailoring:Model", ExtractionModel)]
+    [InlineData("Llm:Limits:Tailoring:MaxInputTokens", "12000")]
+    [InlineData("Llm:Limits:Tailoring:MaxOutputTokens", "600")]
+    [Trait("Category", "Integration")]
+    public async Task ReloadedTailoringApprovalGrantsNoAllowanceOrCvBackedRankingToAStaleClient(string setting, string changed)
+    {
+        var marker = $"cv-{Guid.NewGuid():N}";
+        var handler = new RecordingHttpHandler { Respond = OpenRouterAnswer };
+        var run = await ArrangeAsync(
+            profileFile: ProfileFileKind.None,
+            savedPreferences: "Fictional preferences.",
+            approvable: true,
+            cv: FictionalCv(marker),
+            openRouter: handler,
+            lastSettings: new()
+            {
+                ["Llm:Steps:Tailoring:Model"] = RankingModel,
+                ["Llm:Limits:Tailoring:MaxInputTokens"] = "10000",
+                ["Llm:Limits:Tailoring:MaxOutputTokens"] = "500",
+                ["CostProjection:Volumes:TailoringAttemptsPerMonth"] = "10",
+            });
+        _ = run.Host.Services.GetRequiredKeyedService<IChatClient>(LlmSteps.Tailoring);
+        var configuration = run.Host.Services.GetRequiredService<IConfiguration>();
+        configuration[setting] = changed;
+        var now = DateTimeOffset.UtcNow;
+        await ApproveAsync(run, now);
+        var effective = run.Host.Services.GetRequiredService<EffectiveLlmSettings>();
+        var environment = CostApprovals.EnvironmentOf(configuration, run.Host.Services.GetRequiredService<IHostEnvironment>().EnvironmentName);
+        await using var context = PostgresContainerFixture.NewContext(run.Database);
+        Assert.NotNull(await CostApprovals.FindValidAsync(context, configuration, environment, now, CancellationToken.None));
+
+        var allowance = await CostApprovals.FindTailoringAllowanceAsync(context, configuration, effective, environment, now, CancellationToken.None);
+        var summary = await run.Pipeline.RunAsync(now.AddHours(1), CancellationToken.None);
+
+        Assert.Equal((RankingInputMode.Fallback, (ApprovedTailoringAllowance?)null), (summary.RankingInputMode, allowance));
+        var ranking = handler.Requests
+            .Where(r => PathOf(r).EndsWith("/chat/completions", StringComparison.Ordinal) && ModelOf(r) == RankingModel)
+            .ToList();
+        Assert.Equal(3, ranking.Count);
+        Assert.All(ranking, r => Assert.DoesNotContain(marker, r.Body, StringComparison.Ordinal));
+        Assert.All(ranking, r => Assert.DoesNotContain(CvFirstLine, r.Body, StringComparison.Ordinal));
+    }
+
     /// <summary>The cascade settings over <see cref="ApprovableSettings"/>: a pinned, priced screening model and both limits.</summary>
     private static Dictionary<string, string?> CascadeSettings() => new()
     {
@@ -2321,7 +2660,8 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         int? maxOffers = null,
         Func<string, IChatClient, IChatClient>? wrapExtraction = null,
         Dictionary<string, string?>? lastSettings = null,
-        Func<Task>? beforeProfileRead = null)
+        Func<Task>? beforeProfileRead = null,
+        IReadOnlyList<IOfferSourceFactory>? sourceFactories = null)
     {
         var database = await postgres.CreateMigratedDatabaseAsync();
         if (savedPreferences is not null)
@@ -2437,6 +2777,20 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         if (time is not null)
         {
             builder.Services.AddSingleton(time);
+        }
+
+        if (sourceFactories is not null)
+        {
+            builder.Services.RemoveAll<IOfferSourceFactory>();
+            foreach (var factory in sourceFactories)
+            {
+                builder.Services.AddSingleton(factory);
+            }
+
+            if (!sourceFactories.Any(factory => factory.Kind == OfferSource.RssKind))
+            {
+                builder.Services.AddSingleton<IOfferSourceFactory, RssOfferSourceFactory>();
+            }
         }
 
         if (beforeProfileRead is not null)

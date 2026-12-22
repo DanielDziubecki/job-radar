@@ -684,6 +684,49 @@ public sealed class OpenRouterClientTests
         host.AssertNoLogContains(configured);
     }
 
+    // ---- #129 AC7: one keyed client per market step, each with its own model ---------------------------
+
+    public static TheoryData<string, string> MarketSteps => new()
+    {
+        { LlmSteps.MarketClassify, "MarketClassify" },
+        { LlmSteps.MarketFilters, "MarketFilters" },
+        { LlmSteps.MarketRerank, "MarketRerank" },
+        { LlmSteps.MarketAnswer, "MarketAnswer" },
+    };
+
+    [Fact]
+    public async Task EachMarketStepSendsItsOwnConfiguredModel()
+    {
+        await using var host = await LlmHost.StartAsync(new()
+        {
+            ["Llm:Steps:MarketClassify:Model"] = "test/market-classify",
+            ["Llm:Steps:MarketFilters:Model"] = "test/market-filters",
+            ["Llm:Steps:MarketRerank:Model"] = "test/market-rerank",
+            ["Llm:Steps:MarketAnswer:Model"] = "test/market-answer",
+        });
+
+        await host.Chat(LlmSteps.MarketClassify).GetResponseAsync("hello");
+        await host.Chat(LlmSteps.MarketFilters).GetResponseAsync("hello");
+        await host.Chat(LlmSteps.MarketRerank).GetResponseAsync("hello");
+        await host.Chat(LlmSteps.MarketAnswer).GetResponseAsync("hello");
+
+        Assert.Equal(
+            ["test/market-classify", "test/market-filters", "test/market-rerank", "test/market-answer"],
+            host.Handler.Requests.Select(r => Body(r).GetProperty("model").GetString()));
+    }
+
+    [Theory]
+    [MemberData(nameof(MarketSteps))]
+    public async Task ABlankMarketStepModelThrowsNamingItsSettingAndSendsNothing(string step, string section)
+    {
+        await using var host = await LlmHost.StartAsync(new() { [$"Llm:Steps:{section}:Model"] = string.Empty });
+
+        var error = await Assert.ThrowsAsync<LlmNotConfiguredException>(() => host.Chat(step).GetResponseAsync("hello"));
+
+        Assert.Equal($"Llm:Steps:{section}:Model", error.Setting);
+        Assert.Empty(host.Handler.Requests);
+    }
+
     [Theory]
     [InlineData("Ranking")]
     [InlineData("Embeddings")]
