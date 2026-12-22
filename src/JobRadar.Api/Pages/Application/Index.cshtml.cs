@@ -1,0 +1,228 @@
+using JobRadar.Core.Database;
+using JobRadar.Core.Digest;
+using JobRadar.Core.Grounding;
+using JobRadar.Core.PrivateData;
+using JobRadar.Core.Storage;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.RazorPages;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
+
+namespace JobRadar.Api.Pages.Application;
+
+/// <summary>What /offers/{id}/application shows.</summary>
+public enum ApplicationPageState
+{
+    /// <summary>The offer and the prepare form, nothing generated yet.</summary>
+    Form,
+
+    /// <summary>The kept claims by section, each with its sources.</summary>
+    Answered,
+
+    /// <summary>The helper had nothing to cite: no claims, a link to /material.</summary>
+    NotEnoughMaterial,
+
+    /// <summary>The private-data guard is closed: no form, no claims and no chunk text.</summary>
+    Locked,
+}
+
+/// <summary>One cited source of a claim: its short label and the chunk text it rests on.</summary>
+public sealed record ApplicationSource(string Label, string Text, bool IsCv, bool IsNote);
+
+/// <summary>One kept claim with its sources, in citation order.</summary>
+public sealed record ApplicationClaim(string Text, IReadOnlyList<ApplicationSource> Sources);
+
+/// <summary>
+/// GET and POST /offers/{id}/application, owner only (the fallback policy): the grounded application helper (#140)
+/// for one offer. Every handler checks, in order, the private-data guard (closed: the locked page, 503 on GET, 403 on
+/// POST, no query and no model call), schema readiness (not ready: 503) and then the offer (unknown: 404). GET shows
+/// the form; POST runs <see cref="ApplicationHelper.GenerateAsync"/> and shows the kept claims, the removed count, or
+/// the not-enough-material state. Nothing is sent or stored. Logs one content-free event per POST: the status and
+/// the counts, never claim or chunk text.
+/// </summary>
+public sealed partial class IndexModel(
+    PrivateDataGuard guard,
+    SchemaReadinessHealthCheck schema,
+    OfferDbContext context,
+    ApplicationHelper helper,
+    ILogger<IndexModel> logger) : PageModel
+{
+    /// <summary>The headline of the locked page.</summary>
+    public const string LockedHeadline = "The application helper is not available in this environment.";
+
+    /// <summary>The headline of the not-enough-material state.</summary>
+    public const string NotEnoughMaterialHeadline = "Not enough material for this offer.";
+
+    /// <summary>What the page shows.</summary>
+    public ApplicationPageState State { get; private set; }
+
+    /// <summary>The offer's id.</summary>
+    public long OfferId { get; private set; }
+
+    /// <summary>The offer's title.</summary>
+    public string OfferTitle { get; private set; } = string.Empty;
+
+    /// <summary>The offer's company, or the digest's "not given" text.</summary>
+    public string Company { get; private set; } = string.Empty;
+
+    /// <summary>The offer's salary ranges as the digest shows them.</summary>
+    public string Salary { get; private set; } = string.Empty;
+
+    /// <summary>The offer's URL.</summary>
+    public string OfferUrl { get; private set; } = string.Empty;
+
+    /// <summary>The kept fit-summary claims.</summary>
+    public IReadOnlyList<ApplicationClaim> FitClaims { get; private set; } = [];
+
+    /// <summary>The kept talking points.</summary>
+    public IReadOnlyList<ApplicationClaim> TalkingPoints { get; private set; } = [];
+
+    /// <summary>The kept cover-letter sentences; empty when the letter was not asked for.</summary>
+    public IReadOnlyList<ApplicationClaim> CoverLetterClaims { get; private set; } = [];
+
+    /// <summary>How many claims the grounding validator removed.</summary>
+    public int RemovedCount { get; private set; }
+
+    /// <summary>The cover-letter checkbox.</summary>
+    [BindProperty]
+    public bool CoverLetter { get; set; }
+
+    /// <summary>Shows the offer and the prepare form.</summary>
+    public async Task<IActionResult> OnGetAsync(long id, CancellationToken cancellationToken)
+    {
+        if (await RefuseAsync(StatusCodes.Status503ServiceUnavailable, cancellationToken) is { } refused)
+        {
+            return refused;
+        }
+
+        if (!await LoadOfferAsync(id, cancellationToken))
+        {
+            return NotFound();
+        }
+
+        CoverLetter = false;
+        State = ApplicationPageState.Form;
+        return Page();
+    }
+
+    /// <summary>Prepares a fresh answer for the offer and shows it.</summary>
+    public async Task<IActionResult> OnPostAsync(long id, CancellationToken cancellationToken)
+    {
+        if (await RefuseAsync(StatusCodes.Status403Forbidden, cancellationToken) is { } refused)
+        {
+            return refused;
+        }
+
+        if (!await LoadOfferAsync(id, cancellationToken))
+        {
+            return NotFound();
+        }
+
+        var result = await helper.GenerateAsync(id, CoverLetter, cancellationToken);
+        var status = result.Status.ToString();
+        var kept = result.FitClaims.Count + result.TalkingPoints.Count + result.CoverLetter.Count;
+        LogPrepared(logger, status, CoverLetter, kept, result.RemovedCount);
+        switch (result.Status)
+        {
+            case ApplicationHelperStatus.Locked:
+                return Locked(StatusCodes.Status403Forbidden);
+            case ApplicationHelperStatus.OfferNotFound:
+                return NotFound();
+            case ApplicationHelperStatus.NotEnoughMaterial:
+                State = ApplicationPageState.NotEnoughMaterial;
+                return Page();
+        }
+
+        var chunks = (result.Chunks ?? []).ToDictionary(c => c.ChunkId, StringComparer.Ordinal);
+        FitClaims = Claims(result.FitClaims, chunks);
+        TalkingPoints = Claims(result.TalkingPoints, chunks);
+        CoverLetterClaims = CoverLetter ? Claims(result.CoverLetter, chunks) : [];
+        RemovedCount = result.RemovedCount;
+        State = ApplicationPageState.Answered;
+        return Page();
+    }
+
+    /// <summary>The short label of a cited chunk: 'CV §n' (n from 1), or the material's 'Project: title' / 'Note: title'.</summary>
+    public static string Label(RetrievedChunk chunk)
+    {
+        ArgumentNullException.ThrowIfNull(chunk);
+        return chunk.SourceLabel == MaterialRetriever.CvLabel
+            ? $"CV §{(chunk.Ordinal + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)}"
+            : chunk.SourceLabel;
+    }
+
+    private static List<ApplicationClaim> Claims(IReadOnlyList<GroundedClaim> claims, Dictionary<string, RetrievedChunk> chunks) =>
+        claims.Select(claim => new ApplicationClaim(
+                claim.Text,
+                claim.CitedChunkIds
+                    .Distinct(StringComparer.Ordinal)
+                    .Where(chunks.ContainsKey)
+                    .Select(chunkId => chunks[chunkId])
+                    .Select(chunk => new ApplicationSource(
+                        Label(chunk),
+                        chunk.Text,
+                        chunk.SourceLabel == MaterialRetriever.CvLabel,
+                        chunk.SourceLabel.StartsWith(nameof(OwnerMaterialKind.Note) + ":", StringComparison.Ordinal)))
+                    .ToList()))
+            .ToList();
+
+    private async Task<bool> LoadOfferAsync(long id, CancellationToken cancellationToken)
+    {
+        var offer = await context.Offers.AsNoTracking()
+            .Include(o => o.SalaryRanges)
+            .SingleOrDefaultAsync(o => o.Id == id, cancellationToken);
+        if (offer is null)
+        {
+            return false;
+        }
+
+        OfferId = offer.Id;
+        OfferTitle = offer.Title;
+        Company = DigestRenderer.Company(offer.Company);
+        Salary = DigestRenderer.Salary(offer.SalaryRanges.OrderBy(r => r.Position).Select(DigestSalarySnapshot.Of).ToList());
+        OfferUrl = offer.Url;
+        return true;
+    }
+
+    /// <summary>
+    /// The guard first (closed: the locked page with <paramref name="lockedStatus"/>), then schema readiness (503),
+    /// then the database the context actually targets; null when the request may read the material.
+    /// </summary>
+    private async Task<IActionResult?> RefuseAsync(int lockedStatus, CancellationToken cancellationToken)
+    {
+        if (!guard.Evaluate().IsOpen)
+        {
+            return Locked(lockedStatus);
+        }
+
+        var ready = await schema.CheckHealthAsync(new HealthCheckContext(), cancellationToken);
+        if (ready.Status != HealthStatus.Healthy)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+
+        try
+        {
+            guard.EnsureOpenFor(context);
+        }
+        catch (PrivateDataLockedException)
+        {
+            return Locked(lockedStatus);
+        }
+
+        return null;
+    }
+
+    private PageResult Locked(int status)
+    {
+        State = ApplicationPageState.Locked;
+        FitClaims = [];
+        TalkingPoints = [];
+        CoverLetterClaims = [];
+        Response.StatusCode = status;
+        return Page();
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "application prepared: status {Status}, cover letter {CoverLetter}, kept {KeptCount}, removed {RemovedCount}")]
+    private static partial void LogPrepared(ILogger logger, string status, bool coverLetter, int keptCount, int removedCount);
+}

@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prepare application · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="application.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, home">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="12" cy="12" r="1.75" fill="currentColor"/>
+        </svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Main">
+        <a href="/digests/latest">Latest</a>
+        <a href="/digests">Archive</a>
+        <a href="/profile">Profile</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Material</a>
+        <a href="/sources">Sources</a>
+        <a href="/ask">Ask</a>
+      </nav>
+      <div class="session">
+        <span class="who" title="Signed in as">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Sign out</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <a class="back" href="/digests/latest">← Latest digest</a>
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Application · Not prepared yet</p>
+        <h1 class="offer-title">Senior .NET Engineer, AI Platform (LLM agents and retrieval)</h1>
+        <div class="offer-head">
+          <p class="offer-line">
+            <span class="company">Northwind Analytics</span>
+            <span class="salary">B2B 180–230 PLN/hour</span>
+            <span class="url">jobs.example.test/offers/northwind-senior-dotnet-ai</span>
+          </p>
+        </div>
+        <p class="lead">A fit summary and talking points for this offer, built only from your CV, projects and notes. Every claim shows the passage it rests on.</p>
+
+        <form class="prepare" method="post" action="/offers/40871/application">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <div class="panel">
+            <div class="prepare-row">
+              <label class="tick" for="cover">
+                <input type="checkbox" id="cover" name="CoverLetter" value="true">
+                <span>
+                  <span class="tick-text">Also write a cover letter</span>
+                  <span class="tick-hint">A short letter, sentence by sentence, each with its sources.</span>
+                </span>
+              </label>
+              <button class="btn btn-primary" type="submit">Prepare application</button>
+            </div>
+            <p class="prepare-foot">Takes a few seconds · nothing is sent or stored</p>
+          </div>
+        </form>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+            <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
+            <line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/>
+            <circle class="blip" cx="24" cy="24" r="2.5"/>
+          </svg>
+          <span class="panel-label" id="usage-title">How it's built</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Sources</dt><dd>Only <strong>your</strong> CV, projects and notes. Each claim names the passages it cites.</dd></div>
+          <div><dt>Checked</dt><dd>A claim without a matching source is <strong>removed</strong>; the page says how many.</dd></div>
+          <div><dt>Nothing sent</dt><dd>No email, no recruiter contact. Copy what you want to use.</dd></div>
+          <div><dt>Privacy</dt><dd>Not stored, and never written to logs or traces.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · private, single owner</div>
+  </footer>
+</body>
+</html>

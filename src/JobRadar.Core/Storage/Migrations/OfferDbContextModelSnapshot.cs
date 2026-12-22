@@ -126,6 +126,10 @@ namespace JobRadar.Core.Storage.Migrations
                         .HasColumnType("character varying(100)")
                         .HasColumnName("failure_reason");
 
+                    b.Property<DateTimeOffset?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_attempt_at");
+
                     b.Property<DateTimeOffset>("QueuedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("queued_at");

@@ -30,8 +30,9 @@ public enum ApplicationHelperStatus
 
 /// <summary>
 /// The grounded helper answer for one offer: only claims that cite a retrieved chunk they overlap, by section in answer
-/// order, the removed counts per reason, a fixed failure reason code, the lock reason and the reported cost. Private
-/// data: the claim texts are never logged.
+/// order, the removed counts per reason, a fixed failure reason code, the lock reason, the reported cost and the
+/// retrieved chunks the claims may cite (empty unless answered). Private data: the claim and chunk texts are never
+/// logged.
 /// </summary>
 public sealed record ApplicationHelperResult(
     ApplicationHelperStatus Status,
@@ -41,8 +42,14 @@ public sealed record ApplicationHelperResult(
     IReadOnlyDictionary<string, int> RemovedCounts,
     string? FailureReason,
     PrivateDataLockReason LockReason,
-    decimal? CostUsd)
+    decimal? CostUsd,
+    IReadOnlyList<RetrievedChunk>? Chunks = null)
 {
+    /// <summary>The claims the grounding validator removed (not counting cover-letter claims nobody asked for).</summary>
+    public int RemovedCount => RemovedCounts
+        .Where(r => !string.Equals(r.Key, CoverLetterNotRequestedReason, StringComparison.Ordinal))
+        .Sum(r => r.Value);
+
     /// <summary>The failure reason when there was no material to send.</summary>
     public const string NoMaterialReason = "no_material";
 
@@ -286,7 +293,8 @@ public sealed class ApplicationHelper(
             removed,
             null,
             PrivateDataLockReason.None,
-            cost);
+            cost,
+            chunks);
     }
 
     private static string LoadPrompt()
