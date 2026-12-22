@@ -3,6 +3,7 @@ using System.Text.Json;
 using JobRadar.Core.Llm;
 using JobRadar.Core.PrivateData;
 using JobRadar.Core.Ranking;
+using JobRadar.Core.Redaction;
 using JobRadar.Core.Storage;
 using JobRadar.Core.Telemetry;
 using Microsoft.Extensions.AI;
@@ -20,8 +21,11 @@ public sealed record TailoringResult(
     public bool Succeeded => FailureReason is null && Statements.Count > 0;
 }
 
-/// <summary>Tailors a CV by selecting verified source blocks.</summary>
-public sealed class CvTailor(PrivateDataGuard guard)
+/// <summary>
+/// Tailors a CV by selecting verified source blocks. With <paramref name="redaction"/>, the model's reply text is added to
+/// the telemetry redaction before it is validated, as a backup to the content-free spans and logs.
+/// </summary>
+public sealed class CvTailor(PrivateDataGuard guard, ProfileRedactionState? redaction = null)
 {
     /// <summary>The name of the span of one CV tailoring run.</summary>
     public const string SpanName = "cv.tailor";
@@ -78,6 +82,7 @@ public sealed class CvTailor(PrivateDataGuard guard)
         ChatMessage[] messages = [new(ChatRole.System, prompt.Text), new(ChatRole.User, input)];
         var options = new ChatOptions { ResponseFormat = SelectionFormat }.WithProfileData();
         var response = await client.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
+        redaction?.Add(response.Text);
         var result = Validate(response.Text, blocks, RankingJob.ReportedCost(response));
         activity?.SetTag("jobradar.cv.kept_count", result.Statements.Count);
         activity?.SetTag("jobradar.cv.removed_count", result.RemovedCounts.Values.Sum());
