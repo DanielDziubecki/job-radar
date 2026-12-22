@@ -2697,7 +2697,8 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         Func<string, IChatClient, IChatClient>? wrapExtraction = null,
         Dictionary<string, string?>? lastSettings = null,
         Func<Task>? beforeProfileRead = null,
-        IReadOnlyList<IOfferSourceFactory>? sourceFactories = null)
+        IReadOnlyList<IOfferSourceFactory>? sourceFactories = null,
+        Action<IServiceCollection>? configureServices = null)
     {
         var database = await postgres.CreateMigratedDatabaseAsync();
         if (savedPreferences is not null)
@@ -2877,6 +2878,8 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         {
             builder.Logging.AddProvider(slowLogger);
         }
+
+        configureServices?.Invoke(builder.Services);
         var host = builder.Build();
         _hosts.Add(host);
 

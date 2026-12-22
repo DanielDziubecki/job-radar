@@ -31,6 +31,14 @@ public interface IRankingJob
     /// snapshot; returns the run's counts and cost.
     /// </summary>
     Task<RankingRunSummary> RunAsync(ProfileSnapshot profile, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Like <see cref="RunAsync(ProfileSnapshot, CancellationToken)"/>, but with <paramref name="archiveKey"/> set only
+    /// canonical offers whose own raw offer is stored under that source key are candidates (a run-now); the other due
+    /// offers wait for the next full run. Null ranks every due offer.
+    /// </summary>
+    Task<RankingRunSummary> RunAsync(ProfileSnapshot profile, string? archiveKey, CancellationToken cancellationToken) =>
+        RunAsync(profile, cancellationToken);
 }
 
 /// <summary>
@@ -169,7 +177,11 @@ public sealed partial class RankingJob(
     private static readonly JsonSerializerOptions FieldsJson = new() { WriteIndented = true };
 
     /// <inheritdoc />
-    public async Task<RankingRunSummary> RunAsync(ProfileSnapshot profile, CancellationToken cancellationToken)
+    public Task<RankingRunSummary> RunAsync(ProfileSnapshot profile, CancellationToken cancellationToken) =>
+        RunAsync(profile, null, cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<RankingRunSummary> RunAsync(ProfileSnapshot profile, string? archiveKey, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(profile);
         guard.EnsureOpen();
@@ -191,7 +203,10 @@ public sealed partial class RankingJob(
             var snapshot = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
             await using var snapshotScope = snapshot.ConfigureAwait(false);
             // Offers in a group already shown in a published digest are not candidates and fall outside every counter.
-            var canonical = await PreScoreCandidates.NeverShown(context)
+            var neverShown = archiveKey is null
+                ? PreScoreCandidates.NeverShown(context)
+                : PreScoreCandidates.NeverShown(context).Where(o => context.RawOffers.Any(r => r.Id == o.RawOfferId && r.Source == archiveKey));
+            var canonical = await neverShown
                 .AsNoTracking()
                 .Include(o => o.SalaryRanges)
                 .OrderBy(o => o.Id)
