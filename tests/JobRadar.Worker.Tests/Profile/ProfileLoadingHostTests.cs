@@ -908,7 +908,7 @@ public sealed class ProfileLoadingHostTests : IDisposable
     private sealed class SucceedingExtractionJob : IExtractionJob
     {
         public Task<ExtractionRunSummary> RunAsync(CancellationToken cancellationToken) =>
-            Task.FromResult(new ExtractionRunSummary(0, 0, 0, 0, 0, 0m, 0, null));
+            Task.FromResult(new ExtractionRunSummary(0, 0, 0, 0, 0, 0m, 0, null, 0, 0, 0m));
     }
 
     private sealed class SucceedingDeduplicationJob : IDeduplicationJob
