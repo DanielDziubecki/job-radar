@@ -333,7 +333,7 @@ public sealed partial class MaterialPageTests(PostgresContainerFixture postgres)
         var link = latestPage.IndexOf("href=\"/material\"", StringComparison.Ordinal);
         Assert.True(cv >= 0, "the top bar has no CV link");
         Assert.True(link > cv, "the Material link is not after CV");
-        Assert.Contains("<a href=\"/material\" aria-current=\"page\">Material</a>", materialPage, StringComparison.Ordinal);
+        Assert.Contains("<a href=\"/material\" aria-current=\"page\">Materiały</a>", WebUtility.HtmlDecode(materialPage), StringComparison.Ordinal);
     }
 
     // ---- AC8: a closed guard shows the locked page, refuses writes and never queries owner_material ---------------

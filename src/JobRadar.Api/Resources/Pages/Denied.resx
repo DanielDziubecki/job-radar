@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Title" xml:space="preserve"><value>Not allowed</value></data>
+  <data name="Eyebrow" xml:space="preserve"><value>403 · Access denied</value></data>
+  <data name="Headline" xml:space="preserve"><value>This account is not allowed in.</value></data>
+  <data name="Lead" xml:space="preserve"><value>Job Radar is private and has a single owner. The Google account you used isn't it, so no session was started.</value></data>
+  <data name="CausesLabel" xml:space="preserve"><value>Likely causes</value></data>
+  <data name="CauseAccountTitle" xml:space="preserve"><value>A different Google account.</value></data>
+  <data name="CauseAccountText" xml:space="preserve"><value>You may be signed in to Google with a work or second account. Switch accounts on Google's chooser and try again.</value></data>
+  <data name="CauseUnverifiedTitle" xml:space="preserve"><value>An unverified email.</value></data>
+  <data name="CauseUnverifiedText" xml:space="preserve"><value>Google didn't confirm this address as verified, so it can't be trusted as the owner.</value></data>
+  <data name="CauseUnfinishedTitle" xml:space="preserve"><value>The sign-in didn't finish.</value></data>
+  <data name="CauseUnfinishedText" xml:space="preserve"><value>It was cancelled or expired on the way back from Google. Starting again usually fixes it.</value></data>
+  <data name="TryAnotherAccount" xml:space="preserve"><value>Try another account</value></data>
+  <data name="Note" xml:space="preserve"><value>No session was started.</value></data>
+</root>
