@@ -758,6 +758,7 @@
       "jobradar.core": {
         "type": "Project",
         "dependencies": {
+          "AngleSharp": "[1.11.3, )",
           "DocumentFormat.OpenXml": "[3.5.1, )",
           "Microsoft.Agents.AI.Workflows": "[1.28.0, )",
           "Microsoft.Extensions.AI": "[10.11.1, )",
@@ -779,6 +780,12 @@
           "JobRadar.Core": "[1.0.0, )",
           "Microsoft.Extensions.Hosting": "[10.0.15, )"
         }
+      },
+      "AngleSharp": {
+        "type": "CentralTransitive",
+        "requested": "[1.11.3, )",
+        "resolved": "1.11.3",
+        "contentHash": "VTXXf7DLTrve51pM1oXc6FyzDc+vR5mQdbQnbDV5KWiO/QzwbdwSrCSdm6TajLH4eSvIb9ss86i/tbBEH9aZcw=="
       },
       "DocumentFormat.OpenXml": {
         "type": "CentralTransitive",
