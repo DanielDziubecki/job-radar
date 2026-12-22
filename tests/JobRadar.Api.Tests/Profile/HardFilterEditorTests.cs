@@ -37,6 +37,7 @@ public sealed partial class HardFilterEditorTests(PostgresContainerFixture postg
     public async Task TheOwnerSeesASeparateHardFiltersSectionWithTheDropNoteAndNineInputsHoldingTheStoredValues()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         await SeedAsync(db, new HardFilterInput(
             Company: "Fictional Co, Other Co", Seniority: "junior", ContractType: "UoP", WorkMode: "on-site",
             Location: "Invented City", Skill: "COBOL", SalaryAmount: "180.50", SalaryCurrency: "PLN", SalaryPeriod: "hour"));
@@ -71,6 +72,7 @@ public sealed partial class HardFilterEditorTests(PostgresContainerFixture postg
     public async Task AValidSaveIsShownAgainAndTheNextSnapshotHoldsTheWorkModeThenSalaryDealBreakersUnderANewVersion()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         await SeedAsync(db, null);
         var before = (await RowAsync(db)).Version;
         await using var google = new FakeGoogle();
@@ -122,6 +124,7 @@ public sealed partial class HardFilterEditorTests(PostgresContainerFixture postg
         string name, string field, string workMode, string skill, string amount, string currency, string period)
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         await SeedAsync(db, new HardFilterInput(Company: "Seeded Fictional Co", WorkMode: "remote"));
         var before = await RowAsync(db);
         await using var google = new FakeGoogle();
@@ -155,6 +158,7 @@ public sealed partial class HardFilterEditorTests(PostgresContainerFixture postg
     public async Task WithTheGuardClosedOnTheSameHostGetAndAValidTokenPostAnswer503WithNoStoredValueAndNoSql()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var canary = TelemetryCanary.Create();
         await SeedAsync(db, new HardFilterInput(Company: canary.Value, WorkMode: "on-site"));
         var before = await RowAsync(db);
@@ -195,6 +199,7 @@ public sealed partial class HardFilterEditorTests(PostgresContainerFixture postg
     public async Task ACanaryHardFilterInAValidAndARefusedSaveReachesNoSpanNoLogAndNoConsole()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         await SeedAsync(db, null);
         var canary = TelemetryCanary.Create();
         await using var langfuse = new OtlpTestReceiver();
@@ -242,11 +247,158 @@ public sealed partial class HardFilterEditorTests(PostgresContainerFixture postg
         canary.AssertAbsentFrom(output);
     }
 
+    // ---- #231: the hard-filter editor in Polish ---------------------------------------------------------------------
+
+    public static TheoryData<string, string, string, string, string, string, string, HardFilterError> PolishRefusedSaves => new()
+    {
+        // case, field input id, work mode, skill, amount, currency, period, the error shown
+        { "unknown work mode", "hf-workmode", "teleport", "", "", "", "", HardFilterError.UnknownWorkMode },
+        { "negative amount", "hf-amount", "", "", "-5", "PLN", "hour", HardFilterError.SalaryAmount },
+        { "comma amount", "hf-amount", "", "", "1,5", "PLN", "hour", HardFilterError.SalaryAmount },
+        { "4-letter currency", "hf-amount", "", "", "100", "PLNX", "hour", HardFilterError.SalaryCurrency },
+        { "week period", "hf-amount", "", "", "100", "PLN", "week", HardFilterError.SalaryPeriod },
+        { "partly filled floor", "hf-amount", "", "", "100", "", "", HardFilterError.PartialSalaryFloor },
+        { "empty list value", "hf-skill", "", "COBOL,,Delphi", "", "", "", HardFilterError.EmptyValue },
+    };
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [MemberData(nameof(PolishRefusedSaves))]
+    public async Task WithPolishChosenAnInvalidSaveIsRefusedWithThePolishFieldMessageThatNeverEchoesTheValue(
+        string name, string field, string workMode, string skill, string amount, string currency, string period, HardFilterError error)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "pl");
+        await SeedAsync(db, new HardFilterInput(Company: "Seeded Fictional Co", WorkMode: "remote"));
+        var before = await RowAsync(db);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await AntiforgeryTokenAsync(browser);
+
+        using var post = await browser.PostFormAsync(FiltersPath, Form(token, workMode: workMode, skill: skill, amount: amount, currency: currency, period: period));
+        var raw = await post.Content.ReadAsStringAsync();
+        var page = WebUtility.HtmlDecode(raw);
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, post.StatusCode);
+        var errorId = field == "hf-amount" ? "hf-floor-error" : $"{field}-error";
+        var message = FieldError(raw, errorId);
+        Assert.True(ProfileTexts.Pl(ErrorKey(error)) == message, $"{name}: '{message}' is not the Polish message of {error}");
+        Assert.NotEqual(ProfileTexts.En(ErrorKey(error)), message);
+        foreach (var submitted in new[] { workMode, skill, amount, currency, period }.Where(v => v.Length > 0 && v is not "PLN" and not "hour"))
+        {
+            Assert.DoesNotContain(submitted, message, StringComparison.Ordinal);
+            Assert.DoesNotContain($"value=\"{WebUtility.HtmlEncode(submitted)}\"", raw, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("<strong>1</strong> " + ProfileTexts.Pl("FieldsToFixOne"), page, StringComparison.Ordinal);
+        if (field != "hf-amount")
+        {
+            // Only the list inputs carry a placeholder; the salary floor's inputs are cleared without one.
+            Assert.Contains("placeholder=\"" + ProfileTexts.Pl("EnterAgain") + "\"", page, StringComparison.Ordinal);
+        }
+        Assert.Contains("<strong>" + ProfileTexts.Pl("NothingSaved") + "</strong> " + ProfileTexts.Pl("FiltersRejectedNotice"), page, StringComparison.Ordinal);
+        Assert.Contains(ProfileTexts.Pl("FootRejected"), page, StringComparison.Ordinal);
+        Assert.DoesNotContain("Nothing was saved", page, StringComparison.Ordinal);
+        var after = await RowAsync(db);
+        Assert.Equal((before.HardFilters, before.Version, before.UpdatedAt), (after.HardFilters, after.Version, after.UpdatedAt));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithPolishChosenAValidSaveShowsThePolishSavedNoticeAndTheStoredValuesAsWritten()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "pl");
+        await SeedAsync(db, null);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await AntiforgeryTokenAsync(browser);
+
+        using var save = await browser.PostFormAsync(FiltersPath, Form(token, company: "Fictional Co, Other Co", workMode: "on-site", amount: "180.50", currency: "PLN", period: "hour"));
+        var raw = await save.Content.ReadAsStringAsync();
+        var page = WebUtility.HtmlDecode(raw);
+
+        Assert.Equal(HttpStatusCode.OK, save.StatusCode);
+        Assert.Contains(ProfileTexts.Pl("FiltersSavedNotice"), page, StringComparison.Ordinal);
+        Assert.Contains("Ustawiono <strong>3</strong> z 7 reguł", page, StringComparison.Ordinal);
+        Assert.Contains(ProfileTexts.Pl("FootChecked"), page, StringComparison.Ordinal);
+        Assert.Contains("<option value=\"hour\" selected=\"selected\">" + ProfileTexts.Pl("PeriodHour") + "</option>", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("Hard filters saved", page, StringComparison.Ordinal);
+        Assert.Equal("Fictional Co, Other Co", InputValue(raw, "hf-company"));
+        Assert.Equal("on-site", InputValue(raw, "hf-workmode"));
+        Assert.Equal("180.50", InputValue(raw, "hf-amount"));
+        Assert.Equal("PLN", InputValue(raw, "hf-currency"));
+        Assert.Equal("hour", SelectedPeriod(raw));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithPolishChosenSavingHardFiltersBeforeAnyPreferencesIs409WithThePolishNoProfileYetMessage()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "pl");
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await AntiforgeryTokenAsync(browser);
+
+        using var save = await browser.PostFormAsync(FiltersPath, Form(token, workMode: "remote"));
+        var page = WebUtility.HtmlDecode(await save.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.Conflict, save.StatusCode);
+        Assert.Contains("<strong>" + ProfileTexts.Pl("NothingSaved") + "</strong> " + ProfileTexts.Pl("NoProfileYet"), page, StringComparison.Ordinal);
+        Assert.DoesNotContain("Save your preferences first", page, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithPolishChosenAndTheGuardClosedOnTheSameHostTheLockedPageIsPolishWith503AndNoSql()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "pl");
+        var canary = TelemetryCanary.Create();
+        await SeedAsync(db, new HardFilterInput(Company: canary.Value, WorkMode: "on-site"));
+        var railway = FixedEnvironmentVariables.Staging();
+        var sql = new CountingCommandInterceptor();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, railway: railway, sql: sql);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await AntiforgeryTokenAsync(browser);
+
+        railway.Set(PrivateDataGuard.EnvironmentNameVariable, null);
+        var commands = sql.Count;
+        using var get = await browser.GetAsync("/profile");
+        var page = WebUtility.HtmlDecode(await get.Content.ReadAsStringAsync());
+        using var post = await browser.PostFormAsync(FiltersPath, Form(token, company: "Replacement Fictional Co", workMode: "remote"));
+        var refused = WebUtility.HtmlDecode(await post.Content.ReadAsStringAsync());
+
+        Assert.Equal(0, sql.Count - commands);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, get.StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, post.StatusCode);
+        foreach (var body in new[] { page, refused })
+        {
+            Assert.Contains("<h1>" + ProfileTexts.Pl("LockedHeadline") + "</h1>", body, StringComparison.Ordinal);
+            Assert.Contains(">" + ProfileTexts.Pl("BackToHome") + "</a>", body, StringComparison.Ordinal);
+            Assert.DoesNotContain(ProfileLockedHeadline, body, StringComparison.Ordinal);
+            Assert.DoesNotContain(canary.Value, body, StringComparison.Ordinal);
+            Assert.DoesNotContain("id=\"hf-", body, StringComparison.Ordinal);
+        }
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------
 
-    private const string ProfileLockedHeadline = JobRadar.Api.Pages.ProfileModel.LockedHeadline;
+    private const string ProfileLockedHeadline = "Your profile is locked in this environment.";
 
-    private static string ProfileModelMessage(HardFilterError error) => JobRadar.Api.Pages.ProfileModel.HardFilterMessage(error);
+    private static string ProfileModelMessage(HardFilterError error) => ProfileTexts.En(ErrorKey(error));
+
+    /// <summary>The resource key of the message /profile shows for <paramref name="error"/>.</summary>
+    private static string ErrorKey(HardFilterError error) => "Error" + error;
 
     private static IEnumerable<Otlp.DetailedSpan> ProfilePostSpans(IEnumerable<OtlpRequest> requests) =>
         Otlp.DetailedSpans(requests.Where(r => r.Path == "/v1/traces"))
