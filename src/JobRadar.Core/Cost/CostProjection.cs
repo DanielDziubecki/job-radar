@@ -148,7 +148,10 @@ public static partial class CostProjection
     /// <summary>The prefilter top-N: absent or 0 means off; a negative or non-integer value gives <see cref="CostRejection.InvalidPrefilter"/>.</summary>
     public const string PrefilterSetting = RankingOptions.SectionName + ":" + nameof(RankingOptions.PrefilterTopN);
 
-    /// <summary>The volume settings, each an upper bound on paid work with backlog and retries included.</summary>
+    /// <summary>
+    /// The volume settings, each an operator-declared upper bound on paid work with backlog and retries included. They
+    /// bound the projection only: nothing at run time limits the work to them.
+    /// </summary>
     public static class Volumes
     {
         /// <summary>Raw offers sent to extraction per day (at least 1).</summary>
@@ -157,7 +160,8 @@ public static partial class CostProjection
         /// <summary>
         /// Upper bound on the canonical offers due per day before the prefilter, backlog and offers later Cut
         /// included (at least 1); the ranking step prices every declared candidate (a fail-soft skip ranks them all)
-        /// and the prefilter step separately prices the embeddings for the same pool.
+        /// and the prefilter step separately prices the embeddings for the same pool. It counts candidates, not
+        /// scoring slots: with <c>Ranking:PrefilterTopN</c> 3 and 10 offers due a day, declare 10, not 3.
         /// </summary>
         public const string RankedOffersPerDay = "CostProjection:Volumes:RankedOffersPerDay";
 
@@ -168,8 +172,9 @@ public static partial class CostProjection
         public const string CvReplacementsPerMonth = "CostProjection:Volumes:CvReplacementsPerMonth";
 
         /// <summary>
-        /// Upper bound on the offers due again after each CV replacement, before the prefilter, offers later Cut
-        /// included (0 or more).
+        /// Upper bound on the offers due again after each CV replacement, before the prefilter, backlog and offers later
+        /// Cut included (0 or more). It counts candidates, not scoring slots: with <c>Ranking:PrefilterTopN</c> 3 and
+        /// five offers due after a replacement, declare 5, not 3.
         /// </summary>
         public const string OffersRescoredPerCvReplacement = "CostProjection:Volumes:OffersRescoredPerCvReplacement";
     }
