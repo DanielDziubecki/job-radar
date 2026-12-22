@@ -85,6 +85,28 @@
             <p class="offer-sub">
               <span class="company@(company == DigestRenderer.CompanyNotGiven ? " not-given" : "")">@company</span>
               <span class="salary@(salary == DigestRenderer.SalaryNotGiven ? " not-given" : "")">@salary</span>
+              @if (item.CriteriaMarks.Count > 0)
+              {
+                <span class="marks"><span class="visually-hidden">Source criteria: </span>
+                  @foreach (var mark in item.CriteriaMarks)
+                  {
+                    if (mark.StartsWith(DigestRenderer.UncertainMarkPrefix, StringComparison.Ordinal))
+                    {
+                      <span class="mark mark-uncertain" title="The source's criterion could not be settled from the offer text">
+                        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.25" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 2.75a5.25 5.25 0 0 1 0 10.5z" fill="currentColor"/></svg>
+                        <span><span class="mark-kind">@DigestRenderer.UncertainMarkPrefix.TrimEnd()</span> @mark[DigestRenderer.UncertainMarkPrefix.Length..]</span>
+                      </span>
+                    }
+                    else
+                    {
+                      <span class="mark mark-unchecked" title="The source's criteria were not checked for this offer">
+                        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.25" fill="none" stroke="currentColor" stroke-width="1.25" stroke-dasharray="2.5 2"/><path d="M5.75 8h4.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>
+                        <span>@mark</span>
+                      </span>
+                    }
+                  }
+                </span>
+              }
               @if (item.CurrentOfferData)
               {
                 <span class="tag" title="This item was published before snapshots existed; it shows the offer as it is now.">current offer data</span>

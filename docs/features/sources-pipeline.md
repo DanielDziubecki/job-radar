@@ -19,6 +19,8 @@ listed, toggled (`?handler=Toggle`) or removed.
 - One adapter per kind in `src/JobRadar.Core/Ingestion`. Every HTTP adapter fetches through `PublicSourceFetcher`.
 - A plain-text board filter becomes `SourceCriteria` through `SourceFilterParser` (the `source-filter` LLM step, ZDR);
   it returns criteria plus the unusable parts, or a fixed failure code. Tests: `SourceFilterParserTests`.
+- A managed source's criteria reach its adapter as `OfferSourceSettings.Criteria`. The board adapters send only
+  full-cover criteria for a field on their `SearchFields` list (which the parser also offers the model); the rest is judged after fetching.
 
 | | Scheduled run | `run-pipeline` |
 | --- | --- | --- |

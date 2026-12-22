@@ -12,16 +12,19 @@ format:
 build:
 	dotnet build --no-restore -warnaserror
 
-# One TRX report per test project in TestResults/<project>.trx (CI verifies and uploads them).
+# One TRX report per test project in TestResults/<project>.trx (CI verifies and uploads them). The projects
+# run at the same time, each with its own containers; their output prints whole once all have ended.
 TEST_PROJECTS := $(wildcard tests/*/*.Tests.csproj)
 
 test:
 	rm -rf TestResults
-	@status=0; for project in $(TEST_PROJECTS); do \
+	@mkdir -p TestResults; pids=""; for project in $(TEST_PROJECTS); do \
 	  name=$$(basename "$$project" .csproj); \
 	  dotnet test "$$project" --no-build --results-directory TestResults \
-	    --logger "trx;LogFileName=$$name.trx" || status=1; \
-	done; exit $$status
+	    --logger "trx;LogFileName=$$name.trx" > "TestResults/$$name.log" 2>&1 & pids="$$pids $$!"; \
+	done; \
+	status=0; for pid in $$pids; do wait "$$pid" || status=1; done; \
+	cat TestResults/*.log; exit $$status
 
 audit:
 	@out=$$(dotnet list package --vulnerable --include-transitive 2>&1); echo "$$out"; \

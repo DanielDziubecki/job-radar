@@ -19,6 +19,12 @@ public static class DigestRenderer
     /// <summary>What <see cref="Salary"/> shows when the offer gives none.</summary>
     public const string SalaryNotGiven = "Salary not given";
 
+    /// <summary>The criteria mark of an offer its source's check did not judge.</summary>
+    public const string NotCheckedMark = Ranking.SourceCriteriaDecision.NotChecked;
+
+    /// <summary>The prefix of the criteria mark of a criterion that could not be settled, e.g. <c>uncertain: B2B</c>.</summary>
+    public const string UncertainMarkPrefix = Ranking.SourceCriteriaDecision.UncertainPrefix;
+
     /// <summary>The line both bodies show when no offer qualifies.</summary>
     public const string EmptyMessage = "No new offers match your profile today.";
 

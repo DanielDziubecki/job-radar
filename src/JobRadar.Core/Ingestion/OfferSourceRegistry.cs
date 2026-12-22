@@ -103,7 +103,7 @@ public sealed class OfferSourceRegistry(IOptions<IngestionOptions> options, IEnu
             var logName = "managed-" + (sources.Count + 1).ToString(CultureInfo.InvariantCulture);
             sources.Add(new ConfiguredSource(source.ArchiveKey, source.Kind, byKind.GetValueOrDefault(source.Kind),
                 kind => new OfferSourceSettings(logName, kind, userAgent, defaults.RateLimit, defaults.Cadence,
-                    Directory: null, Filter: source.Filter, Url: source.Url), logName));
+                    Directory: null, Filter: source.Filter, Url: source.Url, Criteria: source.Criteria), logName));
         }
 
         return sources;

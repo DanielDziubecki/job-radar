@@ -113,7 +113,7 @@ public sealed class HardFiltersForm
 /// event with a reason code and the submitted length, never the text. The hard-filters form posts to
 /// <c>?handler=HardFilters</c>: with the guard closed it answers 503 before validation or any query (GET with a closed
 /// guard also answers 503); otherwise it validates with <see cref="HardFilters.Validate"/>, saves through
-/// <see cref="OwnerProfileStore.SaveHardFiltersAsync"/> or answers 422 with a fixed message per refused field, and logs
+/// <see cref="OwnerProfileStore.SaveHardFiltersAsync"/> or answers 422 with a fixed, localized message per refused field, and logs
 /// field names only.
 /// </summary>
 public sealed partial class ProfileModel(
@@ -123,30 +123,6 @@ public sealed partial class ProfileModel(
     TimeProvider timeProvider,
     ILogger<ProfileModel> logger) : PageModel
 {
-    /// <summary>The message of a too-long save with <paramref name="length"/> characters.</summary>
-    public static string TooLongMessage(int length) =>
-        $"Too long: {length.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)} characters. Keep it to 8,000 or fewer.";
-
-    /// <summary>The message of a blank save.</summary>
-    public const string BlankMessage = "Write at least a few words; blank text can't be saved.";
-
-    /// <summary>The headline of the locked page.</summary>
-    public const string LockedHeadline = "Your profile is locked in this environment.";
-
-    /// <summary>The message of a refused hard-filter field: fixed text, never the submitted value.</summary>
-    public static string HardFilterMessage(HardFilterError error) => error switch
-    {
-        HardFilterError.EmptyValue => "A value between two commas is empty. Remove the extra comma.",
-        HardFilterError.UnknownWorkMode => "Unknown work mode. Use remote, hybrid, office or on-site.",
-        HardFilterError.PartialSalaryFloor => "Fill in amount, currency and period, or leave all three blank.",
-        HardFilterError.SalaryAmount => "Amount is not a number of at least 0. Use digits and a dot, like 180.50.",
-        HardFilterError.SalaryCurrency => "Currency is not 3 letters, like PLN.",
-        _ => "Period is not hour, day, month or year.",
-    };
-
-    /// <summary>The message of a hard-filter save before any preferences are saved.</summary>
-    public const string NoProfileYetMessage = "Save your preferences first; hard filters are added to that profile.";
-
     /// <summary>What the page shows.</summary>
     public ProfilePageState State { get; private set; }
 
@@ -167,11 +143,8 @@ public sealed partial class ProfileModel(
     /// <summary>How many of the seven rules the stored filters set.</summary>
     public int RuleCount { get; private set; }
 
-    /// <summary>Set when a hard-filter save was refused because no profile row exists yet.</summary>
-    public string? FiltersNotice { get; private set; }
-
-    /// <summary>The validation message of a rejected save.</summary>
-    public string? Error { get; private set; }
+    /// <summary>True when a hard-filter save was refused because no profile row exists yet.</summary>
+    public bool NoProfileYet { get; private set; }
 
     /// <summary>The length the counter shows (after CRLF→LF).</summary>
     public int Length { get; private set; }
@@ -211,9 +184,6 @@ public sealed partial class ProfileModel(
             State = ProfilePageState.Rejected;
             Length = length;
             SavedAt = saved?.UpdatedAt;
-            Error = rejection == PreferencesRejection.TooLong
-                ? TooLongMessage(length)
-                : BlankMessage;
             return Page();
         }
 
@@ -253,7 +223,7 @@ public sealed partial class ProfileModel(
         if (row is null)
         {
             Show(null);
-            FiltersNotice = NoProfileYetMessage;
+            NoProfileYet = true;
             Response.StatusCode = StatusCodes.Status409Conflict;
             return Page();
         }

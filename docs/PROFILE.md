@@ -242,6 +242,24 @@ least one comparable range exists and every comparable upper amount is below the
 equal to the floor passes). An offer with no salary ranges, or only ranges in another currency or
 period, passes. The floor applies to ranges of every contract type.
 
+**Profile filters and source criteria together:** the profile's hard filters apply to every
+offer, from any source. A managed source with confirmed criteria adds its own check,
+`SourceCriteriaDecision` (`src/JobRadar.Core/Ranking/SourceCriteriaDecision.cs`), which applies only
+to offers archived under that source; for a canonical offer only its own raw offer's source counts,
+never the sources of its duplicates. Configured sources, RSS sources and sources without criteria add
+nothing. An offer is ranked only when both pass; a rejection by either is counted the same way (not
+scored, not listed, in `RejectedOfferIds`).
+
+- **Source salary floor:** ranges are compared after converting the period in code (1 day = 8
+  hours, 1 month = 160 hours, 1 year = 12 months), so 12,000 PLN/month is 75 PLN/hour. Currencies
+  are not converted: a range in another currency is not comparable. As above, the offer is rejected
+  only when at least one comparable range exists and every comparable upper amount is below the
+  floor; no salary, or no comparable range, keeps the offer (it shows `Salary not given` when it has
+  no ranges).
+- **Marks in the digest:** a non-salary criterion the check answered `unclear` or `fails` (a
+  high-probability `fails` is never extracted) shows `uncertain: <criterion>`, in criteria order. An
+  offer whose check is `NotChecked`, or that has no check, shows `not checked`.
+
 ## Where the file is: `Profile:Path`
 
 | `Profile:Path` (env `Profile__Path`) | Environment | Result |
