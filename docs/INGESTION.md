@@ -42,8 +42,10 @@ you save. The post-deploy checklist below is designed to catch this. Do not coun
 build applies the saved filter.
 
 Saving is **not** a fetch: the page says the source "will be read on the next daily run", and its row shows
-**Never fetched** until then. Changing the kind, address or filter gives the source a new archive key and resets its
-fetch status to **Never fetched**. Renaming or enabling/disabling keeps both. Removing a source keeps its archived offers.
+**Never fetched** until then. Changing the kind, address, filter or criteria gives the source a new archive key and
+resets its fetch status to **Never fetched**. The next fetch stores the listing under the new key, so its offers are
+judged and extracted again, at the cost of a first fetch: one judge call and at most one extraction per offer read.
+Renaming or enabling/disabling keeps both. Removing a source keeps its archived offers.
 
 ## When sources are fetched, and what `/sources` shows
 
@@ -59,7 +61,7 @@ Each source row shows one of:
 
 | What you see | Meaning |
 | --- | --- |
-| **Never fetched** ("Read on the next daily run" when enabled) | No result yet: no scheduled run has fetched it since it was added or its kind, address or filter changed. |
+| **Never fetched** ("Read on the next daily run" when enabled) | No result yet: no scheduled run has fetched it since it was added or its kind, address, filter or criteria changed. |
 | **Last fetch** with a time (UTC) and **N offers read**, N > 0 | The run at that time read the source successfully. N counts the offers it stored as new, updated or unchanged (entries it could not parse are not counted). |
 | **Last fetch** with **0 offers read** | A successful fetch that returned no offers. Not an error, but no evidence that the source works either. |
 | **Last fetch failed**, time, count and **Reason** | The fetch failed at that time. The count is what it stored before failing. The reason is the fixed code `source_failed` (details are never shown or logged, by design). The next daily run tries again. |

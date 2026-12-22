@@ -6,7 +6,8 @@ using Pgvector.EntityFrameworkCore;
 namespace JobRadar.Core.Storage;
 
 /// <summary>
-/// The offer tables (raw_offers, offers, offer_salary_ranges, offer_extractions, offer_embeddings and offer_scores),
+/// The offer tables (raw_offers, offers, offer_salary_ranges, offer_extractions, offer_criteria_checks, offer_embeddings
+/// and offer_scores),
 /// the digest tables (digests, digest_items and digest_feedback), cost_approvals, owner_profile, owner_cv,
 /// owner_material, material_chunks, cv_versions, offer_sources, pipeline_scheduler and profile_embeddings.
 /// </summary>
@@ -36,6 +37,9 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
 
     /// <summary>The extraction outcome per raw offer.</summary>
     public DbSet<OfferExtraction> OfferExtractions => Set<OfferExtraction>();
+
+    /// <summary>The criteria check per raw offer.</summary>
+    public DbSet<OfferCriteriaCheck> OfferCriteriaChecks => Set<OfferCriteriaCheck>();
 
     /// <summary>The deduplication embedding per offer.</summary>
     public DbSet<OfferEmbedding> OfferEmbeddings => Set<OfferEmbedding>();
@@ -168,6 +172,20 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             extraction.HasOne<RawOffer>().WithOne().HasForeignKey<OfferExtraction>(e => e.RawOfferId).OnDelete(DeleteBehavior.Restrict);
         });
 
+        modelBuilder.Entity<OfferCriteriaCheck>(check =>
+        {
+            check.ToTable("offer_criteria_checks");
+            check.HasKey(c => c.RawOfferId);
+            check.Property(c => c.RawOfferId).ValueGeneratedNever();
+            check.Property(c => c.ContentHash).HasMaxLength(64).IsFixedLength();
+            check.Property(c => c.Outcome).HasConversion<string>().HasMaxLength(10);
+            check.Property(c => c.Verdicts).HasColumnType("jsonb");
+            check.Property(c => c.ReasonCode).HasMaxLength(100);
+            check.Property(c => c.CostUsd).HasColumnType("numeric");
+            check.Property(c => c.CheckedAt).HasColumnType("timestamp with time zone");
+            check.HasOne<RawOffer>().WithOne().HasForeignKey<OfferCriteriaCheck>(c => c.RawOfferId).OnDelete(DeleteBehavior.Restrict);
+        });
+
         modelBuilder.Entity<OfferEmbedding>(embedding =>
         {
             embedding.ToTable("offer_embeddings");
@@ -229,6 +247,7 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             item.Property(i => i.SalaryRanges).HasColumnType("jsonb");
             item.Property(i => i.Reason).HasColumnType("text");
             item.PrimitiveCollection(i => i.Gaps).HasColumnType("text[]");
+            item.Property(i => i.CriteriaMarks).HasColumnType("jsonb");
             item.HasOne<Offer>().WithMany().HasForeignKey(i => i.OfferId).OnDelete(DeleteBehavior.Restrict);
             item.HasIndex(i => new { i.DigestId, i.Position }).IsUnique();
         });
@@ -331,6 +350,8 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             source.Property(s => s.Kind).HasMaxLength(50);
             source.Property(s => s.Url).HasColumnType("text");
             source.Property(s => s.Filter).HasColumnType("text");
+            source.Property(s => s.Criteria).HasColumnType("jsonb");
+            source.Property(s => s.RunRequestedAt).HasColumnType("timestamp with time zone");
             source.Property(s => s.CreatedAt).HasColumnType("timestamp with time zone");
             source.Property(s => s.UpdatedAt).HasColumnType("timestamp with time zone");
             source.Property(s => s.LastRunAt).HasColumnType("timestamp with time zone");

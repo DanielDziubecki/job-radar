@@ -208,8 +208,8 @@ public sealed partial class MigrationReversibilityTests
 
         await MigrateToAsync(connectionString, "AddMaterialChunks");
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(MaterialChunksTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(18, await HistoryCountAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryTableRowSnapshotWithSourcesAsync(connectionString));
         var addedColumns = (await SchemaColumnsAsync(connectionString)).Except(schemaBefore).ToList();
         Assert.All(addedColumns, column => Assert.StartsWith("material_chunks.", column, StringComparison.Ordinal));
@@ -238,8 +238,8 @@ public sealed partial class MigrationReversibilityTests
 
         await MigrateToAsync(connectionString, "AddMaterialChunks");
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(MaterialChunksTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(18, await HistoryCountAsync(connectionString));
         Assert.Equal(0L, await MaterialChunkCountAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryTableRowSnapshotWithSourcesAsync(connectionString));
     }

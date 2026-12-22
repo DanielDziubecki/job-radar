@@ -43,11 +43,15 @@ public sealed record DigestItemSnapshot(
 /// </summary>
 public sealed class DigestItem
 {
-    /// <summary>Creates the item; <paramref name="position"/> starts at 1.</summary>
-    public DigestItem(long offerId, int position, int score, DigestItemSnapshot snapshot)
+    /// <summary>
+    /// Creates the item; <paramref name="position"/> starts at 1. <paramref name="criteriaMarks"/> is null or valid
+    /// JSON text (the criteria marked 'uncertain' or 'not checked').
+    /// </summary>
+    public DigestItem(long offerId, int position, int score, DigestItemSnapshot snapshot, string? criteriaMarks = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(position, 1);
         ArgumentNullException.ThrowIfNull(snapshot);
+        OfferSource.ValidateJson(criteriaMarks, nameof(criteriaMarks));
         OfferId = offerId;
         Position = position;
         Score = score;
@@ -57,6 +61,7 @@ public sealed class DigestItem
         SalaryRanges = DigestSalarySnapshot.ToJson(snapshot.SalaryRanges);
         Reason = snapshot.Reason;
         Gaps = snapshot.Gaps.ToList();
+        CriteriaMarks = criteriaMarks;
     }
 
     // For EF Core: rows are read back as stored, including pre-snapshot rows.
@@ -96,4 +101,7 @@ public sealed class DigestItem
 
     /// <summary>The score's gaps when published, in order.</summary>
     public IList<string>? Gaps { get; private set; }
+
+    /// <summary>The criteria marks when published, as opaque JSON text; null when the item has none.</summary>
+    public string? CriteriaMarks { get; private set; }
 }
