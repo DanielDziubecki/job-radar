@@ -10,13 +10,19 @@ namespace JobRadar.Core.Market;
 public static class MarketServiceCollectionExtensions
 {
     /// <summary>
-    /// Adds the walking-skeleton <see cref="IMarketQuestionService"/>: the fake that always answers NotEnoughData
-    /// (#125). The real workflow (#129) replaces the registration. Safe to call more than once.
+    /// Adds the real <see cref="IMarketQuestionService"/> (#130) with everything it needs: the database, the LLM
+    /// clients (AddJobRadarLlm), the prompts and the workflow (<see cref="AddJobRadarMarketWorkflow"/>). Nothing fails
+    /// at startup for a missing key or model: a question fails later with <see cref="LlmNotConfiguredException"/>.
+    /// The host adds its own telemetry. Call once per host.
     /// </summary>
-    public static IServiceCollection AddJobRadarMarketQuestions(this IServiceCollection services)
+    public static IServiceCollection AddJobRadarMarketQuestions(this IServiceCollection services, IConfiguration configuration)
     {
-        services.TryAddSingleton<IMarketQuestionService, NotEnoughDataMarketQuestionService>();
-        return services;
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        services.AddJobRadarLlm(configuration);
+        services.AddJobRadarPrompts(configuration);
+        return services.AddJobRadarMarketWorkflow(configuration);
     }
 
     /// <summary>

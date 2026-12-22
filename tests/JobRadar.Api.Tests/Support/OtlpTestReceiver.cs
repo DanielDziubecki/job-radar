@@ -345,7 +345,7 @@ public static class Otlp
         return values;
     }
 
-    // KeyValue.key=1, value=2; AnyValue.string_value=1, bool_value=2, int_value=3, array_value=5; ArrayValue.values=1.
+    // KeyValue.key=1, value=2; AnyValue.string_value=1, bool_value=2, int_value=3, double_value=4, array_value=5; ArrayValue.values=1.
     private static List<KeyValuePair<string, Value>> Entries(ProtoMessage owner, int field)
     {
         var entries = new List<KeyValuePair<string, Value>>();
@@ -356,6 +356,7 @@ public static class Otlp
             var text = value?.Text(1)
                 ?? value?.Varint(3)?.ToString(System.Globalization.CultureInfo.InvariantCulture)
                 ?? value?.Varint(2)?.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                ?? (value?.Varint(4) is { } bits ? BitConverter.Int64BitsToDouble(unchecked((long)bits)).ToString("R", System.Globalization.CultureInfo.InvariantCulture) : null)
                 ?? string.Empty;
             entries.Add(new KeyValuePair<string, Value>(pair.Text(1) ?? string.Empty, new Value(text, elements)));
         }

@@ -174,10 +174,17 @@ public static class FakeLangfuse
         RecordingHttpHandler.Json(HttpStatusCode.OK, System.Text.Json.JsonSerializer.Serialize(new { name, version, type = "text", prompt = text }));
 }
 
-/// <summary>One scripted answer of the <see cref="ScriptedChatClient"/>: a text with an optional reported cost, or an exception.</summary>
-public sealed record ScriptedAnswer(string? Text, double? Cost, Exception? Exception)
+/// <summary>
+/// One scripted answer of the <see cref="ScriptedChatClient"/>: a text with an optional reported cost and token usage,
+/// or an exception.
+/// </summary>
+public sealed record ScriptedAnswer(string? Text, double? Cost, Exception? Exception, long? InputTokens = null, long? OutputTokens = null)
 {
     public static ScriptedAnswer Reply(string text, double? cost = null) => new(text, cost, null);
+
+    /// <summary>A reply that reports <paramref name="inputTokens"/> and <paramref name="outputTokens"/> in <c>ChatResponse.Usage</c>.</summary>
+    public static ScriptedAnswer Reply(string text, double cost, long inputTokens, long outputTokens) =>
+        new(text, cost, null, inputTokens, outputTokens);
 
     public static ScriptedAnswer Throw(Exception exception) => new(null, null, exception);
 }
@@ -250,6 +257,11 @@ public sealed class ScriptedChatClient : IChatClient
         if (answer.Cost is { } cost)
         {
             response.AdditionalProperties = new AdditionalPropertiesDictionary { [LlmUsage.CostKey] = cost };
+        }
+
+        if (answer.InputTokens is not null || answer.OutputTokens is not null)
+        {
+            response.Usage = new UsageDetails { InputTokenCount = answer.InputTokens, OutputTokenCount = answer.OutputTokens };
         }
 
         return Task.FromResult(response);
