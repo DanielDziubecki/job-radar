@@ -901,6 +901,35 @@ public sealed class CostProjectionTests
     }
 
     [Fact]
+    public void ATopThreePrefilterPricesAllTenDailyAndFivePerReplacementDueOffersSoTheProjectionIsOverBudget()
+    {
+        // The baseline with ranking's flat RequestUsd at 0.00649: each ranking request (20000 + 200) × 1/1e6 + 500 × 4/1e6
+        // + 0.00649 = 0.02869, so ranking 930 × 0.02869 = 26.6817 and rescoring 30 × 0.02869 = 0.8607. With extraction
+        // 1.7484 and embeddings 0.63333 the prefilter-off month is 29.92413: approvable.
+        var settings = With(
+            ("CostProjection:Prices:1:RequestUsd", "0.00649"),
+            ("Ranking:PrefilterTopN", null));
+        var off = Evaluate(settings);
+        Assert.True(off.Approved, off.Reason);
+        Assert.Equal(29.92413m, off.MonthlyUsd);
+        Assert.NotNull(off.AssumptionsHash);
+
+        var result = Evaluate(Changed(settings, "Ranking:PrefilterTopN", "3"));
+
+        // Top 3 of 10 daily and 5 per-replacement due offers: every due candidate is embedded before the cut, so the
+        // prefilter step prices 31 × (1 + 10) + 2 × (1 + 5) = 353 inputs in 31 + 31 × 1 + 2 × (1 + 1) = 66 requests:
+        // (353 × 2000 + 66 × 100) × 0.02/1e6 + 66 × 0.001 = 0.080252, total 30.004382, over the $30 budget.
+        // Counterfactual: capping only the offer-embedding inputs at the top 3 would give 31 × (1 + 3) + 2 × (1 + 3) =
+        // 132 inputs in the same 66 requests, (132 × 2000 + 6600) × 0.02/1e6 + 0.066 = 0.071412, total 29.995542:
+        // wrongly approvable with every other charge unchanged.
+        Assert.Equal(new CostStepProjection("prefilter", 66, 0.080252m), Step(result, "prefilter"));
+        Assert.Equal(30.004382m, result.MonthlyUsd);
+        Assert.Equal(CostRejection.OverBudget, result.Reason);
+        Assert.False(result.Approved);
+        Assert.Null(result.AssumptionsHash);
+    }
+
+    [Fact]
     public void TheBaselineHashIsTheOneMainGaveBeforeTheDecimalBoundsChanged()
     {
         // Captured by running the code on main before the price Model check and the decimal-bound change (#88).
