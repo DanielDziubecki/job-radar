@@ -98,6 +98,42 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
             Items(detailsPage));
     }
 
+    // ---- #141 AC1: every digest item links to its offer's application page, in both guard states ---------------
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [Trait("Category", "Integration")]
+    public async Task EachDigestItemLinksToTheApplicationPageOfItsOfferOnLatestAndDetails(bool guardOpen)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        // A spare offer first, so offer ids and digest item ids differ.
+        await SeedOfferAsync(db, "spare");
+        var a = await SeedOfferAsync(db, "apply-a");
+        var b = await SeedOfferAsync(db, "apply-b");
+        var digest = await SeedDigestAsync(db, new DateTimeOffset(2026, 12, 18, 5, 0, 0, TimeSpan.Zero),
+            (b.Id, 90, new DigestItemSnapshot(b.Title, "B Company", b.Url, [], "Fits.", [])),
+            (a.Id, 80, new DigestItemSnapshot(a.Title, "A Company", a.Url, [], "Fits too.", [])));
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, railway: guardOpen ? null : FixedEnvironmentVariables.Production());
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var latest = await browser.GetAsync("/digests/latest");
+        using var details = await browser.GetAsync($"/digests/{digest}");
+
+        foreach (var response in new[] { latest, details })
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var blocks = OfferBlocks().Matches(await response.Content.ReadAsStringAsync()).Select(m => m.Groups["body"].Value).ToList();
+            Assert.Equal(2, blocks.Count);
+            Assert.Equal(
+                [$"/offers/{b.Id}/application", $"/offers/{a.Id}/application"],
+                blocks.Select(block => ApplyLink().Match(block) is { Success: true } link ? link.Groups["href"].Value : null));
+            Assert.All(blocks, block => Assert.Contains("Prepare application", block, StringComparison.Ordinal));
+        }
+    }
+
     // ---- The landing page keeps the owner's route to the profile editor ------------------------------------------
 
     [Fact]
@@ -788,6 +824,9 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
 
     [GeneratedRegex("href=\"(?<href>[^\"]*)\"")]
     private static partial Regex AllHrefs();
+
+    [GeneratedRegex("<a class=\"apply-link\" href=\"(?<href>[^\"]*)\">")]
+    private static partial Regex ApplyLink();
 
     [GeneratedRegex("<li class=\"offer\" id=\"o\\d+\">(?<body>.*?)</article>", RegexOptions.Singleline)]
     private static partial Regex OfferBlocks();
