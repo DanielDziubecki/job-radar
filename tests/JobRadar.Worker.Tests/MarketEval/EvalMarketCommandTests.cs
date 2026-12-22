@@ -567,6 +567,79 @@ public sealed class EvalMarketCommandTests : IDisposable
         Assert.All(report.RootElement.GetProperty("questions").EnumerateArray(), q => Assert.False(q.TryGetProperty("error", out _), "a question failed instead of reaching the workflow"));
     }
 
+    // ---- #133 AC1, AC3: without the fake, the real MarketQuestionService answers ------------------------------------
+
+    [Fact]
+    public async Task WithoutAKeyTheRealServiceFailsEveryQuestionWithLlmNotConfiguredAndTheRunStaysContentFree()
+    {
+        using var environment = AmbientLlmEnvironment.WithoutKey();
+        var reportPath = OutFile();
+        var logs = new CollectingLoggerProvider();
+        var settings = TelemetryTestSettings.Isolated(new Dictionary<string, string?>
+        {
+            // No server listens here: the classify step fails on the missing key before any database call.
+            ["ConnectionStrings:JobRadar"] = "Host=127.0.0.1;Port=1;Database=unused;Username=unused;Password=unused",
+            ["MarketEval:SetPath"] = NewSet(SyntheticSetJson()),
+            ["MarketEval:ReportPath"] = reportPath,
+        });
+        using var console = new CapturedConsole();
+
+        var exitCode = await WorkerHost.RunAsync(["eval-market"], builder =>
+        {
+            builder.Configuration.AddInMemoryCollection(settings);
+            builder.Logging.ClearProviders().AddProvider(logs).SetMinimumLevel(LogLevel.Information);
+        });
+        var run = new EvalRun(exitCode, console.StandardOutput, console.StandardError, logs.Entries);
+
+        Assert.Equal(EvalMarketCommand.BelowThreshold, run.ExitCode);
+        using var report = JsonDocument.Parse(File.ReadAllText(reportPath));
+        var questions = report.RootElement.GetProperty("questions").EnumerateArray().ToList();
+        Assert.Equal(3, questions.Count);
+        Assert.All(questions, q => Assert.Equal("LlmNotConfiguredException", q.GetProperty("error").GetString()));
+        Assert.All(questions, q => Assert.All(q.GetProperty("scores").EnumerateObject(), s => Assert.Equal(0d, s.Value.GetDouble())));
+        AssertContentFree(run, reportPath, "LLM access is not configured", "Llm:ApiKey");
+        AssertLogsHoldNoQuestionText(run, "LLM access is not configured", "Llm:ApiKey");
+    }
+
+    // ---- #133 AC4: the real registration without a connection string cannot run -----------------------------------
+
+    [Fact]
+    public async Task WithoutAConnectionStringTheRealRegistrationExitsOneWithTheExceptionTypeOnly()
+    {
+        using var environment = AmbientLlmEnvironment.WithoutKey();
+        var reportPath = OutFile();
+        var logs = new CollectingLoggerProvider();
+        var settings = TelemetryTestSettings.Isolated(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:JobRadar"] = null,
+            ["MarketEval:SetPath"] = NewSet(SyntheticSetJson()),
+            ["MarketEval:ReportPath"] = reportPath,
+        });
+        using var console = new CapturedConsole();
+
+        var exitCode = await WorkerHost.RunAsync(["eval-market"], builder =>
+        {
+            builder.Configuration.AddInMemoryCollection(settings);
+            builder.Logging.ClearProviders().AddProvider(logs).SetMinimumLevel(LogLevel.Information);
+        });
+        var run = new EvalRun(exitCode, console.StandardOutput, console.StandardError, logs.Entries);
+
+        Assert.Equal(EvalMarketCommand.Failed, run.ExitCode);
+        Assert.False(File.Exists(reportPath));
+        Assert.Equal(string.Empty, run.StandardOutput);
+        Assert.Contains(run.Logs, entry => entry.Message.Contains("(InvalidOperationException)", StringComparison.Ordinal));
+        AssertLogsHoldNoQuestionText(run, "ConnectionStrings");
+    }
+
+    /// <summary>No captured log entry (message, state or exception) holds question text or the given extra text.</summary>
+    private static void AssertLogsHoldNoQuestionText(EvalRun run, params string[] extraText)
+    {
+        foreach (var text in new[] { SourcesQuestion, AggregateQuestion, NotEnoughDataQuestion }.Concat(extraText))
+        {
+            Assert.All(run.Logs, entry => Assert.DoesNotContain(text, string.Join('\n', entry.AllText()), StringComparison.Ordinal));
+        }
+    }
+
     private sealed record EvalRun(int ExitCode, string StandardOutput, string StandardError, IReadOnlyCollection<CapturedLogEntry> Logs)
     {
         public IReadOnlyList<string> Lines => StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r')).ToList();

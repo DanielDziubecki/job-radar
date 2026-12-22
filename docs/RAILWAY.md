@@ -66,7 +66,9 @@ The market workflow behind `/Ask` runs in `api` and needs the same OpenRouter ac
 
 After setting them, check `railway config plan --environment staging` (the steps in "Changing it" below) to confirm the file leaves them alone. Config apply does not deploy: the next staging
 deployment picks the variables up. Before the eval (M1-T9), verify with one `/Ask` request in
-staging; never print the key.
+staging; never print the key. The eval itself (`eval-market`, [MARKET_EVAL.md](MARKET_EVAL.md)) runs in the
+staging worker, which needs the same `Llm__Steps__Market{Classify,Filters,Rerank,Answer}__Model` set by hand on
+`worker` (already kept by the `worker/Llm__Steps__*` ignore).
 
 ## Private data
 

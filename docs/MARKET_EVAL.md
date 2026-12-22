@@ -20,9 +20,43 @@ dotnet run --project src/JobRadar.Worker -- eval-market \
 
 Both settings can also come from configuration (environment variables
 `MarketEval__SetPath`, `MarketEval__ReportPath`, or `appsettings.json`). `ReportPath` defaults to
-`market-eval-report.json` in the working directory. The command resolves whatever
-`IMarketQuestionService` the Core registration binds — today the walking skeleton (#125), later
-the real workflow (#129) — and needs no database of its own.
+`market-eval-report.json` in the working directory. The command asks the **real market workflow**
+(`MarketQuestionService`, #129/#130), so it needs what `/Ask` needs: `ConnectionStrings:JobRadar`
+(the offer archive), `Llm:ApiKey`, the market step models
+`Llm:Steps:Market{Classify,Filters,Rerank,Answer}:Model`, `Llm:Embeddings:Model` and the prompt
+settings. Without a connection string it exits 1 (the log names `InvalidOperationException`) before
+any question is asked. A missing key or model is not caught at startup: each question fails with
+`LlmNotConfiguredException` and scores 0. The whole run uses one DI scope.
+
+## Running against staging
+
+The staging database is reachable only from inside Railway, so the eval runs in the deployed
+staging worker, like the other worker commands in [runbooks/railway.md](runbooks/railway.md).
+
+1. Check that the worker in staging has the market model variables, set by hand in Railway (kept
+   by the `worker/Llm__Steps__*` ignore pattern in `.railway/railway.ts`):
+   `Llm__Steps__MarketClassify__Model`, `Llm__Steps__MarketFilters__Model`,
+   `Llm__Steps__MarketRerank__Model`, `Llm__Steps__MarketAnswer__Model`, plus the existing
+   `Llm__ApiKey`, `Llm__Embeddings__Model` and `Prompts__*`. Never print the key.
+2. Open the worker container: `railway ssh --service worker --environment staging`, then `cd /app`.
+3. Copy the private 30-question set from your `job-radar-evals` checkout into the container at a
+   temp path **outside the repo and outside `/app`**, e.g. `/tmp/market-eval/questions.json`.
+4. Run it with a **fresh** report path, also outside `/app`:
+
+   ```bash
+   dotnet JobRadar.Worker.dll eval-market \
+     --MarketEval:SetPath=/tmp/market-eval/questions.json \
+     --MarketEval:ReportPath=/tmp/market-eval/report-$(date +%Y%m%d%H%M%S).json
+   ```
+
+5. Note the `overall` line from stdout (scores and `passed=`), then delete the set and the report:
+   `rm -rf /tmp/market-eval`. Never copy the report into this repo.
+6. If **every** question carries `error=LlmNotConfiguredException`, a setting is missing: fix it
+   and rerun. Record such a run as not run, never as a missed threshold.
+7. On the staging `/Ask` page (signed in as the owner), submit one question of your own and note
+   only whether it returned a real answer with citations (yes/no). Do not record the question.
+8. Fill in "Results" below with only the date, the question count, the overall scores, the
+   thresholds and met/not met, and the `/Ask` yes/no. Commit only this file.
 
 ## Question-set file format
 
@@ -145,3 +179,20 @@ Thresholds live under `MarketEval:Thresholds` and all can be changed in configur
 | 0 | Every threshold met. |
 | 2 | At least one threshold missed (`passed: false` in the report). |
 | 1 | The run cannot go ahead: blank or missing set path, an occupied report destination (`report_path_exists`, including any alias of the set file), invalid set file, service not registered, or another operational failure. The log names the reason code or the exception type only. |
+
+## Results
+
+The latest run of the private 30-question set against staging. Only overall numbers are recorded
+here: no question ids, question text, URLs or answers.
+
+| Field | Value |
+| --- | --- |
+| Date | pending |
+| Number of questions | pending (30 expected) |
+| recall | pending (threshold 0.8) |
+| precision | pending (threshold 0.8) |
+| numeric_match | pending (threshold 1.0) |
+| not_enough_data_accuracy | pending (threshold 1.0) |
+| citation_share | pending (threshold 1.0) |
+| All thresholds met | pending |
+| Staging `/Ask` returned a real answer with citations | pending |
