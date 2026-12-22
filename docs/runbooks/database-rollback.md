@@ -58,7 +58,8 @@ It loads the dropped tables and columns, the scheduler's pause included, and put
 a 👍/👎 link carries an item's id, so an id once handed out must not be used again. Everything is one transaction, and
 it writes nothing unless each restored table equals the backup.
 
-- It refuses when a dropped table already has rows, or when `migrate` hasn't applied every migration the backup had.
+- It refuses when a dropped table already has rows (except the scheduler and `cv_tailoring_attempts`, which `migrate`
+  fills itself and the restore replaces with the backup's rows), or when `migrate` hasn't applied every migration the backup had.
 - A row that changed after the revert keeps its new state: a CV uploaded in the meantime doesn't get the old CV's upload
   id. The script prints how many rows that concerns.
 - Restored cost approvals count only while the settings are the same and they haven't expired. Otherwise run
