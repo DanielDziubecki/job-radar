@@ -15,14 +15,19 @@ public enum AskPageState
 
     /// <summary>The form re-rendered with the submitted question and a validation message; nothing was asked.</summary>
     Rejected,
+
+    /// <summary>The form with the question again and a friendly notice: the answer service failed (an LLM error or a timeout).</summary>
+    Failed,
 }
 
 /// <summary>
 /// GET and POST /ask, owner only (the fallback policy): one market question to <see cref="IMarketQuestionService"/>.
 /// The question is posted with the form's antiforgery token, never in a query string, and is validated on the server
 /// (1–1,000 characters after trimming). A refused question re-renders the form with 200 and a fixed message; a valid
-/// one shows the answer. Each POST logs one content-free event (the answer's status, or the refusal reason, and the
-/// length), never the question text. Market questions read the offer archive, so no private-data guard applies.
+/// one shows the answer. When the service fails (an LLM error or a timeout, anything but the request's own
+/// cancellation), the form comes back with 200 and a fixed notice naming only the exception's type. Each POST logs one
+/// content-free event (the answer's status, the refusal reason or the exception type, and the length), never the
+/// question text or an exception message. Market questions read the offer archive, so no private-data guard applies.
 /// </summary>
 public sealed partial class AskModel(IMarketQuestionService questions, ILogger<AskModel> logger) : PageModel
 {
@@ -48,6 +53,9 @@ public sealed partial class AskModel(IMarketQuestionService questions, ILogger<A
 
     /// <summary>The validation message of a refused question.</summary>
     public string? Error { get; private set; }
+
+    /// <summary>The short type name of the exception the service threw, or null when it did not fail.</summary>
+    public string? FailureType { get; private set; }
 
     /// <summary>The length the counter shows (after trimming).</summary>
     public int Length { get; private set; }
@@ -79,7 +87,18 @@ public sealed partial class AskModel(IMarketQuestionService questions, ILogger<A
             return Page();
         }
 
-        Answer = await questions.AskAsync(trimmed, cancellationToken);
+        try
+        {
+            Answer = await questions.AskAsync(trimmed, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            FailureType = exception.GetType().Name;
+            LogQuestionFailed(logger, FailureType, Length);
+            State = AskPageState.Failed;
+            return Page();
+        }
+
         var status = Answer.Status.ToString();
         LogQuestionAnswered(logger, status, Length);
         State = AskPageState.Answered;
@@ -88,6 +107,9 @@ public sealed partial class AskModel(IMarketQuestionService questions, ILogger<A
 
     [LoggerMessage(Level = LogLevel.Information, Message = "market question answered: {Status}, length {Length}")]
     private static partial void LogQuestionAnswered(ILogger logger, string status, int length);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "market question failed: {ExceptionType}, length {Length}")]
+    private static partial void LogQuestionFailed(ILogger logger, string exceptionType, int length);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "market question rejected: {Reason}, length {Length}")]
     private static partial void LogQuestionRejected(ILogger logger, string reason, int length);

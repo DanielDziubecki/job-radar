@@ -8,6 +8,7 @@
     ViewData["Nav"] = JobRadar.Api.Pages.Digests.DigestNav.Ask;
     var culture = CultureInfo.InvariantCulture;
     var rejected = Model.State == AskPageState.Rejected;
+    var failed = Model.State == AskPageState.Failed;
     var answered = Model.Answer is not null;
     var notEnoughData = Model.Answer?.Status == MarketAnswerStatus.NotEnoughData;
     var tooLong = rejected && Model.Length > AskModel.MaxQuestionLength;
@@ -20,6 +21,10 @@
   @if (rejected)
   {
     <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>Ask · Not asked</p>
+  }
+  else if (failed)
+  {
+    <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>Ask · Not answered</p>
   }
   else if (notEnoughData)
   {
@@ -59,7 +64,7 @@
           <span>@Model.Error</span>
         </p>
       }
-      else if (answered)
+      else if (answered || failed)
       {
         <textarea class="field" id="question" name="Question" rows="4" maxlength="1000" required aria-describedby="question-hint question-limit">@Model.Question</textarea>
       }
@@ -76,10 +81,29 @@
         {
           <span class="@(tooLong ? "count count-over" : "count")" id="question-limit"><strong>@Model.Length.ToString("N0", culture)</strong> of 1,000 characters</span>
         }
-        <button class="btn btn-primary" type="submit">@(answered ? "Ask again" : "Ask")</button>
+        <button class="btn btn-primary" type="submit">@(answered || failed ? "Ask again" : "Ask")</button>
       </div>
     </div>
   </form>
+
+  @if (failed)
+  {
+    <div class="notice notice-stop failure" role="alert">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/>
+        <circle cx="12" cy="12" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-dasharray="2 2.5"/>
+        <path d="M12 7.5v5M12 15.6v.1" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+      </svg>
+      <div class="failure-body">
+        <p class="failure-title"><strong>The answer service failed.</strong> No answer this time.</p>
+        <p class="failure-text">Your question was not stored or logged. Ask again in a minute; if it keeps failing, the error type below tells where to look.</p>
+        <dl class="failure-type">
+          <dt>Error type</dt>
+          <dd><code>@Model.FailureType</code></dd>
+        </dl>
+      </div>
+    </div>
+  }
 
   @if (Model.Answer is { } answer)
   {
