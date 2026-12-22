@@ -15,7 +15,7 @@ tests are, how to prove a change works, and the traps earlier tickets fell into.
 | Word | Means |
 | --- | --- |
 | configured source | An entry under `Ingestion:Sources:<name>` in settings. Read by every run. |
-| managed source | A source the owner added on `/sources` (table `offer_sources`). Read by the scheduled run only. |
+| managed source | A source the owner added on `/sources` (table `offer_sources`). Read by the scheduled run and by its own run-now only. |
 | canonical offer | The member of a duplicate group with the lowest `offers.id`; the only one ranked and listed. |
 | guard open / closed | Whether `PrivateDataGuard` allows private data here. Production is always closed. |
 | `Cut` / `Rejected` / `Failed` | Score rows: dropped by the prefilter / dropped by the cheap model / no valid score. |
