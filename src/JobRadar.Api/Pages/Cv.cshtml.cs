@@ -31,18 +31,18 @@ public enum CvPageState
 /// </summary>
 public sealed class CvModel(PrivateDataGuard guard, SchemaReadinessHealthCheck schema, OfferDbContext context) : PageModel
 {
-    /// <summary>The headline of the locked page.</summary>
-    public const string LockedHeadline = "Your CV is not available in this environment.";
-
-    /// <summary>One fixed message per refusal code, never parser text.</summary>
-    public static readonly IReadOnlyDictionary<string, (string Short, string Alert)> Refusals = new Dictionary<string, (string, string)>(StringComparer.Ordinal)
-    {
-        [CvTextExtractor.UnsupportedType] = ("Not PDF or DOCX", "Not stored: this file is not a PDF or DOCX, or its content doesn't match its extension."),
-        [CvUploadEndpoint.TooLarge] = ("Over 5 MB", "Not stored: this file is over 5 MB. Export it without embedded images and try again."),
-        [CvTextExtractor.Malformed] = ("Can't be opened", "Not stored: this file can't be opened. It may be damaged or incomplete; save it again and retry."),
-        [CvTextExtractor.NoText] = ("No text", "Not stored: this file has no readable text. It looks like a scan or an image. Export your CV as a text PDF or DOCX and try again."),
-        [CvUploadEndpoint.Timeout] = ("Took too long", "Not stored: reading this file took longer than 10 seconds. Try a simpler export."),
-    };
+    /// <summary>
+    /// The refusal codes the page explains, in the order of its facts. Each has the resource keys <c>Short.code</c>,
+    /// <c>Alert.code</c> and <c>Fact.code</c> (Resources/Pages/Cv.resx); never parser text.
+    /// </summary>
+    public static readonly IReadOnlyList<string> RefusalCodes =
+    [
+        CvTextExtractor.UnsupportedType,
+        CvUploadEndpoint.TooLarge,
+        CvTextExtractor.Malformed,
+        CvTextExtractor.NoText,
+        CvUploadEndpoint.Timeout,
+    ];
 
     /// <summary>What the page shows.</summary>
     public CvPageState State { get; private set; }
@@ -80,17 +80,17 @@ public sealed class CvModel(PrivateDataGuard guard, SchemaReadinessHealthCheck s
         }
 
         State = Current is null ? CvPageState.Empty : CvPageState.OnFile;
-        Refusal = refused is not null && Refusals.ContainsKey(refused) ? refused : null;
+        Refusal = refused is not null && RefusalCodes.Contains(refused, StringComparer.Ordinal) ? refused : null;
         Stored = Refusal is null && Current is not null && stored == "1";
         return Page();
     }
 
-    /// <summary>The size as the card shows it: bytes, KB or MB.</summary>
-    public static string FormatSize(long bytes) => bytes switch
+    /// <summary>The size as the card shows it in <paramref name="culture"/>: whole bytes (with <paramref name="bytesUnit"/>), whole KB or MB to one decimal.</summary>
+    public static string FormatSize(long bytes, CultureInfo culture, string bytesUnit) => bytes switch
     {
-        < 1024 => bytes.ToString(CultureInfo.InvariantCulture) + " bytes",
-        < 1024 * 1024 => Math.Max(1, (long)Math.Round(bytes / 1024d)).ToString(CultureInfo.InvariantCulture) + " KB",
-        _ => (bytes / (1024d * 1024d)).ToString("0.0", CultureInfo.InvariantCulture) + " MB",
+        < 1024 => bytes.ToString(culture) + " " + bytesUnit,
+        < 1024 * 1024 => Math.Max(1, (long)Math.Round(bytes / 1024d)).ToString(culture) + " KB",
+        _ => (bytes / (1024d * 1024d)).ToString("0.0", culture) + " MB",
     };
 
     /// <summary>The type badge: PDF or DOCX.</summary>
