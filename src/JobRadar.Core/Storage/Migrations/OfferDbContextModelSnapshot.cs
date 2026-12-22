@@ -624,6 +624,10 @@ namespace JobRadar.Core.Storage.Migrations
                         .HasColumnType("text")
                         .HasColumnName("filter");
 
+                    b.Property<long?>("FilterId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("filter_id");
+
                     b.Property<string>("Kind")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -660,6 +664,8 @@ namespace JobRadar.Core.Storage.Migrations
 
                     b.HasIndex("ArchiveKey")
                         .IsUnique();
+
+                    b.HasIndex("FilterId");
 
                     b.ToTable("offer_sources", (string)null);
                 });
@@ -952,6 +958,44 @@ namespace JobRadar.Core.Storage.Migrations
                     b.ToTable("offer_salary_ranges", (string)null);
                 });
 
+            modelBuilder.Entity("JobRadar.Core.Storage.SourceFilter", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Criteria")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("criteria");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("Sentence")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("sentence");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("source_filters", (string)null);
+                });
+
             modelBuilder.Entity("JobRadar.Core.Storage.CvVersion", b =>
                 {
                     b.HasOne("JobRadar.Core.Storage.Offer", null)
@@ -1028,6 +1072,14 @@ namespace JobRadar.Core.Storage.Migrations
                         .HasForeignKey("OfferId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("JobRadar.Core.Storage.OfferSource", b =>
+                {
+                    b.HasOne("JobRadar.Core.Storage.SourceFilter", null)
+                        .WithMany()
+                        .HasForeignKey("FilterId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("JobRadar.Core.Storage.SalaryRange", b =>

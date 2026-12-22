@@ -9,7 +9,7 @@ namespace JobRadar.Core.Storage;
 /// The offer tables (raw_offers, offers, offer_salary_ranges, offer_extractions, offer_criteria_checks, offer_embeddings
 /// and offer_scores),
 /// the digest tables (digests, digest_items and digest_feedback), cost_approvals, owner_profile, owner_cv,
-/// owner_material, material_chunks, cv_versions, offer_sources, pipeline_scheduler, profile_embeddings and app_settings.
+/// owner_material, material_chunks, cv_versions, offer_sources, source_filters, pipeline_scheduler, profile_embeddings and app_settings.
 /// </summary>
 public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : DbContext(options)
 {
@@ -79,6 +79,9 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
 
     /// <summary>The managed offer sources the owner edits in the app.</summary>
     public DbSet<OfferSource> OfferSources => Set<OfferSource>();
+
+    /// <summary>The saved filters managed sources point to (#290).</summary>
+    public DbSet<SourceFilter> SourceFilters => Set<SourceFilter>();
 
     /// <summary>The daily pipeline's scheduler state: at most one row.</summary>
     public DbSet<PipelineScheduler> PipelineSchedulers => Set<PipelineScheduler>();
@@ -361,6 +364,18 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             source.Property(s => s.LastRunAt).HasColumnType("timestamp with time zone");
             source.Property(s => s.LastStatus).HasConversion<string>().HasMaxLength(10);
             source.Property(s => s.FailureReason).HasMaxLength(OfferSource.MaxFailureReasonLength);
+            source.HasOne<SourceFilter>().WithMany().HasForeignKey(s => s.FilterId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<SourceFilter>(filter =>
+        {
+            filter.ToTable("source_filters");
+            filter.HasKey(f => f.Id);
+            filter.Property(f => f.Name).HasMaxLength(SourceFilter.MaxNameLength);
+            filter.Property(f => f.Sentence).HasColumnType("text");
+            filter.Property(f => f.Criteria).HasColumnType("jsonb");
+            filter.Property(f => f.CreatedAt).HasColumnType("timestamp with time zone");
+            filter.Property(f => f.UpdatedAt).HasColumnType("timestamp with time zone");
         });
 
         modelBuilder.Entity<PipelineScheduler>(scheduler =>
