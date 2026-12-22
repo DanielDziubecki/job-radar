@@ -17,10 +17,17 @@ permitted. Being publicly reachable without a login is not permission. Do not en
 
 - LinkedIn, or any source that requires a login;
 - a source whose terms or robots.txt forbid automated access;
-- a source that allows reading but not storing its offers.
+- a source that allows reading but not storing its offers;
+- a job board behind a sign-in, or one that can only be read by getting around bot protection (CAPTCHAs, anti-bot
+  challenges);
+- a page that isn't a job board (an arbitrary page by URL).
 
-Adding or enabling a source is not a blanket approval of a board: check again when its terms change. Generic web-page
-ingestion (reading any page by URL) is deferred. Only the three kinds below exist.
+Adding or enabling a source is not a blanket approval of a board: check again when its terms change.
+
+Besides justjoin.it, No Fluff Jobs and RSS / Atom feeds, milestone M1 adds the **board** kind: any job board added by
+its address (see "Adding a job board by its address" below). For a board the same duty applies: check the board's
+terms and robots.txt for automated reading and storing **before** confirming it. The test read's robots.txt warning
+is a reminder, not a check of the terms.
 
 ## Setting up a source in `/sources`
 
@@ -53,6 +60,21 @@ client. The post-deploy checklist below confirms the field names on staging.
 An existing justjoin.it or No Fluff Jobs row opens with its filter text and no criteria; saving it needs a check and a
 confirmation. **RSS / Atom** sources can no longer be added: older RSS rows stay listed with their address and can be
 enabled, disabled (**Enable** / **Disable**) or removed, but not edited.
+
+### Adding a job board by its address (milestone M1)
+
+The board kind is being built in milestone M1; until it ships, **Website** offers only the two boards above. Adding a
+board works in this order:
+
+1. The owner enters the board's address and a filter written as a plain sentence.
+2. Setup works out how to read the board, in this order: the board's public JSON API; if there is none, an RSS/Atom
+   feed; only when the board has neither, its HTML listing pages.
+3. A test read shows a preview with a few offers, and a warning when the board's robots.txt disallows the path.
+4. Nothing is saved until the owner confirms. Confirm only after checking the board's terms and robots.txt (see
+   "The owner's responsibility").
+5. The daily run reads the board from the saved read plan, with no setup model call. When the listing doesn't carry an
+   offer's full content, it opens each new offer's own page once, within a cap per run; offers not fully read in one
+   run are retried in a later one.
 
 The api's settings for the check (configuration keys; on Railway use `__` for `:`):
 
