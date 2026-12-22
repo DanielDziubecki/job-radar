@@ -20,6 +20,7 @@ backup, `Down` and restore is in [runbooks/database-rollback.md](runbooks/databa
 | `owner_profile` | The owner's profile, at most one row. Personal data: never logged. |
 | `owner_cv` | The owner's current CV, at most one row: the file and its extracted text. `upload_id` is fresh for every accepted upload, even of identical bytes. Private data: never logged. |
 | `owner_material` | The owner's projects and notes, one row per item. Private data: never logged. |
+| `material_chunks` | The embedded chunks of the CV and of each project or note, derived from `owner_cv` and `owner_material` (`source_kind`, `source_id`, `ordinal`, unique together). No foreign key; `MaterialIndexer` replaces stale chunks and removes orphans. Private data: never logged. |
 | `cv_versions` | One tailored CV version per offer and CV upload. Private data: never logged. |
 | `offer_sources` | The offer sources the owner manages in the app, with each one's last fetch result (null until the first). No foreign key to `raw_offers`. |
 | `pipeline_scheduler` | One row: `paused` (set by `scheduler pause` / `resume`; due runs are then skipped) and `last_run_started_at`, set when a due scheduled run starts, even one then skipped while paused. Manual `run-pipeline` runs never change it. A missing row means not paused. |
@@ -165,6 +166,15 @@ The Ready payload contract (written by the job runner, M1-T6; read by the downlo
 The `/material` page adds, edits and deletes the owner's projects and notes through `OwnerMaterialStore`, only
 through an open private-data guard. Nothing else holds this text: any rollback past `AddOwnerMaterial` needs a backup
 proven to restore first (the rollback runbook).
+
+## Chunks of the CV and material: `material_chunks`
+
+`MaterialIndexer.IndexAsync` (run on demand, through an open private-data guard) cuts the CV's extracted text and
+each item's body with `SourceChunker` (paragraph-aware, at most 800 characters) and embeds them with the pinned
+`Llm:Embeddings:Model`, marked as profile data (`provider.zdr=true`, `data_collection=deny`). A source is embedded
+again only when its chunk hashes or the model differ from the stored rows; then all its rows are replaced. Rows of a
+deleted item, or of a CV that is gone or blank, are removed. Everything is derived: a rollback past
+`AddMaterialChunks` loses nothing the next run can't rebuild (at embedding cost).
 
 ## Managed offer sources: `offer_sources`
 
