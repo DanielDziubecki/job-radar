@@ -367,6 +367,79 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         Assert.Single(await DigestItemRowsAsync(db));
     }
 
+    // ---- #245: each item records the marks of its own source's criteria and check --------------------------
+
+    private static async Task<string> SeedSourceAsync(string connectionString, string? criteria)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        var source = new OfferSource("Synthetic source", OfferSource.NewArchiveKey(), OfferSource.JustJoinItKind, "https://justjoin.example.test/", null, true, DateTimeOffset.UtcNow, criteria);
+        context.OfferSources.Add(source);
+        await context.SaveChangesAsync();
+        return source.ArchiveKey;
+    }
+
+    private static async Task CheckAsync(string connectionString, Seeded offer, CriteriaCheckOutcome outcome, string? verdicts)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        context.OfferCriteriaChecks.Add(new OfferCriteriaCheck(offer.RawOfferId, offer.ContentHash, outcome, verdicts, null, null, DateTimeOffset.UtcNow));
+        await context.SaveChangesAsync();
+    }
+
+    private static async Task<string?> StoredMarksAsync(string connectionString, long offerId)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        return await context.DigestItems.Where(i => i.OfferId == offerId).Select(i => i.CriteriaMarks).SingleAsync();
+    }
+
+    private static void AssertMarks(string[] expected, string? stored)
+    {
+        Assert.NotNull(stored);
+        Assert.Equal(expected, System.Text.Json.JsonSerializer.Deserialize<string[]>(stored));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task EachItemRecordsTheMarksOfItsOwnSourcesCriteriaAndCheck()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var criteria = new JobRadar.Core.Ingestion.SourceCriteria(
+        [
+            new JobRadar.Core.Ingestion.SourceCriterion("c1", JobRadar.Core.Ingestion.SourceCriterionKind.Contract, "B2B"),
+            new JobRadar.Core.Ingestion.SourceCriterion(
+                "c2", JobRadar.Core.Ingestion.SourceCriterionKind.SalaryFloor, "at least 100 PLN/h", new JobRadar.Core.Ingestion.SalaryFloor(100m, "PLN", SalaryPeriod.Hour)),
+        ]).ToJson();
+        var withCriteria = await SeedSourceAsync(db, criteria);
+        var withoutCriteria = await SeedSourceAsync(db, null);
+        static SalaryRange Hourly() => new("B2B", 150m, 150m, "PLN", SalaryPeriod.Hour);
+        var meets = await SeedAsync(db, "meets", salaries: [Hourly()], source: withCriteria);
+        var unclear = await SeedAsync(db, "unclear", salaries: [Hourly()], source: withCriteria);
+        var notChecked = await SeedAsync(db, "not-checked", salaries: [Hourly()], source: withCriteria);
+        var noCheckRow = await SeedAsync(db, "no-check-row", source: withCriteria);
+        var plain = await SeedAsync(db, "plain", salaries: [Hourly()], source: withoutCriteria);
+        var configured = await SeedAsync(db, "configured", salaries: [Hourly()]);
+        await CheckAsync(db, meets, CriteriaCheckOutcome.Checked, """[{"criterion": "c1", "verdict": "meets", "probability": 0.9}]""");
+        await CheckAsync(db, unclear, CriteriaCheckOutcome.Checked, """[{"criterion": "c1", "verdict": "unclear", "probability": 0.5}]""");
+        await CheckAsync(db, notChecked, CriteriaCheckOutcome.NotChecked, null);
+        await CheckAsync(db, plain, CriteriaCheckOutcome.Checked, """[{"criterion": "c1", "verdict": "unclear", "probability": 0.5}]""");
+        foreach (var offer in new[] { meets, unclear, notChecked, noCheckRow, plain, configured })
+        {
+            await ScoreAsync(db, offer, profile.Version, 70);
+        }
+
+        await using var services = BuildServices(db, profile, maxOffers: 10);
+
+        var digest = await services.GetRequiredService<IDigestComposer>().ComposeAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Equal(6, digest.Items.Count);
+        AssertMarks([], await StoredMarksAsync(db, meets.OfferId));
+        AssertMarks(["uncertain: B2B"], await StoredMarksAsync(db, unclear.OfferId));
+        AssertMarks(["not checked"], await StoredMarksAsync(db, notChecked.OfferId));
+        AssertMarks(["not checked"], await StoredMarksAsync(db, noCheckRow.OfferId));
+        AssertMarks([], await StoredMarksAsync(db, plain.OfferId));
+        AssertMarks([], await StoredMarksAsync(db, configured.OfferId));
+    }
+
     // ---- AC8: the stored rows ---------------------------------------------------------------------------
 
     [Fact]
@@ -831,7 +904,8 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         string? title = null,
         string? company = "Acme Synthetic",
         string? url = null,
-        SalaryRange[]? salaries = null)
+        SalaryRange[]? salaries = null,
+        string source = Source)
     {
         var externalId = $"{label}-{Guid.NewGuid():N}";
         var payload = $$"""{ "externalId": "{{externalId}}", "content": "Made-up offer for tests." }""";
@@ -839,7 +913,7 @@ public sealed partial class DigestComposerStorageTests(PostgresContainerFixture 
         title ??= $"Synthetic Engineer {label} {Guid.NewGuid():N}";
         url ??= $"https://example.test/offers/{externalId}";
         await using var context = PostgresContainerFixture.NewContext(connectionString);
-        var raw = new RawOffer(Source, externalId, DateTimeOffset.UtcNow, payload, hash);
+        var raw = new RawOffer(source, externalId, DateTimeOffset.UtcNow, payload, hash);
         await new RawOfferStore(context).SaveAsync(raw, CancellationToken.None);
         var offer = new Offer(title, url, raw.Id)
         {

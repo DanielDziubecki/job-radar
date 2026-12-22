@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Deduplication;
+using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
 using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
@@ -143,6 +144,169 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         Assert.Equal(summary.Rejected, summary.RejectedOfferIds.Count);
         Assert.DoesNotContain(passing.OfferId, summary.RejectedOfferIds);
         Assert.DoesNotContain(stale.OfferId, summary.RejectedOfferIds);
+    }
+
+    // ---- #245: a source's salary floor rejects in code, next to the profile's hard filter --------------
+
+    /// <summary>The acceptance source's criteria: B2B and at least 100 PLN per hour.</summary>
+    private static string B2BAndHundredPerHour() => new SourceCriteria(
+    [
+        new SourceCriterion("c1", SourceCriterionKind.Contract, "B2B"),
+        new SourceCriterion("c2", SourceCriterionKind.SalaryFloor, "at least 100 PLN/h", new JobRadar.Core.Ingestion.SalaryFloor(100m, "PLN", SalaryPeriod.Hour)),
+    ]).ToJson();
+
+    private const string B2BMeets = """[{"criterion": "c1", "verdict": "meets", "probability": 0.95}]""";
+
+    /// <summary>Seeds a managed source row and returns its archive key.</summary>
+    private static async Task<string> SeedSourceAsync(string connectionString, string kind, string? criteria)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        var url = kind == OfferSource.RssKind ? "https://feeds.example.test/jobs.xml" : "https://justjoin.example.test/";
+        var source = new OfferSource("Synthetic source", OfferSource.NewArchiveKey(), kind, url, null, true, DateTimeOffset.UtcNow, criteria);
+        context.OfferSources.Add(source);
+        await context.SaveChangesAsync();
+        return source.ArchiveKey;
+    }
+
+    private static async Task SeedCheckAsync(string connectionString, Seeded offer, CriteriaCheckOutcome outcome, string? verdicts)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        context.OfferCriteriaChecks.Add(new OfferCriteriaCheck(offer.RawOfferId, offer.ContentHash, outcome, verdicts, null, null, DateTimeOffset.UtcNow));
+        await context.SaveChangesAsync();
+    }
+
+    private static SalaryRange PlnMonth(decimal amount) => new("B2B", amount, amount, "PLN", SalaryPeriod.Month);
+
+    private static SalaryRange PlnHour(decimal amount) => new("B2B", amount, amount, "PLN", SalaryPeriod.Hour);
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AMonthlyRateBelowTheSourcesHourlyFloorIsRejectedWhileAnHourlyOneAboveAndOneWithoutSalaryAreScored()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var key = await SeedSourceAsync(db, OfferSource.JustJoinItKind, B2BAndHundredPerHour());
+        var monthly = await SeedReadyAsync(db, "monthly", source: key, salary: PlnMonth(12_000m));
+        var hourly = await SeedReadyAsync(db, "hourly", source: key, salary: PlnHour(150m));
+        var noSalary = await SeedReadyAsync(db, "no-salary", source: key);
+        var euro = await SeedReadyAsync(db, "euro", source: key, salary: new SalaryRange("B2B", 10m, 20m, "EUR", SalaryPeriod.Hour));
+        foreach (var offer in new[] { monthly, hourly, noSalary, euro })
+        {
+            await SeedCheckAsync(db, offer, CriteriaCheckOutcome.Checked, B2BMeets);
+        }
+
+        var fake = new ScriptedChatClient()
+            .On(monthly.Marker, ScriptedAnswer.Reply(Answer(90, "Should never be asked.")))
+            .On(hourly.Marker, ScriptedAnswer.Reply(Answer(70, "Fits.")))
+            .On(noSalary.Marker, ScriptedAnswer.Reply(Answer(60, "Fits.")))
+            .On(euro.Marker, ScriptedAnswer.Reply(Answer(50, "Fits.")));
+        await using var services = BuildServices(db, profile, fake);
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Empty(fake.CallsFor(monthly.Marker));
+        Assert.Single(fake.CallsFor(hourly.Marker));
+        Assert.Single(fake.CallsFor(noSalary.Marker));
+        Assert.Single(fake.CallsFor(euro.Marker));
+        Assert.Equal((1, 3), (summary.Rejected, summary.Scored));
+        Assert.Equal([monthly.OfferId], summary.RejectedOfferIds);
+        await using var context = PostgresContainerFixture.NewContext(db);
+        Assert.False(await context.OfferScores.AnyAsync(s => s.OfferId == monthly.OfferId));
+        Assert.Equal(3, await context.OfferScores.CountAsync(s => s.Status == ScoreStatus.Succeeded));
+    }
+
+    [Theory]
+    [InlineData("configured")]
+    [InlineData("rss")]
+    [InlineData("no-criteria")]
+    [Trait("Category", "Integration")]
+    public async Task OffersFromAConfiguredAnRssOrACriteriaLessSourceAreNotRejectedByAnySourceFloor(string kind)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var key = kind switch
+        {
+            "configured" => Source,
+            "rss" => await SeedSourceAsync(db, OfferSource.RssKind, B2BAndHundredPerHour()),
+            _ => await SeedSourceAsync(db, OfferSource.JustJoinItKind, null),
+        };
+        var monthly = await SeedReadyAsync(db, "monthly", source: key, salary: PlnMonth(12_000m));
+        var hourly = await SeedReadyAsync(db, "hourly", source: key, salary: PlnHour(150m));
+        var noSalary = await SeedReadyAsync(db, "no-salary", source: key);
+        var unclear = await SeedReadyAsync(db, "unclear", source: key, salary: PlnHour(150m));
+        await SeedCheckAsync(db, unclear, CriteriaCheckOutcome.Checked, """[{"criterion": "c1", "verdict": "unclear", "probability": 0.5}]""");
+        var fake = new ScriptedChatClient()
+            .On(monthly.Marker, ScriptedAnswer.Reply(Answer(80, "Fits.")))
+            .On(hourly.Marker, ScriptedAnswer.Reply(Answer(70, "Fits.")))
+            .On(noSalary.Marker, ScriptedAnswer.Reply(Answer(60, "Fits.")))
+            .On(unclear.Marker, ScriptedAnswer.Reply(Answer(50, "Fits.")));
+        await using var services = BuildServices(db, profile, fake);
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Equal((0, 4), (summary.Rejected, summary.Scored));
+        Assert.Empty(summary.RejectedOfferIds);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheProfilesHardFilterStillRejectsAnOfferThatPassesItsSourcesFloor()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        // The profile rejects the skill COBOL and anything below 150 PLN/hour; the source's floor is 100 PLN/hour.
+        var profile = WriteProfile();
+        var key = await SeedSourceAsync(db, OfferSource.JustJoinItKind, B2BAndHundredPerHour());
+        var cobol = await SeedReadyAsync(db, "cobol", source: key, requiredSkills: ["COBOL"], salary: PlnHour(200m));
+        var belowProfile = await SeedReadyAsync(db, "below-profile", source: key, salary: PlnHour(120m));
+        var passing = await SeedReadyAsync(db, "passing", source: key, salary: PlnHour(200m));
+        foreach (var offer in new[] { cobol, belowProfile, passing })
+        {
+            await SeedCheckAsync(db, offer, CriteriaCheckOutcome.Checked, B2BMeets);
+        }
+
+        var fake = new ScriptedChatClient()
+            .On(cobol.Marker, ScriptedAnswer.Reply(Answer(90, "Should never be asked.")))
+            .On(belowProfile.Marker, ScriptedAnswer.Reply(Answer(90, "Should never be asked.")))
+            .On(passing.Marker, ScriptedAnswer.Reply(Answer(60, "Fits.")));
+        await using var services = BuildServices(db, profile, fake);
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Empty(fake.CallsFor(cobol.Marker));
+        Assert.Empty(fake.CallsFor(belowProfile.Marker));
+        Assert.Equal((2, 1), (summary.Rejected, summary.Scored));
+        Assert.Equal([cobol.OfferId, belowProfile.OfferId], summary.RejectedOfferIds);
+        await using var context = PostgresContainerFixture.NewContext(db);
+        Assert.False(await context.OfferScores.AnyAsync(s => s.OfferId == cobol.OfferId || s.OfferId == belowProfile.OfferId));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task OnlyTheCanonicalOffersOwnSourceDecidesItsRejectionNotTheSourceOfItsDuplicate()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var profile = WriteProfile();
+        var withCriteria = await SeedSourceAsync(db, OfferSource.JustJoinItKind, B2BAndHundredPerHour());
+        var withoutCriteria = await SeedSourceAsync(db, OfferSource.NoFluffJobsKind, null);
+        var strictGroup = Guid.NewGuid();
+        var laxGroup = Guid.NewGuid();
+        // Canonical members are seeded first (lowest id).
+        var strictCanonical = await SeedReadyAsync(db, "strict-canonical", source: withCriteria, salary: PlnMonth(12_000m), group: strictGroup);
+        await SeedReadyAsync(db, "strict-duplicate", source: withoutCriteria, salary: PlnMonth(12_000m), group: strictGroup);
+        var laxCanonical = await SeedReadyAsync(db, "lax-canonical", source: withoutCriteria, salary: PlnMonth(12_000m), group: laxGroup);
+        await SeedReadyAsync(db, "lax-duplicate", source: withCriteria, salary: PlnMonth(12_000m), group: laxGroup);
+        await SeedCheckAsync(db, strictCanonical, CriteriaCheckOutcome.Checked, B2BMeets);
+        var fake = new ScriptedChatClient()
+            .On(strictCanonical.Marker, ScriptedAnswer.Reply(Answer(90, "Should never be asked.")))
+            .On(laxCanonical.Marker, ScriptedAnswer.Reply(Answer(60, "Fits.")));
+        await using var services = BuildServices(db, profile, fake);
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Empty(fake.CallsFor(strictCanonical.Marker));
+        Assert.Single(fake.CallsFor(laxCanonical.Marker));
+        Assert.Equal([strictCanonical.OfferId], summary.RejectedOfferIds);
+        Assert.Equal(1, summary.Scored);
     }
 
     // ---- AC3: only canonical offers are sent ---------------------------------------------------------
@@ -2270,7 +2434,9 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         SalaryRange? salary = null,
         Guid? group = null,
         bool setGroup = true,
-        string filler = "")
+        string filler = "",
+        string source = Source,
+        SalaryRange[]? salaries = null)
     {
         var externalId = $"{label}-{Guid.NewGuid():N}";
         var marker = $"marker-{Guid.NewGuid():N}";
@@ -2278,7 +2444,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         var hash = Hash(payload);
         var title = $"Synthetic Engineer {label}";
         await using var context = PostgresContainerFixture.NewContext(connectionString);
-        var raw = new RawOffer(Source, externalId, DateTimeOffset.UtcNow, payload, hash);
+        var raw = new RawOffer(source, externalId, DateTimeOffset.UtcNow, payload, hash);
         await new RawOfferStore(context).SaveAsync(raw, CancellationToken.None);
         var offer = new Offer(title, $"https://example.test/offers/{externalId}", raw.Id)
         {
@@ -2287,7 +2453,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
             WorkMode = "remote",
             ContractTypes = ["B2B"],
             RequiredSkills = requiredSkills ?? ["C#"],
-            SalaryRanges = salary is null ? [] : [salary],
+            SalaryRanges = salaries ?? (salary is null ? [] : [salary]),
             DedupGroupId = setGroup ? group ?? Guid.NewGuid() : null,
         };
         context.Offers.Add(offer);
