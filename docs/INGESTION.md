@@ -41,6 +41,15 @@ criteria (JSON in `offer_sources.criteria`). A save with a filter that wasn't ch
 check, is refused with "Nothing was saved.". If the step has no model configured or the call fails, the page says
 "The filter could not be checked." and saves nothing. An empty filter saves with no criteria and makes no call.
 
+**Board search and criteria:** the justjoin.it and No Fluff Jobs adapters always call their fixed search endpoint;
+they don't read the filter sentence itself. A managed board source's confirmed criteria narrow that search only where
+the board's own field covers a criterion fully: the adapter sends a criterion only when it is marked 'covers fully'
+for one of the fields on that adapter's list (see the access notes below). Every other criterion (a contract type,
+a salary floor, a descriptive wish, a partial cover or another board's field) stays out of the request and is
+judged after fetching. Without such criteria the source reads the board's unfiltered listing (up to 20 pages).
+The adapters trust the board with the values they send: offers of a managed source are not checked again on the
+client. The post-deploy checklist below confirms the field names on staging.
+
 An existing justjoin.it or No Fluff Jobs row opens with its filter text and no criteria; saving it needs a check and a
 confirmation. **RSS / Atom** sources can no longer be added: older RSS rows stay listed with their address and can be
 enabled, disabled (**Enable** / **Disable**) or removed, but not edited.
@@ -54,12 +63,6 @@ The api's settings for the check (configuration keys; on Railway use `__` for `:
 | `Llm:Limits:SourceFilter:MaxOutputTokens` | 1024 | The answer's token cap. |
 
 The check, save and refusal logs carry only lengths, counts and fixed reason codes, never the name or the sentence.
-
-**Known gap (current build):** the confirmed criteria are stored but not yet used: the justjoin.it adapter always
-calls its fixed search endpoint and filters only on `Technologies`/`Cities`, and the No Fluff Jobs adapter does the
-same with `Technology`/`City`. So on this build a managed justjoin.it or No Fluff Jobs source reads the board's
-unfiltered listing (up to 20 pages), whatever filter you confirm. The post-deploy checklist below is designed to catch
-this. Do not count a board check as passed until a build applies the saved criteria.
 
 Saving without **Run now** is **not** a fetch: the page says the source "will be read on the next daily run", and its
 row shows **Never fetched** until then. With **Run now** the row shows **Running…** and the page refreshes itself
@@ -123,8 +126,9 @@ key holds only offers from this run.
 
 **Fails the check:** **Never fetched** or a fetch time from before the source was added, **Last fetch failed**,
 **0 offers read**, or archived offers that don't match the filter. Neither the count nor the digest proves that the
-filter worked: only the archived offers do. On the current build, step 5 is expected to fail for both boards (see
-"Known gap" above).
+filter worked: only the archived offers do. Only full-cover criteria reach the board's search (see "Board search and
+criteria" above), so check step 5 against those; for a source with a remote-only full-cover criterion, every archived
+offer must be remote, or the board ignored the field name.
 
 ## Code
 
@@ -263,9 +267,11 @@ reading and storage before enabling it. Set it up in `/sources` (Website **No Fl
 configuration entry is disabled and names no kind (so `run-pipeline`, which accepts only `Fixture`, still starts); it
 is not a supported live setup. The adapter needs no `Directory`, `Url` or private-data guard opt-in.
 
-Supported filter format: a technology slug and/or a city slug, today read only from the `Technology` and `City`
-adapter settings (see "Known gap" above). The request sends a single URL-encoded `criteria` value containing `technology=<value>` and/or `city=<value>`,
-separated by one space when both are set, for example `criteria=technology%3Dnet%20city%3Dwarszawa`. Filter values
+Supported filter format: a technology slug and/or a city slug, from the `Technology` and `City` adapter settings of a
+configured source, plus a managed source's full-cover criteria for the terms on `NoFluffJobsOfferSource.SearchFields`:
+`technology` (the posting's technology slug) and `city` (a location slug; `city=remote` keeps fully remote postings).
+Each is a full cover because the board matches the posting's own field. The request sends a single URL-encoded `criteria` value containing `technology=<value>` and/or `city=<value>`,
+separated by one space (configured terms first, then criteria terms in criteria order), for example `criteria=technology%3Dnet%20city%3Dwarszawa`. Filter values
 are not normalized; if neither is set, the parameter is omitted.
 
 Requests use 1-based `page`, with a maximum of 20 pages per run. Each response must be a JSON object with a
@@ -287,8 +293,13 @@ contract is checked on staging (the post-deploy checklist above); adapter tests 
 owner must still confirm that the board's terms permit automated reading and storage before enabling it. Set it up in
 `/sources` (Website **justjoin.it**).
 
-Supported filter format: category slugs and/or city names, today read only from the `Technologies` and `Cities`
-adapter settings (see "Known gap" above).
+Supported filter format: category slugs and/or city names, from the `Technologies` and `Cities` adapter settings of
+a configured source, plus a managed source's full-cover criteria for the fields on `JustJoinItOfferSource.SearchFields`:
+`categories` (the offer's category slug), `cities` (the offer's city name) and `workplaceType` (`remote`, `hybrid` or
+`office`). Each is a full cover because the offer carries exactly one value of that field and the board matches it.
+Criteria parameters follow the configured ones in that field order, values joined by commas and URL-escaped, for
+example `&cities=Warszawa&workplaceType=remote`. Only the configured `Technologies`/`Cities` are matched again on the
+client.
 
 - `Technologies` sends category slugs as `categories=net,python`; `Cities` sends board city names as
   `cities=Warszawa` (multiple names also use commas). Whitespace around each value is trimmed, empty

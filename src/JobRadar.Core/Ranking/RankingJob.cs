@@ -177,7 +177,7 @@ public sealed partial class RankingJob(
             var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
             guard.EnsureOpenFor(context);
 
-            // Both queries read one snapshot; it ends before any model call.
+            // Every query reads one snapshot; it ends before any model call.
             var snapshot = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
             await using var snapshotScope = snapshot.ConfigureAwait(false);
             // Offers in a group already shown in a published digest are not candidates and fall outside every counter.
@@ -200,6 +200,7 @@ public sealed partial class RankingJob(
                     raw.ContentHash,
                     score == null ? null : score.ContentHash))
                 .ToDictionaryAsync(s => s.OfferId, cancellationToken).ConfigureAwait(false);
+            var criteria = await SourceCriteriaInputs.ForOffersAsync(context, ids, cancellationToken).ConfigureAwait(false);
             await snapshot.CommitAsync(cancellationToken).ConfigureAwait(false);
 
             foreach (var offer in canonical)
@@ -214,8 +215,11 @@ public sealed partial class RankingJob(
                 {
                     tally.Skipped++;
                 }
-                else if (!HardFilter.Evaluate(offer, profile.Profile.DealBreakers).Passed)
+                else if (!HardFilter.Evaluate(offer, profile.Profile.DealBreakers).Passed
+                    || (criteria.TryGetValue(offer.Id, out var input)
+                        && SourceCriteriaDecision.EvaluateStored(offer.SalaryRanges, input.Criteria, input.Outcome, input.Verdicts).RejectedByFloor))
                 {
+                    // The profile's hard filter, or the salary floor of the offer's own source: not sent, no row.
                     tally.Rejected++;
                     tally.RejectedOfferIds.Add(offer.Id);
                 }

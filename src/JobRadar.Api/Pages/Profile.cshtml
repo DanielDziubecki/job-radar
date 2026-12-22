@@ -2,31 +2,45 @@
 @model ProfileModel
 @using System.Globalization
 @using JobRadar.Core.Profile
+@inject Microsoft.AspNetCore.Mvc.Localization.IViewLocalizer L
 @{
-    ViewData["Title"] = "Profile";
+    ViewData["Title"] = L["Title"].Value;
     ViewData["Nav"] = JobRadar.Api.Pages.Digests.DigestNav.Profile;
-    var culture = CultureInfo.InvariantCulture;
+    var culture = CultureInfo.CurrentCulture;
+    var limit = JobRadar.Core.Storage.OwnerProfile.MaxPreferencesLength.ToString("N0", culture);
     string Stamp(DateTimeOffset at) => at.UtcDateTime.ToString("d MMM yyyy, HH:mm", culture) + " UTC";
+    // Polish has three plural forms (1 pole, 2–4 pola, 5+ pól); English uses the same text for the last two.
+    static string FieldsToFixKey(int n) =>
+        n == 1 ? "FieldsToFixOne" : n % 10 is >= 2 and <= 4 && n % 100 is < 12 or > 14 ? "FieldsToFixFew" : "FieldsToFixMany";
+    static string ErrorKey(HardFilterError error) => error switch
+    {
+        HardFilterError.EmptyValue => "ErrorEmptyValue",
+        HardFilterError.UnknownWorkMode => "ErrorUnknownWorkMode",
+        HardFilterError.PartialSalaryFloor => "ErrorPartialSalaryFloor",
+        HardFilterError.SalaryAmount => "ErrorSalaryAmount",
+        HardFilterError.SalaryCurrency => "ErrorSalaryCurrency",
+        _ => "ErrorSalaryPeriod",
+    };
 }
 @if (Model.State == ProfilePageState.Locked)
 {
   <div>
-    <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Profile · Locked</p>
-    <h1>@ProfileModel.LockedHeadline</h1>
-    <p class="lead">Private data is read and written only in local Development or in opted-in staging. Here, nothing stored is shown and nothing can be saved.</p>
+    <p class="eyebrow"><span class="dot" aria-hidden="true"></span>@L["EyebrowLocked"]</p>
+    <h1>@L["LockedHeadline"]</h1>
+    <p class="lead">@L["LockedLead"]</p>
 
     <section class="panel" aria-labelledby="locked-title">
       <div class="lock-mark" aria-hidden="true">
         <svg viewBox="0 0 24 24" focusable="false"><rect x="5" y="10.5" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="15.5" r="1.25" fill="currentColor"/></svg>
       </div>
-      <span class="panel-label">What I'm looking for · Hard filters</span>
-      <h2 id="locked-title">Not shown here.</h2>
-      <p>The page did not read your preferences or hard filters, so it cannot show them, and a save from here is refused. Open the profile where private data is enabled to read or change them.</p>
-      <div class="locked-box">Preferences and hard filters hidden · saving refused</div>
+      <span class="panel-label">@L["LockedPanelLabel"]</span>
+      <h2 id="locked-title">@L["LockedPanelTitle"]</h2>
+      <p>@L["LockedPanelText"]</p>
+      <div class="locked-box">@L["LockedBox"]</div>
     </section>
 
     <div class="actions">
-      <a class="btn btn-quiet" href="/">Back to home</a>
+      <a class="btn btn-quiet" href="/">@L["BackToHome"]</a>
     </div>
   </div>
 
@@ -37,16 +51,16 @@
         <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
         <circle cx="24" cy="24" r="2.5" fill="currentColor"/>
       </svg>
-      <span class="panel-label" id="usage-title">Why it's locked</span>
+      <span class="panel-label" id="usage-title">@L["WhyLocked"]</span>
     </div>
     <dl class="facts">
       <div>
-        <dt>Where it opens</dt>
-        <dd>Local Development, and staging when it is opted in.</dd>
+        <dt>@L["WhereItOpens"]</dt>
+        <dd>@L["WhereItOpensText"]</dd>
       </div>
       <div>
-        <dt>Production</dt>
-        <dd>Stays locked until private data is encrypted at rest.</dd>
+        <dt>@L["Production"]</dt>
+        <dd>@L["ProductionText"]</dd>
       </div>
     </dl>
   </aside>
@@ -59,23 +73,23 @@ else
     @switch (Model.State)
     {
       case ProfilePageState.Saved:
-        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Profile · Saved</p>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>@L["EyebrowSaved"]</p>
         break;
       case ProfilePageState.Rejected:
-        <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>Profile · Not saved</p>
+        <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>@L["EyebrowNotSaved"]</p>
         break;
       default:
-        <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Profile · Not set yet</p>
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span>@L["EyebrowNotSet"]</p>
         break;
     }
-    <h1>Tell the radar <em>what you're after.</em></h1>
-    <p class="lead">Write it the way you'd brief a friend who reads job boards for you. The next run ranks every new offer against it.</p>
+    <h1>@L["Headline"]</h1>
+    <p class="lead">@L["Lead"]</p>
 
     @if (Model.State == ProfilePageState.Saved)
     {
       <div class="notice" role="status">
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <p><strong>Saved.</strong> The next run ranks with this text. A run already in progress keeps the version it started with.</p>
+        <p>@L["SavedNotice"]</p>
       </div>
     }
     @if (rejected)
@@ -84,28 +98,28 @@ else
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.5l9.5 16.5h-19z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M12 10v4.5M12 17.2v.1" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
         @if (Model.SavedAt is not null)
         {
-          <p><strong>Nothing was saved.</strong> Your earlier preferences are still the ones the ranking uses. @(tooLong ? "Shorten the text below and save again." : "Write your preferences below and save again.")</p>
+          <p><strong>@L["NothingSaved"]</strong> @L["EarlierStillUsed"] @(tooLong ? L["ShortenAndSave"] : L["WriteAndSave"])</p>
         }
         else
         {
-          <p><strong>Nothing was saved.</strong> @(tooLong ? "Shorten the text below and save again." : "Write your preferences below and save again.")</p>
+          <p><strong>@L["NothingSaved"]</strong> @(tooLong ? L["ShortenAndSave"] : L["WriteAndSave"])</p>
         }
       </div>
     }
 
     <form class="editor" method="post" action="/profile" asp-antiforgery="true">
       <div class="panel">
-        <label class="field-label" for="preferences">What I'm looking for</label>
+        <label class="field-label" for="preferences">@L["PreferencesLabel"]</label>
         <p class="field-hint" id="preferences-hint">
           <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 7v4.5M8 4.6v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-          <span>This text goes to the ranking model, which weighs every offer against it. It filters out no offer: nothing is hidden because of what you write here.</span>
+          <span>@L["PreferencesHint"]</span>
         </p>
         @if (rejected)
         {
           <textarea class="field" id="preferences" name="Preferences" rows="10" required aria-invalid="true" aria-describedby="preferences-error preferences-hint preferences-limit">@Model.Preferences</textarea>
           <p class="field-error" id="preferences-error">
             <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 4.5V9M8 11.4v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-            <span>@Model.Error</span>
+            <span>@(tooLong ? L.GetString("TooLong", Model.Length.ToString("N0", culture), limit) : L.GetString("Blank"))</span>
           </p>
         }
         else if (Model.State == ProfilePageState.Saved)
@@ -114,23 +128,23 @@ else
         }
         else
         {
-          <textarea class="field" id="preferences" name="Preferences" rows="12" maxlength="8000" required aria-describedby="preferences-hint preferences-limit" placeholder="For example: the kind of role, the stack you want to grow into, work mode, rate, what makes an offer a great fit or a poor one."></textarea>
+          <textarea class="field" id="preferences" name="Preferences" rows="12" maxlength="8000" required aria-describedby="preferences-hint preferences-limit" placeholder="@L["PreferencesPlaceholder"]"></textarea>
         }
         <div class="editor-foot">
           @if (Model.State == ProfilePageState.Empty)
           {
-            <span class="count" id="preferences-limit">Up to <strong>8,000</strong> characters</span>
+            <span class="count" id="preferences-limit">@L["UpToCharacters", limit]</span>
           }
           else
           {
-            <span class="@(tooLong ? "count count-over" : "count")" id="preferences-limit"><strong>@Model.Length.ToString("N0", culture)</strong> of 8,000 characters</span>
+            <span class="@(tooLong ? "count count-over" : "count")" id="preferences-limit">@L["CharactersOf", Model.Length.ToString("N0", culture), limit]</span>
           }
-          <button class="btn btn-primary" type="submit">Save preferences</button>
+          <button class="btn btn-primary" type="submit">@L["SavePreferences"]</button>
         </div>
       </div>
       @if (Model.SavedAt is { } savedAt)
       {
-        <p class="stamp">Last saved <span class="mono">@Stamp(savedAt)</span>@(rejected ? " · unchanged" : string.Empty)</p>
+        <p class="stamp">@L["LastSaved"] <span class="mono">@Stamp(savedAt)</span>@(rejected ? L["Unchanged"] : null)</p>
       }
     </form>
 
@@ -141,12 +155,12 @@ else
         Model.FilterErrors.ContainsKey(field) ? "dot dot-stop" : string.IsNullOrWhiteSpace(value) ? "dot" : "dot dot-on";
       var listRules = new (HardFilterField Field, string Id, string Name, string Label, string? Value, Microsoft.AspNetCore.Html.IHtmlContent Hint)[]
       {
-        (HardFilterField.Company, "hf-company", "HardFilters.Company", "Company", Model.HardFilters.Company, Html.Raw("Exact company names, any case.")),
-        (HardFilterField.Seniority, "hf-seniority", "HardFilters.Seniority", "Seniority", Model.HardFilters.Seniority, Html.Raw("For example <code>junior, mid</code>.")),
-        (HardFilterField.ContractType, "hf-contract", "HardFilters.ContractType", "Contract type", Model.HardFilters.ContractType, Html.Raw("Dropped only when every contract the offer lists is here.")),
-        (HardFilterField.WorkMode, "hf-workmode", "HardFilters.WorkMode", "Work mode", Model.HardFilters.WorkMode, Html.Raw("Any of <code>remote</code>, <code>hybrid</code>, <code>office</code> or <code>on-site</code>.")),
-        (HardFilterField.Location, "hf-location", "HardFilters.Location", "Location", Model.HardFilters.Location, Html.Raw("Dropped only when every location the offer lists is here.")),
-        (HardFilterField.Skill, "hf-skill", "HardFilters.Skill", "Skill", Model.HardFilters.Skill, Html.Raw("Dropped when the offer requires any of these.")),
+        (HardFilterField.Company, "hf-company", "HardFilters.Company", L["RuleCompany"].Value, Model.HardFilters.Company, L["HintCompany"]),
+        (HardFilterField.Seniority, "hf-seniority", "HardFilters.Seniority", L["RuleSeniority"].Value, Model.HardFilters.Seniority, L["HintSeniority"]),
+        (HardFilterField.ContractType, "hf-contract", "HardFilters.ContractType", L["RuleContractType"].Value, Model.HardFilters.ContractType, L["HintContractType"]),
+        (HardFilterField.WorkMode, "hf-workmode", "HardFilters.WorkMode", L["RuleWorkMode"].Value, Model.HardFilters.WorkMode, L["HintWorkMode"]),
+        (HardFilterField.Location, "hf-location", "HardFilters.Location", L["RuleLocation"].Value, Model.HardFilters.Location, L["HintLocation"]),
+        (HardFilterField.Skill, "hf-skill", "HardFilters.Skill", L["RuleSkill"].Value, Model.HardFilters.Skill, L["HintSkill"]),
       };
       var floorError = Model.FilterErrors.TryGetValue(HardFilterField.SalaryFloor, out var floorReason) ? floorReason : (HardFilterError?)null;
       var floorDot = floorError is not null ? "dot dot-stop" : string.IsNullOrWhiteSpace(Model.HardFilters.SalaryAmount) ? "dot" : "dot dot-on";
@@ -154,39 +168,39 @@ else
     }
     <section class="filters-section" id="hard-filters" aria-labelledby="filters-title">
       <div class="section-head">
-        <h2 id="filters-title">Hard filters</h2>
+        <h2 id="filters-title">@L["HardFilters"]</h2>
         @if (filtersRejected)
         {
-          <span class="tally"><strong>@Model.FilterErrors.Count</strong> @(Model.FilterErrors.Count == 1 ? "field" : "fields") to fix</span>
+          <span class="tally"><strong>@Model.FilterErrors.Count</strong> @L[FieldsToFixKey(Model.FilterErrors.Count)]</span>
         }
         else
         {
-          <span class="tally"><strong>@Model.RuleCount</strong> of 7 rules set</span>
+          <span class="tally">@L["RulesSet", Model.RuleCount.ToString("N0", culture)]</span>
         }
       </div>
       <p class="drop-note" id="filters-note">
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16l-6 7.5V19l-4 1.5v-8z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
-        <span><strong>Matching offers are dropped before ranking.</strong> The model never sees them and they never reach the digest. Separate values with commas; leave a field blank for no rule.</span>
+        <span>@L["DropNote"]</span>
       </p>
 
       @if (Model.FiltersState == HardFiltersState.Saved)
       {
         <div class="notice" role="status">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <p><strong>Hard filters saved.</strong> The next run uses them as a new profile version. A run already in progress keeps the version it started with.</p>
+          <p>@L["FiltersSavedNotice"]</p>
         </div>
       }
-      @if (filtersRejected || Model.FiltersNotice is not null)
+      @if (filtersRejected || Model.NoProfileYet)
       {
         <div class="notice notice-stop" role="alert">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.5l9.5 16.5h-19z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M12 10v4.5M12 17.2v.1" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
-          @if (Model.FiltersNotice is { } notice)
+          @if (Model.NoProfileYet)
           {
-            <p><strong>Nothing was saved.</strong> @notice</p>
+            <p><strong>@L["NothingSaved"]</strong> @L["NoProfileYet"]</p>
           }
           else
           {
-            <p><strong>Nothing was saved.</strong> Your earlier hard filters still apply and the profile version is unchanged. Fix the marked fields and save again.</p>
+            <p><strong>@L["NothingSaved"]</strong> @L["FiltersRejectedNotice"]</p>
           }
         </div>
       }
@@ -194,7 +208,7 @@ else
       <form class="filters" method="post" action="/profile?handler=HardFilters" asp-antiforgery="true">
         <div class="panel">
           <fieldset class="rules" aria-describedby="filters-note">
-            <legend class="panel-label" hidden>Hard filters</legend>
+            <legend class="panel-label" hidden>@L["HardFilters"]</legend>
             @foreach (var rule in listRules)
             {
               var error = Model.FilterErrors.TryGetValue(rule.Field, out var reason) ? reason : (HardFilterError?)null;
@@ -203,15 +217,15 @@ else
                 <div class="rule-body">
                   @if (error is { } failed)
                   {
-                    <input class="input" id="@rule.Id" name="@rule.Name" type="text" value="" placeholder="Enter the values again" aria-invalid="true" aria-describedby="@(rule.Id)-error @(rule.Id)-hint">
+                    <input class="input" id="@rule.Id" name="@rule.Name" type="text" value="" placeholder="@L["EnterAgain"]" aria-invalid="true" aria-describedby="@(rule.Id)-error @(rule.Id)-hint">
                     <p class="field-error" id="@(rule.Id)-error">
                       @errorIcon
-                      <span>@ProfileModel.HardFilterMessage(failed)</span>
+                      <span>@L[ErrorKey(failed)]</span>
                     </p>
                   }
                   else
                   {
-                    <input class="input" id="@rule.Id" name="@rule.Name" type="text" value="@rule.Value" placeholder="No rule" aria-describedby="@(rule.Id)-hint">
+                    <input class="input" id="@rule.Id" name="@rule.Name" type="text" value="@rule.Value" placeholder="@L["NoRule"]" aria-describedby="@(rule.Id)-hint">
                   }
                   <p class="rule-hint" id="@(rule.Id)-hint">@rule.Hint</p>
                 </div>
@@ -219,11 +233,11 @@ else
             }
 
             <div class="rule">
-              <span class="rule-label" id="hf-floor-label"><span class="@floorDot" aria-hidden="true"></span>Salary floor</span>
+              <span class="rule-label" id="hf-floor-label"><span class="@floorDot" aria-hidden="true"></span>@L["SalaryFloor"]</span>
               <div class="rule-body" role="group" aria-labelledby="hf-floor-label" aria-describedby="@(floorError is null ? "hf-floor-hint" : "hf-floor-error hf-floor-hint")">
                 <div class="floor">
                   <div class="floor-amount">
-                    <label for="hf-amount">Amount</label>
+                    <label for="hf-amount">@L["Amount"]</label>
                     @if (floorError is null)
                     {
                       <input class="input" id="hf-amount" name="HardFilters.SalaryAmount" type="text" inputmode="decimal" value="@Model.HardFilters.SalaryAmount">
@@ -234,7 +248,7 @@ else
                     }
                   </div>
                   <div>
-                    <label for="hf-currency">Currency</label>
+                    <label for="hf-currency">@L["Currency"]</label>
                     @if (floorError is null)
                     {
                       <input class="input input-currency" id="hf-currency" name="HardFilters.SalaryCurrency" type="text" maxlength="3" value="@Model.HardFilters.SalaryCurrency">
@@ -245,13 +259,13 @@ else
                     }
                   </div>
                   <div>
-                    <label for="hf-period">Per</label>
+                    <label for="hf-period">@L["Per"]</label>
                     <div class="select">
                       <select class="input" id="hf-period" name="HardFilters.SalaryPeriod" aria-invalid="@(floorError is null ? "false" : "true")">
                         <option value="" selected="@(period.Length == 0)">—</option>
-                        @foreach (var option in new[] { "hour", "day", "month", "year" })
+                        @foreach (var (option, optionKey) in new[] { ("hour", "PeriodHour"), ("day", "PeriodDay"), ("month", "PeriodMonth"), ("year", "PeriodYear") })
                         {
-                          <option value="@option" selected="@(period == option)">@option</option>
+                          <option value="@option" selected="@(period == option)">@L[optionKey]</option>
                         }
                       </select>
                     </div>
@@ -260,23 +274,23 @@ else
                   {
                     <p class="field-error" id="hf-floor-error">
                       @errorIcon
-                      <span>@ProfileModel.HardFilterMessage(failedFloor)</span>
+                      <span>@L[ErrorKey(failedFloor)]</span>
                     </p>
                   }
                 </div>
-                <p class="rule-hint" id="hf-floor-hint">Dropped when every salary in this currency and period tops out below it. Fill all three, or none.</p>
+                <p class="rule-hint" id="hf-floor-hint">@L["FloorHint"]</p>
               </div>
             </div>
           </fieldset>
 
           <div class="editor-foot">
-            <span class="count">@(filtersRejected ? "Nothing changed in the stored filters" : Model.RuleCount == 0 ? "No rules: every offer is ranked" : "Checked against the next run")</span>
-            <button class="btn btn-primary" type="submit">Save hard filters</button>
+            <span class="count">@(filtersRejected ? L["FootRejected"] : Model.RuleCount == 0 ? L["FootNoRules"] : L["FootChecked"])</span>
+            <button class="btn btn-primary" type="submit">@L["SaveHardFilters"]</button>
           </div>
         </div>
         @if (Model.SavedAt is { } filtersSavedAt)
         {
-          <p class="stamp">Last saved <span class="mono">@Stamp(filtersSavedAt)</span>@(filtersRejected ? " · unchanged" : string.Empty)</p>
+          <p class="stamp">@L["LastSaved"] <span class="mono">@Stamp(filtersSavedAt)</span>@(filtersRejected ? L["Unchanged"] : null)</p>
         }
       </form>
     </section>
@@ -290,28 +304,28 @@ else
         <line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/>
         <circle class="blip" cx="24" cy="24" r="2.5"/>
       </svg>
-      <span class="panel-label" id="usage-title">How the radar uses this</span>
+      <span class="panel-label" id="usage-title">@L["UsageTitle"]</span>
     </div>
     <dl class="facts">
       <div>
-        <dt>Preferences</dt>
-        <dd>Read by the ranking model with <strong>every offer</strong>. They drop nothing.</dd>
+        <dt>@L["FactPreferences"]</dt>
+        <dd>@L["FactPreferencesText"]</dd>
       </div>
       <div>
-        <dt>Hard filters</dt>
-        <dd>Applied <strong>first</strong>. A matching offer is not scored and not shown.</dd>
+        <dt>@L["HardFilters"]</dt>
+        <dd>@L["FactHardFiltersText"]</dd>
       </div>
       <div>
-        <dt>Run report</dt>
-        <dd>Each run counts the offers the filters dropped and lists their ids, nothing else.</dd>
+        <dt>@L["FactRunReport"]</dt>
+        <dd>@L["FactRunReportText"]</dd>
       </div>
       <div>
-        <dt>Versions</dt>
-        <dd>Changing either one makes a new version. A run that already started keeps its version.</dd>
+        <dt>@L["FactVersions"]</dt>
+        <dd>@L["FactVersionsText"]</dd>
       </div>
       <div>
-        <dt>Privacy</dt>
-        <dd>Stored in your database only. Never written to logs or traces.</dd>
+        <dt>@L["FactPrivacy"]</dt>
+        <dd>@L["FactPrivacyText"]</dd>
       </div>
     </dl>
   </aside>

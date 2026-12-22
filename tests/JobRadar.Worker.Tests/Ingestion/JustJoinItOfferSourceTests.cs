@@ -163,6 +163,82 @@ public sealed class JustJoinItOfferSourceTests
         Assert.Equal(reason, item.FailureReason);
     }
 
+    [Fact]
+    public async Task ManagedCriteriaCoveringRemoteWorkAndACityFullyAreBothSentInTheSearchQuery()
+    {
+        using var fetcher = new RecordingPublicSourceFetcher(_ => Page(1, 1, Offer("remote-warsaw")));
+        var criteria = Criteria(
+            new SourceCriterion("c1", SourceCriterionKind.WorkMode, "Fully remote work", boardField: new BoardField("workplaceType", "remote", coversFully: true)),
+            new SourceCriterion("c2", SourceCriterionKind.Location, "Based in Warsaw", boardField: new BoardField("cities", "Warszawa", coversFully: true)));
+        var source = new JustJoinItOfferSourceFactory(_ => fetcher).Create(Settings with { Criteria = criteria });
+
+        var items = await ReadAsync(source);
+
+        Assert.Equal(["remote-warsaw"], Ids(items));
+        Assert.Equal($"{Search}?page=1&pageSize=100&cities=Warszawa&workplaceType=remote", Assert.Single(fetcher.Requests).AbsoluteUri);
+    }
+
+    [Fact]
+    public async Task ManagedCriteriaValuesAreUrlEscapedInTheSearchQuery()
+    {
+        using var fetcher = new RecordingPublicSourceFetcher(_ => Page(1, 1));
+        var criteria = Criteria(
+            new SourceCriterion("c1", SourceCriterionKind.Location, "Based in Łódź", boardField: new BoardField("cities", "Łódź", coversFully: true)));
+        var source = new JustJoinItOfferSourceFactory(_ => fetcher).Create(Settings with { Criteria = criteria });
+
+        await ReadAsync(source);
+
+        Assert.Equal($"{Search}?page=1&pageSize=100&cities=%C5%81%C3%B3d%C5%BA", Assert.Single(fetcher.Requests).AbsoluteUri);
+    }
+
+    [Fact]
+    public async Task ContractSalaryAndFieldsNotOnTheListStayOutOfTheSearchQuery()
+    {
+        using var fetcher = new RecordingPublicSourceFetcher(_ => Page(1, 1));
+        var criteria = Criteria(
+            new SourceCriterion("c1", SourceCriterionKind.WorkMode, "Fully remote work", boardField: new BoardField("workplaceType", "remote", coversFully: true)),
+            new SourceCriterion("c2", SourceCriterionKind.Location, "Based in Warsaw", boardField: new BoardField("cities", "Warszawa", coversFully: true)),
+            new SourceCriterion("c3", SourceCriterionKind.Contract, "A B2B contract", boardField: new BoardField("employmentTypes", "b2b", coversFully: true)),
+            new SourceCriterion("c4", SourceCriterionKind.SalaryFloor, "At least 200 PLN an hour", new SalaryFloor(200, "PLN", Core.Storage.SalaryPeriod.Hour)),
+            new SourceCriterion("c5", SourceCriterionKind.Skill, ".NET work", boardField: new BoardField("categories", "net", coversFully: false)));
+        var source = new JustJoinItOfferSourceFactory(_ => fetcher).Create(Settings with { Criteria = criteria });
+
+        await ReadAsync(source);
+
+        Assert.Equal($"{Search}?page=1&pageSize=100&cities=Warszawa&workplaceType=remote", Assert.Single(fetcher.Requests).AbsoluteUri);
+    }
+
+    [Fact]
+    public async Task AFullCoverForANoFluffJobsFieldStaysOutOfTheJustJoinItQuery()
+    {
+        using var fetcher = new RecordingPublicSourceFetcher(_ => Page(1, 1));
+        var criteria = Criteria(
+            new SourceCriterion("c1", SourceCriterionKind.Skill, ".NET work", boardField: new BoardField("technology", "net", coversFully: true)),
+            new SourceCriterion("c2", SourceCriterionKind.Location, "Based in Warsaw", boardField: new BoardField("city", "warszawa", coversFully: true)));
+        var source = new JustJoinItOfferSourceFactory(_ => fetcher).Create(Settings with { Criteria = criteria });
+
+        await ReadAsync(source);
+
+        Assert.Equal($"{Search}?page=1&pageSize=100", Assert.Single(fetcher.Requests).AbsoluteUri);
+    }
+
+    [Fact]
+    public async Task ManagedSourceWithoutCriteriaOrWithoutFullCoversRequestsTheUnfilteredListing()
+    {
+        using var fetcher = new RecordingPublicSourceFetcher(_ => Page(1, 1));
+        var partial = Criteria(
+            new SourceCriterion("c1", SourceCriterionKind.Location, "Based in Warsaw", boardField: new BoardField("cities", "Warszawa", coversFully: false)),
+            new SourceCriterion("c2", SourceCriterionKind.Other, "A friendly team"));
+        var factory = new JustJoinItOfferSourceFactory(_ => fetcher);
+
+        await ReadAsync(factory.Create(Settings with { Criteria = null }));
+        await ReadAsync(factory.Create(Settings with { Criteria = partial }));
+
+        Assert.Equal([$"{Search}?page=1&pageSize=100", $"{Search}?page=1&pageSize=100"], fetcher.Requests.Select(uri => uri.AbsoluteUri));
+    }
+
+    private static string Criteria(params SourceCriterion[] criteria) => new SourceCriteria(criteria).ToJson();
+
     private static string[] Ids(IEnumerable<SourceItem> items) => items.Select(item => Assert.IsType<SourceOffer>(item.Offer).ExternalId).ToArray();
 
     private static string Offer(string slug, string category = "net", string city = "Warszawa") =>

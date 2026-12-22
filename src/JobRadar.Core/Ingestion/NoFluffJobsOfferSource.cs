@@ -15,6 +15,17 @@ public sealed class NoFluffJobsOfferSource : IOfferSource
     /// <summary>The board's listing endpoint; a managed source of this kind stores it as its URL.</summary>
     public const string ListingEndpoint = "https://nofluffjobs.com/api/posting";
 
+    /// <summary>
+    /// The terms of the board's <c>criteria</c> search value a managed source's criteria may send, each only when its
+    /// criterion is marked 'covers fully'. Each is a full cover because the board matches the posting's own field:
+    /// <list type="bullet">
+    /// <item><c>technology</c>: the posting's main technology slug (e.g. <c>net</c>), the same term the adapter sends.</item>
+    /// <item><c>city</c>: a posting location slug (e.g. <c>warszawa</c>); <c>city=remote</c> keeps fully remote postings.</item>
+    /// </list>
+    /// Contract types, salaries and descriptive wishes have no full-cover term and are judged after fetching.
+    /// </summary>
+    public static readonly IReadOnlyList<string> SearchFields = ["technology", "city"];
+
     private const int MaxPages = 20;
     private const string InvalidResponse = "Invalid No Fluff Jobs search response.";
 
@@ -106,6 +117,8 @@ public sealed class NoFluffJobsOfferSource : IOfferSource
         {
             criteria.Add($"city={city}");
         }
+
+        criteria.AddRange(BoardSearchFields.FullCovers(Settings.Criteria, SearchFields).Select(c => $"{c.Name}={c.Value}"));
 
         var url = FormattableString.Invariant($"{ListingEndpoint}?page={page}");
         return new Uri(criteria.Count == 0 ? url : url + "&criteria=" + Uri.EscapeDataString(string.Join(' ', criteria)));
