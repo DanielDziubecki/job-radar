@@ -47,6 +47,12 @@ public sealed partial class SourcesRoundTripTests(PostgresContainerFixture postg
         var guid = $"urn:synthetic:{marker}";
         var offerUrl = $"https://jobs.example.test/offers/{marker}";
         var database = await postgres.CreateMigratedDatabaseAsync();
+        await using (var settings = PostgresContainerFixture.NewContext(database))
+        {
+            // The page's English texts and dates are asserted below; Polish is the app's default.
+            await new AppSettingsStore(settings).SetLanguageAsync(AppLanguage.En, CancellationToken.None);
+        }
+
         var feed = new FakeFeedTransport(FeedUrl, $"""
             <rss version="2.0"><channel><title>Synthetic feed</title>
               <item><guid>{guid}</guid><link>{offerUrl}</link><title>Synthetic Engineer</title><description>Synthetic offer {marker}</description></item>

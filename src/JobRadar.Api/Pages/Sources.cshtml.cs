@@ -1,10 +1,12 @@
 using System.ComponentModel.DataAnnotations;
+using System.Globalization;
 using JobRadar.Core.Database;
 using JobRadar.Core.Ingestion;
 using JobRadar.Core.Storage;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Localization;
 
 namespace JobRadar.Api.Pages;
 
@@ -14,7 +16,8 @@ namespace JobRadar.Api.Pages;
 /// confirm posts the checked text and criteria back and saves them. RSS rows are legacy: listed, toggled, removed.
 /// </summary>
 public sealed partial class SourcesModel(
-    SchemaReadinessHealthCheck schema, OfferDbContext context, SourceFilterParser parser, ILogger<SourcesModel> logger) : PageModel
+    SchemaReadinessHealthCheck schema, OfferDbContext context, SourceFilterParser parser, IStringLocalizer<SourcesModel> localizer,
+    ILogger<SourcesModel> logger) : PageModel
 {
     private readonly OfferSourceStore _store = new(context);
 
@@ -190,7 +193,7 @@ public sealed partial class SourcesModel(
         var website = CanonicalWebsite(Website);
         Validate(name, website, filter);
         var confirmed = FilterError is null ? ConfirmedCriteria(filter) : null;
-        RunNowError = RunNow && !Enabled ? new("run_now_disabled", "Run now needs Enabled on. Turn Enabled on, or Run now off.", 0) : null;
+        RunNowError = RunNow && !Enabled ? new("run_now_disabled", localizer["RunNowDisabled"], 0) : null;
         if (RejectedError() is { } error)
         {
             LogRejected(logger, error.Reason, name.Length, (Website ?? string.Empty).Length, filter.Length);
@@ -285,7 +288,7 @@ public sealed partial class SourcesModel(
             return null;
         }
 
-        const string message = "Check this filter and confirm its criteria before saving.";
+        string message = localizer["UncheckedFilter"];
         if (string.IsNullOrEmpty(Criteria))
         {
             FilterError = new("unchecked_filter", message, filter.Length);
@@ -294,7 +297,7 @@ public sealed partial class SourcesModel(
 
         if (!string.Equals(CheckedFilter, filter, StringComparison.Ordinal))
         {
-            FilterError = new("filter_changed", "The filter changed after its check. Check it again and confirm.", filter.Length);
+            FilterError = new("filter_changed", localizer["FilterChanged"], filter.Length);
             return null;
         }
 
@@ -320,7 +323,7 @@ public sealed partial class SourcesModel(
         if (Editing is { Kind: OfferSource.RssKind })
         {
             // A legacy RSS row is never edited through the form.
-            WebsiteError = new("legacy_source", "An older RSS / Atom source can't be edited. Enable, disable or remove it in the list.", 0);
+            WebsiteError = new("legacy_source", localizer["LegacySource"], 0);
         }
 
         return Editing is not null;
@@ -333,12 +336,14 @@ public sealed partial class SourcesModel(
 
     private void Validate(string name, string? website, string filter)
     {
-        NameError = string.IsNullOrWhiteSpace(name) ? new("blank_name", "Write a name.", name.Length)
-            : name.Length > OfferSource.MaxDisplayNameLength ? new("name_too_long", "The name is longer than 100 characters.", name.Length) : null;
-        WebsiteError ??= website is null ? new("unknown_website", "Choose justjoin.it or No Fluff Jobs.", (Website ?? string.Empty).Length) : null;
-        FilterError = filter.Length > MaxSettingLength ? new("filter_too_long", "The filter is longer than 2,000 characters.", filter.Length)
-            : filter.Length > 0 && string.IsNullOrWhiteSpace(filter) ? new("blank_filter", "Write what you want, or leave the filter empty.", filter.Length) : null;
+        NameError = string.IsNullOrWhiteSpace(name) ? new("blank_name", localizer["BlankName"], name.Length)
+            : name.Length > OfferSource.MaxDisplayNameLength ? new("name_too_long", localizer["NameTooLong", Number(OfferSource.MaxDisplayNameLength)], name.Length) : null;
+        WebsiteError ??= website is null ? new("unknown_website", localizer["UnknownWebsite"], (Website ?? string.Empty).Length) : null;
+        FilterError = filter.Length > MaxSettingLength ? new("filter_too_long", localizer["FilterTooLong", Number(MaxSettingLength)], filter.Length)
+            : filter.Length > 0 && string.IsNullOrWhiteSpace(filter) ? new("blank_filter", localizer["BlankFilter"], filter.Length) : null;
     }
+
+    private static string Number(int value) => value.ToString("N0", CultureInfo.CurrentCulture);
 
     private SourceInputError? RejectedError() => WebsiteError ?? NameError ?? FilterError ?? RunNowError;
 

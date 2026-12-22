@@ -2,15 +2,15 @@
 @using JobRadar.Core.Ingestion
 @using JobRadar.Core.Storage
 @using System.Globalization
+@using JobRadar.Api.Pages.Digests
+@inject Microsoft.AspNetCore.Mvc.Localization.IViewLocalizer L
 @{
     var reading = Model.CheckedCriteria;
     var criteriaCount = reading?.Criteria.Count ?? 0;
-    static string Aspect(SourceCriterionKind kind) => kind switch
-    {
-        SourceCriterionKind.WorkMode => "Work mode",
-        SourceCriterionKind.SalaryFloor => "Salary floor",
-        _ => kind.ToString(),
-    };
+    var culture = CultureInfo.CurrentCulture;
+    string Count(int n) => n.ToString("N0", culture);
+    string Plural(string name, int n) => name + "_" + DigestCountFormat.Category(n, culture);
+    var maxName = Count(OfferSource.MaxDisplayNameLength);
 }
 <form class="source-form" id="editor" method="post" action="/sources" asp-antiforgery="true">
   @if (Model.Editing is { } source)
@@ -26,18 +26,18 @@
     <div class="form-head">
       @if (Model.Editing is { } editing)
       {
-        <h2 class="form-title">Edit source</h2>
-        <span class="editing-tag">Last saved @editing.UpdatedAt.UtcDateTime.ToString("d MMM yyyy", CultureInfo.InvariantCulture)</span>
+        <h2 class="form-title">@L["EditTitle"]</h2>
+        <span class="editing-tag">@L["LastSaved", editing.UpdatedAt.UtcDateTime.ToString("d MMM yyyy", DigestCountFormat.DisplayCulture)]</span>
       }
       else
       {
-        <h2 class="form-title">Add a source</h2>
-        <span class="panel-label">@(reading is null ? "New source" : "Step 2 of 2 · confirm")</span>
+        <h2 class="form-title">@L["AddTitle"]</h2>
+        <span class="panel-label">@L[reading is null ? "NewSource" : "StepConfirm"]</span>
       }
     </div>
 
     <fieldset class="kind" aria-invalid="@(Model.WebsiteError is null ? null : "true")" aria-describedby="@(Model.WebsiteError is null ? null : "website-error")">
-      <legend>Website</legend>
+      <legend>@L["Website"]</legend>
       <div class="kind-options">
         @foreach (var website in SourcesModel.Websites)
         {
@@ -51,30 +51,30 @@
     </fieldset>
 
     <div class="input-row">
-      <label class="input-label" for="name">Name</label>
-      <input class="field input-name" id="name" name="Name" type="text" maxlength="@OfferSource.MaxDisplayNameLength" required value="@Model.Name" placeholder="@(Model.NameError is null ? "e.g. Remote .NET, B2B" : null)" aria-invalid="@(Model.NameError is null ? null : "true")" aria-describedby="@(Model.NameError is null ? "name-limit" : "name-error name-limit")">
+      <label class="input-label" for="name">@L["Name"]</label>
+      <input class="field input-name" id="name" name="Name" type="text" maxlength="@OfferSource.MaxDisplayNameLength" required value="@Model.Name" placeholder="@(Model.NameError is null ? L["NamePlaceholder"].Value : null)" aria-invalid="@(Model.NameError is null ? null : "true")" aria-describedby="@(Model.NameError is null ? "name-limit" : "name-error name-limit")">
       @if (Model.NameError is { } nameError)
       {
         <partial name="_SourceFieldError" model='("name", nameError, (int?)OfferSource.MaxDisplayNameLength)' />
       }
       else
       {
-        <div class="input-meta"><span class="count" id="name-limit">@if (Model.Name is { } name) { <strong>@name.Length</strong><text> of @OfferSource.MaxDisplayNameLength characters</text> } else { <text>Up to </text><strong>@OfferSource.MaxDisplayNameLength</strong><text> characters</text> }</span></div>
+        <div class="input-meta"><span class="count" id="name-limit">@if (Model.Name is { } name) { @L["NameCount", Count(name.Length), maxName] } else { @L["NameLimit", maxName] }</span></div>
       }
     </div>
 
     <div class="input-row">
-      <label class="input-label" for="filter">What you want <span class="opt">(optional, Polish or English)</span></label>
-      <textarea class="field input-filter" id="filter" name="Filter" rows="3" maxlength="@SourcesModel.MaxSettingLength" placeholder="@(Model.FilterError is null && Model.Filter is null ? "e.g. only remote, B2B from 150 PLN an hour, senior .NET with some AI" : null)" aria-invalid="@(Model.FilterError is null ? null : "true")" aria-describedby="@(Model.FilterError is null ? "filter-hint" : "filter-error")">@Model.Filter</textarea>
+      <label class="input-label" for="filter">@L["FilterLabel"]</label>
+      <textarea class="field input-filter" id="filter" name="Filter" rows="3" maxlength="@SourcesModel.MaxSettingLength" placeholder="@(Model.FilterError is null && Model.Filter is null ? L["FilterPlaceholder"].Value : null)" aria-invalid="@(Model.FilterError is null ? null : "true")" aria-describedby="@(Model.FilterError is null ? "filter-hint" : "filter-error")">@Model.Filter</textarea>
       @if (Model.FilterError is { } filterError)
       {
         <partial name="_SourceFieldError" model='("filter", filterError, (int?)(filterError.Reason == "filter_too_long" ? SourcesModel.MaxSettingLength : null))' />
       }
       <div class="check-row">
-        <button class="btn btn-quiet" type="submit" formaction="/sources?handler=Check"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>@(reading is null ? "Check filter" : "Check again")</button>
+        <button class="btn btn-quiet" type="submit" formaction="/sources?handler=Check"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>@L[reading is null ? "CheckFilter" : "CheckAgain"]</button>
         @if (Model.FilterError is null)
         {
-          <p class="hint" id="filter-hint">@(reading is null ? "One short model call reads it as criteria. Nothing is saved yet. Leave it empty to read the whole board." : "Not quite right? Edit the sentence and check again.")</p>
+          <p class="hint" id="filter-hint">@L[reading is null ? "CheckHint" : "CheckAgainHint"]</p>
         }
       </div>
     </div>
@@ -83,29 +83,29 @@
     {
       <section class="reading" aria-labelledby="reading-title" role="status">
         <div class="reading-head">
-          <h3 class="reading-title" id="reading-title">The radar read <em>@criteriaCount @(criteriaCount == 1 ? "criterion" : "criteria")</em></h3>
-          <span class="panel-label">Not saved yet</span>
+          <h3 class="reading-title" id="reading-title">@L[Plural("Reading", criteriaCount), Count(criteriaCount)]</h3>
+          <span class="panel-label">@L["NotSavedYet"]</span>
         </div>
         @if (criteriaCount > 0)
         {
           <ol class="criteria">
             @foreach (var criterion in reading.Criteria)
             {
-              <li><span class="desc">@criterion.Description</span><span class="aspect">@Aspect(criterion.Kind)</span></li>
+              <li><span class="desc">@criterion.Description</span><span class="aspect">@L["Aspect_" + criterion.Kind]</span></li>
             }
           </ol>
         }
         @if (Model.Unusable.Count > 0)
         {
           <div class="unusable">
-            <p class="unusable-label"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 5v3.5M8 10.75v.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Couldn't use · @Model.Unusable.Count @(Model.Unusable.Count == 1 ? "part" : "parts")</p>
+            <p class="unusable-label"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 5v3.5M8 10.75v.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>@L[Plural("Unusable", Model.Unusable.Count), Count(Model.Unusable.Count)]</p>
             <ul>
               @foreach (var part in Model.Unusable)
               {
                 <li>@part</li>
               }
             </ul>
-            <p class="hint">This part is ignored. Rephrase it as something an offer can show, or leave it out.</p>
+            <p class="hint">@L["UnusableHint"]</p>
           </div>
         }
       </section>
@@ -114,8 +114,8 @@
     <div class="switches">
       <div class="switch-row">
         <div class="switch-text">
-          <strong id="enabled-label">Enabled</strong>
-          <span id="enabled-hint">The daily run reads only enabled sources.</span>
+          <strong id="enabled-label">@L["Enabled"]</strong>
+          <span id="enabled-hint">@L["EnabledHint"]</span>
         </div>
         <label class="switch">
           <input type="checkbox" name="Enabled" value="true" checked="@Model.Enabled" aria-labelledby="enabled-label" aria-describedby="enabled-hint">
@@ -124,8 +124,8 @@
       </div>
       <div class="switch-row" aria-invalid="@(Model.RunNowError is null ? null : "true")">
         <div class="switch-text">
-          <strong id="runnow-label">Run now</strong>
-          <span id="runnow-hint">Fetch this source right after saving. Needs Enabled on.</span>
+          <strong id="runnow-label">@L["RunNow"]</strong>
+          <span id="runnow-hint">@L["RunNowHint"]</span>
         </div>
         <label class="switch">
           <input type="checkbox" name="RunNow" value="true" checked="@Model.RunNow" aria-labelledby="runnow-label" aria-describedby="@(Model.RunNowError is null ? "runnow-hint" : "runnow-hint runnow-error")">
@@ -139,13 +139,13 @@
     </div>
 
     <div class="editor-foot">
-      <span class="count">@if (reading is not null) { <text>Saves the sentence and these </text><strong>@criteriaCount</strong><text> criteria</text> } else if (Model.Editing is not null) { <text>Changing the filter resets fetch history</text> } else { <text>Your sentence is never written to logs</text> }</span>
+      <span class="count">@if (reading is not null) { @L["FootCriteria", Count(criteriaCount)] } else if (Model.Editing is not null) { @L["FootEditing"] } else { @L["FootNew"] }</span>
       <div class="form-actions">
         @if (Model.Editing is not null || reading is not null)
         {
-          <a class="btn btn-quiet" href="/sources">Cancel</a>
+          <a class="btn btn-quiet" href="/sources">@L["Cancel"]</a>
         }
-        <button class="btn btn-primary" type="submit">@(reading is not null ? "Confirm and save" : Model.Editing is not null ? "Save changes" : "Add source")</button>
+        <button class="btn btn-primary" type="submit">@L[reading is not null ? "ConfirmSave" : Model.Editing is not null ? "SaveChanges" : "AddSource"]</button>
       </div>
     </div>
   </div>
