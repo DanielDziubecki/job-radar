@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Title" xml:space="preserve"><value>Profil</value></data>
+  <data name="EyebrowLocked" xml:space="preserve"><value>Profil · Zablokowany</value></data>
+  <data name="LockedHeadline" xml:space="preserve"><value>Twój profil jest zablokowany w tym środowisku.</value></data>
+  <data name="LockedLead" xml:space="preserve"><value>Prywatne dane są odczytywane i zapisywane tylko lokalnie w środowisku Development albo na stagingu, który ma to włączone. Tutaj nic zapisanego nie jest pokazywane i nic nie można zapisać.</value></data>
+  <data name="LockedPanelLabel" xml:space="preserve"><value>Czego szukam · Twarde filtry</value></data>
+  <data name="LockedPanelTitle" xml:space="preserve"><value>Nie pokazujemy tego tutaj.</value></data>
+  <data name="LockedPanelText" xml:space="preserve"><value>Strona nie odczytała Twoich preferencji ani twardych filtrów, więc nie może ich pokazać, a zapis stąd zostanie odrzucony. Otwórz profil tam, gdzie prywatne dane są włączone, aby je przeczytać lub zmienić.</value></data>
+  <data name="LockedBox" xml:space="preserve"><value>Preferencje i twarde filtry ukryte · zapis odrzucony</value></data>
+  <data name="BackToHome" xml:space="preserve"><value>Wróć na stronę główną</value></data>
+  <data name="WhyLocked" xml:space="preserve"><value>Dlaczego jest zablokowany</value></data>
+  <data name="WhereItOpens" xml:space="preserve"><value>Gdzie się otwiera</value></data>
+  <data name="WhereItOpensText" xml:space="preserve"><value>Lokalnie w środowisku Development oraz na stagingu, gdy ma to włączone.</value></data>
+  <data name="Production" xml:space="preserve"><value>Produkcja</value></data>
+  <data name="ProductionText" xml:space="preserve"><value>Pozostaje zablokowany, dopóki prywatne dane nie będą szyfrowane w spoczynku.</value></data>
+  <data name="EyebrowSaved" xml:space="preserve"><value>Profil · Zapisany</value></data>
+  <data name="EyebrowNotSaved" xml:space="preserve"><value>Profil · Nie zapisano</value></data>
+  <data name="EyebrowNotSet" xml:space="preserve"><value>Profil · Jeszcze nieustawiony</value></data>
+  <data name="Headline" xml:space="preserve"><value>Powiedz radarowi, &lt;em&gt;czego szukasz.&lt;/em&gt;</value></data>
+  <data name="Lead" xml:space="preserve"><value>Napisz to tak, jak opisałbyś to znajomemu, który przegląda dla Ciebie portale z ofertami. Następne uruchomienie oceni według tego każdą nową ofertę.</value></data>
+  <data name="SavedNotice" xml:space="preserve"><value>&lt;strong&gt;Zapisano.&lt;/strong&gt; Następne uruchomienie użyje tego tekstu w rankingu. Uruchomienie, które już trwa, zachowuje wersję, z którą wystartowało.</value></data>
+  <data name="NothingSaved" xml:space="preserve"><value>Nic nie zapisano.</value></data>
+  <data name="EarlierStillUsed" xml:space="preserve"><value>Ranking nadal używa Twoich wcześniejszych preferencji.</value></data>
+  <data name="ShortenAndSave" xml:space="preserve"><value>Skróć poniższy tekst i zapisz ponownie.</value></data>
+  <data name="WriteAndSave" xml:space="preserve"><value>Wpisz poniżej swoje preferencje i zapisz ponownie.</value></data>
+  <data name="PreferencesLabel" xml:space="preserve"><value>Czego szukam</value></data>
+  <data name="PreferencesHint" xml:space="preserve"><value>Ten tekst trafia do modelu rankingowego, który porównuje z nim każdą ofertę. Nie odrzuca żadnej oferty: nic nie zostaje ukryte z powodu tego, co tu napiszesz.</value></data>
+  <data name="PreferencesPlaceholder" xml:space="preserve"><value>Na przykład: rodzaj roli, stack, w którym chcesz się rozwijać, tryb pracy, stawka, co sprawia, że oferta pasuje świetnie, a co, że słabo.</value></data>
+  <data name="UpToCharacters" xml:space="preserve"><value>Do &lt;strong&gt;{0}&lt;/strong&gt; znaków</value></data>
+  <data name="CharactersOf" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; z {1} znaków</value></data>
+  <data name="SavePreferences" xml:space="preserve"><value>Zapisz preferencje</value></data>
+  <data name="LastSaved" xml:space="preserve"><value>Ostatni zapis</value></data>
+  <data name="Unchanged" xml:space="preserve"><value> · bez zmian</value></data>
+  <data name="TooLong" xml:space="preserve"><value>Za długi: {0} znaków. Zmieść się w {1} lub mniej.</value></data>
+  <data name="Blank" xml:space="preserve"><value>Napisz choć kilka słów; pustego tekstu nie można zapisać.</value></data>
+  <data name="HardFilters" xml:space="preserve"><value>Twarde filtry</value></data>
+  <data name="FieldsToFixOne" xml:space="preserve"><value>pole do poprawy</value></data>
+  <data name="FieldsToFixFew" xml:space="preserve"><value>pola do poprawy</value></data>
+  <data name="FieldsToFixMany" xml:space="preserve"><value>pól do poprawy</value></data>
+  <data name="RulesSet" xml:space="preserve"><value>Ustawiono &lt;strong&gt;{0}&lt;/strong&gt; z 7 reguł</value></data>
+  <data name="DropNote" xml:space="preserve"><value>&lt;strong&gt;Pasujące oferty są odrzucane przed rankingiem.&lt;/strong&gt; Model ich nie widzi i nigdy nie trafiają do zestawienia. Oddzielaj wartości przecinkami; zostaw pole puste, jeśli nie chcesz reguły.</value></data>
+  <data name="FiltersSavedNotice" xml:space="preserve"><value>&lt;strong&gt;Zapisano twarde filtry.&lt;/strong&gt; Następne uruchomienie użyje ich jako nowej wersji profilu. Uruchomienie, które już trwa, zachowuje wersję, z którą wystartowało.</value></data>
+  <data name="FiltersRejectedNotice" xml:space="preserve"><value>Nadal obowiązują Twoje wcześniejsze twarde filtry, a wersja profilu się nie zmieniła. Popraw zaznaczone pola i zapisz ponownie.</value></data>
+  <data name="NoProfileYet" xml:space="preserve"><value>Najpierw zapisz swoje preferencje; twarde filtry są dodawane do tego profilu.</value></data>
+  <data name="RuleCompany" xml:space="preserve"><value>Firma</value></data>
+  <data name="RuleSeniority" xml:space="preserve"><value>Poziom</value></data>
+  <data name="RuleContractType" xml:space="preserve"><value>Rodzaj umowy</value></data>
+  <data name="RuleWorkMode" xml:space="preserve"><value>Tryb pracy</value></data>
+  <data name="RuleLocation" xml:space="preserve"><value>Lokalizacja</value></data>
+  <data name="RuleSkill" xml:space="preserve"><value>Umiejętność</value></data>
+  <data name="HintCompany" xml:space="preserve"><value>Dokładne nazwy firm, wielkość liter bez znaczenia.</value></data>
+  <data name="HintSeniority" xml:space="preserve"><value>Na przykład &lt;code&gt;junior, mid&lt;/code&gt;.</value></data>
+  <data name="HintContractType" xml:space="preserve"><value>Odrzucana tylko wtedy, gdy każda umowa podana w ofercie jest tutaj.</value></data>
+  <data name="HintWorkMode" xml:space="preserve"><value>Dowolne z &lt;code&gt;remote&lt;/code&gt;, &lt;code&gt;hybrid&lt;/code&gt;, &lt;code&gt;office&lt;/code&gt; lub &lt;code&gt;on-site&lt;/code&gt;.</value></data>
+  <data name="HintLocation" xml:space="preserve"><value>Odrzucana tylko wtedy, gdy każda lokalizacja podana w ofercie jest tutaj.</value></data>
+  <data name="HintSkill" xml:space="preserve"><value>Odrzucana, gdy oferta wymaga którejkolwiek z nich.</value></data>
+  <data name="EnterAgain" xml:space="preserve"><value>Wpisz wartości ponownie</value></data>
+  <data name="NoRule" xml:space="preserve"><value>Brak reguły</value></data>
+  <data name="SalaryFloor" xml:space="preserve"><value>Minimalne wynagrodzenie</value></data>
+  <data name="Amount" xml:space="preserve"><value>Kwota</value></data>
+  <data name="Currency" xml:space="preserve"><value>Waluta</value></data>
+  <data name="Per" xml:space="preserve"><value>Za</value></data>
+  <data name="PeriodHour" xml:space="preserve"><value>godzinę</value></data>
+  <data name="PeriodDay" xml:space="preserve"><value>dzień</value></data>
+  <data name="PeriodMonth" xml:space="preserve"><value>miesiąc</value></data>
+  <data name="PeriodYear" xml:space="preserve"><value>rok</value></data>
+  <data name="FloorHint" xml:space="preserve"><value>Odrzucana, gdy każde wynagrodzenie w tej walucie i za ten okres kończy się poniżej tej kwoty. Wypełnij wszystkie trzy pola albo żadne.</value></data>
+  <data name="FootRejected" xml:space="preserve"><value>Zapisane filtry się nie zmieniły</value></data>
+  <data name="FootNoRules" xml:space="preserve"><value>Brak reguł: każda oferta trafia do rankingu</value></data>
+  <data name="FootChecked" xml:space="preserve"><value>Sprawdzane przy następnym uruchomieniu</value></data>
+  <data name="SaveHardFilters" xml:space="preserve"><value>Zapisz twarde filtry</value></data>
+  <data name="ErrorEmptyValue" xml:space="preserve"><value>Wartość między dwoma przecinkami jest pusta. Usuń zbędny przecinek.</value></data>
+  <data name="ErrorUnknownWorkMode" xml:space="preserve"><value>Nieznany tryb pracy. Użyj remote, hybrid, office lub on-site.</value></data>
+  <data name="ErrorPartialSalaryFloor" xml:space="preserve"><value>Wypełnij kwotę, walutę i okres albo zostaw wszystkie trzy puste.</value></data>
+  <data name="ErrorSalaryAmount" xml:space="preserve"><value>Kwota nie jest liczbą równą co najmniej 0. Użyj cyfr i kropki, np. 180.50.</value></data>
+  <data name="ErrorSalaryCurrency" xml:space="preserve"><value>Waluta nie ma 3 liter, jak PLN.</value></data>
+  <data name="ErrorSalaryPeriod" xml:space="preserve"><value>Okres nie jest jednym z: hour, day, month, year.</value></data>
+  <data name="UsageTitle" xml:space="preserve"><value>Jak radar tego używa</value></data>
+  <data name="FactPreferences" xml:space="preserve"><value>Preferencje</value></data>
+  <data name="FactPreferencesText" xml:space="preserve"><value>Model rankingowy czyta je przy &lt;strong&gt;każdej ofercie&lt;/strong&gt;. Niczego nie odrzucają.</value></data>
+  <data name="FactHardFiltersText" xml:space="preserve"><value>Stosowane &lt;strong&gt;najpierw&lt;/strong&gt;. Pasująca oferta nie jest oceniana ani pokazywana.</value></data>
+  <data name="FactRunReport" xml:space="preserve"><value>Raport z uruchomienia</value></data>
+  <data name="FactRunReportText" xml:space="preserve"><value>Każde uruchomienie liczy oferty odrzucone przez filtry i podaje ich identyfikatory, nic więcej.</value></data>
+  <data name="FactVersions" xml:space="preserve"><value>Wersje</value></data>
+  <data name="FactVersionsText" xml:space="preserve"><value>Zmiana któregokolwiek tworzy nową wersję. Uruchomienie, które już wystartowało, zachowuje swoją wersję.</value></data>
+  <data name="FactPrivacy" xml:space="preserve"><value>Prywatność</value></data>
+  <data name="FactPrivacyText" xml:space="preserve"><value>Przechowywane tylko w Twojej bazie danych. Nigdy nie trafiają do logów ani śladów.</value></data>
+</root>

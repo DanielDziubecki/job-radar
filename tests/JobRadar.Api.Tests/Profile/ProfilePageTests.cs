@@ -62,6 +62,7 @@ public sealed partial class ProfilePageTests(PostgresContainerFixture postgres) 
     public async Task TheOwnerSeesAnEmptyBoxSavesPreferencesAndSeesThemAgainStoredWithTheCanonicalVersion()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google);
         var browser = new TestBrowser(CreateClient(factory));
@@ -114,6 +115,7 @@ public sealed partial class ProfilePageTests(PostgresContainerFixture postgres) 
     public async Task OverlongAndBlankSavesAreRejectedWithTheirOwnMessageLeaveTheRowAndNeverExportTheCanary()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var canary = TelemetryCanary.Create();
         await SeedAsync(db, "Fictional saved preferences.");
         var before = Assert.Single(await RowsAsync(db));
@@ -139,6 +141,7 @@ public sealed partial class ProfilePageTests(PostgresContainerFixture postgres) 
             var blankPage = await blank.Content.ReadAsStringAsync();
             Assert.Equal(HttpStatusCode.OK, tooLong.StatusCode);
             Assert.Contains("Too long: 8,001 characters. Keep it to 8,000 or fewer.", tooLongPage, StringComparison.Ordinal);
+            Assert.Contains("<strong>8,001</strong> of 8,000 characters", tooLongPage, StringComparison.Ordinal);
             Assert.Contains("Nothing was saved.", tooLongPage, StringComparison.Ordinal);
             Assert.Equal(HttpStatusCode.OK, blank.StatusCode);
             Assert.Contains("Write at least a few words; blank text can&#x27;t be saved.", blankPage, StringComparison.Ordinal);
@@ -165,6 +168,7 @@ public sealed partial class ProfilePageTests(PostgresContainerFixture postgres) 
     public async Task WithTheGuardClosedTheOwnerSeesTheLockedPageWith503WithoutTheStoredTextAndASaveIsRefusedWith403()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var canary = TelemetryCanary.Create();
         await SeedAsync(db, $"Fictional saved preferences {canary}");
         var before = Assert.Single(await RowsAsync(db));
@@ -231,6 +235,185 @@ public sealed partial class ProfilePageTests(PostgresContainerFixture postgres) 
         }
 
         Assert.Equal("Fictional saved preferences " + canary.Value, Assert.Single(await RowsAsync(db)).Preferences);
+        Assert.Empty(sql.Commands);
+    }
+
+    // ---- #231: /profile in Polish ----------------------------------------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithPolishChosenTheEmptyProfileShowsItsHeadingsLabelsHintsAndButtonsInPolish()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "pl");
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var get = await browser.GetAsync("/profile");
+        var page = WebUtility.HtmlDecode(await get.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.OK, get.StatusCode);
+        var limit = 8000.ToString("N0", ProfileTexts.Polish);
+        foreach (var expected in new[]
+        {
+            ProfileTexts.Pl("EyebrowNotSet") + "</p>",
+            "<h1>" + ProfileTexts.Pl("Headline") + "</h1>",
+            ProfileTexts.Pl("Lead"),
+            ">" + ProfileTexts.Pl("PreferencesLabel") + "</label>",
+            ProfileTexts.Pl("PreferencesHint"),
+            "placeholder=\"" + ProfileTexts.Pl("PreferencesPlaceholder") + "\"",
+            ProfileTexts.Pl("UpToCharacters", limit),
+            ">" + ProfileTexts.Pl("SavePreferences") + "</button>",
+            "<h2 id=\"filters-title\">" + ProfileTexts.Pl("HardFilters") + "</h2>",
+            ProfileTexts.Pl("DropNote"),
+            ProfileTexts.Pl("RuleCompany"), ProfileTexts.Pl("HintCompany"),
+            ProfileTexts.Pl("RuleWorkMode"), ProfileTexts.Pl("HintWorkMode"),
+            ProfileTexts.Pl("SalaryFloor"), ProfileTexts.Pl("FloorHint"),
+            ">" + ProfileTexts.Pl("Amount") + "</label>", ">" + ProfileTexts.Pl("Currency") + "</label>", ">" + ProfileTexts.Pl("Per") + "</label>",
+            "placeholder=\"" + ProfileTexts.Pl("NoRule") + "\"",
+            ProfileTexts.Pl("FootNoRules"),
+            ">" + ProfileTexts.Pl("SaveHardFilters") + "</button>",
+            ProfileTexts.Pl("UsageTitle"), ProfileTexts.Pl("FactPrivacyText"),
+        })
+        {
+            Assert.Contains(expected, page, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("Ustawiono <strong>0</strong> z 7 reguł", page, StringComparison.Ordinal);
+        Assert.Contains("Do <strong>8\u00a0000</strong> znaków", page, StringComparison.Ordinal);
+        foreach (var english in new[] { "Tell the radar", "Save preferences", "Save hard filters", "Matching offers are dropped before ranking.", "How the radar uses this", "What I'm looking for", "No rule" })
+        {
+            Assert.DoesNotContain(english, page, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithPolishChosenTheSavedProfileShowsPolishCountsAndStampAndTheStoredTextUnchanged()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "pl");
+        var stored = "Zmyślone preferencje: zespół „produktowy”, praca zdalna, żadnych nadgodzin. " + new string('ą', 1200);
+        await SeedAsync(db, stored);
+        var row = Assert.Single(await RowsAsync(db));
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var get = await browser.GetAsync("/profile");
+        var raw = await get.Content.ReadAsStringAsync();
+        var page = WebUtility.HtmlDecode(raw);
+
+        Assert.Equal(HttpStatusCode.OK, get.StatusCode);
+        var pl = ProfileTexts.Polish;
+        Assert.Contains(ProfileTexts.Pl("EyebrowSaved") + "</p>", page, StringComparison.Ordinal);
+        Assert.Contains(ProfileTexts.Pl("CharactersOf", stored.Length.ToString("N0", pl), 8000.ToString("N0", pl)), page, StringComparison.Ordinal);
+        Assert.Contains("<strong>1\u00a0276</strong> z 8\u00a0000 znaków", page, StringComparison.Ordinal);
+        var stamp = DateTime.SpecifyKind(row.UpdatedAt, DateTimeKind.Utc).ToString("d MMM yyyy, HH:mm", pl) + " UTC";
+        Assert.Contains(ProfileTexts.Pl("LastSaved") + " <span class=\"mono\">" + stamp + "</span>", page, StringComparison.Ordinal);
+        Assert.Contains(ProfileTexts.Pl("SavedNotice"), page, StringComparison.Ordinal);
+        Assert.Equal(stored, WebUtility.HtmlDecode(TextareaContent(raw)));
+        Assert.DoesNotContain("Profile · Saved", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("Last saved", page, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithPolishChosenOverlongAndBlankSavesShowPolishMessagesWithPolishCountsAndLeaveTheRow()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "pl");
+        var canary = TelemetryCanary.Create();
+        await SeedAsync(db, "Zmyślone zapisane preferencje.");
+        var before = Assert.Single(await RowsAsync(db));
+        await using var otlp = new OtlpTestReceiver();
+        await using var google = new FakeGoogle();
+        HttpResponseMessage tooLong;
+        HttpResponseMessage blank;
+        using var output = new CapturedConsole();
+        await using (var factory = CreateFactory(db, google, otlp: otlp))
+        {
+            var browser = new TestBrowser(CreateClient(factory));
+            await GoogleSignIn.SignInOwnerAsync(browser, google);
+            var token = await AntiforgeryTokenAsync(browser, "/profile");
+            var overlong = canary.Value + new string('x', 8001 - canary.Value.Length);
+            tooLong = await browser.PostFormAsync("/profile", [new("__RequestVerificationToken", token), new("Preferences", overlong)]);
+            blank = await browser.PostFormAsync("/profile", [new("__RequestVerificationToken", token), new("Preferences", " \r\n\t ")]);
+        }
+
+        var pl = ProfileTexts.Polish;
+        var tooLongMessage = ProfileTexts.Pl("TooLong", 8001.ToString("N0", pl), 8000.ToString("N0", pl));
+        using (tooLong)
+        using (blank)
+        {
+            var tooLongPage = WebUtility.HtmlDecode(await tooLong.Content.ReadAsStringAsync());
+            var blankPage = WebUtility.HtmlDecode(await blank.Content.ReadAsStringAsync());
+            Assert.Equal(HttpStatusCode.OK, tooLong.StatusCode);
+            Assert.Contains(tooLongMessage, tooLongPage, StringComparison.Ordinal);
+            Assert.Contains("Za długi: 8\u00a0001 znaków. Zmieść się w 8\u00a0000 lub mniej.", tooLongPage, StringComparison.Ordinal);
+            Assert.Contains("<strong>" + ProfileTexts.Pl("NothingSaved") + "</strong> " + ProfileTexts.Pl("EarlierStillUsed") + " " + ProfileTexts.Pl("ShortenAndSave"), tooLongPage, StringComparison.Ordinal);
+            Assert.Contains(ProfileTexts.Pl("EyebrowNotSaved"), tooLongPage, StringComparison.Ordinal);
+            var stamp = DateTime.SpecifyKind(before.UpdatedAt, DateTimeKind.Utc).ToString("d MMM yyyy, HH:mm", pl) + " UTC";
+            Assert.Contains(ProfileTexts.Pl("LastSaved") + " <span class=\"mono\">" + stamp + "</span>" + ProfileTexts.Pl("Unchanged"), tooLongPage, StringComparison.Ordinal);
+            Assert.DoesNotContain("Too long", tooLongPage, StringComparison.Ordinal);
+            Assert.DoesNotContain("Nothing was saved", tooLongPage, StringComparison.Ordinal);
+            Assert.Equal(HttpStatusCode.OK, blank.StatusCode);
+            Assert.Contains(ProfileTexts.Pl("Blank"), blankPage, StringComparison.Ordinal);
+            Assert.Contains("<strong>" + ProfileTexts.Pl("NothingSaved") + "</strong>", blankPage, StringComparison.Ordinal);
+            Assert.DoesNotContain("Za długi", blankPage, StringComparison.Ordinal);
+            Assert.DoesNotContain("blank text", blankPage, StringComparison.Ordinal);
+        }
+
+        var after = Assert.Single(await RowsAsync(db));
+        Assert.Equal((before.Preferences, before.Version, before.UpdatedAt), (after.Preferences, after.Version, after.UpdatedAt));
+        Assert.True(
+            await otlp.WaitUntilAsync(r => RejectedLogs(r).Any(l => l.Attributes["Reason"].Text == "too_long")),
+            "the 'profile save rejected' log never reached OTLP");
+        var rejected = Assert.Single(RejectedLogs(otlp.Requests), l => l.Attributes["Reason"].Text == "too_long");
+        Assert.Equal("8001", rejected.Attributes["Length"].Text);
+        canary.AssertAbsentFrom(otlp);
+        canary.AssertAbsentFrom(output);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithPolishChosenAndTheGuardClosedTheLockedPageIsPolishWithTheSameStatusesAndNoOwnerProfileSql()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "pl");
+        var canary = TelemetryCanary.Create();
+        await SeedAsync(db, $"Zmyślone preferencje {canary}");
+        var sql = new OwnerProfileSqlRecorder();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, sql, railway: FixedEnvironmentVariables.Production());
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await AntiforgeryTokenAsync(browser, "/digests/latest");
+
+        using var get = await browser.GetAsync("/profile");
+        var page = WebUtility.HtmlDecode(await get.Content.ReadAsStringAsync());
+        using var post = await browser.PostFormAsync("/profile", [new("__RequestVerificationToken", token), new("Preferences", "Zmyślony zamiennik.")]);
+        var refused = WebUtility.HtmlDecode(await post.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, get.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, post.StatusCode);
+        foreach (var body in new[] { page, refused })
+        {
+            Assert.Contains(ProfileTexts.Pl("EyebrowLocked"), body, StringComparison.Ordinal);
+            Assert.Contains("<h1>" + ProfileTexts.Pl("LockedHeadline") + "</h1>", body, StringComparison.Ordinal);
+            Assert.Contains(ProfileTexts.Pl("LockedLead"), body, StringComparison.Ordinal);
+            Assert.Contains(ProfileTexts.Pl("LockedPanelText"), body, StringComparison.Ordinal);
+            Assert.Contains(">" + ProfileTexts.Pl("BackToHome") + "</a>", body, StringComparison.Ordinal);
+            Assert.Contains(ProfileTexts.Pl("WhyLocked"), body, StringComparison.Ordinal);
+            Assert.DoesNotContain(LockedHeadline, body, StringComparison.Ordinal);
+            Assert.DoesNotContain("Back to home", body, StringComparison.Ordinal);
+            Assert.DoesNotContain(canary.Value, body, StringComparison.Ordinal);
+            Assert.DoesNotContain("<textarea", body, StringComparison.Ordinal);
+        }
+
         Assert.Empty(sql.Commands);
     }
 
