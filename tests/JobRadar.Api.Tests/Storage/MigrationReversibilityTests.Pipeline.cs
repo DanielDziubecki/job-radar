@@ -1,4 +1,5 @@
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Ingestion;
 using JobRadar.Core.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -11,6 +12,166 @@ namespace JobRadar.Api.Tests.Storage;
 /// <summary>The scheduler, the offer sources and the cost approvals.</summary>
 public sealed partial class MigrationReversibilityTests
 {
+    // ---- #290 AC1–AC4, AC7: AddSourceFilters turns board-source filters into saved filters and reverts cleanly ----
+
+    private const string SameSentence = "Remote .NET, B2B";
+
+    private static readonly string[] SourceFilterColumns = ["id int8 NO", "name varchar NO", "sentence text NO", "criteria jsonb NO", "created_at timestamptz NO", "updated_at timestamptz NO"];
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AddSourceFiltersMergesBoardSourcesWithTheSameFilterAndRevertsWithNoDataLost()
+    {
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddAppSettings");
+        Assert.Equal(AppSettingsTables, await AllAppTablesAsync(connectionString));
+        await SeedEveryTableBeforeSourceFiltersAsync(connectionString);
+        var justJoinIt = await InsertSourceAsync(connectionString, "JJ remote", "src-aaaaaaaaaaa1", "JustJoinIt", SameSentence,
+            """{"criteria": [{"id": "c1", "kind": "Skill", "description": ".NET", "salary": null, "boardField": {"name": "categories", "value": "net", "coversFully": true}}, {"id": "c2", "kind": "Contract", "description": "B2B", "salary": null, "boardField": null}]}""");
+        var noFluff = await InsertSourceAsync(connectionString, "NFJ remote", "src-aaaaaaaaaaa2", "NoFluffJobs", SameSentence,
+            """{"criteria": [{"id": "c1", "kind": "Skill", "description": ".NET", "salary": null, "boardField": {"name": "technology", "value": ".net", "coversFully": false}}, {"id": "c2", "kind": "Contract", "description": "B2B", "salary": null, "boardField": {"name": "employment", "value": "b2b", "coversFully": true}}]}""");
+        var other = await InsertSourceAsync(connectionString, "JJ python", "src-aaaaaaaaaaa3", "JustJoinIt", "Python in Kraków",
+            """{"criteria": [{"id": "c1", "kind": "Skill", "description": "Python", "salary": null, "boardField": null}]}""");
+        var rss = await InsertSourceAsync(connectionString, "Feed", "src-aaaaaaaaaaa4", "Rss", SameSentence,
+            """{"criteria": [{"id": "c1", "kind": "Skill", "description": ".NET", "salary": null, "boardField": null}]}""");
+        var noFilter = await InsertSourceAsync(connectionString, "JJ all", "src-aaaaaaaaaaa5", "JustJoinIt", null,
+            """{"criteria": [{"id": "c1", "kind": "Skill", "description": ".NET", "salary": null, "boardField": null}]}""");
+        var noCriteria = await InsertSourceAsync(connectionString, "NFJ plain", "src-aaaaaaaaaaa6", "NoFluffJobs", SameSentence, null);
+        var rowsBefore = await EveryRowBeforeSourceFiltersAsync(connectionString);
+        var sourcesBefore = await RowsAsync(connectionString, "SELECT to_jsonb(s)::text FROM offer_sources s ORDER BY id");
+        var schemaBefore = await SchemaColumnsAsync(connectionString);
+
+        await MigrateToAsync(connectionString, "AddSourceFilters");
+
+        // AC1: two saved filters, named by their lowest source id, with the sources' sentence and criteria minus board fields.
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(SourceFilterColumns, await RowsAsync(connectionString,
+            "SELECT column_name || ' ' || udt_name || ' ' || is_nullable FROM information_schema.columns "
+            + "WHERE table_schema = 'public' AND table_name = 'source_filters' ORDER BY ordinal_position"));
+        await AssertTwoSavedFiltersAsync(connectionString, justJoinIt, noFluff, other);
+        // AC3: the RSS source and the board sources without a filter or criteria point to none.
+        foreach (var id in new[] { rss, noFilter, noCriteria })
+        {
+            Assert.Equal(["null"], await RowsAsync(connectionString, $"SELECT coalesce(filter_id::text, 'null') FROM offer_sources WHERE id = {id}"));
+        }
+
+        // AC2: every source row is unchanged apart from filter_id.
+        Assert.Equal(sourcesBefore, await RowsAsync(connectionString, "SELECT (to_jsonb(s) - 'filter_id')::text FROM offer_sources s ORDER BY id"));
+        Assert.Equal(rowsBefore, await EveryRowBeforeSourceFiltersAsync(connectionString, withoutFilterId: true));
+
+        // AC7: a saved filter a source uses can't be deleted in SQL.
+        var restricted = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(connectionString, "DELETE FROM source_filters;"));
+        Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, restricted.SqlState);
+
+        // AC4: Down drops only filter_id and source_filters; every other row and the schema are as before Up.
+        await MigrateToAsync(connectionString, "AddAppSettings");
+
+        Assert.Equal(AppSettingsTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowBeforeSourceFiltersAsync(connectionString));
+        Assert.Equal(sourcesBefore, await RowsAsync(connectionString, "SELECT to_jsonb(s)::text FROM offer_sources s ORDER BY id"));
+
+        await MigrateToAsync(connectionString, "AddSourceFilters");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        await AssertTwoSavedFiltersAsync(connectionString, justJoinIt, noFluff, other);
+        Assert.Equal(rowsBefore, await EveryRowBeforeSourceFiltersAsync(connectionString, withoutFilterId: true));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ASavedFilterThatASourceUsesCannotBeDeletedInSql()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        await ExecuteAsync(connectionString,
+            """INSERT INTO source_filters (id, name, sentence, criteria, created_at, updated_at) VALUES (7, 'Filter 1', 'Remote', '{"criteria": []}', now(), now());""");
+        await ExecuteAsync(connectionString,
+            "INSERT INTO offer_sources (display_name, archive_key, kind, url, filter, enabled, created_at, updated_at, filter_id) "
+            + "VALUES ('Board', 'src-bbbbbbbbbbb1', 'JustJoinIt', 'https://example.test/api', 'Remote', true, now(), now(), 7);");
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(connectionString, "DELETE FROM source_filters WHERE id = 7;"));
+
+        Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, error.SqlState);
+        Assert.Equal(["1"], await RowsAsync(connectionString, "SELECT count(*)::text FROM source_filters"));
+    }
+
+    private static async Task AssertTwoSavedFiltersAsync(string connectionString, long justJoinIt, long noFluff, long other)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        var filters = await context.SourceFilters.AsNoTracking().OrderBy(f => f.Name).ToListAsync();
+        Assert.Equal(["Filter 1", "Filter 2"], filters.Select(f => f.Name));
+        var shared = filters[0];
+        var single = filters[1];
+        Assert.Equal(SameSentence, shared.Sentence);
+        Assert.Equal(
+            new SourceCriteria([new SourceCriterion("c1", SourceCriterionKind.Skill, ".NET"), new SourceCriterion("c2", SourceCriterionKind.Contract, "B2B")]),
+            SourceCriteria.FromJson(shared.Criteria));
+        Assert.Equal("Python in Kraków", single.Sentence);
+        Assert.Equal(new SourceCriteria([new SourceCriterion("c1", SourceCriterionKind.Skill, "Python")]), SourceCriteria.FromJson(single.Criteria));
+        var links = await context.OfferSources.AsNoTracking().ToDictionaryAsync(s => s.Id, s => s.FilterId);
+        Assert.Equal(shared.Id, links[justJoinIt]);
+        Assert.Equal(shared.Id, links[noFluff]);
+        Assert.Equal(single.Id, links[other]);
+    }
+
+    private static async Task<long> InsertSourceAsync(string connectionString, string name, string archiveKey, string kind, string? filter, string? criteria)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "INSERT INTO offer_sources (display_name, archive_key, kind, url, filter, enabled, created_at, updated_at, last_run_at, last_status, offers_read, failure_reason, criteria, run_requested_at) "
+            + "VALUES (@name, @key, @kind, 'https://example.test/api', @filter, true, now() - interval '2 days', now() - interval '1 day', now(), 'Failed', 3, 'http_error', @criteria::jsonb, now()) RETURNING id",
+            connection);
+        command.Parameters.AddWithValue("name", name);
+        command.Parameters.AddWithValue("key", archiveKey);
+        command.Parameters.AddWithValue("kind", kind);
+        command.Parameters.AddWithValue("filter", (object?)filter ?? DBNull.Value);
+        command.Parameters.AddWithValue("criteria", (object?)criteria ?? DBNull.Value);
+        return Assert.IsType<long>(await command.ExecuteScalarAsync());
+    }
+
+    /// <summary>A row in every table AddAppSettings leaves, so Up and Down can be shown to keep them.</summary>
+    private static async Task SeedEveryTableBeforeSourceFiltersAsync(string connectionString)
+    {
+        await SeedEveryTableWithSearchEmbeddingsAsync(connectionString);
+        await SeedProfileEmbeddingAsync(connectionString);
+        await ExecuteAsync(connectionString, "UPDATE pipeline_scheduler SET paused = true, last_run_started_at = now();");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO owner_material (kind, title, body, updated_at) VALUES ('Project', 'Fictional project.', 'Fictional project body.', now());");
+        await ExecuteAsync(connectionString,
+            "INSERT INTO cv_versions (offer_id, upload_id, status, source_text, queued_at) "
+            + "SELECT 1, upload_id, 'Generating', 'Fictional text.', now() FROM owner_cv;");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO material_chunks (source_kind, source_id, ordinal, text, text_hash, model, embedding, embedded_at) "
+            + $"VALUES ('Cv', 1, 0, 'Fictional CV chunk.', '{new string('a', 64)}', 'test/embedding-model', '{{0.5,0.25}}', now());");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO offer_criteria_checks (raw_offer_id, content_hash, outcome, verdicts, reason_code, cost_usd, checked_at) "
+            + """VALUES (1, repeat('a', 64), 'Dropped', '[{"criterion": "c1", "verdict": "fails", "probability": 0.9}]', 'fails', 0.00004, now());""");
+        await ExecuteAsync(connectionString, "INSERT INTO app_settings (id, language, updated_at) VALUES (1, 'en', now());");
+    }
+
+    /// <summary>
+    /// Every column of every row of every table but source_filters, read from the catalog so no table AddSourceFilters
+    /// must keep is missed. offer_sources' filter_id is left out when asked.
+    /// </summary>
+    private static async Task<List<string>> EveryRowBeforeSourceFiltersAsync(string connectionString, bool withoutFilterId = false)
+    {
+        var tables = await RowsAsync(
+            connectionString,
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' "
+            + "AND table_name NOT IN ('__EFMigrationsHistory', 'source_filters') ORDER BY table_name");
+        Assert.Equal(AppSettingsTables, tables);
+        var queries = tables.Select(t => t == "offer_sources" && withoutFilterId
+            ? $"SELECT '{t} ' || (to_jsonb(x) - 'filter_id')::text FROM {t} x"
+            : $"SELECT '{t} ' || to_jsonb(x)::text FROM {t} x");
+        var rows = await RowsAsync(connectionString, string.Join(" UNION ALL ", queries) + " ORDER BY 1");
+        Assert.True(rows.Count > tables.Count, "every table has a seeded row");
+        return rows;
+    }
+
     // ---- M1-T11 AC13: AddCostApprovals reverts and re-applies without touching the older tables -----------
 
     [Fact]

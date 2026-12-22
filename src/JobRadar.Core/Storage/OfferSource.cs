@@ -105,6 +105,12 @@ public sealed class OfferSource
     /// <summary>The confirmed criteria as opaque JSON text, or null for a source without criteria.</summary>
     public string? Criteria { get; private set; }
 
+    /// <summary>
+    /// The saved filter (<c>source_filters</c>) this source uses, or null. The source keeps its own
+    /// <see cref="Filter"/> and <see cref="Criteria"/> copy, board fields included, which the adapters read.
+    /// </summary>
+    public long? FilterId { get; private set; }
+
     /// <summary>When the owner asked for this source to run now, in UTC; null when no request is pending.</summary>
     public DateTimeOffset? RunRequestedAt { get; private set; }
 
