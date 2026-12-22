@@ -261,8 +261,8 @@ public sealed partial class MigrationReversibilityTests
 
         await MigrateToAsync(connectionString, "AddApplicationHelperSubmits");
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(HelperSubmitsTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(25, await HistoryCountAsync(connectionString));
         var schemaAfter = await SchemaColumnsAsync(connectionString);
         Assert.Equal(schemaBefore, schemaAfter.Where(c => !ApplicationHelperColumns.Contains(c)).ToList());
         Assert.Equal(ApplicationHelperColumns.Order(StringComparer.Ordinal), schemaAfter.Except(schemaBefore).Order(StringComparer.Ordinal));
@@ -280,8 +280,8 @@ public sealed partial class MigrationReversibilityTests
 
         await MigrateToAsync(connectionString, "AddApplicationHelperSubmits");
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(HelperSubmitsTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(25, await HistoryCountAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryRowWithoutHelperAllowanceAsync(connectionString, SourceFiltersTables));
         Assert.Equal(["null"], await RowsAsync(connectionString, "SELECT coalesce(application_helper_submits_per_month::text, 'null') FROM cost_approvals"));
         Assert.Equal(["0"], await RowsAsync(connectionString, "SELECT count(*)::text FROM application_helper_submits"));

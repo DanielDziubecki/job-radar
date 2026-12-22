@@ -174,6 +174,7 @@ public sealed class DatabaseRollbackFixture : IAsyncLifetime
         DELETE FROM owner_material WHERE title = 'Gone';
         INSERT INTO cv_versions (offer_id, upload_id, status, source_text, result_text, evidence, attempts, failure_reason, queued_at, next_attempt_at)
           SELECT o.id, c.upload_id, 'Ready', 'source', 'result', '["Synthetic"]', 1, 'none', now(), now() FROM offers o, owner_cv c WHERE o.id < 3;
+        INSERT INTO cv_tailoring_attempts (offer_id, upload_id, attempt, reserved_at) SELECT offer_id, upload_id, 1, now() FROM cv_versions;
         INSERT INTO profile_embeddings (profile_version, model, text_hash, embedding, embedded_at) VALUES (repeat('d', 64), 'test/model', repeat('a', 64), '[0.1,0.2,0.3]', now());
         INSERT INTO offer_sources (display_name, archive_key, kind, url, filter, enabled, created_at, updated_at, last_run_at, last_status, offers_read, failure_reason, criteria, run_requested_at)
           VALUES ('Feed', 'src-0123456789ab', 'Rss', 'https://example.com/rss', 'dotnet', true, now(), now(), now(), 'Failed', 0, 'http_error', '{"criteria": [{"id": "c1", "text": "Zdalnie\tB2B"}]}', now());

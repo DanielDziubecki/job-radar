@@ -51,7 +51,7 @@ public sealed class CvVersion
     /// <summary>A JSON array of the exact source-text excerpts the result uses, in output order; null unless Ready.</summary>
     public string? Evidence { get; private set; }
 
-    /// <summary>How many paid generation attempts were committed (counted before each call, never undone; at most 3).</summary>
+    /// <summary>How many paid generation attempts were committed (counted before each call, never undone; at most 3); each also has its <c>cv_tailoring_attempts</c> row.</summary>
     public int Attempts { get; private set; }
 
     /// <summary>A fixed reason code when Failed (finally or until the retry); never model output.</summary>
