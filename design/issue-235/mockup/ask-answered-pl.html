@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zapytaj · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="ask.css">
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, strona główna">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="12" cy="12" r="1.75" fill="currentColor"/>
+        </svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Główna">
+        <a href="/digests/latest">Najnowsze</a>
+        <a href="/digests">Archiwum</a>
+        <a href="/profile">Profil</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Materiały</a>
+        <a href="/sources">Źródła</a>
+        <a href="/ask" aria-current="page">Zapytaj</a>
+      </nav>
+      <div class="tools">
+        <form class="lang" method="post" action="/language" aria-label="Język">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <input type="hidden" name="returnUrl" value="/ask">
+          <button type="submit" name="language" value="pl" lang="pl" aria-pressed="true" title="Polski">PL<span class="visually-hidden"> Polski</span></button>
+          <button type="submit" name="language" value="en" lang="en" aria-pressed="false" title="English">EN<span class="visually-hidden"> English</span></button>
+        </form>
+        <div class="session">
+          <span class="who" title="Zalogowano jako">owner.demo@example.test</span>
+          <form method="post" action="/signout">
+            <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+            <button class="btn btn-quiet" type="submit">Wyloguj</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Zapytaj · Odpowiedziano</p>
+        <h1>Zadaj rynkowi <em>pytanie.</em></h1>
+        <p class="lead">Odpowiedzi opierają się na ofertach zapisanych przez radar i linkują do ofert, z których wynikają. Gdy archiwum nie wystarcza do odpowiedzi, radar mówi to wprost.</p>
+
+        <form class="ask" method="post" action="/ask">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <div class="panel">
+            <label class="field-label" for="question">Twoje pytanie</label>
+            <p class="field-hint" id="question-hint">
+              <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 7v4.5M8 4.6v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+              <span>Podaj, co jest ważne: stack, umowa, stawka, miasto, jak świeże oferty. Pytanie nie jest zapisywane i nigdy nie trafia do logów ani śladów.</span>
+            </p>
+            <textarea class="field" id="question" name="Question" rows="4" maxlength="1000" required aria-describedby="question-hint question-limit">Które firmy zatrudniają inżynierów .NET do pracy z LLM na B2B powyżej 200 PLN/h w Warszawie?</textarea>
+            <div class="editor-foot">
+              <span class="count" id="question-limit"><strong>94</strong> z 1&nbsp;000 znaków</span>
+              <button class="btn btn-primary" type="submit">Zapytaj ponownie</button>
+            </div>
+          </div>
+        </form>
+
+        <section class="answer" aria-labelledby="answer-title">
+          <p class="answer-head" id="answer-title">Odpowiedź</p>
+          <!-- The model's text, shown as returned (English until #237). -->
+          <p class="answer-text" lang="en">Two companies posted matching offers in the last 30 days: a .NET backend with LLM or retrieval work, B2B, at least 200 PLN per hour, in Warsaw or hybrid from Warsaw. Northwind Analytics pays the most, up to 260 PLN per hour; Contoso Labs tops out at 240. The rates in the table are computed from the archive.</p>
+
+          <h2 id="sources-title">Źródła</h2>
+          <ol class="sources" aria-labelledby="sources-title">
+            <li>
+              <div>
+                <a class="source-title" href="https://jobs.example.test/offers/northwind-senior-dotnet-ai-platform-engineer">Senior .NET Engineer, AI Platform and Retrieval Services (hybrid, Warsaw) · Northwind Analytics</a>
+                <span class="source-url">jobs.example.test/offers/northwind-senior-dotnet-ai-platform-engineer</span>
+              </div>
+            </li>
+            <li>
+              <div>
+                <a class="source-title" href="https://jobs.example.test/offers/contoso-llm-backend-dotnet">Programista backend LLM (.NET) · Contoso Labs</a>
+                <span class="source-url">jobs.example.test/offers/contoso-llm-backend-dotnet</span>
+              </div>
+            </li>
+            <li class="unlinked">
+              <div>
+                <span class="source-title">AI Integration Engineer · Fabrikam Logistics</span><span class="unlinked-tag">bez linku</span>
+                <span class="source-url">javascript:void(0)</span>
+              </div>
+            </li>
+          </ol>
+
+          <h2>Wyliczone z archiwum</h2>
+          <!-- The table's title, columns and cells come from Core as they are today (not translated in #235). -->
+          <figure class="result">
+            <div class="result-scroll" role="region" aria-labelledby="result-1" tabindex="0">
+              <table lang="en">
+                <caption id="result-1">Matching offers</caption>
+                <thead>
+                  <tr><th scope="col">Company</th><th scope="col">Offers</th><th scope="col">Min PLN/h</th><th scope="col">Max PLN/h</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td>Northwind Analytics</td><td>2</td><td>210</td><td>260</td></tr>
+                  <tr><td>Contoso Labs</td><td>1</td><td>200</td><td>240</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </figure>
+        </section>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+            <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
+            <line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/>
+            <circle class="blip" cx="24" cy="24" r="2.5"/>
+          </svg>
+          <span class="panel-label" id="usage-title">Jak powstają odpowiedzi</span>
+        </div>
+        <dl class="facts">
+          <div>
+            <dt>Źródła</dt>
+            <dd>Każde twierdzenie linkuje do <strong>ofert</strong>, z których pochodzi. Źródło bez adresu w sieci jest wymienione, ale bez linku.</dd>
+          </div>
+          <div>
+            <dt>Liczby</dt>
+            <dd>Liczby i mediany są wyliczane z archiwum i pokazane w tabeli, nigdy szacowane.</dd>
+          </div>
+          <div>
+            <dt>Bez zgadywania</dt>
+            <dd>Gdy archiwum zawiera za mało ofert, odpowiedź brzmi <strong>Za mało danych</strong>.</dd>
+          </div>
+          <div>
+            <dt>Prywatność</dt>
+            <dd>Twoje pytanie nie jest zapisywane i nigdy nie trafia do logów ani śladów.</dd>
+          </div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · prywatny, jeden właściciel</div>
+  </footer>
+</body>
+</html>
