@@ -1837,7 +1837,7 @@ h1 { overflow-wrap: break-word; hyphens: manual; }
 /* Running…: the one moving thing on the page; a radar sweep drawn in CSS, still when motion is reduced */
 .source .fetch-running { border-color: var(--color-accent); background: var(--color-accent-soft); }
 .fetch-running .fetch-label { color: var(--color-accent-strong); }
-.sweep {
+.fetch-label .sweep {
   position: relative;
   flex: none;
   width: var(--space-md);
@@ -1848,7 +1848,7 @@ h1 { overflow-wrap: break-word; hyphens: manual; }
   animation: sweep 1.6s linear infinite;
 }
 @keyframes sweep { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .sweep { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .fetch-label .sweep { animation: none; } }
 
 .source-actions { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: var(--space-sm); }
 .source-actions form { margin: 0; }
