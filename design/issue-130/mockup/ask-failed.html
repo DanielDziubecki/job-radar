@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ask · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="ask.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, home">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="12" cy="12" r="1.75" fill="currentColor"/>
+        </svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Main">
+        <a href="/digests/latest">Latest</a>
+        <a href="/digests">Archive</a>
+        <a href="/profile">Profile</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Material</a>
+        <a href="/sources">Sources</a>
+        <a href="/ask" aria-current="page">Ask</a>
+      </nav>
+      <div class="session">
+        <span class="who" title="Signed in as">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Sign out</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>Ask · Not answered</p>
+        <h1>Ask the market <em>a question.</em></h1>
+        <p class="lead">Answers come from the offers the radar has stored, with links to the offers they rest on. When the archive can't back an answer, it says so.</p>
+
+        <form class="ask" method="post" action="/ask">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <div class="panel">
+            <label class="field-label" for="question">Your question</label>
+            <p class="field-hint" id="question-hint">
+              <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 7v4.5M8 4.6v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+              <span>Name what matters: stack, contract, rate, city, how recent. The question is not stored and never written to logs or traces.</span>
+            </p>
+            <textarea class="field" id="question" name="Question" rows="4" maxlength="1000" required aria-describedby="question-hint question-limit">What is the median B2B rate for senior .NET engineers with LLM experience in Kraków over the last 60 days?</textarea>
+            <div class="editor-foot">
+              <span class="count" id="question-limit"><strong>107</strong> of 1,000 characters</span>
+              <button class="btn btn-primary" type="submit">Ask again</button>
+            </div>
+          </div>
+        </form>
+
+        <div class="notice notice-stop failure" role="alert">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/>
+            <circle cx="12" cy="12" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-dasharray="2 2.5"/>
+            <path d="M12 7.5v5M12 15.6v.1" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+          </svg>
+          <div class="failure-body">
+            <p class="failure-title"><strong>The answer service failed.</strong> No answer this time.</p>
+            <p class="failure-text">Your question was not stored or logged. Ask again in a minute; if it keeps failing, the error type below tells where to look.</p>
+            <dl class="failure-type">
+              <dt>Error type</dt>
+              <dd><code>LlmRequestFailedException</code></dd>
+            </dl>
+          </div>
+        </div>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+            <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
+            <line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/>
+            <circle class="blip" cx="24" cy="24" r="2.5"/>
+          </svg>
+          <span class="panel-label" id="usage-title">How answers work</span>
+        </div>
+        <dl class="facts">
+          <div>
+            <dt>Sources</dt>
+            <dd>Every claim links to <strong>the offers</strong> it comes from.</dd>
+          </div>
+          <div>
+            <dt>Numbers</dt>
+            <dd>Counts and medians are computed from the archive, shown as a table, never estimated.</dd>
+          </div>
+          <div>
+            <dt>No guess</dt>
+            <dd>When the archive holds too little, the answer is <strong>Not enough data</strong>.</dd>
+          </div>
+          <div>
+            <dt>Privacy</dt>
+            <dd>Your question is not stored and never written to logs or traces.</dd>
+          </div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · private, single owner</div>
+  </footer>
+</body>
+</html>
