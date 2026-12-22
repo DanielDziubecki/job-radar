@@ -11,12 +11,21 @@ public static class CriteriaDropRule
     /// <see cref="CriterionAnswer.Fails"/> with a 'fails' probability at or above <paramref name="dropProbability"/>.
     /// Meets, unclear and refused verdicts never drop, and an empty list is not a drop.
     /// </summary>
-    public static bool IsDrop(IEnumerable<CriterionVerdict> verdicts, double dropProbability)
+    public static bool IsDrop(IEnumerable<CriterionVerdict> verdicts, double dropProbability) =>
+        DroppingCriteria(verdicts, dropProbability).Count > 0;
+
+    /// <summary>
+    /// The ids of the criteria that drop the offer under <see cref="IsDrop"/>, in verdict order; empty when it is kept.
+    /// </summary>
+    public static IReadOnlyList<string> DroppingCriteria(IEnumerable<CriterionVerdict> verdicts, double dropProbability)
     {
         ArgumentNullException.ThrowIfNull(verdicts);
-        return verdicts.Any(v => v.Status == CriterionVerdictStatus.Answered
-            && v.Answer == CriterionAnswer.Fails
-            && v.Probabilities is { } probabilities
-            && probabilities.Fails >= dropProbability);
+        return verdicts
+            .Where(v => v.Status == CriterionVerdictStatus.Answered
+                && v.Answer == CriterionAnswer.Fails
+                && v.Probabilities is { } probabilities
+                && probabilities.Fails >= dropProbability)
+            .Select(v => v.CriterionId)
+            .ToList();
     }
 }

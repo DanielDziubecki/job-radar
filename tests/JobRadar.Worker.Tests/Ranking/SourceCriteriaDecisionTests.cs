@@ -154,4 +154,36 @@ public sealed class SourceCriteriaDecisionTests
         Assert.False(empty.RejectedByFloor);
         Assert.Empty(empty.Marks);
     }
+
+    // ---- #247: the public salary-floor comparison the criteria-judge eval uses ----
+
+    [Fact]
+    public void CompareFloorFailsWhenEveryRangeInTheFloorsCurrencyIsBelowItAfterConversion()
+    {
+        var check = SourceCriteriaDecision.CompareFloor([B2B(760m, 760m, "PLN", SalaryPeriod.Day), B2B(90m, null, "PLN", SalaryPeriod.Hour)], new SalaryFloor(100m, "PLN", SalaryPeriod.Hour));
+
+        Assert.Equal(SalaryFloorCheck.Fails, check);
+    }
+
+    [Fact]
+    public void CompareFloorMeetsWhenOneRangeInTheFloorsCurrencyReachesIt()
+    {
+        var check = SourceCriteriaDecision.CompareFloor([B2B(90m, 95m, "PLN", SalaryPeriod.Hour), B2B(16_000m, 16_000m, "PLN", SalaryPeriod.Month)], new SalaryFloor(100m, "PLN", SalaryPeriod.Hour));
+
+        Assert.Equal(SalaryFloorCheck.Meets, check);
+    }
+
+    [Fact]
+    public void CompareFloorIsUnclearWhenNoRangeHasTheFloorsCurrency()
+    {
+        var check = SourceCriteriaDecision.CompareFloor([B2B(10m, 20m, "EUR", SalaryPeriod.Hour)], new SalaryFloor(100m, "PLN", SalaryPeriod.Hour));
+
+        Assert.Equal(SalaryFloorCheck.Unclear, check);
+    }
+
+    [Fact]
+    public void CompareFloorIsUnclearWithoutAnyRange()
+    {
+        Assert.Equal(SalaryFloorCheck.Unclear, SourceCriteriaDecision.CompareFloor([], new SalaryFloor(100m, "PLN", SalaryPeriod.Hour)));
+    }
 }

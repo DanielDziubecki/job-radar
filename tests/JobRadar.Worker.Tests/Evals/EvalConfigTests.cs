@@ -125,6 +125,79 @@ public sealed class EvalConfigTests
         Assert.Throws<InvalidOperationException>(() => EvalConfig.Load(path));
     }
 
+    // ---- #247 AC11: the criteria-judge gate and sweep ------------------------------------------------------------
+
+    [Fact]
+    public void TheTrackedConfigGatesTheCriteriaJudgeAt90PercentAndSweepsFiveThresholds()
+    {
+        var config = EvalConfig.Load();
+
+        Assert.Equal(0.9, config.CriteriaJudge.MinAccuracy);
+        Assert.Equal([0.5, 0.6, 0.7, 0.8, 0.9], config.CriteriaJudge.SweepDropProbabilities);
+    }
+
+    [Fact]
+    public void AnAbsentCriteriaJudgeObjectFallsBackToTheDefaultsAndLeavesTheOtherSectionsAsTheyAre()
+    {
+        var path = Variant(config => config.Remove("criteriaJudge"));
+
+        var loaded = EvalConfig.Load(path);
+        var tracked = EvalConfig.Load();
+        Assert.Equal(EvalConfig.DefaultCriteriaJudgeMinAccuracy, loaded.CriteriaJudge.MinAccuracy);
+        Assert.Equal(EvalConfig.DefaultSweepDropProbabilities, loaded.CriteriaJudge.SweepDropProbabilities);
+        Assert.Equal(tracked.Models, loaded.Models);
+        Assert.Equal(tracked.Pipeline, loaded.Pipeline);
+        Assert.Equal(tracked.Prompts, loaded.Prompts);
+        Assert.Equal(tracked.Thresholds, loaded.Thresholds);
+    }
+
+    [Theory]
+    [InlineData("-0.1")]
+    [InlineData("1.5")]
+    [InlineData("\"0.9\"")]
+    public void ACriteriaJudgeMinAccuracyOutside0To1IsRefused(string value)
+    {
+        var path = Variant(config => config["criteriaJudge"] = new JsonObject { ["minAccuracy"] = JsonNode.Parse(value) });
+
+        Assert.Throws<InvalidOperationException>(() => EvalConfig.Load(path));
+    }
+
+    [Theory]
+    [InlineData("[0.5, 1.2]")]
+    [InlineData("[-0.5]")]
+    [InlineData("0.5")]
+    public void ASweepValueOutside0To1IsRefused(string value)
+    {
+        var path = Variant(config => config["criteriaJudge"] = new JsonObject { ["sweepDropProbabilities"] = JsonNode.Parse(value) });
+
+        Assert.Throws<InvalidOperationException>(() => EvalConfig.Load(path));
+    }
+
+    // ---- #247 AC10: the private set stays private and is documented -------------------------------------------------
+
+    [Fact]
+    public void TheRepositoryHoldsNoCriteriaJudgeCaseFile()
+    {
+        var root = RepoRoot();
+        var cases = Directory.EnumerateFiles(root, "*.jsonl", SearchOption.AllDirectories)
+            .Where(path => !path.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+                && !path.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+                && !path.Contains(Path.DirectorySeparatorChar + ".git" + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            .ToList();
+
+        Assert.Empty(cases);
+    }
+
+    [Fact]
+    public void TheEvalsGuideDescribesTheCriteriaJudgeRun()
+    {
+        var guide = File.ReadAllText(Path.Combine(RepoRoot(), "docs", "EVALS.md"));
+
+        Assert.Contains("eval criteria-judge --dataset", guide, StringComparison.Ordinal);
+        Assert.Contains("criteria-judge/", guide, StringComparison.Ordinal);
+        Assert.Contains("refused=dataset_invalid", guide, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheTrackedConfigHasNoEmbeddingsPromptAndNoPropertyNameLikeASecret()
     {

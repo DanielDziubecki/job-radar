@@ -4,6 +4,7 @@ using JobRadar.Core.Deduplication;
 using JobRadar.Core.Digest;
 using JobRadar.Core.Extraction;
 using JobRadar.Core.Grounding;
+using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Market;
 using JobRadar.Core.Pipeline;
@@ -85,8 +86,9 @@ public static class WorkerHost
     /// reverts them (0 printed, 2 unknown migration); with <c>cost-project</c> it projects the
     /// worst-case monthly LLM cost and records an approval (0 approved, 2 not approved, 1 failed); with
     /// <c>push-prompts</c> it uploads the embedded prompts to Langfuse (0 pushed, 2 no keys, 1 failed); with
-    /// <c>eval extraction</c> it runs the extraction eval and with <c>eval ranking</c> the ranking eval (0 thresholds
-    /// met, 1 below, 2 refused, 3 operational failure); with <c>eval-market</c> it scores the market-question set through the registered question service
+    /// <c>eval extraction</c> it runs the extraction eval, with <c>eval ranking</c> the ranking eval and with
+    /// <c>eval criteria-judge</c> the criteria-judge eval (0 thresholds met, 1 below or a false drop, 2 refused,
+    /// 3 operational failure); with <c>eval-market</c> it scores the market-question set through the registered question service
     /// (0 thresholds met, 2 below, 1 cannot run); otherwise it runs the scheduled jobs until stopped. Plain startup
     /// never applies migrations.
     /// </summary>
@@ -192,6 +194,11 @@ public static class WorkerHost
             return await RunPipelineCommand.RunAsync(host.Services, arguments, Console.Out, CancellationToken.None).ConfigureAwait(false);
         }
 
+        if (args.Length > 1 && args[0] == EvalExtractionCommand.Name && args[1] == EvalCriteriaJudgeCommand.Subcommand)
+        {
+            return await RunEvalCriteriaJudgeAsync(args[1..], configure, evalConfigPath).ConfigureAwait(false);
+        }
+
         if (args.Length > 1 && args[0] == EvalExtractionCommand.Name && args[1] == EvalRankingCommand.Subcommand)
         {
             return await RunEvalRankingAsync(args[1..], configure, evalConfigPath).ConfigureAwait(false);
@@ -254,6 +261,43 @@ public static class WorkerHost
         using var workerHost = workerBuilder.Build();
         await workerHost.RunAsync().ConfigureAwait(false);
         return 0;
+    }
+
+    /// <summary>
+    /// <c>eval criteria-judge</c>: the dataset and the eval config are parsed and refused before any host is built. A
+    /// valid run gets an isolated host with the source-filter parser and the criteria judge; it reads
+    /// <c>Criteria:DropProbability</c> from that host's configuration.
+    /// </summary>
+    private static async Task<int> RunEvalCriteriaJudgeAsync(string[] args, Action<HostApplicationBuilder>? configure, string? evalConfigPath)
+    {
+        EvalCriteriaJudgeCommand.Arguments arguments;
+        try
+        {
+            arguments = EvalCriteriaJudgeCommand.Parse(args, evalConfigPath);
+        }
+        catch (Exception exception)
+        {
+            // An I/O failure reading the dataset or config before the host exists: exit 3 with a type-only diagnostic.
+            await Console.Out.WriteLineAsync("status=failed").ConfigureAwait(false);
+            await Console.Error.WriteLineAsync("Eval criteria-judge failed (" + exception.GetType().Name + ")").ConfigureAwait(false);
+            return EvalExtractionCommand.OperationalFailure;
+        }
+
+        if (!arguments.Valid)
+        {
+            await Console.Out.WriteLineAsync("refused=" + arguments.RefusalReason).ConfigureAwait(false);
+            return EvalExtractionCommand.Refused;
+        }
+
+        var builder = Host.CreateApplicationBuilder([]);
+        builder.Services.AddJobRadarLlm(builder.Configuration);
+        builder.Services.AddJobRadarPrompts(builder.Configuration);
+        builder.Services.AddJobRadarSourceFilter();
+        builder.Services.AddJobRadarContentFreeConsole();
+        LogToStandardError(builder);
+        configure?.Invoke(builder);
+        using var host = builder.Build();
+        return await EvalCriteriaJudgeCommand.RunAsync(host.Services, arguments, Console.Out, CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>

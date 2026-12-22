@@ -58,6 +58,12 @@ public sealed record EvalPrompts(string Extraction, string Screening, string Ran
 public sealed record EvalThresholds(decimal RankingPrecisionAt5);
 
 /// <summary>
+/// The <c>eval criteria-judge</c> gates: the run fails below <see cref="MinAccuracy"/> (0 to 1, default 0.9), and the
+/// report lists the false drops at each of <see cref="SweepDropProbabilities"/> (each 0 to 1).
+/// </summary>
+public sealed record EvalCriteriaJudge(double MinAccuracy, IReadOnlyList<double> SweepDropProbabilities);
+
+/// <summary>
 /// Reads and validates the tracked, non-secret <c>Evals/eval-config.json</c>: every model a non-blank concrete slug,
 /// the pipeline values inside the options validators' ranges, the prefilter top N from <see cref="MinPrefilterTopN"/>
 /// to <see cref="MaxPrefilterTopN"/>, the cascade enabled, the extraction, screening and ranking prompt paths present,
@@ -81,8 +87,15 @@ public sealed class EvalConfig
     /// <summary>The ranking precision@5 gate when the config sets none: the plan's quality bar.</summary>
     public const decimal DefaultRankingPrecisionAt5 = 0.6m;
 
-    private EvalConfig(EvalModels models, EvalPipeline pipeline, EvalPrompts prompts, EvalThresholds thresholds)
+    /// <summary>The criteria-judge accuracy gate when the config sets none.</summary>
+    public const double DefaultCriteriaJudgeMinAccuracy = 0.9;
+
+    /// <summary>The criteria-judge sweep thresholds when the config sets none.</summary>
+    public static IReadOnlyList<double> DefaultSweepDropProbabilities { get; } = [0.5, 0.6, 0.7, 0.8, 0.9];
+
+    private EvalConfig(EvalModels models, EvalPipeline pipeline, EvalPrompts prompts, EvalThresholds thresholds, EvalCriteriaJudge criteriaJudge)
     {
+        CriteriaJudge = criteriaJudge;
         Models = models;
         Pipeline = pipeline;
         Prompts = prompts;
@@ -100,6 +113,9 @@ public sealed class EvalConfig
 
     /// <summary>The eval gates.</summary>
     public EvalThresholds Thresholds { get; }
+
+    /// <summary>The criteria-judge eval's gate and sweep thresholds.</summary>
+    public EvalCriteriaJudge CriteriaJudge { get; }
 
     /// <summary>Loads the config copied next to the application.</summary>
     public static EvalConfig Load() => Load(Path.Combine(AppContext.BaseDirectory, "Evals", "eval-config.json"));
@@ -134,8 +150,47 @@ public sealed class EvalConfig
                 RequiredString(prompts, "extraction"),
                 RequiredString(prompts, "screening"),
                 RequiredString(prompts, "ranking")),
-            new EvalThresholds(RankingThreshold(root)));
+            new EvalThresholds(RankingThreshold(root)),
+            CriteriaJudgeSettings(root));
     }
+
+    /// <summary>The optional criteriaJudge object: minAccuracy and sweepDropProbabilities, each 0 to 1, with defaults.</summary>
+    private static EvalCriteriaJudge CriteriaJudgeSettings(JsonElement root)
+    {
+        if (!root.TryGetProperty("criteriaJudge", out var section) || section.ValueKind == JsonValueKind.Null)
+        {
+            return new EvalCriteriaJudge(DefaultCriteriaJudgeMinAccuracy, DefaultSweepDropProbabilities);
+        }
+
+        if (section.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidOperationException("The eval config criteriaJudge must be an object.");
+        }
+
+        var minAccuracy = DefaultCriteriaJudgeMinAccuracy;
+        if (section.TryGetProperty("minAccuracy", out var min) && min.ValueKind != JsonValueKind.Null)
+        {
+            minAccuracy = Probability(min, "criteriaJudge.minAccuracy");
+        }
+
+        var sweep = DefaultSweepDropProbabilities;
+        if (section.TryGetProperty("sweepDropProbabilities", out var list) && list.ValueKind != JsonValueKind.Null)
+        {
+            if (list.ValueKind != JsonValueKind.Array)
+            {
+                throw new InvalidOperationException("The eval config criteriaJudge.sweepDropProbabilities must be a list.");
+            }
+
+            sweep = list.EnumerateArray().Select(item => Probability(item, "criteriaJudge.sweepDropProbabilities")).ToList();
+        }
+
+        return new EvalCriteriaJudge(minAccuracy, sweep);
+    }
+
+    private static double Probability(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Number && element.TryGetDouble(out var value) && double.IsFinite(value) && value is >= 0 and <= 1
+            ? value
+            : throw new InvalidOperationException($"The eval config {name} must be from 0 to 1.");
 
     /// <summary>The ranking eval always screens: pipeline.cascade.enabled must be the literal true.</summary>
     private static bool CascadeEnabled(JsonElement pipeline)
