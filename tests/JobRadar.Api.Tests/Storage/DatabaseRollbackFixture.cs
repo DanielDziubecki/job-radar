@@ -162,8 +162,8 @@ public sealed class DatabaseRollbackFixture : IAsyncLifetime
         INSERT INTO offer_scores (offer_id, profile_version, content_hash, status, score, reason, gaps, attempts, failure_reason, cost_usd, scored_at)
           VALUES (1, repeat('d', 64), repeat('a', 64), 'Succeeded', 87, E'Good\nmatch', '{Azure}', 1, NULL, 0.01, now()), (2, repeat('d', 64), repeat('a', 64), 'Failed', NULL, NULL, NULL, 2, 'invalid_output', NULL, now());
         INSERT INTO digests (composed_at, profile_version, offer_count) VALUES (now(), repeat('d', 64), 1), (now(), repeat('d', 64), 1);
-        INSERT INTO digest_items (digest_id, offer_id, position, score, title, company, url, salary_ranges, reason, gaps)
-          VALUES (1, 1, 1, 87, 'Backend 1', 'Firma A', 'https://example.com/1', '[{"min": 100.50}]', E'Good\nmatch', '{Azure}'), (1, 2, 2, 60, NULL, NULL, NULL, NULL, NULL, NULL), (2, 3, 1, 50, 'Gone', NULL, NULL, NULL, NULL, NULL);
+        INSERT INTO digest_items (digest_id, offer_id, position, score, title, company, url, salary_ranges, reason, gaps, criteria_marks)
+          VALUES (1, 1, 1, 87, 'Backend 1', 'Firma A', 'https://example.com/1', '[{"min": 100.50}]', E'Good\nmatch', '{Azure}', '[{"description": "Remote", "mark": "uncertain"}]'), (1, 2, 2, 60, NULL, NULL, NULL, NULL, NULL, NULL, NULL), (2, 3, 1, 50, 'Gone', NULL, NULL, NULL, NULL, NULL, NULL);
         DELETE FROM digests WHERE id = 2;
         INSERT INTO digest_feedback (digest_item_id, vote, recorded_at) VALUES (1, 'Up', now());
         INSERT INTO cost_approvals (environment, assumptions_hash, projected_monthly_usd, warning, breakdown, created_at, expires_at) VALUES ('staging', repeat('e', 64), 12.5, false, '{"ranking": 1}', now(), now() + interval '30 days');
@@ -174,10 +174,12 @@ public sealed class DatabaseRollbackFixture : IAsyncLifetime
         INSERT INTO cv_versions (offer_id, upload_id, status, source_text, result_text, evidence, attempts, failure_reason, queued_at)
           SELECT o.id, c.upload_id, 'Ready', 'source', 'result', '["Synthetic"]', 1, 'none', now() FROM offers o, owner_cv c WHERE o.id < 3;
         INSERT INTO profile_embeddings (profile_version, model, text_hash, embedding, embedded_at) VALUES (repeat('d', 64), 'test/model', repeat('a', 64), '[0.1,0.2,0.3]', now());
-        INSERT INTO offer_sources (display_name, archive_key, kind, url, filter, enabled, created_at, updated_at, last_run_at, last_status, offers_read, failure_reason)
-          VALUES ('Feed', 'src-0123456789ab', 'Rss', 'https://example.com/rss', 'dotnet', true, now(), now(), now(), 'Failed', 0, 'http_error');
+        INSERT INTO offer_sources (display_name, archive_key, kind, url, filter, enabled, created_at, updated_at, last_run_at, last_status, offers_read, failure_reason, criteria, run_requested_at)
+          VALUES ('Feed', 'src-0123456789ab', 'Rss', 'https://example.com/rss', 'dotnet', true, now(), now(), now(), 'Failed', 0, 'http_error', '{"criteria": [{"id": "c1", "text": "Zdalnie\tB2B"}]}', now());
         INSERT INTO material_chunks (source_kind, source_id, ordinal, text, text_hash, model, embedding, embedded_at)
           VALUES ('Cv', 1, 0, E'Synthetic\tCV', repeat('a', 64), 'test/model', '{0.1,0.2}', now()), ('Material', 1, 0, E'Line 1\nLine 2', repeat('b', 64), 'test/model', '{0.3}', now());
+        INSERT INTO offer_criteria_checks (raw_offer_id, content_hash, outcome, verdicts, reason_code, cost_usd, checked_at)
+          VALUES (1, repeat('a', 64), 'Dropped', '[{"criterion": "c1", "verdict": "fails", "probability": 0.93}]', 'fails_high_probability', 0.00004, now());
         UPDATE pipeline_scheduler SET paused = true, last_run_started_at = now()
         """;
 }
