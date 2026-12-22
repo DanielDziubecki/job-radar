@@ -13,6 +13,7 @@ using JobRadar.Core.Storage;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -43,6 +44,9 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
     private const string UnknownChunkText = "Removed claim citing an unknown zebracluster chunk.";
     private static readonly string[] UnknownChunkIds = ["999999999"];
     private static readonly DateTimeOffset At = new(2026, 12, 20, 8, 0, 0, TimeSpan.Zero);
+
+    /// <summary>The environment the test host binds approvals to (its RAILWAY_ENVIRONMENT_NAME setting).</summary>
+    private const string ApprovalEnvironment = "staging";
 
     // The first CV paragraph is long enough that the marker paragraph becomes the CV's second chunk ('CV §2').
     private static readonly string CvText =
@@ -98,6 +102,7 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
         var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
+        await SeedApprovalAsync(db, allowance: 10);
         await SeedMaterialAsync(db);
         using var chat = Answering();
         await using var google = new FakeGoogle();
@@ -139,6 +144,7 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
         var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
+        await SeedApprovalAsync(db, allowance: 10);
         await SeedMaterialAsync(db);
         using var chat = Answering();
         await using var google = new FakeGoogle();
@@ -168,6 +174,7 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
         var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
+        await SeedApprovalAsync(db, allowance: 10);
         await SeedMaterialAsync(db);
         using var chat = Answering(withUngrounded: true);
         await using var google = new FakeGoogle();
@@ -232,6 +239,7 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
         var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
+        await SeedApprovalAsync(db, allowance: 10);
         using var chat = Answering();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, chat);
@@ -325,6 +333,7 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
         var chunkCanary = TelemetryCanary.Create();
         var claimCanary = TelemetryCanary.Create();
         var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
+        await SeedApprovalAsync(db, allowance: 10);
         await SeedMaterialAsync(db, projectBody: $"{ProjectBody} {chunkCanary.Value}");
         using var chat = Answering(extraFitText: claimCanary.Value);
         var logs = new CollectingLoggerProvider();
@@ -359,6 +368,296 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
             Assert.DoesNotContain(logs.Entries, e => e.AllText().Any(t => t.Contains(canary.Value, StringComparison.Ordinal)));
             Assert.DoesNotContain(spans.Spans, s => SpanText(s.Activity).Any(t => t.Contains(canary.Value, StringComparison.Ordinal)));
         }
+    }
+
+    // ---- #297 AC6–AC12: the monthly submit allowance ----------------------------------------------------------------
+
+    private const string AllowanceHeadlineEn = "The monthly allowance is used up or not approved.";
+    private const string AllowanceHeadlinePl = "Miesięczny limit jest wyczerpany albo niezatwierdzony.";
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task UnderTheAllowanceAPostMakesOneModelCallAndCountsOneSubmitAtTheCurrentTime()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
+        await SeedMaterialAsync(db);
+        await SeedApprovalAsync(db, allowance: 2);
+        await SeedSubmitAsync(db, DateTimeOffset.UtcNow.AddDays(-3));
+        using var chat = Answering();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, chat);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var before = DateTimeOffset.UtcNow;
+
+        using var post = await PrepareAsync(browser, offerId, coverLetter: false);
+        var page = await post.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+        Assert.Single(chat.Calls);
+        Assert.Contains(FitText, Section(page, "fit-title"), StringComparison.Ordinal);
+        var submits = await SubmitTimesAsync(db);
+        Assert.Equal(2, submits.Count);
+        Assert.InRange(submits[^1], before.AddSeconds(-1), DateTimeOffset.UtcNow.AddSeconds(1));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ASubmitWhoseModelCallThrowsIsStillCounted()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
+        await SeedMaterialAsync(db);
+        await SeedApprovalAsync(db, allowance: 5);
+        using var chat = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Throw(new HttpRequestException("fictional outage")));
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, chat);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        var token = await PrepareTokenAsync(browser, offerId);
+
+        // The test server passes the unhandled exception of the call through to the caller.
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            browser.PostFormAsync($"/offers/{offerId}/application", [new("__RequestVerificationToken", token)]));
+
+        Assert.Single(chat.Calls);
+        Assert.Single(await SubmitTimesAsync(db));
+    }
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData("en", AllowanceHeadlineEn, "Back to the digest")]
+    [InlineData("pl", AllowanceHeadlinePl, "Wróć do zestawienia")]
+    public async Task OnceTheThirtyOneDayCountReachesTheAllowanceAPostCallsNoModelAndSaysSoInTheCurrentLanguage(
+        string language, string headline, string back)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
+        await SeedMaterialAsync(db);
+        await SeedLanguageAsync(db, language);
+        await SeedApprovalAsync(db, allowance: 2);
+        await SeedSubmitAsync(db, DateTimeOffset.UtcNow.AddDays(-32));
+        await SeedSubmitAsync(db, DateTimeOffset.UtcNow.AddDays(-30));
+        await SeedSubmitAsync(db, DateTimeOffset.UtcNow.AddHours(-1));
+        using var chat = Answering();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, chat);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var post = await PrepareAsync(browser, offerId, coverLetter: false);
+        var page = await post.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+        Assert.Contains($"<h2 id=\"allowance-title\">{headline}</h2>", page, StringComparison.Ordinal);
+        Assert.Contains(back, page, StringComparison.Ordinal);
+        Assert.Contains("<h1 class=\"offer-title\">Fictional Senior AI Engineer</h1>", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("<form class=\"prepare\"", page, StringComparison.Ordinal);
+        Assert.Empty(chat.Calls);
+        Assert.Equal(3, (await SubmitTimesAsync(db)).Count);
+    }
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData("none")]
+    [InlineData("expired")]
+    [InlineData("other-environment")]
+    [InlineData("null-allowance")]
+    public async Task WithoutAValidApprovalThatHasAHelperAllowanceAPostCallsNoModelAndCountsNothing(string approval)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
+        await SeedMaterialAsync(db);
+        await SeedLanguageAsync(db, "en");
+        switch (approval)
+        {
+            case "expired":
+                await SeedApprovalAsync(db, allowance: 10, createdAt: DateTimeOffset.UtcNow.AddDays(-31));
+                break;
+            case "other-environment":
+                await SeedApprovalAsync(db, allowance: 10, environment: "production");
+                break;
+            case "null-allowance":
+                await SeedApprovalAsync(db, allowance: null);
+                break;
+        }
+
+        using var chat = Answering();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, chat);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var post = await PrepareAsync(browser, offerId, coverLetter: false);
+        var page = await post.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+        Assert.Contains(AllowanceHeadlineEn, page, StringComparison.Ordinal);
+        Assert.Empty(chat.Calls);
+        Assert.Empty(await SubmitTimesAsync(db));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheNewestOfSeveralValidApprovalsSetsTheAllowance()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
+        await SeedMaterialAsync(db);
+        await SeedLanguageAsync(db, "en");
+        await SeedApprovalAsync(db, allowance: 10, createdAt: DateTimeOffset.UtcNow.AddDays(-2));
+        await SeedApprovalAsync(db, allowance: 1, createdAt: DateTimeOffset.UtcNow.AddDays(-1));
+        using var chat = Answering();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, chat);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var first = await PrepareAsync(browser, offerId, coverLetter: false);
+        using var second = await PrepareAsync(browser, offerId, coverLetter: false);
+
+        Assert.DoesNotContain(AllowanceHeadlineEn, await first.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Contains(AllowanceHeadlineEn, await second.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Single(chat.Calls);
+        Assert.Single(await SubmitTimesAsync(db));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ALockedGuardOrAnUnknownOfferCountsNoSubmitAndCallsNoModel()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
+        await SeedMaterialAsync(db);
+        await SeedApprovalAsync(db, allowance: 10);
+        using var chat = Answering();
+        await using var google = new FakeGoogle();
+        await using (var factory = CreateFactory(db, google, chat))
+        {
+            var browser = new TestBrowser(CreateClient(factory));
+            await GoogleSignIn.SignInOwnerAsync(browser, google);
+            var token = await PrepareTokenAsync(browser, offerId);
+            using var unknown = await browser.PostFormAsync($"/offers/{offerId + 1000}/application", [new("__RequestVerificationToken", token)]);
+            Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+        }
+
+        await using (var locked = CreateFactory(db, google, chat, railway: FixedEnvironmentVariables.Production()))
+        {
+            var browser = new TestBrowser(CreateClient(locked));
+            await GoogleSignIn.SignInOwnerAsync(browser, google);
+            var token = await LayoutTokenAsync(browser);
+            using var post = await browser.PostFormAsync($"/offers/{offerId}/application", [new("__RequestVerificationToken", token)]);
+            Assert.Equal(HttpStatusCode.Forbidden, post.StatusCode);
+        }
+
+        Assert.Empty(chat.Calls);
+        Assert.Empty(await SubmitTimesAsync(db));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithTheSchemaNotReadyAPostAnswers503AndCountsNoSubmit()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
+        await SeedApprovalAsync(db, allowance: 10);
+        // A pending migration before the host's first readiness check: the history no longer lists the newest one.
+        await ExecuteSqlAsync(db, "DELETE FROM \"__EFMigrationsHistory\" WHERE \"MigrationId\" = (SELECT max(\"MigrationId\") FROM \"__EFMigrationsHistory\");");
+        using var chat = Answering();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, chat);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        var token = await LayoutTokenAsync(browser);
+
+        using var post = await browser.PostFormAsync($"/offers/{offerId}/application", [new("__RequestVerificationToken", token)]);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, post.StatusCode);
+        Assert.Empty(chat.Calls);
+        Assert.Empty(await SubmitTimesAsync(db));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ARefusedPostLogsOnlyItsReasonAndNoMaterialOrClaimText()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var canary = TelemetryCanary.Create();
+        var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
+        await SeedMaterialAsync(db, projectBody: $"{ProjectBody} {canary.Value}");
+        using var chat = Answering(extraFitText: canary.Value);
+        var logs = new CollectingLoggerProvider();
+        var spans = new InMemorySpans();
+        await using var google = new FakeGoogle();
+        await using (var factory = CreateFactory(db, google, chat, logs: logs, spans: spans))
+        {
+            var browser = new TestBrowser(CreateClient(factory));
+            await GoogleSignIn.SignInOwnerAsync(browser, google);
+            using var post = await PrepareAsync(browser, offerId, coverLetter: true);
+            Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+            await spans.WaitForAsync(s => s.Activity.Kind == ActivityKind.Server
+                && s.Activity.GetTagItem("http.request.method") as string == "POST");
+        }
+
+        Assert.Contains(logs.Entries, e => e.Message == "application helper refused: no_approval");
+        Assert.Empty(chat.Calls);
+        Assert.Empty(await SubmitTimesAsync(db));
+        Assert.Equal(["id", "submitted_at"], await SubmitColumnsAsync(db));
+        Assert.DoesNotContain(logs.Entries, e => e.AllText().Any(t => t.Contains(canary.Value, StringComparison.Ordinal)));
+        Assert.DoesNotContain(spans.Spans, s => SpanText(s.Activity).Any(t => t.Contains(canary.Value, StringComparison.Ordinal)));
+    }
+
+    /// <summary>A cost approval for <paramref name="environment"/> (the test host's by default) with the given helper allowance.</summary>
+    private static async Task SeedApprovalAsync(string db, long? allowance, DateTimeOffset? createdAt = null, string environment = ApprovalEnvironment)
+    {
+        await using var context = PostgresContainerFixture.NewContext(db);
+        context.CostApprovals.Add(new CostApproval(environment, new string('a', 64), 1m, false, "[]", createdAt ?? DateTimeOffset.UtcNow.AddMinutes(-5))
+        {
+            ApplicationHelperSubmitsPerMonth = allowance,
+        });
+        await context.SaveChangesAsync();
+    }
+
+    private static async Task SeedSubmitAsync(string db, DateTimeOffset submittedAt)
+    {
+        await using var context = PostgresContainerFixture.NewContext(db);
+        context.ApplicationHelperSubmits.Add(new ApplicationHelperSubmit(submittedAt));
+        await context.SaveChangesAsync();
+    }
+
+    private static Task SeedLanguageAsync(string db, string language) =>
+        ExecuteSqlAsync(db, $"INSERT INTO app_settings (id, language, updated_at) VALUES (1, '{language}', now());");
+
+    private static async Task<List<DateTimeOffset>> SubmitTimesAsync(string db)
+    {
+        await using var context = PostgresContainerFixture.NewContext(db);
+        return await context.ApplicationHelperSubmits.AsNoTracking().OrderBy(s => s.Id).Select(s => s.SubmittedAt).ToListAsync();
+    }
+
+    private static async Task<List<string>> SubmitColumnsAsync(string db)
+    {
+        await using var connection = new Npgsql.NpgsqlConnection(db);
+        await connection.OpenAsync();
+        await using var command = new Npgsql.NpgsqlCommand(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'application_helper_submits' ORDER BY ordinal_position", connection);
+        var columns = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            columns.Add(reader.GetString(0));
+        }
+
+        return columns;
+    }
+
+    private static async Task ExecuteSqlAsync(string db, string sql)
+    {
+        await using var connection = new Npgsql.NpgsqlConnection(db);
+        await connection.OpenAsync();
+        await using var batch = new Npgsql.NpgsqlBatch(connection) { BatchCommands = { new Npgsql.NpgsqlBatchCommand(sql) } };
+        await batch.ExecuteNonQueryAsync();
     }
 
     // ---- helpers ------------------------------------------------------------------------------------------------
@@ -532,6 +831,7 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
             var settings = PrivateDataTestSettings.Open();
             settings["ConnectionStrings:JobRadar"] = connectionString;
             settings[TelemetryTestSettings.LlmEmbeddingModel] = EmbeddingModel;
+            settings[CostApprovals.RailwayEnvironmentSetting] = ApprovalEnvironment;
             builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings)));
             builder.ConfigureLogging(logging =>
             {

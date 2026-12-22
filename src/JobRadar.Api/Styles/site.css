@@ -2710,3 +2710,76 @@ h1.offer-title { font-size: var(--font-size-title); overflow-wrap: anywhere; }
   .filters-page .sentence .form-actions .btn { flex: 1; justify-content: center; }
   .filters-page .notice-split .notice-row { padding: var(--space-md); }
 }
+
+/* ---------- #297: allowance used up or not approved, from design/issue-297/mockup/application.css ----------
+   A closed panel, not an error: a thin stop-coloured rule on its top edge, a full gauge ring as the mark,
+   the serif headline, and a dashed receipt line that says what did NOT happen. No count, no balance. */
+.allowance {
+  position: relative;
+  overflow: hidden;
+}
+.allowance::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: var(--space-xs);
+  background: var(--color-stop);
+}
+.allowance-mark {
+  display: grid;
+  place-items: center;
+  width: var(--space-xxl);
+  height: var(--space-xxl);
+  margin: var(--space-sm) 0 var(--space-lg);
+  color: var(--color-line-strong);
+}
+.allowance-mark svg { width: var(--space-xxl); height: var(--space-xxl); }
+.allowance-mark .gauge { stroke: var(--color-stop); }
+.allowance-mark .stop { fill: var(--color-stop); }
+.allowance .panel-label { color: var(--color-stop); }
+.allowance h2 { max-width: 18ch; }
+.allowance .reasons {
+  display: grid;
+  gap: var(--space-sm);
+  margin: var(--space-lg) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.allowance .reasons li {
+  display: grid;
+  grid-template-columns: var(--space-lg) minmax(0, 1fr);
+  gap: var(--space-sm);
+  color: var(--color-ink-soft);
+}
+.allowance .reasons li::before {
+  content: "";
+  width: var(--space-sm);
+  height: var(--space-sm);
+  margin-top: var(--space-sm);
+  border-radius: var(--radius-pill);
+  border: var(--space-hair) solid var(--color-stop);
+}
+.allowance .reasons strong { color: var(--color-ink); font-weight: var(--font-weight-medium); }
+.receipt {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-xs) var(--space-md);
+  margin-top: var(--space-lg);
+  padding: var(--space-md) var(--space-lg);
+  border: var(--space-hair) dashed var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+  text-align: center;
+}
+.receipt span + span::before { content: "·"; margin-right: var(--space-md); color: var(--color-line-strong); }
+
+@media (max-width: 720px) {
+  .allowance h2 { max-width: none; }
+  .allowance .actions .btn { width: 100%; justify-content: center; min-height: var(--space-xxl); }
+  .receipt { padding: var(--space-md); }
+}

@@ -72,4 +72,22 @@
   <data name="FactNothingSent" xml:space="preserve"><value>Żadnego e-maila ani kontaktu z rekruterem. Skopiuj to, czego chcesz użyć.</value></data>
   <data name="FactPrivacyTerm" xml:space="preserve"><value>Prywatność</value></data>
   <data name="FactPrivacy" xml:space="preserve"><value>Nic nie jest zapisywane ani nie trafia do logów czy śladów telemetrii.</value></data>
+  <data name="AllowanceBack" xml:space="preserve"><value>← Najnowsze zestawienie</value></data>
+  <data name="AllowanceEyebrow" xml:space="preserve"><value>Aplikacja · Limit zamknięty</value></data>
+  <data name="AllowancePanelLabel" xml:space="preserve"><value>Miesięczny limit</value></data>
+  <data name="AllowanceHeadline" xml:space="preserve"><value>Miesięczny limit jest wyczerpany albo niezatwierdzony.</value></data>
+  <data name="AllowanceText" xml:space="preserve"><value>Dla tej oferty nic nie przygotowano. Każde wysłanie to płatne wywołanie modelu, a to wykracza poza zatwierdzony miesięczny limit, więc strona zatrzymała się przed wywołaniem modelu.</value></data>
+  <data name="AllowanceUsedUp" xml:space="preserve"><value>&lt;strong&gt;Wyczerpany:&lt;/strong&gt; wysłania z ostatnich 31 dni osiągnęły zatwierdzony limit.</value></data>
+  <data name="AllowanceNotApproved" xml:space="preserve"><value>&lt;strong&gt;Niezatwierdzony:&lt;/strong&gt; żadne aktualne zatwierdzenie kosztów dla tego środowiska nie obejmuje pomocnika aplikacji.</value></data>
+  <data name="AllowanceReceiptNoCall" xml:space="preserve"><value>Bez wywołania modelu</value></data>
+  <data name="AllowanceReceiptNotCounted" xml:space="preserve"><value>Nie policzono</value></data>
+  <data name="AllowanceReceiptNotSent" xml:space="preserve"><value>Materiały nie wysłane</value></data>
+  <data name="AllowanceBackToDigest" xml:space="preserve"><value>Wróć do zestawienia</value></data>
+  <data name="AllowanceAside" xml:space="preserve"><value>Jak działa limit</value></data>
+  <data name="AllowanceApprovedTerm" xml:space="preserve"><value>Zatwierdzony</value></data>
+  <data name="AllowanceApprovedText" xml:space="preserve"><value>Limit pochodzi z najnowszego &lt;strong&gt;zatwierdzenia kosztów&lt;/strong&gt; tego środowiska, zapisanego przez &lt;code&gt;cost-project&lt;/code&gt;.</value></data>
+  <data name="AllowanceCountedTerm" xml:space="preserve"><value>Liczony</value></data>
+  <data name="AllowanceCountedText" xml:space="preserve"><value>Liczy się każde wysłanie, także nieudane. Liczone są tylko ostatnie &lt;strong&gt;31 dni&lt;/strong&gt;.</value></data>
+  <data name="AllowanceReopenTerm" xml:space="preserve"><value>Ponowne otwarcie</value></data>
+  <data name="AllowanceReopenText" xml:space="preserve"><value>Poczekaj, aż starsze wysłania wyjdą z okna, albo uruchom ponownie &lt;code&gt;cost-project&lt;/code&gt; z większym limitem.</value></data>
 </root>
