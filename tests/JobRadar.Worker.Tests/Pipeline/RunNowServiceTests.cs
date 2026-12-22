@@ -1,0 +1,435 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Ingestion;
+using JobRadar.Core.Llm;
+using JobRadar.Core.Pipeline;
+using JobRadar.Core.Storage;
+using JobRadar.Worker.Pipeline;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
+using Npgsql;
+
+namespace JobRadar.Worker.Tests.Pipeline;
+
+/// <summary>
+/// M1-T9: the worker's run-now service in the real worker host on a migrated Postgres database, with a fake clock, fake
+/// source adapters and a scripted extraction client. Connections carry a short CommandTimeout, so a lock wait that
+/// honoured it would fail inside the test.
+/// </summary>
+[Collection(HostTestsGroup.Name)]
+public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
+{
+    private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>Longer than the connections' one-second CommandTimeout.</summary>
+    private static readonly TimeSpan LongerThanCommandTimeout = TimeSpan.FromSeconds(2.5);
+
+    /// <summary>09:00 in Warsaw: the next scheduled run (06:00) is a day away.</summary>
+    private static readonly DateTimeOffset Start = new(2027, 6, 1, 7, 0, 0, TimeSpan.Zero);
+
+    // ---- AC1 / AC11: a requested source is fetched alone within a poll and its row records the result ------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ARequestedSourceIsFetchedAloneWithinAPollRecordsItsCountsAndClearsTheRequest()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var board = new FakeBoard(OfferSource.JustJoinItKind, settings => settings.Url == "https://a.example.test/"
+            ? [Item("a01"), Item("a02"), SourceItem.Failed("broken", "invalid")]
+            : [Item("b01")]);
+        var fixture = new FakeBoard(FixtureOfferSource.KindName, _ => [Item("f01")]);
+        var time = new FakeTimeProvider(Start);
+        var logs = new CollectingLoggerProvider();
+        await using var context = PostgresContainerFixture.NewContext(database);
+        var store = new OfferSourceStore(context);
+        var b = await store.AddAsync("Board B display canary", OfferSource.JustJoinItKind, "https://b.example.test/", "filter-b-canary", true, CancellationToken.None);
+        var a = await store.AddAsync("Board A display canary", OfferSource.JustJoinItKind, "https://a.example.test/", "filter-a-canary", true, CancellationToken.None);
+        Assert.True(await store.RequestRunAsync(a.Id, CancellationToken.None));
+        using var host = BuildHost(database, time, logs, [board, fixture]);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the request was never cleared");
+        await host.StopAsync();
+
+        Assert.Equal(["https://a.example.test/"], board.Fetches.Select(s => s.Url));
+        var fetched = Assert.Single(board.Fetches);
+        Assert.Equal((a.Kind, a.Filter), (fetched.Kind, fetched.Filter));
+        Assert.Empty(fixture.Fetches);
+        var row = await FindAsync(database, a.Id);
+        Assert.Equal(Start + RunNowService.PollInterval, row.LastRunAt);
+        Assert.Equal(OfferSourceFetchStatus.Succeeded, row.LastStatus);
+        Assert.Equal(2, row.OffersRead);
+        Assert.Null(row.FailureReason);
+        Assert.Null((await FindAsync(database, b.Id)).LastRunAt);
+        Assert.Null(await LastRunStartedAsync(database));
+
+        // AC11: the source keeps the alias it has in a scheduled run (second enabled source: managed-2); no name, URL or filter.
+        Assert.Contains(logs.Entries, e => e.Category == typeof(IngestionJob).FullName
+            && e.State.Any(p => p.Key == "Source" && Equals(p.Value, "managed-2")));
+        foreach (var marker in new[] { "display canary", "a.example.test", "filter-a-canary", "filter-b-canary" })
+        {
+            Assert.All(logs.Entries.SelectMany(e => e.AllText()), text => Assert.DoesNotContain(marker, text, StringComparison.Ordinal));
+        }
+    }
+
+    // ---- AC7: a failed fetch shows on the row and runs no later stage ---------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AFetchFailureRecordsSourceFailedWithTheOffersStoredRunsNoLaterStageAndClearsTheRequest()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        static IEnumerable<SourceItem> Fetch(OfferSourceSettings _)
+        {
+            yield return Item("a01");
+            throw new InvalidOperationException("synthetic adapter failure");
+        }
+
+        var board = new FakeBoard(OfferSource.JustJoinItKind, Fetch);
+        var time = new FakeTimeProvider(Start);
+        var extraction = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("{}"));
+        await using var context = PostgresContainerFixture.NewContext(database);
+        var store = new OfferSourceStore(context);
+        var a = await store.AddAsync("Board A", OfferSource.JustJoinItKind, "https://a.example.test/", null, true, CancellationToken.None);
+        Assert.True(await store.RequestRunAsync(a.Id, CancellationToken.None));
+        using var host = BuildHost(database, time, new CollectingLoggerProvider(), [board], extraction);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the request was never cleared");
+        await host.StopAsync();
+
+        var row = await FindAsync(database, a.Id);
+        Assert.Equal((OfferSourceFetchStatus.Failed, "source_failed", 1), (row.LastStatus, row.FailureReason, row.OffersRead));
+        Assert.Equal(Start + RunNowService.PollInterval, row.LastRunAt);
+        Assert.Empty(extraction.Calls);
+        Assert.Equal(0, await context.OfferExtractions.CountAsync());
+    }
+
+    // ---- AC8: a paused scheduler ends the request as failed with a fixed reason ------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WhileTheSchedulerIsPausedARequestIsRecordedAsSchedulerPausedWithoutFetchingAndCleared()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var board = new FakeBoard(OfferSource.JustJoinItKind, _ => [Item("a01")]);
+        var pipeline = new BlockingPipeline("runnow", new ConcurrentQueue<string>(), block: false);
+        var time = new FakeTimeProvider(Start);
+        await using var context = PostgresContainerFixture.NewContext(database);
+        var store = new OfferSourceStore(context);
+        var a = await store.AddAsync("Board A", OfferSource.JustJoinItKind, "https://a.example.test/", null, true, CancellationToken.None);
+        Assert.True(await store.RequestRunAsync(a.Id, CancellationToken.None));
+        using var host = BuildHost(database, time, new CollectingLoggerProvider(), [board], pipeline: pipeline);
+        await host.Services.GetRequiredService<IPipelineRunGate>().SetPausedAsync(true, CancellationToken.None);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the request was never cleared");
+        await host.StopAsync();
+
+        Assert.Empty(pipeline.Calls);
+        Assert.Empty(board.Fetches);
+        var row = await FindAsync(database, a.Id);
+        Assert.Equal((OfferSourceFetchStatus.Failed, RunNowService.SchedulerPausedReason, 0), (row.LastStatus, row.FailureReason, row.OffersRead));
+        Assert.Equal("scheduler_paused", row.FailureReason);
+        Assert.Equal(Start + RunNowService.PollInterval, row.LastRunAt);
+        Assert.Null(await LastRunStartedAsync(database));
+    }
+
+    // ---- AC10: a replaced source keeps its request; a disabled one is cleared without a fetch -----------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ASourceReplacedDuringItsRunNowGetsNoResultUnderTheNewKeyAndKeepsItsRequest()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        long id = 0;
+        var board = new FakeBoard(OfferSource.JustJoinItKind, settings =>
+        {
+            // The owner replaces the source's URL while it is being fetched: it gets a new archive key.
+            using var context = PostgresContainerFixture.NewContext(database);
+            Assert.True(new OfferSourceStore(context).EditAsync(id, "Board A", OfferSource.JustJoinItKind, "https://replaced.example.test/", null, true, CancellationToken.None)
+                .GetAwaiter().GetResult());
+            return [];
+        });
+        var time = new FakeTimeProvider(Start);
+        var logs = new CollectingLoggerProvider();
+        await using (var context = PostgresContainerFixture.NewContext(database))
+        {
+            var store = new OfferSourceStore(context);
+            id = (await store.AddAsync("Board A", OfferSource.JustJoinItKind, "https://a.example.test/", null, true, CancellationToken.None)).Id;
+            Assert.True(await store.RequestRunAsync(id, CancellationToken.None));
+        }
+
+        using var host = BuildHost(database, time, logs, [board]);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        await WaitFor(() => Task.FromResult(logs.Entries.Any(IsFinished)), "the run-now never finished");
+        await host.StopAsync();
+
+        var row = await FindAsync(database, id);
+        Assert.Equal("https://replaced.example.test/", row.Url);
+        Assert.NotNull(row.RunRequestedAt);
+        Assert.Null(row.LastRunAt);
+        Assert.Null(row.LastStatus);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ARequestForADisabledSourceIsClearedWithoutAFetchAndLeavesItsLastResult()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var board = new FakeBoard(OfferSource.JustJoinItKind, _ => [Item("a01")]);
+        var pipeline = new BlockingPipeline("runnow", new ConcurrentQueue<string>(), block: false);
+        var time = new FakeTimeProvider(Start);
+        await using var context = PostgresContainerFixture.NewContext(database);
+        var store = new OfferSourceStore(context);
+        var a = await store.AddAsync("Board A", OfferSource.JustJoinItKind, "https://a.example.test/", null, false, CancellationToken.None);
+        var previous = new OfferSourceFetchResult(Start.AddDays(-1), OfferSourceFetchStatus.Succeeded, 4, null);
+        await store.RecordFetchResultAsync(a.ArchiveKey, previous, CancellationToken.None);
+        Assert.True(await store.RequestRunAsync(a.Id, CancellationToken.None));
+        using var host = BuildHost(database, time, new CollectingLoggerProvider(), [board], pipeline: pipeline);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the request was never cleared");
+        await host.StopAsync();
+
+        Assert.Empty(pipeline.Calls);
+        Assert.Empty(board.Fetches);
+        var row = await FindAsync(database, a.Id);
+        Assert.Equal(previous, new OfferSourceFetchResult(row.LastRunAt.GetValueOrDefault(), row.LastStatus.GetValueOrDefault(), row.OffersRead.GetValueOrDefault(), row.FailureReason));
+    }
+
+    // ---- AC6: a run-now waits for another run's lock, past the CommandTimeout -------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ARunNowWaitsPastTheCommandTimeoutWhileAnotherRunHoldsTheLockAndStartsOnlyAfterItEnds()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var events = new ConcurrentQueue<string>();
+        var pipeline = new BlockingPipeline("runnow", events, block: false);
+        var time = new FakeTimeProvider(Start);
+        var logs = new CollectingLoggerProvider();
+        var a = await AddRequestedAsync(database);
+        var holder = await HoldLockAsync(database);
+        using var host = BuildHost(database, time, logs, [], pipeline: pipeline);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        await Task.Delay(LongerThanCommandTimeout);
+
+        Assert.Empty(pipeline.Calls);
+        events.Enqueue("holder:end");
+        await holder.DisposeAsync();
+        await WaitFor(() => Task.FromResult(!pipeline.Calls.IsEmpty), "the run-now never started after the lock was released");
+        await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the request was never cleared");
+        await host.StopAsync();
+
+        Assert.Equal(["holder:end", "runnow:start", "runnow:end"], events);
+        var options = Assert.Single(pipeline.Options);
+        Assert.True(options.Preview);
+        Assert.Equal(a.ArchiveKey, options.ManagedSourceKey);
+        Assert.DoesNotContain(logs.Entries, e => e.Level >= LogLevel.Error);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task StoppingTheHostEndsARunNowsWaitForTheLockWithoutCallingThePipeline()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var pipeline = new BlockingPipeline("runnow", new ConcurrentQueue<string>(), block: false);
+        var time = new FakeTimeProvider(Start);
+        var a = await AddRequestedAsync(database);
+        var holder = await HoldLockAsync(database);
+        try
+        {
+            using var host = BuildHost(database, time, new CollectingLoggerProvider(), [], pipeline: pipeline);
+            await host.StartAsync();
+            await Task.Delay(Settle);
+            time.Advance(RunNowService.PollInterval);
+            await Task.Delay(LongerThanCommandTimeout);
+
+            var stopwatch = Stopwatch.StartNew();
+            await host.StopAsync().WaitAsync(WaitLimit);
+
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(10), "the lock wait did not end with the host");
+            Assert.Empty(pipeline.Calls);
+            Assert.NotNull((await FindAsync(database, a.Id)).RunRequestedAt);
+        }
+        finally
+        {
+            await holder.DisposeAsync();
+        }
+    }
+
+    // ---- helpers ----------------------------------------------------------------------------------------------------
+
+    private static bool IsFinished(CapturedLogEntry entry) =>
+        entry.Category == typeof(RunNowService).FullName && entry.Message.Contains("finished", StringComparison.Ordinal);
+
+    private static SourceItem Item(string id) => SourceItem.Fetched(new SourceOffer(id,
+        $$"""{"externalId":"{{id}}","url":"https://example.test/offers/{{id}}","content":"Synthetic offer synthetic-{{id}}"}"""));
+
+    private async Task<string> ShortTimeoutDatabaseAsync()
+    {
+        var database = await postgres.CreateMigratedDatabaseAsync();
+        return new NpgsqlConnectionStringBuilder(database) { CommandTimeout = 1 }.ConnectionString;
+    }
+
+    private static async Task<OfferSource> AddRequestedAsync(string database)
+    {
+        await using var context = PostgresContainerFixture.NewContext(database);
+        var store = new OfferSourceStore(context);
+        var source = await store.AddAsync("Board A", OfferSource.JustJoinItKind, "https://a.example.test/", null, true, CancellationToken.None);
+        Assert.True(await store.RequestRunAsync(source.Id, CancellationToken.None));
+        return source;
+    }
+
+    private static async Task<OfferSource> FindAsync(string database, long id)
+    {
+        await using var context = PostgresContainerFixture.NewContext(database);
+        return Assert.IsType<OfferSource>(await new OfferSourceStore(context).FindAsync(id, CancellationToken.None));
+    }
+
+    private static async Task<DateTimeOffset?> LastRunStartedAsync(string database)
+    {
+        await using var context = PostgresContainerFixture.NewContext(database);
+        return await context.PipelineSchedulers.Where(s => s.Id == 1).Select(s => s.LastRunStartedAt).SingleOrDefaultAsync();
+    }
+
+    /// <summary>Takes the run lock on a session of its own, as another run would; unpooled, so disposing ends the session.</summary>
+    private static async Task<IAsyncDisposable> HoldLockAsync(string database)
+    {
+        var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(database) { Pooling = false }.ConnectionString);
+        await connection.OpenAsync();
+        await using (var command = new NpgsqlCommand("SELECT pg_advisory_lock(@key)", connection))
+        {
+            command.Parameters.AddWithValue("key", PostgresPipelineRunGate.LockKey);
+            await command.ExecuteNonQueryAsync();
+        }
+
+        return connection;
+    }
+
+    /// <summary>
+    /// The real worker host (scheduler and run-now service) on <paramref name="database"/>, with a fake clock, the
+    /// Fixture source enabled, <paramref name="factories"/> in place of the shipped adapters and, unless one is given, the
+    /// real pipeline with a scripted extraction client.
+    /// </summary>
+    private static IHost BuildHost(
+        string database, TimeProvider time, CollectingLoggerProvider logs, IReadOnlyList<IOfferSourceFactory> factories,
+        IChatClient? extraction = null, IDailyPipeline? pipeline = null)
+    {
+        var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory, "--environment", "Production"]);
+        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:JobRadar"] = database,
+            ["Pipeline:RunAt"] = "06:00:00",
+            ["Pipeline:TimeZone"] = "Europe/Warsaw",
+            ["Ingestion:Sources:fixture:Enabled"] = "true",
+            ["Ingestion:Sources:fixture:Directory"] = AppContext.BaseDirectory,
+        }));
+        builder.Services.AddSingleton(time);
+        builder.Services.RemoveAll<IOfferSourceFactory>();
+        foreach (var factory in factories)
+        {
+            builder.Services.AddSingleton(factory);
+        }
+
+        builder.Services.AddKeyedSingleton(LlmSteps.Extraction, extraction ?? new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("{}")));
+        if (pipeline is not null)
+        {
+            builder.Services.AddSingleton(pipeline);
+        }
+
+        builder.Logging.ClearProviders().AddProvider(logs).SetMinimumLevel(LogLevel.Trace);
+        return builder.Build();
+    }
+
+    private static async Task WaitFor(Func<Task<bool>> condition, string message)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (!await condition())
+        {
+            Assert.True(stopwatch.Elapsed < WaitLimit, message);
+            await Task.Delay(TimeSpan.FromMilliseconds(20));
+        }
+    }
+
+    /// <summary>A source factory whose adapters record their settings and yield the scripted items.</summary>
+    private sealed class FakeBoard(string kind, Func<OfferSourceSettings, IEnumerable<SourceItem>> read) : IOfferSourceFactory
+    {
+        private readonly ConcurrentQueue<OfferSourceSettings> _fetches = new();
+
+        public string Kind => kind;
+
+        public IReadOnlyList<OfferSourceSettings> Fetches => [.. _fetches];
+
+        public IOfferSource Create(OfferSourceSettings settings) => new Adapter(settings, this);
+
+        private sealed class Adapter(OfferSourceSettings settings, FakeBoard owner) : IOfferSource
+        {
+            public OfferSourceSettings Settings => settings;
+
+            public IAsyncEnumerable<SourceItem> FetchAsync(CancellationToken cancellationToken)
+            {
+                owner._fetches.Enqueue(settings);
+                return owner.FetchItems(settings).ToAsyncEnumerable();
+            }
+        }
+
+        private IEnumerable<SourceItem> FetchItems(OfferSourceSettings settings)
+        {
+            foreach (var item in read(settings))
+            {
+                yield return item;
+            }
+        }
+    }
+
+    /// <summary>A pipeline that records its calls and start/end events and, when <c>block</c> is true, waits inside each call.</summary>
+    private sealed class BlockingPipeline(string name, ConcurrentQueue<string> events, bool block = true) : IDailyPipeline
+    {
+        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ConcurrentQueue<DateTimeOffset> Calls { get; } = new();
+
+        public ConcurrentQueue<PipelineRunOptions> Options { get; } = new();
+
+        public Task<PipelineRunSummary> RunAsync(DateTimeOffset deadline, CancellationToken cancellationToken) =>
+            RunAsync(deadline, PipelineRunOptions.Default, cancellationToken);
+
+        public async Task<PipelineRunSummary> RunAsync(DateTimeOffset deadline, PipelineRunOptions options, CancellationToken cancellationToken)
+        {
+            Calls.Enqueue(deadline);
+            Options.Enqueue(options);
+            events.Enqueue($"{name}:start");
+            if (block)
+            {
+                await _released.Task.WaitAsync(cancellationToken);
+            }
+
+            events.Enqueue($"{name}:end");
+            return new PipelineRunSummary([], 0m, null, null, Delivered: false, OnTime: true, deadline);
+        }
+    }
+}

@@ -15,7 +15,7 @@ namespace JobRadar.Core.Pipeline;
 
 /// <summary>
 /// The daily pipeline: ingestion, extraction, deduplication, ranking (hard filter and scoring), digest composition
-/// and delivery, in that order. Runs must not overlap; the worker's scheduler runs it one at a time.
+/// and delivery, in that order. Runs must not overlap: the worker's scheduler and its run-now service take one lock.
 /// </summary>
 public interface IDailyPipeline
 {
@@ -43,6 +43,13 @@ public sealed record PipelineRunOptions(bool Preview = false, string? Batch = nu
 {
     /// <summary>Fetches managed sources; enabled only by the scheduled worker.</summary>
     public bool IncludeManagedSources { get; init; }
+
+    /// <summary>
+    /// A run-now of one managed source (its archive key): Ingestion reads only that source (no configured source and no
+    /// other managed one), and Extraction (with its criteria judge) and Ranking are limited to offers stored under that
+    /// key. Deduplication still runs over every offer. Null for a full run. The worker sets it with <see cref="Preview"/>.
+    /// </summary>
+    public string? ManagedSourceKey { get; init; }
 
     /// <summary>A normal run: publishes a digest of every eligible offer.</summary>
     public static PipelineRunOptions Default { get; } = new();
@@ -290,7 +297,9 @@ public sealed partial class DailyPipeline(
 
         var ok = await StageAsync(PipelineStage.Ingestion, outcomes, async () =>
         {
-            var summary = await ingestion.RunAsync(options.IncludeManagedSources, cancellationToken).ConfigureAwait(false);
+            var summary = options.ManagedSourceKey is { } key
+                ? await ingestion.RunManagedSourceAsync(key, cancellationToken).ConfigureAwait(false)
+                : await ingestion.RunAsync(options.IncludeManagedSources, cancellationToken).ConfigureAwait(false);
             fixture = summary.Fixture;
             var failed = summary.Sources.Where(s => s.SourceFailed).Select(s => s.Source).ToList();
             if (failed.Count > 0)
@@ -307,7 +316,9 @@ public sealed partial class DailyPipeline(
         }, cancellationToken).ConfigureAwait(false)
             && await StageAsync(PipelineStage.Extraction, outcomes, async () =>
             {
-                var extracted = await extraction.RunAsync(cancellationToken).ConfigureAwait(false);
+                var extracted = options.ManagedSourceKey is { } key
+                    ? await extraction.RunAsync(key, cancellationToken).ConfigureAwait(false)
+                    : await extraction.RunAsync(cancellationToken).ConfigureAwait(false);
                 return options.Batch is not null && extracted.Deferred > 0
                     ? StageResult.Fail(DeferredErrorType, extracted.TotalCostUsd)
                     : StageResult.Ok(extracted.TotalCostUsd);
@@ -356,7 +367,9 @@ public sealed partial class DailyPipeline(
                     return StageResult.Skip(NoProfileReason);
                 }
 
-                var ranked = await ranking.RunAsync(profile, cancellationToken).ConfigureAwait(false);
+                var ranked = options.ManagedSourceKey is { } key
+                    ? await ranking.RunAsync(profile, key, cancellationToken).ConfigureAwait(false)
+                    : await ranking.RunAsync(profile, cancellationToken).ConfigureAwait(false);
                 rejections = new HardFilterRejectionReport(ranked.RejectedOfferIds.Count, ranked.RejectedOfferIds);
                 inputMode = profile.InputMode;
                 // A batch run selects from a complete ranking only: an offer deferred now could be scored by the next

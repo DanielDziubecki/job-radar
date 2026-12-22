@@ -32,8 +32,9 @@ public static class WorkerHost
 {
     /// <summary>
     /// Creates a host builder with the worker's options and hosted services registered. The daily pipeline scheduler
-    /// (<see cref="PipelineHostedService"/>) is the only job scheduler; the CV tailoring queue consumer
-    /// (<see cref="CvTailoringHostedService"/>) runs beside it, independently of the daily schedule.
+    /// (<see cref="PipelineHostedService"/>) is the only daily job scheduler; the run-now service
+    /// (<see cref="RunNowService"/>) runs a source the owner asked to run now, under the same run lock, and the CV
+    /// tailoring queue consumer (<see cref="CvTailoringHostedService"/>) runs beside them, independently of the daily schedule.
     /// </summary>
     public static HostApplicationBuilder CreateBuilder(string[] args)
     {
@@ -41,6 +42,7 @@ public static class WorkerHost
         AddPipelineServices(builder);
         builder.Services.AddHostedService<HeartbeatService>();
         builder.Services.AddHostedService<PipelineHostedService>();
+        builder.Services.AddHostedService<RunNowService>();
         builder.Services.AddHostedService<CvTailoringHostedService>();
         return builder;
     }

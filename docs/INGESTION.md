@@ -101,14 +101,27 @@ offer read. Renaming or enabling/disabling keeps both. Removing a source keeps i
 
 ## When sources are fetched, and what `/sources` shows
 
-Only the **scheduled daily run** fetches managed sources: once a day at `Pipeline:RunAt` (default `06:00` in
-`Europe/Warsaw`), as the first step of the daily pipeline (see "The daily pipeline"). It reads every enabled managed
-source, each with the shared polite fetcher, and records the result on that source's row. A run skipped because the
-scheduler is paused (docs/runbooks/railway.md) fetches nothing. Disabled sources are not fetched and keep their last result.
+Managed sources are fetched by two worker steps, never by anything else:
+
+- The **scheduled daily run**: once a day at `Pipeline:RunAt` (default `06:00` in `Europe/Warsaw`), as the first step
+  of the daily pipeline (see "The daily pipeline"). It reads every enabled managed source, each with the shared polite
+  fetcher, and records the result on that source's row. A run skipped because the scheduler is paused
+  (docs/runbooks/railway.md) fetches nothing. Disabled sources are not fetched and keep their last result.
+- A **run-now** (`RunNowService`, `src/JobRadar.Worker/Pipeline/RunNowService.cs`): **Run now** on `/sources` records a
+  request (`run_requested_at`). About once a minute the worker picks up the pending requests, oldest first, and handles
+  each under the same run lock as the daily run, so the two never overlap (a run-now waits while a daily run holds the
+  lock). It runs the daily pipeline for that one source as a preview: only that source is fetched (no configured
+  source, no other managed source), only raw offers under its archive key are judged by its criteria and extracted,
+  deduplication runs as usual, and only canonical offers whose own raw offer is under that key are ranked. Other
+  waiting offers stay for the next daily run. **No digest is recorded or delivered.** The cost approval, the LLM limits
+  and the polite fetcher apply as in the daily run. The row records the fetch result as a daily run does; a fetch
+  failure records `source_failed` and no later stage runs. While the scheduler is paused, the request ends as a failed
+  fetch with reason `scheduler_paused` and nothing is read. A request for a disabled source is cleared without a fetch.
+  A run-now never moves `scheduler status`'s last scheduled run start. The row shows offers read, not how many the
+  criteria judge dropped.
 
 The manual `run-pipeline` command (with or without `--rehearsal`, `--preview` or `--batch`) **never** fetches managed
-sources and never changes their status. It accepts only `Fixture` sources. **Run now** on `/sources` only records a
-request (`run_requested_at`); the worker step that fetches a requested source is a separate change.
+sources and never changes their status. It accepts only `Fixture` sources.
 
 Each source row shows one of:
 
@@ -118,7 +131,7 @@ Each source row shows one of:
 | **Never fetched** ("Read on the next daily run" when enabled) | No result yet: no scheduled run has fetched it since it was added or its kind, address, filter or criteria changed. |
 | **Last fetch** with a time (UTC) and **N offers read**, N > 0 | The run at that time read the source successfully. N counts the offers it stored as new, updated or unchanged (entries it could not parse are not counted). |
 | **Last fetch** with **0 offers read** | A successful fetch that returned no offers. Not an error, but no evidence that the source works either. |
-| **Last fetch failed**, time, count and **Reason** | The fetch failed at that time. The count is what it stored before failing. The reason is the fixed code `source_failed` (details are never shown or logged, by design). The next daily run tries again. |
+| **Last fetch failed**, time, count and **Reason** | The fetch failed at that time. The count is what it stored before failing. The reason is the fixed code `source_failed` (details are never shown or logged, by design), or `scheduler_paused` for a run-now refused while the scheduler was paused. The next daily run tries again. |
 
 A failed source does not stop other sources from being read, but it fails that run's Ingestion stage, so the rest of
 that day's pipeline (extraction through digest) does not run.
@@ -347,7 +360,7 @@ client.
 
 ## The daily pipeline
 
-`src/JobRadar.Worker/Pipeline/PipelineHostedService.cs` is the worker's only job scheduler. Once a day it runs
+`src/JobRadar.Worker/Pipeline/PipelineHostedService.cs` is the worker's only daily scheduler (a run-now of one source, above, takes the same run lock). Once a day it runs
 `IDailyPipeline`: ingestion, extraction, deduplication, ranking (hard filter, then the optional pgvector
 prefilter behind `Ranking:PrefilterTopN` (default 0 = off), which keeps only the N due offers nearest the
 profile and stores the rest as done `Cut` score rows, then optional cheap-model
