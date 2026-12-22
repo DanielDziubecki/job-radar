@@ -232,6 +232,66 @@ namespace JobRadar.Core.Storage.Migrations
                     b.ToTable("digest_items", (string)null);
                 });
 
+            modelBuilder.Entity("JobRadar.Core.Storage.MaterialChunk", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTimeOffset>("EmbeddedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("embedded_at");
+
+                    b.Property<string>("Model")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("model");
+
+                    b.Property<int>("Ordinal")
+                        .HasColumnType("integer")
+                        .HasColumnName("ordinal");
+
+                    b.Property<long>("SourceId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("source_id");
+
+                    b.Property<string>("SourceKind")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("source_kind");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("text");
+
+                    b.Property<string>("TextHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .HasColumnName("text_hash")
+                        .IsFixedLength();
+
+                    b.PrimitiveCollection<float[]>("Vector")
+                        .IsRequired()
+                        .HasColumnType("real[]")
+                        .HasColumnName("embedding");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SourceKind", "SourceId", "Ordinal")
+                        .IsUnique();
+
+                    b.ToTable("material_chunks", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_material_chunks_source_kind", "source_kind IN ('Cv', 'Material')");
+                        });
+                });
+
             modelBuilder.Entity("JobRadar.Core.Storage.Offer", b =>
                 {
                     b.Property<long>("Id")

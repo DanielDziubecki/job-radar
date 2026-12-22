@@ -176,6 +176,8 @@ public sealed class DatabaseRollbackFixture : IAsyncLifetime
         INSERT INTO profile_embeddings (profile_version, model, text_hash, embedding, embedded_at) VALUES (repeat('d', 64), 'test/model', repeat('a', 64), '[0.1,0.2,0.3]', now());
         INSERT INTO offer_sources (display_name, archive_key, kind, url, filter, enabled, created_at, updated_at, last_run_at, last_status, offers_read, failure_reason)
           VALUES ('Feed', 'src-0123456789ab', 'Rss', 'https://example.com/rss', 'dotnet', true, now(), now(), now(), 'Failed', 0, 'http_error');
+        INSERT INTO material_chunks (source_kind, source_id, ordinal, text, text_hash, model, embedding, embedded_at)
+          VALUES ('Cv', 1, 0, E'Synthetic\tCV', repeat('a', 64), 'test/model', '{0.1,0.2}', now()), ('Material', 1, 0, E'Line 1\nLine 2', repeat('b', 64), 'test/model', '{0.3}', now());
         UPDATE pipeline_scheduler SET paused = true, last_run_started_at = now()
         """;
 }
