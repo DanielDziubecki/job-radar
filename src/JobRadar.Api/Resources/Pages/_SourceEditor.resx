@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="EditTitle" xml:space="preserve"><value>Edit source</value></data>
+  <data name="LastSaved" xml:space="preserve"><value>Last saved {0}</value></data>
+  <data name="AddTitle" xml:space="preserve"><value>Add a source</value></data>
+  <data name="NewSource" xml:space="preserve"><value>New source</value></data>
+  <data name="StepConfirm" xml:space="preserve"><value>Step 2 of 2 · confirm</value></data>
+  <data name="Website" xml:space="preserve"><value>Website</value></data>
+  <data name="Name" xml:space="preserve"><value>Name</value></data>
+  <data name="NamePlaceholder" xml:space="preserve"><value>e.g. Remote .NET, B2B</value></data>
+  <data name="NameCount" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; of {1} characters</value></data>
+  <data name="NameLimit" xml:space="preserve"><value>Up to &lt;strong&gt;{0}&lt;/strong&gt; characters</value></data>
+  <data name="FilterLabel" xml:space="preserve"><value>What you want &lt;span class="opt"&gt;(optional, Polish or English)&lt;/span&gt;</value></data>
+  <data name="FilterPlaceholder" xml:space="preserve"><value>e.g. only remote, B2B from 150 PLN an hour, senior .NET with some AI</value></data>
+  <data name="CheckFilter" xml:space="preserve"><value>Check filter</value></data>
+  <data name="CheckAgain" xml:space="preserve"><value>Check again</value></data>
+  <data name="CheckHint" xml:space="preserve"><value>One short model call reads it as criteria. Nothing is saved yet. Leave it empty to read the whole board.</value></data>
+  <data name="CheckAgainHint" xml:space="preserve"><value>Not quite right? Edit the sentence and check again.</value></data>
+  <data name="Reading_Zero" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criteria&lt;/em&gt;</value></data>
+  <data name="Reading_One" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criterion&lt;/em&gt;</value></data>
+  <data name="Reading_Few" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criteria&lt;/em&gt;</value></data>
+  <data name="Reading_Many" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criteria&lt;/em&gt;</value></data>
+  <data name="NotSavedYet" xml:space="preserve"><value>Not saved yet</value></data>
+  <data name="Aspect_Contract" xml:space="preserve"><value>Contract</value></data>
+  <data name="Aspect_WorkMode" xml:space="preserve"><value>Work mode</value></data>
+  <data name="Aspect_SalaryFloor" xml:space="preserve"><value>Salary floor</value></data>
+  <data name="Aspect_Skill" xml:space="preserve"><value>Skill</value></data>
+  <data name="Aspect_Location" xml:space="preserve"><value>Location</value></data>
+  <data name="Aspect_Seniority" xml:space="preserve"><value>Seniority</value></data>
+  <data name="Aspect_Other" xml:space="preserve"><value>Other</value></data>
+  <data name="Unusable_Zero" xml:space="preserve"><value>Couldn't use · {0} parts</value></data>
+  <data name="Unusable_One" xml:space="preserve"><value>Couldn't use · {0} part</value></data>
+  <data name="Unusable_Few" xml:space="preserve"><value>Couldn't use · {0} parts</value></data>
+  <data name="Unusable_Many" xml:space="preserve"><value>Couldn't use · {0} parts</value></data>
+  <data name="UnusableHint" xml:space="preserve"><value>This part is ignored. Rephrase it as something an offer can show, or leave it out.</value></data>
+  <data name="Enabled" xml:space="preserve"><value>Enabled</value></data>
+  <data name="EnabledHint" xml:space="preserve"><value>The daily run reads only enabled sources.</value></data>
+  <data name="RunNow" xml:space="preserve"><value>Run now</value></data>
+  <data name="RunNowHint" xml:space="preserve"><value>Fetch this source right after saving. Needs Enabled on.</value></data>
+  <data name="FootCriteria" xml:space="preserve"><value>Saves the sentence and these &lt;strong&gt;{0}&lt;/strong&gt; criteria</value></data>
+  <data name="FootEditing" xml:space="preserve"><value>Changing the filter resets fetch history</value></data>
+  <data name="FootNew" xml:space="preserve"><value>Your sentence is never written to logs</value></data>
+  <data name="Cancel" xml:space="preserve"><value>Cancel</value></data>
+  <data name="ConfirmSave" xml:space="preserve"><value>Confirm and save</value></data>
+  <data name="SaveChanges" xml:space="preserve"><value>Save changes</value></data>
+  <data name="AddSource" xml:space="preserve"><value>Add source</value></data>
+</root>
