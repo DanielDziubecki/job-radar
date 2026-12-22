@@ -1,4 +1,5 @@
 @using System.Globalization
+@inject Microsoft.AspNetCore.Mvc.Localization.IViewLocalizer L
 @model (string Field, SourcesModel.SourceInputError Error, int? Limit)
 <p class="field-error" id="@(Model.Field)-error">
   <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 4.5V9M8 11.4v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
@@ -6,5 +7,5 @@
 </p>
 @if (Model.Limit is { } limit)
 {
-  <div class="input-meta"><span class="count @(Model.Error.Length > limit ? "count-over" : null)" id="@(Model.Field)-limit"><strong>@Model.Error.Length.ToString("N0", CultureInfo.InvariantCulture)</strong> of @limit.ToString("N0", CultureInfo.InvariantCulture) characters sent</span></div>
+  <div class="input-meta"><span class="count @(Model.Error.Length > limit ? "count-over" : null)" id="@(Model.Field)-limit">@L["Sent", Model.Error.Length.ToString("N0", CultureInfo.CurrentCulture), limit.ToString("N0", CultureInfo.CurrentCulture)]</span></div>
 }

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Title" xml:space="preserve"><value>Sources</value></data>
+  <data name="TitleRejected" xml:space="preserve"><value>Not saved · Sources</value></data>
+  <data name="TitleFailed" xml:space="preserve"><value>Not checked · Sources</value></data>
+  <data name="TitleChecked" xml:space="preserve"><value>Check your filter · Sources</value></data>
+  <data name="TitleEditing" xml:space="preserve"><value>Edit source · Sources</value></data>
+  <data name="SourcesLabel" xml:space="preserve"><value>Sources</value></data>
+  <data name="EyebrowRejected" xml:space="preserve"><value>Not saved</value></data>
+  <data name="EyebrowFailed" xml:space="preserve"><value>Not checked</value></data>
+  <data name="EyebrowEditing" xml:space="preserve"><value>Editing a source</value></data>
+  <data name="EyebrowEmpty" xml:space="preserve"><value>Nothing yet</value></data>
+  <data name="EyebrowEnabled" xml:space="preserve"><value>{0} of {1} enabled</value></data>
+  <data name="HeadlineEmpty" xml:space="preserve"><value>Point the radar &lt;em&gt;at a job board.&lt;/em&gt;</value></data>
+  <data name="Headline" xml:space="preserve"><value>Where the radar &lt;em&gt;looks each morning.&lt;/em&gt;</value></data>
+  <data name="Lead" xml:space="preserve"><value>Pick a job board and say in a sentence what you want. The radar reads it back as criteria before anything is saved.</value></data>
+  <data name="NoticeRemoved" xml:space="preserve"><value>&lt;strong&gt;Removed.&lt;/strong&gt; Previously archived offers are kept.</value></data>
+  <data name="NoticeToggled" xml:space="preserve"><value>&lt;strong&gt;Saved.&lt;/strong&gt; The source's settings and archive are kept.</value></data>
+  <data name="NoticeRunNow" xml:space="preserve"><value>&lt;strong&gt;Saved, and running now.&lt;/strong&gt; The worker fetches this source next; this page refreshes itself until it is done.</value></data>
+  <data name="NoticeSavedEnabled" xml:space="preserve"><value>&lt;strong&gt;Saved.&lt;/strong&gt; The source is in the list. It will be read on the next daily run.</value></data>
+  <data name="NoticeSavedDisabled" xml:space="preserve"><value>&lt;strong&gt;Saved.&lt;/strong&gt; The source is in the list. It is disabled.</value></data>
+  <data name="NoticeRejectedCheck" xml:space="preserve"><value>&lt;strong&gt;Nothing was saved.&lt;/strong&gt; Check the filter and confirm its criteria before saving.</value></data>
+  <data name="NoticeRejected" xml:space="preserve"><value>&lt;strong&gt;Nothing was saved.&lt;/strong&gt; Fix the marked fields and try again. Your stored sources are unchanged.</value></data>
+  <data name="NoticeFailed" xml:space="preserve"><value>&lt;strong&gt;The filter could not be checked.&lt;/strong&gt; Nothing was saved. Your text is still in the form; try again in a moment.</value></data>
+  <data name="UsageTitle" xml:space="preserve"><value>How a source works</value></data>
+  <data name="UsageWebsiteTerm" xml:space="preserve"><value>Website</value></data>
+  <data name="UsageWebsite" xml:space="preserve"><value>justjoin.it or No Fluff Jobs. The radar uses each board's own search; there is no address to type.</value></data>
+  <data name="UsageFilterTerm" xml:space="preserve"><value>Filter</value></data>
+  <data name="UsageFilter" xml:space="preserve"><value>Write it as you would say it. &lt;strong&gt;Check filter&lt;/strong&gt; shows how it was read; edit the sentence and check again until it is right.</value></data>
+  <data name="UsageRunNowTerm" xml:space="preserve"><value>Run now</value></data>
+  <data name="UsageRunNow" xml:space="preserve"><value>Fetches the source at once. The row shows &lt;strong&gt;Running…&lt;/strong&gt; until the worker is done.</value></data>
+  <data name="UsageRssTerm" xml:space="preserve"><value>RSS / Atom</value></data>
+  <data name="UsageRss" xml:space="preserve"><value>Older feeds stay listed. You can enable, disable or remove them, but not add new ones.</value></data>
+</root>

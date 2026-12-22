@@ -1947,6 +1947,10 @@ h1 { overflow-wrap: break-word; hyphens: manual; }
 .unusable li { font-family: var(--font-serif); font-style: italic; color: var(--color-ink); overflow-wrap: anywhere; }
 .unusable li::before { content: "“"; color: var(--color-stop); }
 .unusable li::after { content: "”"; color: var(--color-stop); }
+:lang(pl) .unusable li::before { content: "„"; }
+
+/* #234: the longer Polish labels, dates and counts stay whole; the strip wraps between them instead */
+.source .fetch time, .source .fetch > span, .source-actions .link-btn, .source-form .editing-tag { white-space: nowrap; }
 .source-form .unusable .hint { margin-top: var(--space-sm); color: var(--color-ink-soft); }
 
 /* Enabled / Run now: real checkboxes drawn as switches */

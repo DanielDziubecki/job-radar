@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="BoardHead" xml:space="preserve"><value>Your sources · &lt;strong&gt;{0}&lt;/strong&gt;</value></data>
+  <data name="EmptyTitle" xml:space="preserve"><value>No sources yet.</value></data>
+  <data name="EmptyText" xml:space="preserve"><value>Add a justjoin.it or No Fluff Jobs search below. The daily run reads each enabled source and its status appears here.</value></data>
+  <data name="Enabled" xml:space="preserve"><value>Enabled</value></data>
+  <data name="Disabled" xml:space="preserve"><value>Disabled</value></data>
+  <data name="LegacyTag" xml:space="preserve"><value>· older source, can't be edited</value></data>
+  <data name="Address" xml:space="preserve"><value>Address</value></data>
+  <data name="NoFilter" xml:space="preserve"><value>No filter · the whole board</value></data>
+  <data name="ConfirmedCriteria" xml:space="preserve"><value>Confirmed criteria</value></data>
+  <data name="ChipsPending" xml:space="preserve"><value>No confirmed criteria yet · check the filter to add them</value></data>
+  <data name="Running" xml:space="preserve"><value>Running…</value></data>
+  <data name="Requested" xml:space="preserve"><value>Requested</value></data>
+  <data name="LastFetch" xml:space="preserve"><value>Last fetch</value></data>
+  <data name="LastFetchFailed" xml:space="preserve"><value>Last fetch failed</value></data>
+  <data name="OffersRead_Zero" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; offers read</value></data>
+  <data name="OffersRead_One" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; offers read</value></data>
+  <data name="OffersRead_Few" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; offers read</value></data>
+  <data name="OffersRead_Many" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; offers read</value></data>
+  <data name="Reason" xml:space="preserve"><value>Reason</value></data>
+  <data name="NeverFetched" xml:space="preserve"><value>Never fetched</value></data>
+  <data name="NextRun" xml:space="preserve"><value>Read on the next daily run</value></data>
+  <data name="Enable" xml:space="preserve"><value>Enable</value></data>
+  <data name="Disable" xml:space="preserve"><value>Disable</value></data>
+  <data name="Edit" xml:space="preserve"><value>Edit</value></data>
+  <data name="Remove" xml:space="preserve"><value>Remove</value></data>
+  <data name="EnableAria" xml:space="preserve"><value>Enable source: {0}</value></data>
+  <data name="DisableAria" xml:space="preserve"><value>Disable source: {0}</value></data>
+  <data name="EditAria" xml:space="preserve"><value>Edit source: {0}</value></data>
+  <data name="RemoveAria" xml:space="preserve"><value>Remove source: {0}</value></data>
+</root>
