@@ -3,10 +3,12 @@
 @using System.Globalization
 @using JobRadar.Core.Digest
 @using JobRadar.Core.Market
+@inject Microsoft.AspNetCore.Mvc.Localization.IViewLocalizer L
 @{
-    ViewData["Title"] = "Ask";
+    ViewData["Title"] = L["Title"].Value;
     ViewData["Nav"] = JobRadar.Api.Pages.Digests.DigestNav.Ask;
-    var culture = CultureInfo.InvariantCulture;
+    var culture = CultureInfo.CurrentCulture;
+    var limit = AskModel.MaxQuestionLength.ToString("N0", culture);
     var rejected = Model.State == AskPageState.Rejected;
     var failed = Model.State == AskPageState.Failed;
     var answered = Model.Answer is not null;
@@ -20,41 +22,41 @@
 <div>
   @if (rejected)
   {
-    <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>Ask · Not asked</p>
+    <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>@L["EyebrowRejected"]</p>
   }
   else if (failed)
   {
-    <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>Ask · Not answered</p>
+    <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>@L["EyebrowFailed"]</p>
   }
   else if (notEnoughData)
   {
-    <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Ask · Not enough data</p>
+    <p class="eyebrow"><span class="dot" aria-hidden="true"></span>@L["EyebrowNotEnoughData"]</p>
   }
   else if (answered)
   {
-    <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Ask · Answered</p>
+    <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>@L["EyebrowAnswered"]</p>
   }
   else
   {
-    <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Ask · The offer archive</p>
+    <p class="eyebrow"><span class="dot" aria-hidden="true"></span>@L["EyebrowEmpty"]</p>
   }
-  <h1>Ask the market <em>a question.</em></h1>
-  <p class="lead">Answers come from the offers the radar has stored, with links to the offers they rest on. When the archive can't back an answer, it says so.</p>
+  <h1>@L["Headline"]</h1>
+  <p class="lead">@L["Lead"]</p>
 
   @if (rejected)
   {
     <div class="notice notice-stop" role="alert">
       <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.5l9.5 16.5h-19z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M12 10v4.5M12 17.2v.1" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
-      <p><strong>Nothing was asked.</strong> @(tooLong ? "Shorten the question below and ask again." : "Write a question below and ask again.")</p>
+      <p><strong>@L["RejectedTitle"]</strong> @(tooLong ? L["RejectedShorten"] : L["RejectedWrite"])</p>
     </div>
   }
 
   <form class="ask" method="post" action="/ask" asp-antiforgery="true">
     <div class="panel">
-      <label class="field-label" for="question">Your question</label>
+      <label class="field-label" for="question">@L["QuestionLabel"]</label>
       <p class="field-hint" id="question-hint">
         <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 7v4.5M8 4.6v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-        <span>Name what matters: stack, contract, rate, city, how recent. The question is not stored and never written to logs or traces.</span>
+        <span>@L["QuestionHint"]</span>
       </p>
       @if (rejected)
       {
@@ -70,18 +72,18 @@
       }
       else
       {
-        <textarea class="field" id="question" name="Question" rows="4" maxlength="1000" required aria-describedby="question-hint question-limit" placeholder="For example: which companies hired .NET engineers for AI work on B2B in the last 30 days?"></textarea>
+        <textarea class="field" id="question" name="Question" rows="4" maxlength="1000" required aria-describedby="question-hint question-limit" placeholder="@L["Placeholder"]"></textarea>
       }
       <div class="editor-foot">
         @if (Model.State == AskPageState.Empty)
         {
-          <span class="count" id="question-limit">Up to <strong>1,000</strong> characters</span>
+          <span class="count" id="question-limit">@L["UpToCharacters", limit]</span>
         }
         else
         {
-          <span class="@(tooLong ? "count count-over" : "count")" id="question-limit"><strong>@Model.Length.ToString("N0", culture)</strong> of 1,000 characters</span>
+          <span class="@(tooLong ? "count count-over" : "count")" id="question-limit">@L["CharactersOf", Model.Length.ToString("N0", culture), limit]</span>
         }
-        <button class="btn btn-primary" type="submit">@(answered || failed ? "Ask again" : "Ask")</button>
+        <button class="btn btn-primary" type="submit">@(answered || failed ? L["AskAgainButton"] : L["AskButton"])</button>
       </div>
     </div>
   </form>
@@ -95,10 +97,10 @@
         <path d="M12 7.5v5M12 15.6v.1" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
       </svg>
       <div class="failure-body">
-        <p class="failure-title"><strong>The answer service failed.</strong> No answer this time.</p>
-        <p class="failure-text">Your question was not stored or logged. Ask again in a minute; if it keeps failing, the error type below tells where to look.</p>
+        <p class="failure-title">@L["FailureTitle"]</p>
+        <p class="failure-text">@L["FailureText"]</p>
         <dl class="failure-type">
-          <dt>Error type</dt>
+          <dt>@L["ErrorType"]</dt>
           <dd><code>@Model.FailureType</code></dd>
         </dl>
       </div>
@@ -110,7 +112,7 @@
     @if (answer.Status == MarketAnswerStatus.NotEnoughData)
     {
       <section class="answer" aria-labelledby="nodata-title">
-        <p class="answer-head">Answer</p>
+        <p class="answer-head">@L["AnswerHead"]</p>
         <div class="nodata" role="status">
           <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
             <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
@@ -118,8 +120,8 @@
             <circle class="blip-dim" cx="24" cy="24" r="2.5"/>
           </svg>
           <div>
-            <h2 id="nodata-title">Not enough data</h2>
-            <p>@answer.Text</p>
+            <h2 id="nodata-title">@L["NoDataTitle"]</h2>
+            <p>@L["NoDataText"]</p>
           </div>
         </div>
       </section>
@@ -127,12 +129,12 @@
     else
     {
       <section class="answer" aria-labelledby="answer-title">
-        <p class="answer-head" id="answer-title">Answer</p>
+        <p class="answer-head" id="answer-title">@L["AnswerHead"]</p>
         <p class="answer-text">@answer.Text</p>
 
         @if (answer.Citations.Count > 0)
         {
-          <h2 id="sources-title">Sources</h2>
+          <h2 id="sources-title">@L["SourcesTitle"]</h2>
           <ol class="sources" aria-labelledby="sources-title">
             @foreach (var citation in answer.Citations)
             {
@@ -149,7 +151,7 @@
               {
                 <li class="unlinked">
                   <div>
-                    <span class="source-title">@citation.Title</span><span class="unlinked-tag">no link</span>
+                    <span class="source-title">@citation.Title</span><span class="unlinked-tag">@L["NoLink"]</span>
                     <span class="source-url">@citation.Url</span>
                   </div>
                 </li>
@@ -160,7 +162,7 @@
 
         @if (answer.SqlResults.Count > 0)
         {
-          <h2>Computed from the archive</h2>
+          <h2>@L["ComputedTitle"]</h2>
           @for (var i = 0; i < answer.SqlResults.Count; i++)
           {
             var result = answer.SqlResults[i];
@@ -208,54 +210,54 @@
     </svg>
     @if (rejected)
     {
-      <span class="panel-label" id="usage-title">What a question needs</span>
+      <span class="panel-label" id="usage-title">@L["UsageRejectedTitle"]</span>
     }
     else
     {
-      <span class="panel-label" id="usage-title">How answers work</span>
+      <span class="panel-label" id="usage-title">@L["UsageTitle"]</span>
     }
   </div>
   <dl class="facts">
     @if (rejected)
     {
       <div>
-        <dt>Blank</dt>
-        <dd>"Write a question first." Spaces alone don't count.</dd>
+        <dt>@L["FactBlank"]</dt>
+        <dd>@L["FactBlankText"]</dd>
       </div>
       <div>
-        <dt>Too long</dt>
-        <dd>"The question is longer than 1,000 characters." Split it into two.</dd>
+        <dt>@L["FactTooLong"]</dt>
+        <dd>@L["FactTooLongText", limit]</dd>
       </div>
       <div>
-        <dt>Nothing sent</dt>
-        <dd>A refused question is <strong>not sent</strong> to the answer service.</dd>
+        <dt>@L["FactNothingSent"]</dt>
+        <dd>@L["FactNothingSentText"]</dd>
       </div>
     }
     else
     {
       <div>
-        <dt>Sources</dt>
+        <dt>@L["FactSources"]</dt>
         @if (answered && !notEnoughData)
         {
-          <dd>Every claim links to <strong>the offers</strong> it comes from. A source without a web address is listed, not linked.</dd>
+          <dd>@L["FactSourcesAnsweredText"]</dd>
         }
         else
         {
-          <dd>Every claim links to <strong>the offers</strong> it comes from.</dd>
+          <dd>@L["FactSourcesText"]</dd>
         }
       </div>
       <div>
-        <dt>Numbers</dt>
-        <dd>Counts and medians are computed from the archive, shown as a table, never estimated.</dd>
+        <dt>@L["FactNumbers"]</dt>
+        <dd>@L["FactNumbersText"]</dd>
       </div>
       <div>
-        <dt>No guess</dt>
-        <dd>When the archive holds too little, the answer is <strong>Not enough data</strong>.</dd>
+        <dt>@L["FactNoGuess"]</dt>
+        <dd>@L["FactNoGuessText"]</dd>
       </div>
     }
     <div>
-      <dt>Privacy</dt>
-      <dd>Your question is not stored and never written to logs or traces.</dd>
+      <dt>@L["FactPrivacy"]</dt>
+      <dd>@L["FactPrivacyText"]</dd>
     </div>
   </dl>
 </aside>

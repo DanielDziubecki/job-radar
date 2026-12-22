@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Title" xml:space="preserve"><value>Zapytaj</value></data>
+  <data name="EyebrowEmpty" xml:space="preserve"><value>Zapytaj · Archiwum ofert</value></data>
+  <data name="EyebrowAnswered" xml:space="preserve"><value>Zapytaj · Odpowiedziano</value></data>
+  <data name="EyebrowNotEnoughData" xml:space="preserve"><value>Zapytaj · Za mało danych</value></data>
+  <data name="EyebrowRejected" xml:space="preserve"><value>Zapytaj · Nie zadano</value></data>
+  <data name="EyebrowFailed" xml:space="preserve"><value>Zapytaj · Bez odpowiedzi</value></data>
+  <data name="Headline" xml:space="preserve"><value>Zadaj rynkowi &lt;em&gt;pytanie.&lt;/em&gt;</value></data>
+  <data name="Lead" xml:space="preserve"><value>Odpowiedzi opierają się na ofertach zapisanych przez radar i linkują do ofert, z których wynikają. Gdy archiwum nie wystarcza do odpowiedzi, radar mówi to wprost.</value></data>
+  <data name="RejectedTitle" xml:space="preserve"><value>Nic nie zostało wysłane.</value></data>
+  <data name="RejectedShorten" xml:space="preserve"><value>Skróć pytanie poniżej i zapytaj ponownie.</value></data>
+  <data name="RejectedWrite" xml:space="preserve"><value>Wpisz pytanie poniżej i zapytaj ponownie.</value></data>
+  <data name="QuestionLabel" xml:space="preserve"><value>Twoje pytanie</value></data>
+  <data name="QuestionHint" xml:space="preserve"><value>Podaj, co jest ważne: stack, umowa, stawka, miasto, jak świeże oferty. Pytanie nie jest zapisywane i nigdy nie trafia do logów ani śladów.</value></data>
+  <data name="Placeholder" xml:space="preserve"><value>Na przykład: które firmy w ostatnich 30 dniach szukały inżynierów .NET do pracy z AI na B2B?</value></data>
+  <data name="UpToCharacters" xml:space="preserve"><value>Do &lt;strong&gt;{0}&lt;/strong&gt; znaków</value></data>
+  <data name="CharactersOf" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; z {1} znaków</value></data>
+  <data name="AskButton" xml:space="preserve"><value>Zapytaj</value></data>
+  <data name="AskAgainButton" xml:space="preserve"><value>Zapytaj ponownie</value></data>
+  <data name="Blank" xml:space="preserve"><value>Najpierw wpisz pytanie.</value></data>
+  <data name="TooLong" xml:space="preserve"><value>Pytanie ma więcej niż {0} znaków.</value></data>
+  <data name="FailureTitle" xml:space="preserve"><value>&lt;strong&gt;Usługa odpowiedzi zawiodła.&lt;/strong&gt; Tym razem bez odpowiedzi.</value></data>
+  <data name="FailureText" xml:space="preserve"><value>Twoje pytanie nie zostało zapisane ani zalogowane. Zapytaj ponownie za minutę; jeśli błąd się powtarza, typ błędu poniżej podpowie, gdzie szukać.</value></data>
+  <data name="ErrorType" xml:space="preserve"><value>Typ błędu</value></data>
+  <data name="AnswerHead" xml:space="preserve"><value>Odpowiedź</value></data>
+  <data name="NoDataTitle" xml:space="preserve"><value>Za mało danych</value></data>
+  <data name="NoDataText" xml:space="preserve"><value>Archiwum nie zawiera jeszcze dość ofert, by na to odpowiedzieć, więc zamiast zgadywać, radar nie podaje odpowiedzi.</value></data>
+  <data name="SourcesTitle" xml:space="preserve"><value>Źródła</value></data>
+  <data name="NoLink" xml:space="preserve"><value>bez linku</value></data>
+  <data name="ComputedTitle" xml:space="preserve"><value>Wyliczone z archiwum</value></data>
+  <data name="UsageTitle" xml:space="preserve"><value>Jak powstają odpowiedzi</value></data>
+  <data name="UsageRejectedTitle" xml:space="preserve"><value>Czego wymaga pytanie</value></data>
+  <data name="FactBlank" xml:space="preserve"><value>Puste</value></data>
+  <data name="FactBlankText" xml:space="preserve"><value>„Najpierw wpisz pytanie.” Same spacje się nie liczą.</value></data>
+  <data name="FactTooLong" xml:space="preserve"><value>Za długie</value></data>
+  <data name="FactTooLongText" xml:space="preserve"><value>„Pytanie ma więcej niż {0} znaków.” Podziel je na dwa.</value></data>
+  <data name="FactNothingSent" xml:space="preserve"><value>Nic nie wysłano</value></data>
+  <data name="FactNothingSentText" xml:space="preserve"><value>Odrzucone pytanie &lt;strong&gt;nie trafia&lt;/strong&gt; do usługi odpowiedzi.</value></data>
+  <data name="FactSources" xml:space="preserve"><value>Źródła</value></data>
+  <data name="FactSourcesText" xml:space="preserve"><value>Każde twierdzenie linkuje do &lt;strong&gt;ofert&lt;/strong&gt;, z których pochodzi.</value></data>
+  <data name="FactSourcesAnsweredText" xml:space="preserve"><value>Każde twierdzenie linkuje do &lt;strong&gt;ofert&lt;/strong&gt;, z których pochodzi. Źródło bez adresu w sieci jest wymienione, ale bez linku.</value></data>
+  <data name="FactNumbers" xml:space="preserve"><value>Liczby</value></data>
+  <data name="FactNumbersText" xml:space="preserve"><value>Liczby i mediany są wyliczane z archiwum i pokazane w tabeli, nigdy szacowane.</value></data>
+  <data name="FactNoGuess" xml:space="preserve"><value>Bez zgadywania</value></data>
+  <data name="FactNoGuessText" xml:space="preserve"><value>Gdy archiwum zawiera za mało ofert, odpowiedź brzmi &lt;strong&gt;Za mało danych&lt;/strong&gt;.</value></data>
+  <data name="FactPrivacy" xml:space="preserve"><value>Prywatność</value></data>
+  <data name="FactPrivacyText" xml:space="preserve"><value>Twoje pytanie nie jest zapisywane i nigdy nie trafia do logów ani śladów.</value></data>
+</root>
