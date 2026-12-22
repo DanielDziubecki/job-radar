@@ -74,7 +74,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
         Assert.Contains("<textarea class=\"field\" id=\"question\" name=\"Question\"", form.Value, StringComparison.Ordinal);
         Assert.Contains("<button class=\"btn btn-primary\" type=\"submit\">Ask</button>", form.Value, StringComparison.Ordinal);
         Assert.False(string.IsNullOrEmpty(AskFormToken(page)), "the ask form carries no antiforgery token of its own");
-        Assert.Contains("<a href=\"/ask\" aria-current=\"page\">Ask</a>", page, StringComparison.Ordinal);
+        Assert.Contains("<a href=\"/ask\" aria-current=\"page\">Zapytaj</a>", WebUtility.HtmlDecode(page), StringComparison.Ordinal);
     }
 
     // ---- AC2: a valid POST shows the fake's not-enough-data answer and the question again -------------------------

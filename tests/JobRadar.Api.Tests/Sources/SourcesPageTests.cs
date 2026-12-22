@@ -30,8 +30,8 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Contains("No sources yet.", page, StringComparison.Ordinal);
-        Assert.Contains("<a href=\"/sources\" aria-current=\"page\">Sources</a>", page, StringComparison.Ordinal);
-        Assert.True(page.IndexOf(">Material</a>", StringComparison.Ordinal) < page.IndexOf(">Sources</a>", StringComparison.Ordinal));
+        Assert.Contains("<a href=\"/sources\" aria-current=\"page\">Źródła</a>", WebUtility.HtmlDecode(page), StringComparison.Ordinal);
+        Assert.True(page.IndexOf("href=\"/material\"", StringComparison.Ordinal) < page.IndexOf("href=\"/sources\"", StringComparison.Ordinal));
         Assert.NotEmpty(FormToken(page, "/sources"));
     }
 

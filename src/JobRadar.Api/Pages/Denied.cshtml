@@ -1,24 +1,25 @@
 @page "/denied"
 @attribute [Microsoft.AspNetCore.Authorization.AllowAnonymous]
+@inject Microsoft.AspNetCore.Mvc.Localization.IViewLocalizer L
 @{
-    ViewData["Title"] = "Not allowed";
+    ViewData["Title"] = L["Title"].Value;
     ViewData["HideSession"] = true;
     Response.StatusCode = StatusCodes.Status403Forbidden;
 }
 <div>
-  <p class="eyebrow eyebrow-stop"><span class="dot dot-stop" aria-hidden="true"></span>403 · Access denied</p>
-  <h1>This account is not allowed in.</h1>
-  <p class="lead">Job Radar is private and has a single owner. The Google account you used isn't it, so no session was started.</p>
+  <p class="eyebrow eyebrow-stop"><span class="dot dot-stop" aria-hidden="true"></span>@L["Eyebrow"]</p>
+  <h1>@L["Headline"]</h1>
+  <p class="lead">@L["Lead"]</p>
 
-  <ol class="causes" aria-label="Likely causes">
-    <li><span><strong>A different Google account.</strong> You may be signed in to Google with a work or second account. Switch accounts on Google's chooser and try again.</span></li>
-    <li><span><strong>An unverified email.</strong> Google didn't confirm this address as verified, so it can't be trusted as the owner.</span></li>
-    <li><span><strong>The sign-in didn't finish.</strong> It was cancelled or expired on the way back from Google. Starting again usually fixes it.</span></li>
+  <ol class="causes" aria-label="@L["CausesLabel"]">
+    <li><span><strong>@L["CauseAccountTitle"]</strong> @L["CauseAccountText"]</span></li>
+    <li><span><strong>@L["CauseUnverifiedTitle"]</strong> @L["CauseUnverifiedText"]</span></li>
+    <li><span><strong>@L["CauseUnfinishedTitle"]</strong> @L["CauseUnfinishedText"]</span></li>
   </ol>
 
   <div class="actions">
-    <a class="btn btn-primary" href="/signin?selectAccount=true">Try another account</a>
-    <span class="note">No cookie was set.</span>
+    <a class="btn btn-primary" href="/signin?selectAccount=true">@L["TryAnotherAccount"]</a>
+    <span class="note">@L["Note"]</span>
   </div>
 </div>
 
