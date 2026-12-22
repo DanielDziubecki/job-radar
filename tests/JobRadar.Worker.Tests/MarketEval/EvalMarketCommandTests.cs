@@ -538,6 +538,35 @@ public sealed class EvalMarketCommandTests : IDisposable
 
     // ---- arrangement -------------------------------------------------------------------------------------------------
 
+    // ---- #130 AC9: the eval-market host asks the real workflow ----------------------------------------------------
+
+    [Fact]
+    public async Task TheEvalMarketHostAsksEveryQuestionThroughTheRealWorkflowsModelSteps()
+    {
+        // An invalid classification stops the real workflow at its first step (NotEnoughData), before any database call.
+        var classify = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("{}"));
+        var reportPath = OutFile();
+        var settings = TelemetryTestSettings.Isolated(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:JobRadar"] = "Host=127.0.0.1;Port=1;Database=unused;Username=unused;Password=unused",
+            ["MarketEval:SetPath"] = NewSet(SyntheticSetJson()),
+            ["MarketEval:ReportPath"] = reportPath,
+        });
+        using var console = new CapturedConsole();
+
+        var exitCode = await WorkerHost.RunAsync(["eval-market"], builder =>
+        {
+            builder.Configuration.AddInMemoryCollection(settings);
+            builder.Logging.ClearProviders();
+            builder.Services.AddKeyedSingleton<Microsoft.Extensions.AI.IChatClient>(JobRadar.Core.Llm.LlmSteps.MarketClassify, classify);
+        });
+
+        Assert.Equal(EvalMarketCommand.BelowThreshold, exitCode);
+        Assert.Equal(3, classify.Calls.Count);
+        using var report = JsonDocument.Parse(File.ReadAllText(reportPath));
+        Assert.All(report.RootElement.GetProperty("questions").EnumerateArray(), q => Assert.False(q.TryGetProperty("error", out _), "a question failed instead of reaching the workflow"));
+    }
+
     private sealed record EvalRun(int ExitCode, string StandardOutput, string StandardError, IReadOnlyCollection<CapturedLogEntry> Logs)
     {
         public IReadOnlyList<string> Lines => StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r')).ToList();
