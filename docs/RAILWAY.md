@@ -294,10 +294,42 @@ What it needs, all as worker variables in Railway:
   for exit `0` and the `tailoring` breakdown. Run it again after changing the model, either limit, the allowance
   or any price declaration, or to renew before the 30-day expiry. This approval does not reserve or consume attempts.
 
+- **Criteria judge.** A nonblank `Llm__Steps__CriteriaJudge__Model` (Jev, [CRITERIA_JUDGE.md](CRITERIA_JUDGE.md))
+  adds a `criteria-judge` step. The worker's `appsettings.json` already sets it to `typesafe/jev-1.14-20261014`, so
+  the step is on unless the variable is set blank in Railway. While it is on, `cost-project` requires these worker
+  variables (the existing `worker/Llm__*` and `worker/CostProjection__*` ignore patterns keep them):
+  - `Llm__Steps__CriteriaJudge__Model`: a pinned lowercase `vendor/model` slug, under the same rules as the other
+    models (`unpinned_model`, `unsupported_route`).
+  - `Llm__Limits__CriteriaJudge__MaxInputTokens` and `Llm__Limits__CriteriaJudge__MaxOutputTokens`, set explicitly
+    to positive whole numbers (`invalid_limit`). The input limit is the one the judge enforces (16000 UTF-8 bytes by
+    default). The Decisions API takes no output cap, so the output limit is your declared upper bound on the output
+    tokens one judged offer may be billed for.
+  - `CostProjection__Volumes__JudgedOffersPerDay`: the most offers judged a day, run-now included, from 1 through
+    10,000,000 (`invalid_volume`).
+  - The judge model's `CostProjection__Prices__<n>__*` entry, declared as a chat model with both token rates
+    (`missing_price` without it).
+
+  The step prices JudgedOffersPerDay × 31 requests, one per judged offer and never retried, each at
+  MaxInputTokens + RequestOverheadTokens input tokens, MaxOutputTokens output tokens and RequestUsd, with the highest
+  declared value of each price field. That is a worst case: the expected cost of a typical call is about **$0.00004
+  per judged offer for four criteria**, roughly $0.40 a month at a few hundred offers a day. The model, both limits
+  and the volume join the approval's hash. With the model blank or unset, stray judge limits or a stray volume change
+  neither the projection nor the hash.
+
+  **Turning the judge on or changing it** invalidates the approval:
+  1. Set the variables above in Railway and redeploy the worker so it binds them.
+  2. Run `dotnet JobRadar.Worker.dll cost-project` before the next run. Check for exit `0` and a `Cost projection
+     step criteria-judge` log line (and the `criteria-judge` element in the row's `breakdown`). On exit `2` it logs one
+     reason code (`missing_price`, `invalid_volume`, `invalid_limit`, `unpinned_model`, `unsupported_route` or
+     `over_budget`) and at most the setting's name: fix that setting and run it again.
+  3. Until `cost-project` approves the new settings, the daily run does not stop: it proceeds without an approval,
+     so it ranks without the CV (fallback mode), as with the cascade and the prefilter.
+
 How it prices a 31-day month: each extraction or ranking attempt at MaxInputTokens + RequestOverheadTokens input
 tokens, MaxOutputTokens output tokens and RequestUsd, × MaxAttempts; rescoring after CV replacements the same way, at
 the ranking model; with the cascade on, one screening call per ranked and per rescored offer at the screening
-model and limits (no retries); with the prefilter on, its profile and candidate embeddings as above; embeddings at ceil(EmbeddedInputsPerDay / MaxBatchSize) requests per deduplication attempt, each
+model and limits (no retries); with the prefilter on, its profile and candidate embeddings as above; with a judge
+model set, one criteria-judge call per judged offer (JudgedOffersPerDay × 31) at the judge's limits (no retries); embeddings at ceil(EmbeddedInputsPerDay / MaxBatchSize) requests per deduplication attempt, each
 input at MaxInputTokens and each request with its overhead and RequestUsd, × 3 attempts a day. The sum is exact (no
 intermediate rounding, fractional overheads included), so a total of exactly $30.00 is approved and any charge above
 it gives `over_budget`; a reported amount that a decimal
