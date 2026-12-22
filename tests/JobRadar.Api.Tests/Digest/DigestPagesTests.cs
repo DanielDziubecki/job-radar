@@ -646,7 +646,132 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
         Assert.Equal(new[] { first.Id, second.Id, third.Id }.Order(), Assert.Single(sql.CvOfferIdParameters).Order());
     }
 
+    // ---- #183: Ready rows link to their own PDF download ------------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task OnlyReadyRowsOnLatestAndArchivedDigestsLinkToTheirOwnPdfAndEachLinkDownloadsThatVersion()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offer = await SeedOfferAsync(db, "two-ready");
+        var older = await SeedCvDigestAsync(db, CvDate(16, 5, 0), offer);
+        await SeedCvDigestAsync(db, CvDate(17, 5, 0), offer);
+        var newer = await SeedVersionAsync(db, offer.Id, "Ready", CvDate(20, 20, 3), "Newer Kappa version");
+        var oldest = await SeedVersionAsync(db, offer.Id, "Ready", CvDate(18, 7, 47), "Older Lambda version");
+        await SeedVersionAsync(db, offer.Id, "Generating", CvDate(20, 23, 12), null);
+        await SeedVersionAsync(db, offer.Id, "Failed", CvDate(19, 7, 0), null);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        foreach (var path in new[] { "/digests/latest", $"/digests/{older}" })
+        {
+            using var response = await browser.GetAsync(path);
+            var card = Card(await response.Content.ReadAsStringAsync(), offer.Title);
+            Assert.Equal(
+                [("Generating", null), ("Ready", DownloadPath(offer.Id, newer)), ("Failed", null), ("Ready", DownloadPath(offer.Id, oldest))],
+                CvRowLinks(card));
+            Assert.Contains("<span class=\"visually-hidden\">, CV version of Sun, 20 Dec 2026, 21:03</span>", card, StringComparison.Ordinal);
+        }
+
+        using var newerPdf = await browser.GetAsync(DownloadPath(offer.Id, newer));
+        using var olderPdf = await browser.GetAsync(DownloadPath(offer.Id, oldest));
+        Assert.Equal("Newer Kappa version", PdfText(await newerPdf.Content.ReadAsByteArrayAsync()));
+        Assert.Equal("Older Lambda version", PdfText(await olderPdf.Content.ReadAsByteArrayAsync()));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnOlderReadyRowKeepsTheSameLinkAfterACvReplacementAndAThumbsDown()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offer = await SeedOfferAsync(db, "older-link");
+        await SeedCvDigestAsync(db, CvDate(17, 5, 0), offer);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var upload = await SaveCvAsync(factory, "Fictional original CV.");
+        await SeedVersionAsync(db, offer.Id, "Ready", CvDate(18, 7, 47), "Saved Mu version", upload);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+        using var before = await browser.GetAsync("/digests/latest");
+        var beforePage = await before.Content.ReadAsStringAsync();
+        Assert.Equal([("Ready", DownloadPath(offer.Id, upload))], CvRowLinks(Card(beforePage, offer.Title)));
+
+        await SaveCvAsync(factory, "Fictional replacement CV.", CvDate(21, 12, 0));
+        using var vote = await RateCvCardAsync(browser, offer, beforePage, "down");
+        Assert.Equal(HttpStatusCode.SeeOther, vote.StatusCode);
+        using var after = await browser.GetAsync("/digests/latest");
+        var card = Card(await after.Content.ReadAsStringAsync(), offer.Title);
+        using var pdf = await browser.GetAsync(DownloadPath(offer.Id, upload));
+
+        Assert.Contains("value=\"down\" aria-pressed=\"true\"", card, StringComparison.Ordinal);
+        Assert.Equal([("Ready", DownloadPath(offer.Id, upload))], CvRowLinks(card));
+        Assert.Equal("Saved Mu version", PdfText(await pdf.Content.ReadAsByteArrayAsync()));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ALockedDigestShowsNoDownloadLinkEvenForAReadyVersion()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offer = await SeedOfferAsync(db, "locked-ready");
+        var digest = await SeedCvDigestAsync(db, CvDate(17, 5, 0), offer);
+        await SeedVersionAsync(db, offer.Id, "Ready", CvDate(18, 7, 47), "Hidden Nu version");
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, railway: FixedEnvironmentVariables.Production());
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        foreach (var path in new[] { "/digests/latest", $"/digests/{digest}" })
+        {
+            using var response = await browser.GetAsync(path);
+            var page = await response.Content.ReadAsStringAsync();
+            Assert.Contains(LockedBanner, page, StringComparison.Ordinal);
+            Assert.DoesNotContain("/cv/offers/", page, StringComparison.Ordinal);
+            Assert.DoesNotContain("<a class=\"cv-download\"", page, StringComparison.Ordinal);
+        }
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------
+
+    private static string DownloadPath(long offerId, Guid upload) => $"/cv/offers/{offerId}/versions/{upload:D}/download";
+
+    [GeneratedRegex("<li>\\s*<time class=\"cv-time\".*?(?<status>Generating|Ready|Failed)</span>\\s*(?:<a class=\"cv-download\" href=\"(?<href>[^\"]+)\">)?", RegexOptions.Singleline)]
+    private static partial Regex CvRowLink();
+
+    /// <summary>Each CV history row's status and its download href (null without a link), in page order.</summary>
+    private static (string Status, string? Href)[] CvRowLinks(string card) =>
+        CvRowLink().Matches(card).Select(row =>
+            (row.Groups["status"].Value, row.Groups["href"].Success ? WebUtility.HtmlDecode(row.Groups["href"].Value) : null)).ToArray();
+
+    private static string PdfText(byte[] pdf)
+    {
+        using var document = UglyToad.PdfPig.PdfDocument.Open(pdf);
+        return string.Join(' ', document.GetPages().SelectMany(page => page.GetWords()).Select(word => word.Text));
+    }
+
+    private static async Task<Guid> SeedVersionAsync(string db, long offerId, string status, DateTimeOffset queuedAt, string? result, Guid? upload = null)
+    {
+        var uploadId = upload ?? Guid.NewGuid();
+        await using var connection = new NpgsqlConnection(db);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            INSERT INTO cv_versions (offer_id, upload_id, status, queued_at, source_text, result_text, evidence, failure_reason)
+            VALUES (@offer, @upload, @status, @queued, @source, @result, @evidence::jsonb, @failure);
+            """, connection);
+        command.Parameters.AddWithValue("offer", offerId);
+        command.Parameters.AddWithValue("upload", uploadId);
+        command.Parameters.AddWithValue("status", status);
+        command.Parameters.AddWithValue("queued", queuedAt);
+        command.Parameters.AddWithValue("source", status == "Generating" ? "Fictional source" : DBNull.Value);
+        command.Parameters.AddWithValue("result", (object?)result ?? DBNull.Value);
+        command.Parameters.AddWithValue("evidence", result is null ? DBNull.Value : "[]");
+        command.Parameters.AddWithValue("failure", status == "Failed" ? "fixture" : DBNull.Value);
+        await command.ExecuteNonQueryAsync();
+        return uploadId;
+    }
 
     /// <summary>One offer as a page shows it: decoded texts, its link's href (null without a link), and why and gaps (null when locked).</summary>
     private sealed record Shown(string Title, string Company, string Salary, string Url, string? Href, string? Reason, string? Gaps);

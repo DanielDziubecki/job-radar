@@ -32,7 +32,7 @@ public static class CostRejection
     /// <summary>A price entry's Coverage is missing or not <c>all-charges</c>.</summary>
     public const string UncoveredCharge = "uncovered_charge";
 
-    /// <summary>One of the six <c>Llm:Limits</c> settings is unset, malformed or below 1.</summary>
+    /// <summary>A required <c>Llm:Limits</c> setting is unset, malformed or below 1.</summary>
     public const string InvalidLimit = "invalid_limit";
 
     /// <summary><c>Ranking:Cascade:Enabled</c> is set but not a boolean.</summary>
@@ -69,6 +69,9 @@ public sealed record CostProjectionResult(
     decimal MonthlyUsd,
     string? AssumptionsHash)
 {
+    /// <summary>The monthly tailoring allowance (initial attempts and retries), only on an approvable tailoring projection.</summary>
+    public long? TailoringAttemptsPerMonth { get; internal init; }
+
     /// <summary>Whether the settings can be approved.</summary>
     public bool Approved => Reason is null;
 
@@ -96,7 +99,8 @@ public sealed record CostProjectionResult(
 /// cut at the embedding model: 31 profile requests a day-month, 31 × ceil(RankedOffersPerDay / MaxBatchSize) offer
 /// batch requests and CvReplacementsPerMonth × (1 + ceil(OffersRescoredPerCvReplacement / MaxBatchSize)) requests,
 /// each input at the full embedding MaxInputTokens and each request with its overhead and RequestUsd, never retried;
-/// the value joins the hash only while it is on. A month is 31 days.
+/// the value joins the hash only while it is on. When tailoring is configured, its monthly attempt allowance (including
+/// retries) is priced at the full chat limits, and its model, limits and allowance join the hash. A month is 31 days.
 /// </summary>
 public static partial class CostProjection
 {
@@ -172,6 +176,9 @@ public static partial class CostProjection
         /// included (0 or more).
         /// </summary>
         public const string OffersRescoredPerCvReplacement = "CostProjection:Volumes:OffersRescoredPerCvReplacement";
+
+        /// <summary>All potentially billable tailoring attempts per month, initial and retry attempts combined (at least 1 when configured).</summary>
+        public const string TailoringAttemptsPerMonth = "CostProjection:Volumes:TailoringAttemptsPerMonth";
     }
 
     private const string ExtractionAttemptsSetting = ExtractionOptions.SectionName + ":" + nameof(ExtractionOptions.MaxAttempts);
@@ -314,6 +321,31 @@ public static partial class CostProjection
             allSteps.Add((ScreeningStep, screeningRequests, screeningUnits));
         }
 
+        var optionLines = new List<string>();
+        long? tailoringAllowance = null;
+        var tailoringModelSetting = LlmOptions.StepModelSetting(LlmSteps.Tailoring);
+        var tailoringModelRaw = configuration[tailoringModelSetting];
+        var tailoringVolumeRaw = configuration[Volumes.TailoringAttemptsPerMonth];
+        if (!string.IsNullOrWhiteSpace(tailoringModelRaw) || tailoringVolumeRaw is not null)
+        {
+            var attempts = Volume(tailoringVolumeRaw, Volumes.TailoringAttemptsPerMonth, minimum: 1);
+            var model = PinnedModel(tailoringModelRaw, tailoringModelSetting);
+            var inputSetting = LlmLimits.MaxInputTokensSetting(LlmSteps.Tailoring);
+            var outputSetting = LlmLimits.MaxOutputTokensSetting(LlmSteps.Tailoring);
+            var input = RequiredLimit(configuration, inputSetting);
+            var output = RequiredLimit(configuration, outputSetting);
+            var price = PriceOf(prices, model, chat: true);
+
+            allSteps.Add((LlmSteps.Tailoring, attempts, attempts * ChatRequestUnits(new LlmChatLimits(input, output), price)));
+            tailoringAllowance = attempts;
+            optionLines.AddRange([
+                $"model.{LlmSteps.Tailoring}={model}",
+                $"limit.{inputSetting}={input.ToString(CultureInfo.InvariantCulture)}",
+                $"limit.{outputSetting}={output.ToString(CultureInfo.InvariantCulture)}",
+                $"volume.{Volumes.TailoringAttemptsPerMonth}={attempts.ToString(CultureInfo.InvariantCulture)}",
+            ]);
+        }
+
         var totalUnits = allSteps.Aggregate(BigInteger.Zero, (sum, step) => sum + step.Units);
 
         List<CostStepProjection> steps;
@@ -333,7 +365,6 @@ public static partial class CostProjection
             return new CostProjectionResult(CostRejection.OverBudget, null, steps, total, null);
         }
 
-        var optionLines = new List<string>();
         if (prefilterTopN > 0)
         {
             optionLines.Add($"prefilter.{PrefilterSetting}={prefilterTopN.ToString(CultureInfo.InvariantCulture)}");
@@ -363,7 +394,7 @@ public static partial class CostProjection
             ],
             prices,
             optionLines);
-        return new CostProjectionResult(null, null, steps, total, hash);
+        return new CostProjectionResult(null, null, steps, total, hash) { TailoringAttemptsPerMonth = tailoringAllowance };
     }
 
     /// <summary>
@@ -432,9 +463,11 @@ public static partial class CostProjection
         throw new OverflowException();
     }
 
-    private static string PinnedModel(IConfiguration configuration, string setting)
+    private static string PinnedModel(IConfiguration configuration, string setting) => PinnedModel(configuration[setting], setting);
+
+    private static string PinnedModel(string? raw, string setting)
     {
-        var model = configuration[setting]?.Trim();
+        var model = raw?.Trim();
         if (string.IsNullOrEmpty(model) || model.StartsWith('@'))
         {
             throw new Rejected(CostRejection.UnpinnedModel, setting);
@@ -483,9 +516,10 @@ public static partial class CostProjection
         return attempts;
     }
 
-    private static long Volume(IConfiguration configuration, string setting, long minimum)
+    private static long Volume(IConfiguration configuration, string setting, long minimum) => Volume(configuration[setting], setting, minimum);
+
+    private static long Volume(string? raw, string setting, long minimum)
     {
-        var raw = configuration[setting];
         if (string.IsNullOrWhiteSpace(raw)
             || !long.TryParse(raw.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value)
             || value < minimum
@@ -713,8 +747,7 @@ public static partial class CostProjection
             lines.AddRange(declarations.Select(d => $"price.{model}={d}"));
         }
 
-        // The prefilter's and the cascade's own assumptions, only while each is on: with both off the lines above
-        // are exactly main's.
+        // Optional steps add assumptions only while enabled, preserving hashes for configurations without them.
         lines.AddRange(optionLines);
 
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', lines))));

@@ -1,5 +1,7 @@
 using System.Text.Json;
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Cost;
+using JobRadar.Core.Profile;
 using JobRadar.Core.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -68,6 +70,166 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         ["CostProjection:Prices:2:TokenBound"] = "utf8-bytes",
         ["CostProjection:Prices:2:Coverage"] = "all-charges",
     };
+
+    private const string TailoringModelSetting = "Llm:Steps:Tailoring:Model";
+    private const string TailoringInputSetting = "Llm:Limits:Tailoring:MaxInputTokens";
+    private const string TailoringOutputSetting = "Llm:Limits:Tailoring:MaxOutputTokens";
+    private const string TailoringVolumeSetting = "CostProjection:Volumes:TailoringAttemptsPerMonth";
+    private const string TailoringModel = "vendor-e/tailor-1";
+
+    private static Dictionary<string, string?> WithTailoring() => With(
+        (TailoringModelSetting, TailoringModel),
+        (TailoringInputSetting, "10000"),
+        (TailoringOutputSetting, "500"),
+        (TailoringVolumeSetting, "100"),
+        ("CostProjection:Prices:3:Model", TailoringModel),
+        ("CostProjection:Prices:3:InputUsdPerMillionTokens", "2"),
+        ("CostProjection:Prices:3:OutputUsdPerMillionTokens", "3"),
+        ("CostProjection:Prices:3:RequestOverheadTokens", "100"),
+        ("CostProjection:Prices:3:RequestUsd", "0.01"),
+        ("CostProjection:Prices:3:TokenBound", "utf8-bytes"),
+        ("CostProjection:Prices:3:Coverage", "all-charges"));
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TailoringIsPersistedAndLoggedInTheSameApprovalWithTheCombinedWarning()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+
+        var run = await RunAsync(db, WithTailoring());
+
+        Assert.Equal(0, run.ExitCode);
+        var row = Assert.Single(await ApprovalsAsync(db));
+        Assert.Equal(27.08373m, row.ProjectedMonthlyUsd);
+        Assert.True(row.Warning);
+        using var breakdown = JsonDocument.Parse(row.Breakdown);
+        Assert.Equal(5, breakdown.RootElement.GetArrayLength());
+        var tailoring = Assert.Single(breakdown.RootElement.EnumerateArray(), e => e.GetProperty("step").GetString() == "tailoring");
+        Assert.Equal(100L, tailoring.GetProperty("requests").GetInt64());
+        Assert.Equal(3.17m, tailoring.GetProperty("usd").GetDecimal());
+        var stepLog = Assert.Single(run.Logs, e => e.State.Any(p => p.Key == "Step" && Equals(p.Value, "tailoring")));
+        Assert.Contains(stepLog.State, p => p.Key == "Requests" && Equals(p.Value, 100L));
+        Assert.Contains(stepLog.State, p => p.Key == "Usd" && Equals(p.Value, 3.17m));
+        var warning = Assert.Single(run.Logs, e => e.Level == LogLevel.Warning);
+        Assert.Contains("90.3", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ExactlyThirtyDollarsRecordsAnApprovalButATinyExcessDoesNotWriteAnother()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var settings = WithTailoring();
+        settings[TailoringVolumeSetting] = "1";
+        settings["CostProjection:Prices:3:RequestUsd"] = "6.06457";
+
+        Assert.Equal(0, (await RunAsync(db, settings)).ExitCode);
+        var approved = Assert.Single(await ApprovalsAsync(db));
+        Assert.Equal(30m, approved.ProjectedMonthlyUsd);
+
+        settings["CostProjection:Prices:3:OutputUsdPerMillionTokens"] = "3.0000000000000000000000000001";
+        var refused = await RunAsync(db, settings);
+
+        Assert.Equal(2, refused.ExitCode);
+        Assert.Equal(approved.Id, Assert.Single(await ApprovalsAsync(db)).Id);
+        Assert.Contains(Assert.Single(refused.Logs, e => e.Level == LogLevel.Warning).State,
+            p => p.Key == "Reason" && Equals(p.Value, "over_budget"));
+    }
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData(TailoringModelSetting, "vendor-e/not-priced", "missing_price")]
+    [InlineData("CostProjection:Prices:3:OutputUsdPerMillionTokens", null, "invalid_price")]
+    [InlineData(TailoringVolumeSetting, null, "invalid_volume")]
+    [InlineData(TailoringVolumeSetting, "", "invalid_volume")]
+    [InlineData(TailoringVolumeSetting, "0", "invalid_volume")]
+    [InlineData(TailoringVolumeSetting, "10000001", "invalid_volume")]
+    public async Task IncompleteTailoringConfigurationDoesNotApproveOrLogItsValue(string key, string? value, string reason)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var settings = WithTailoring();
+        settings[key] = value;
+
+        var run = await RunAsync(db, settings);
+
+        Assert.Equal(2, run.ExitCode);
+        Assert.Empty(await ApprovalsAsync(db));
+        var entry = Assert.Single(run.Logs, e => e.Level >= LogLevel.Warning);
+        Assert.Equal(["Reason", "Setting", "{OriginalFormat}"], entry.State.Select(p => p.Key).Order(StringComparer.Ordinal));
+        Assert.Contains(entry.State, p => p.Key == "Reason" && Equals(p.Value, reason));
+        if (!string.IsNullOrEmpty(value))
+        {
+            Assert.All(entry.AllText(), text => Assert.DoesNotContain(value, text, StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData(TailoringModelSetting, ExtractModel)]
+    [InlineData(TailoringInputSetting, "9999")]
+    [InlineData(TailoringOutputSetting, "499")]
+    [InlineData(TailoringVolumeSetting, "101")]
+    [InlineData("CostProjection:Prices:4:InputUsdPerMillionTokens", "1.5")]
+    public async Task AChangedTailoringAssumptionRequiresANewApprovalEvenWhenStillWithinBudget(string key, string value)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var settings = WithTailoring();
+        settings["CostProjection:Prices:4:Model"] = TailoringModel;
+        settings["CostProjection:Prices:4:InputUsdPerMillionTokens"] = "1";
+        settings["CostProjection:Prices:4:OutputUsdPerMillionTokens"] = "2";
+        settings["CostProjection:Prices:4:RequestOverheadTokens"] = "50";
+        settings["CostProjection:Prices:4:RequestUsd"] = "0";
+        settings["CostProjection:Prices:4:TokenBound"] = "utf8-bytes";
+        settings["CostProjection:Prices:4:Coverage"] = "all-charges";
+        Assert.Equal(0, (await RunAsync(db, settings)).ExitCode);
+        var original = Assert.Single(await ApprovalsAsync(db));
+        var expiry = original.ExpiresAt;
+        var allowance = Assert.IsType<ApprovedTailoringAllowance>(await FindTailoringAsync(db, settings, Environment, expiry.AddTicks(-1)));
+        Assert.Equal(100L, allowance.MonthlyAttempts);
+        Assert.Equal(original.Id, allowance.Approval.Id);
+        Assert.Null(await FindTailoringAsync(db, settings, Environment, expiry));
+        Assert.Null(await FindTailoringAsync(db, settings, "production", T));
+
+        settings[key] = value;
+        var changed = CostProjection.Evaluate(new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
+        Assert.True(changed.Approved, changed.Reason);
+        if (key == "CostProjection:Prices:4:InputUsdPerMillionTokens")
+        {
+            Assert.Equal(original.ProjectedMonthlyUsd, changed.MonthlyUsd);
+        }
+
+        Assert.Null(await FindTailoringAsync(db, settings, Environment, T));
+        Assert.Equal(0, (await RunAsync(db, settings)).ExitCode);
+        var renewed = Assert.IsType<ApprovedTailoringAllowance>(await FindTailoringAsync(db, settings, Environment, T));
+        Assert.NotEqual(original.Id, renewed.Approval.Id);
+        Assert.Equal(key == TailoringVolumeSetting ? 101L : 100L, renewed.MonthlyAttempts);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithoutTailoringALegacyApprovalStillMatchesButGrantsNoTailoringAllowance()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        Assert.Equal(0, (await RunAsync(db, Approvable())).ExitCode);
+        var legacy = Assert.Single(await ApprovalsAsync(db));
+        var disabled = With((TailoringModelSetting, " "), (TailoringOutputSetting, "not-needed"));
+
+        Assert.Equal(legacy.Id, (await FindValidAsync(db, disabled, Environment, T))?.Id);
+        Assert.Null(await FindTailoringAsync(db, disabled, Environment, T));
+        Assert.Null(await FindTailoringAsync(db, WithTailoring(), Environment, T));
+    }
+
+    private static async Task<ApprovedTailoringAllowance?> FindTailoringAsync(
+        string db, Dictionary<string, string?> settings, string environment, DateTimeOffset now)
+    {
+        var builder = WorkerHost.CreateBuilder([]);
+        builder.Configuration.Sources.Clear();
+        builder.Configuration.AddInMemoryCollection(settings);
+        using var host = builder.Build();
+        var effective = host.Services.GetRequiredService<EffectiveLlmSettings>();
+        await using var context = PostgresContainerFixture.NewContext(db);
+        return await CostApprovals.FindTailoringAllowanceAsync(context, builder.Configuration, effective, environment, now, CancellationToken.None);
+    }
 
     // ---- AC7: an approval with its breakdown -------------------------------------------------------------------
 

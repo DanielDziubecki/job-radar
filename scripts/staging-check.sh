@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The final staging check helper (docs/RAILWAY.md, "Final staging check (M1)"), run by Daniel on one staging build
+# The final staging check helper (docs/runbooks/railway.md, "Final staging check (M1)"), run by Daniel on one staging build
 # with the scheduler paused. `start` verifies the target and the deployments, backs up the owner's owner_profile and
 # owner_cv rows inside the staging database, pauses the scheduler and confirms the pause. `finish` restores the rows
 # in one transaction, resumes the scheduler, confirms it is running and prints one PASS/FAIL evidence line.
@@ -454,5 +454,5 @@ EOF
 case "${1:-}" in
   start) cmd_start ;;
   finish) shift; cmd_finish "$@" ;;
-  *) die "usage: staging-check.sh start | finish --result pass|fail [--digest <id>] (docs/RAILWAY.md, \"Final staging check (M1)\")" ;;
+  *) die "usage: staging-check.sh start | finish --result pass|fail [--digest <id>] (docs/runbooks/railway.md, \"Final staging check (M1)\")" ;;
 esac

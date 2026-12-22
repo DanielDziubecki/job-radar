@@ -141,6 +141,7 @@ text is exported only as a `[REDACTED profile ...]` marker. The matching rules a
 | `src/JobRadar.Api/Pages/Profile.cshtml(.cs)` | The `/profile` page |
 | `src/JobRadar.Api/Pages/Cv.cshtml(.cs)` | The `/cv` page: the current CV's name, type, size and date (guard closed: 503, no metadata) |
 | `src/JobRadar.Api/Cv/CvUploadEndpoint.cs` | `POST /profile/cv`: the guarded CV upload (see "The CV: `/cv`" below) |
+| `src/JobRadar.Api/Cv/CvDownloadEndpoint.cs` | `GET /cv/offers/{offerId}/versions/{uploadId}/download`: a Ready CV version as a PDF (see "Downloading a tailored CV" below) |
 | `src/JobRadar.Core/Cv/OwnerCvStore.cs` | Reads and replaces the `owner_cv` row, through the guard |
 | `src/JobRadar.Core/Cv/CvTextExtractor.cs` | Reads the text of a PDF or DOCX in memory |
 | `src/JobRadar.Core/Profile/ProfileServices.cs` | `IProfileProvider`: the first load (`profile.load` span and log) |
@@ -157,6 +158,17 @@ with no temp file, its text is read in the API process within 10 s, and only the
 A refusal answers 422 with a fixed code (`unsupported_type`, `malformed`, `no_text`, `timeout`) and keeps the current
 CV. Logs and spans carry only the outcome code, the type and the size, never the file name or text. For the MVP a
 parse that runs past 10 s is not cancelled; it finishes in the background.
+
+### Downloading a tailored CV
+
+On the digest pages each **Ready** row of an offer's CV history links to
+`GET /cv/offers/{offerId}/versions/{uploadId}/download` (owner only), built from that row's offer and upload, so the
+link stays the same after a new CV upload or a 👎. The endpoint answers 401 when signed out (no redirect), sends a
+non-owner to `/denied`, and answers 503 while the private-data guard is closed, all before any query. Otherwise it
+reads only the saved approved text (`result_text`) of that exact version in Ready status and renders it as a PDF in
+the API process, returned as an attachment named `tailored-cv.pdf` with `Cache-Control: no-store`; nothing is stored
+or sent anywhere else. A Generating, Failed, missing or mismatched version, or a Ready one without usable text, is
+404. Logs carry only the outcome code. The locked digest shows no download links.
 
 ## Format
 

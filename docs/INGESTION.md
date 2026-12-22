@@ -104,7 +104,7 @@ Information and does not fail the Ingestion stage; the run's report names the ou
 
 **Fixtures must be synthetic**: made-up offers only, never copied from a job board. The fixtures live in
 `src/JobRadar.Worker/Fixtures/`: the worker image ships them in `/app/Fixtures` for staging rehearsals
-(docs/RAILWAY.md, "Staging rehearsal"), and the worker and API tests copy them to `Ingestion/Fixtures/` in their
+(docs/runbooks/railway.md, "Staging rehearsal"), and the worker and API tests copy them to `Ingestion/Fixtures/` in their
 output.
 
 ## RSS and Atom feeds

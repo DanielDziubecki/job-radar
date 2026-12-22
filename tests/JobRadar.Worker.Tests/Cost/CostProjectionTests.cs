@@ -84,6 +84,110 @@ public sealed class CostProjectionTests
 
     private static CostStepProjection Step(CostProjectionResult result, string step) => Assert.Single(result.Steps, s => s.Step == step);
 
+    private const string TailoringModelSetting = "Llm:Steps:Tailoring:Model";
+    private const string TailoringInputSetting = "Llm:Limits:Tailoring:MaxInputTokens";
+    private const string TailoringOutputSetting = "Llm:Limits:Tailoring:MaxOutputTokens";
+    private const string TailoringVolumeSetting = "CostProjection:Volumes:TailoringAttemptsPerMonth";
+
+    private static Dictionary<string, string?> WithTailoring() => With(
+        (TailoringModelSetting, "vendor-e/tailor-1"),
+        (TailoringInputSetting, "10000"),
+        (TailoringOutputSetting, "500"),
+        (TailoringVolumeSetting, "100"),
+        ("CostProjection:Prices:3:Model", "vendor-e/tailor-1"),
+        ("CostProjection:Prices:3:InputUsdPerMillionTokens", "2"),
+        ("CostProjection:Prices:3:OutputUsdPerMillionTokens", "3"),
+        ("CostProjection:Prices:3:RequestOverheadTokens", "100"),
+        ("CostProjection:Prices:3:RequestUsd", "0.01"),
+        ("CostProjection:Prices:3:TokenBound", "utf8-bytes"),
+        ("CostProjection:Prices:3:Coverage", "all-charges"));
+
+    [Fact]
+    public void TailoringPricesEveryAllowedAttemptAtFullLimitsAndTheHighestDeclaredCharges()
+    {
+        var settings = WithTailoring();
+        settings["CostProjection:Prices:4:Model"] = "vendor-e/tailor-1";
+        settings["CostProjection:Prices:4:InputUsdPerMillionTokens"] = "1";
+        settings["CostProjection:Prices:4:OutputUsdPerMillionTokens"] = "4";
+        settings["CostProjection:Prices:4:RequestOverheadTokens"] = "200";
+        settings["CostProjection:Prices:4:RequestUsd"] = "0.001";
+        settings["CostProjection:Prices:4:TokenBound"] = "utf8-bytes";
+        settings["CostProjection:Prices:4:Coverage"] = "all-charges";
+
+        var result = Evaluate(settings);
+
+        Assert.True(result.Approved, result.Reason);
+        // 100 × ((10000 + 200) × 2/1e6 + 500 × 4/1e6 + 0.01) = 3.24.
+        Assert.Equal(new CostStepProjection("tailoring", 100, 3.24m), Step(result, "tailoring"));
+        Assert.Equal(27.02973m, result.MonthlyUsd);
+        Assert.True(result.Warning);
+    }
+
+    [Theory]
+    [InlineData("3", null)]
+    [InlineData("3.0000000000000000000000000001", CostRejection.OverBudget)]
+    public void TheCombinedBudgetUsesTheExactTotalBeforeRounding(string outputRate, string? reason)
+    {
+        var settings = WithTailoring();
+        settings[TailoringVolumeSetting] = "1";
+        settings["CostProjection:Prices:3:RequestUsd"] = "6.18857";
+        settings["CostProjection:Prices:3:OutputUsdPerMillionTokens"] = outputRate;
+
+        var result = Evaluate(settings);
+
+        // The baseline is $23.78973; the one attempt is exactly $6.21027 at the lower rate.
+        Assert.Equal(reason, result.Reason);
+        Assert.True(result.Warning);
+        if (reason is null)
+        {
+            Assert.Equal(30m, result.MonthlyUsd);
+        }
+        else
+        {
+            Assert.Null(result.AssumptionsHash);
+        }
+    }
+
+    [Theory]
+    [InlineData(TailoringModelSetting, null, CostRejection.UnpinnedModel)]
+    [InlineData(TailoringModelSetting, " ", CostRejection.UnpinnedModel)]
+    [InlineData(TailoringModelSetting, "@preset/tailor", CostRejection.UnpinnedModel)]
+    [InlineData(TailoringModelSetting, "vendor-e/tailor-1:online", CostRejection.UnsupportedRoute)]
+    [InlineData(TailoringModelSetting, "vendor-e/unpriced", CostRejection.MissingPrice)]
+    [InlineData(TailoringInputSetting, null, CostRejection.InvalidLimit)]
+    [InlineData(TailoringInputSetting, "0", CostRejection.InvalidLimit)]
+    [InlineData(TailoringOutputSetting, null, CostRejection.InvalidLimit)]
+    [InlineData(TailoringOutputSetting, "many", CostRejection.InvalidLimit)]
+    [InlineData(TailoringVolumeSetting, null, CostRejection.InvalidVolume)]
+    [InlineData(TailoringVolumeSetting, "", CostRejection.InvalidVolume)]
+    [InlineData(TailoringVolumeSetting, "0", CostRejection.InvalidVolume)]
+    [InlineData(TailoringVolumeSetting, "10000001", CostRejection.InvalidVolume)]
+    [InlineData("CostProjection:Prices:3:OutputUsdPerMillionTokens", null, CostRejection.InvalidPrice)]
+    [InlineData("CostProjection:Prices:3:TokenBound", "tokenizer", CostRejection.UnsupportedTokenBound)]
+    [InlineData("CostProjection:Prices:3:Coverage", "tokens-only", CostRejection.UncoveredCharge)]
+    public void OptingIntoTailoringRequiresEveryValidAssumption(string key, string? value, string reason)
+    {
+        var settings = WithTailoring();
+        settings[key] = value;
+
+        var result = Evaluate(settings);
+
+        Assert.Equal(reason, result.Reason);
+        Assert.Null(result.AssumptionsHash);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("0")]
+    [InlineData("10000001")]
+    public void AnExplicitInvalidAllowanceAloneOptsInAndIsRefused(string allowance)
+    {
+        var result = Evaluate(With((TailoringVolumeSetting, allowance)));
+
+        Assert.Equal(CostRejection.InvalidVolume, result.Reason);
+        Assert.Null(result.AssumptionsHash);
+    }
+
     // ---- AC7, AC8: exact request counts and USD -------------------------------------------------------------------
 
     [Fact]
@@ -900,16 +1004,22 @@ public sealed class CostProjectionTests
         Assert.Equal(36.294m, result.MonthlyUsd);
     }
 
-    [Fact]
-    public void TheBaselineHashIsTheOneMainGaveBeforeTheDecimalBoundsChanged()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(" ")]
+    public void TailoringOffPreservesThePreChangeHashEvenWithStrayLimits(string? model)
     {
         // Captured by running the code on main before the price Model check and the decimal-bound change (#88).
         const string BaselineHashOnMain = "5f4ba194380abd04f8445c9828cf1d451191236fc8f14142b8aca71b6b509c57";
 
-        var result = Evaluate(Baseline());
+        var baseline = Evaluate(Baseline());
+        var result = Evaluate(With((TailoringModelSetting, model), (TailoringInputSetting, "not-needed")));
 
         Assert.Equal(BaselineHashOnMain, result.AssumptionsHash);
+        Assert.Equal(baseline.Steps, result.Steps);
         Assert.Equal(23.78973m, result.MonthlyUsd);
+        Assert.False(result.Warning);
+        Assert.Null(result.TailoringAttemptsPerMonth);
     }
 
     [Fact]
