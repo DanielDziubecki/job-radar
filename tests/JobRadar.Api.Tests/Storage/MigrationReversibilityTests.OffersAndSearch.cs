@@ -217,7 +217,7 @@ public sealed partial class MigrationReversibilityTests
             UNION ALL SELECT 'digest ' || to_jsonb(d)::text FROM digests d
             UNION ALL SELECT 'item ' || (to_jsonb(i) - 'criteria_marks')::text FROM digest_items i
             UNION ALL SELECT 'feedback ' || to_jsonb(f)::text FROM digest_feedback f
-            UNION ALL SELECT 'approval ' || to_jsonb(a)::text FROM cost_approvals a
+            UNION ALL SELECT 'approval ' || (to_jsonb(a) - 'application_helper_submits_per_month')::text FROM cost_approvals a
             UNION ALL SELECT 'profile ' || to_jsonb(p)::text FROM owner_profile p
             UNION ALL SELECT 'cv ' || (to_jsonb(v) - 'upload_id')::text FROM owner_cv v
             UNION ALL SELECT 'scheduler ' || (to_jsonb(ps) - 'last_run_started_at')::text FROM pipeline_scheduler ps
@@ -479,8 +479,8 @@ public sealed partial class MigrationReversibilityTests
     [Trait("Category", "Integration")]
     public async Task RevertingAddRawOfferNotFullyReadDropsOnlyItsColumnAndKeepsEveryRawOffer()
     {
-        var connectionString = await postgres.CreateMigratedDatabaseAsync();
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddRawOfferNotFullyRead");
+        Assert.Equal(24, await HistoryCountAsync(connectionString));
         await ExecuteAsync(connectionString, """
             INSERT INTO raw_offers (source, external_id, fetched_at, payload, content_hash, not_fully_read_since) VALUES
             ('src-board', 'marked', '2027-01-03T06:00:00Z', '{"externalId":"marked","content":"Listing snippet"}', repeat('a', 64), '2027-01-03T06:00:00Z'),
@@ -493,14 +493,14 @@ public sealed partial class MigrationReversibilityTests
 
         await MigrateToAsync(connectionString, "AddBoardReadPlan");
 
-        Assert.Equal(CompiledMigrationCount - 1, await HistoryCountAsync(connectionString));
+        Assert.Equal(23, await HistoryCountAsync(connectionString));
         var schemaReverted = await SchemaColumnsAsync(connectionString);
         Assert.Equal(schemaAfter.Where(c => c != NotFullyReadColumn).ToList(), schemaReverted);
         Assert.Equal(rowsBefore, await RowsAsync(connectionString, rawRows));
 
-        await MigrateToLatestAsync(connectionString);
+        await MigrateToAsync(connectionString, "AddRawOfferNotFullyRead");
 
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(24, await HistoryCountAsync(connectionString));
         Assert.Equal(schemaAfter, await SchemaColumnsAsync(connectionString));
         Assert.Equal(rowsBefore, await RowsAsync(connectionString, rawRows));
         Assert.Equal(["null", "null"], await RowsAsync(connectionString, "SELECT coalesce(not_fully_read_since::text, 'null') FROM raw_offers ORDER BY id"));

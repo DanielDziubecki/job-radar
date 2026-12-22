@@ -43,7 +43,7 @@ public sealed partial class MigrationReversibilityTests
         await MigrateToAsync(connectionString, "AddSourceFilters");
 
         // AC1: two saved filters, named by their lowest source id, with the sources' sentence and criteria minus board fields.
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(SourceFiltersTables, await AllAppTablesAsync(connectionString));
         Assert.Equal(SourceFilterColumns, await RowsAsync(connectionString,
             "SELECT column_name || ' ' || udt_name || ' ' || is_nullable FROM information_schema.columns "
             + "WHERE table_schema = 'public' AND table_name = 'source_filters' ORDER BY ordinal_position"));
@@ -72,7 +72,7 @@ public sealed partial class MigrationReversibilityTests
 
         await MigrateToAsync(connectionString, "AddSourceFilters");
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(SourceFiltersTables, await AllAppTablesAsync(connectionString));
         Assert.Equal(22, await HistoryCountAsync(connectionString));
         await AssertTwoSavedFiltersAsync(connectionString, justJoinIt, noFluff, other);
         Assert.Equal(rowsBefore, await EveryRowBeforeSourceFiltersAsync(connectionString, withoutFilterId: true));
@@ -87,7 +87,7 @@ public sealed partial class MigrationReversibilityTests
     public async Task RevertingAddBoardReadPlanDropsOnlyItsColumnAndKeepsEveryRow()
     {
         var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddSourceFilters");
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(SourceFiltersTables, await AllAppTablesAsync(connectionString));
         Assert.Equal(22, await HistoryCountAsync(connectionString));
         await SeedEveryTableBeforeSourceFiltersAsync(connectionString);
         await InsertSourceAsync(connectionString, "Feed", "src-ccccccccccc1", "Rss", null, null);
@@ -101,7 +101,7 @@ public sealed partial class MigrationReversibilityTests
 
         await MigrateToAsync(connectionString, "AddBoardReadPlan");
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(SourceFiltersTables, await AllAppTablesAsync(connectionString));
         Assert.Equal(23, await HistoryCountAsync(connectionString));
         var schemaAfter = await SchemaColumnsAsync(connectionString);
         Assert.Equal([ReadPlanColumn], schemaAfter.Except(schemaBefore));
@@ -111,14 +111,14 @@ public sealed partial class MigrationReversibilityTests
 
         await MigrateToAsync(connectionString, "AddSourceFilters");
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(SourceFiltersTables, await AllAppTablesAsync(connectionString));
         Assert.Equal(22, await HistoryCountAsync(connectionString));
         Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryRowOfEveryTableAsync(connectionString));
 
         await MigrateToAsync(connectionString, "AddBoardReadPlan");
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(SourceFiltersTables, await AllAppTablesAsync(connectionString));
         Assert.Equal(23, await HistoryCountAsync(connectionString));
         Assert.Equal(schemaAfter, await SchemaColumnsAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryRowOfEveryTableAsync(connectionString, withoutReadPlan: true));
@@ -131,7 +131,7 @@ public sealed partial class MigrationReversibilityTests
             connectionString,
             "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' "
             + "AND table_name <> '__EFMigrationsHistory' ORDER BY table_name");
-        Assert.Equal(LatestTables, tables);
+        Assert.Equal(SourceFiltersTables, tables);
         var queries = tables.Select(t => t == "offer_sources" && withoutReadPlan
             ? $"SELECT '{t} ' || (to_jsonb(x) - 'read_plan')::text FROM {t} x"
             : $"SELECT '{t} ' || to_jsonb(x)::text FROM {t} x");
@@ -229,6 +229,76 @@ public sealed partial class MigrationReversibilityTests
         var queries = tables.Select(t => t == "offer_sources" && withoutFilterId
             ? $"SELECT '{t} ' || (to_jsonb(x) - 'filter_id')::text FROM {t} x"
             : $"SELECT '{t} ' || to_jsonb(x)::text FROM {t} x");
+        var rows = await RowsAsync(connectionString, string.Join(" UNION ALL ", queries) + " ORDER BY 1");
+        Assert.True(rows.Count > tables.Count, "every table has a seeded row");
+        return rows;
+    }
+
+    // ---- #297 AC13: AddApplicationHelperSubmits adds and drops only its table and the approval's allowance column ----
+
+    private static readonly string[] ApplicationHelperColumns =
+    [
+        "application_helper_submits.id int8 NO ",
+        "application_helper_submits.submitted_at timestamptz NO ",
+        "cost_approvals.application_helper_submits_per_month int8 YES ",
+    ];
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddApplicationHelperSubmitsDropsOnlyItsTableAndColumnAndReapplyingRecreatesThemEmpty()
+    {
+        // Seed the predecessor (AddRawOfferNotFullyRead) before Up so the snapshot also exposes any change Up made itself.
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddRawOfferNotFullyRead");
+        Assert.Equal(SourceFiltersTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(24, await HistoryCountAsync(connectionString));
+        await SeedEveryTableBeforeSourceFiltersAsync(connectionString);
+        await InsertSourceAsync(connectionString, "JJ remote", "src-aaaaaaaaaaa1", "JustJoinIt", SameSentence, """{"criteria": []}""");
+        await ExecuteAsync(connectionString,
+            """INSERT INTO source_filters (name, sentence, criteria, created_at, updated_at) VALUES ('Filter 1', 'Remote', '{"criteria": []}', now(), now());""");
+        await ExecuteAsync(connectionString, "UPDATE offer_sources SET filter_id = (SELECT min(id) FROM source_filters);");
+        var rowsBefore = await EveryRowWithoutHelperAllowanceAsync(connectionString, SourceFiltersTables);
+        var schemaBefore = await SchemaColumnsAsync(connectionString);
+
+        await MigrateToAsync(connectionString, "AddApplicationHelperSubmits");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        var schemaAfter = await SchemaColumnsAsync(connectionString);
+        Assert.Equal(schemaBefore, schemaAfter.Where(c => !ApplicationHelperColumns.Contains(c)).ToList());
+        Assert.Equal(ApplicationHelperColumns.Order(StringComparer.Ordinal), schemaAfter.Except(schemaBefore).Order(StringComparer.Ordinal));
+        Assert.Equal(rowsBefore, await EveryRowWithoutHelperAllowanceAsync(connectionString, SourceFiltersTables));
+        Assert.Equal(["null"], await RowsAsync(connectionString, "SELECT coalesce(application_helper_submits_per_month::text, 'null') FROM cost_approvals"));
+        await ExecuteAsync(connectionString, "UPDATE cost_approvals SET application_helper_submits_per_month = 40;");
+        await ExecuteAsync(connectionString, "INSERT INTO application_helper_submits (submitted_at) VALUES (now());");
+
+        await MigrateToAsync(connectionString, "AddRawOfferNotFullyRead");
+
+        Assert.Equal(SourceFiltersTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(24, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowWithoutHelperAllowanceAsync(connectionString, SourceFiltersTables));
+
+        await MigrateToAsync(connectionString, "AddApplicationHelperSubmits");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowWithoutHelperAllowanceAsync(connectionString, SourceFiltersTables));
+        Assert.Equal(["null"], await RowsAsync(connectionString, "SELECT coalesce(application_helper_submits_per_month::text, 'null') FROM cost_approvals"));
+        Assert.Equal(["0"], await RowsAsync(connectionString, "SELECT count(*)::text FROM application_helper_submits"));
+    }
+
+    /// <summary>
+    /// Every column of every row of every table AddRawOfferNotFullyRead leaves, read from the catalog, minus the approvals'
+    /// helper allowance column.
+    /// </summary>
+    private static async Task<List<string>> EveryRowWithoutHelperAllowanceAsync(string connectionString, string[] expectedTables)
+    {
+        var tables = await RowsAsync(
+            connectionString,
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' "
+            + "AND table_name NOT IN ('__EFMigrationsHistory', 'application_helper_submits') ORDER BY table_name");
+        Assert.Equal(expectedTables, tables);
+        var queries = tables.Select(t => $"SELECT '{t} ' || (to_jsonb(x) - 'application_helper_submits_per_month')::text FROM {t} x");
         var rows = await RowsAsync(connectionString, string.Join(" UNION ALL ", queries) + " ORDER BY 1");
         Assert.True(rows.Count > tables.Count, "every table has a seeded row");
         return rows;

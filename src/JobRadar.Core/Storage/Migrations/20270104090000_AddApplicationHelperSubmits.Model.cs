@@ -11,7 +11,7 @@ using Pgvector;
 namespace JobRadar.Core.Storage.Migrations;
 
 [DbContext(typeof(OfferDbContext))]
-[Migration("20270102090000_AddApplicationHelperSubmits")]
+[Migration("20270104090000_AddApplicationHelperSubmits")]
 partial class AddApplicationHelperSubmits
 {
     /// <inheritdoc />
@@ -670,6 +670,10 @@ partial class AddApplicationHelperSubmits
                     .HasColumnType("integer")
                     .HasColumnName("offers_read");
 
+                b.Property<string>("ReadPlan")
+                    .HasColumnType("jsonb")
+                    .HasColumnName("read_plan");
+
                 b.Property<DateTimeOffset?>("RunRequestedAt")
                     .HasColumnType("timestamp with time zone")
                     .HasColumnName("run_requested_at");
@@ -909,6 +913,10 @@ partial class AddApplicationHelperSubmits
                 b.Property<DateTimeOffset>("FetchedAt")
                     .HasColumnType("timestamp with time zone")
                     .HasColumnName("fetched_at");
+
+                b.Property<DateTimeOffset?>("NotFullyReadSince")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("not_fully_read_since");
 
                 b.Property<string>("Payload")
                     .IsRequired()
