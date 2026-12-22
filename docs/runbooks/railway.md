@@ -269,7 +269,7 @@ a write. You do not open a tunnel by hand.
 
 The helper reads `PGUSER`, `PGPASSWORD` and `PGDATABASE` from the staging `postgres` service through the Railway
 CLI (never printed), clears **every** inherited `PG*` variable first (`PGHOSTADDR`, `PGSERVICE`, `PGOPTIONS`, an
-exported `PGPASSWORD`, …; see [database-rollback.md](database-rollback.md)), then exports only the verified values with
+exported `PGPASSWORD`, …), then exports only the verified values with
 `PGHOST=127.0.0.1` and the tunnel port, and runs `psql --no-psqlrc` so no startup file overrides them. Before any
 write or pause it proves the connection read-only (`SELECT 'probe=1'`) **and verifies the database identity**:
 `current_database()` and `current_user` must equal the staging service's `PGDATABASE` and `PGUSER`. A reachable but
@@ -489,7 +489,7 @@ procedure.
      --file="$HOME/jobradar-backups/jobradar-before-pgvector-<env>.dump")
    ```
    Continue only if it exits 0 and the file is not empty. The custom format is what
-   [database-rollback.md](database-rollback.md) "Restoring the data" restores. Then, in a private SQL session, note
+   [database-rollback.md](database-rollback.md) "Restoring the whole database" restores. Then, in a private SQL session, note
    the row counts: `SELECT (SELECT count(*) FROM offers), (SELECT count(*) FROM digests),
    (SELECT count(*) FROM owner_profile);`. Stop the tunnel (Ctrl+C) when the dump is done.
 3. `railway config apply --environment <env>`.
@@ -526,7 +526,7 @@ Restore the previous declaration in `railway.ts`: set `postgres` back to the **e
 recorded in check (b)** (same name, `DATABASE_URL` output and mount path). Apply it, redeploy
 `postgres`, and check `data_directory` and the row counts against the recorded values. Restore the
 pre-cutover dump only if the volume is unusable, with the whole-database restore in
-[database-rollback.md](database-rollback.md) "Restoring the data"; never overwrite writes made after the dump
+[database-rollback.md](database-rollback.md) "Restoring the whole database"; never overwrite writes made after the dump
 without a recovery plan agreed with Daniel. Writes reopen (`scheduler resume`) only after a
 verified cutover or a verified rollback.
 

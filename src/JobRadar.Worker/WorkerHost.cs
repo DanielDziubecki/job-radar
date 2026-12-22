@@ -77,7 +77,8 @@ public static class WorkerHost
 
     /// <summary>
     /// Runs the worker and returns the process exit code. With <c>migrate</c> as the first argument
-    /// it applies the database migrations and exits (0 on success); with <c>cost-project</c> it projects the
+    /// it applies the database migrations and exits (0 on success); with <c>revert-script</c> it prints the SQL that
+    /// reverts them (0 printed, 2 unknown migration); with <c>cost-project</c> it projects the
     /// worst-case monthly LLM cost and records an approval (0 approved, 2 not approved, 1 failed); with
     /// <c>push-prompts</c> it uploads the embedded prompts to Langfuse (0 pushed, 2 no keys, 1 failed); with
     /// <c>eval extraction</c> it runs the extraction eval (0 thresholds met, 1 below, 2 refused, 3 operational
@@ -97,6 +98,11 @@ public static class WorkerHost
             configure?.Invoke(builder);
             using var host = builder.Build();
             return await MigrateCommand.RunAsync(host.Services, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        if (args.Length > 0 && args[0] == RevertScriptCommand.Name)
+        {
+            return await RevertScriptCommand.RunAsync(args[1..], Console.Out, Console.Error).ConfigureAwait(false);
         }
 
         if (args.Length > 0 && args[0] == CostProjectCommand.Name)
