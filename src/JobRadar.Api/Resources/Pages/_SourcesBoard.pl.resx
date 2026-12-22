@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="BoardHead" xml:space="preserve"><value>Twoje źródła · &lt;strong&gt;{0}&lt;/strong&gt;</value></data>
+  <data name="EmptyTitle" xml:space="preserve"><value>Jeszcze nie masz źródeł.</value></data>
+  <data name="EmptyText" xml:space="preserve"><value>Dodaj poniżej wyszukiwanie z justjoin.it albo No Fluff Jobs. Codzienny przebieg czyta każde włączone źródło, a jego stan pojawi się tutaj.</value></data>
+  <data name="Enabled" xml:space="preserve"><value>Włączone</value></data>
+  <data name="Disabled" xml:space="preserve"><value>Wyłączone</value></data>
+  <data name="LegacyTag" xml:space="preserve"><value>· starsze źródło, bez edycji</value></data>
+  <data name="Address" xml:space="preserve"><value>Adres</value></data>
+  <data name="NoFilter" xml:space="preserve"><value>Bez filtra · cały portal</value></data>
+  <data name="ConfirmedCriteria" xml:space="preserve"><value>Potwierdzone kryteria</value></data>
+  <data name="ChipsPending" xml:space="preserve"><value>Brak potwierdzonych kryteriów · sprawdź filtr, by je dodać</value></data>
+  <data name="Running" xml:space="preserve"><value>W toku…</value></data>
+  <data name="Requested" xml:space="preserve"><value>Zlecono</value></data>
+  <data name="LastFetch" xml:space="preserve"><value>Ostatnie pobranie</value></data>
+  <data name="LastFetchFailed" xml:space="preserve"><value>Ostatnie pobranie nieudane</value></data>
+  <data name="OffersRead_Zero" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; przeczytanych ofert</value></data>
+  <data name="OffersRead_One" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; przeczytana oferta</value></data>
+  <data name="OffersRead_Few" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; przeczytane oferty</value></data>
+  <data name="OffersRead_Many" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; przeczytanych ofert</value></data>
+  <data name="Reason" xml:space="preserve"><value>Powód</value></data>
+  <data name="NeverFetched" xml:space="preserve"><value>Jeszcze nie pobrano</value></data>
+  <data name="NextRun" xml:space="preserve"><value>Odczyt przy najbliższym codziennym przebiegu</value></data>
+  <data name="Enable" xml:space="preserve"><value>Włącz</value></data>
+  <data name="Disable" xml:space="preserve"><value>Wyłącz</value></data>
+  <data name="Edit" xml:space="preserve"><value>Edytuj</value></data>
+  <data name="Remove" xml:space="preserve"><value>Usuń</value></data>
+  <data name="EnableAria" xml:space="preserve"><value>Włącz źródło: {0}</value></data>
+  <data name="DisableAria" xml:space="preserve"><value>Wyłącz źródło: {0}</value></data>
+  <data name="EditAria" xml:space="preserve"><value>Edytuj źródło: {0}</value></data>
+  <data name="RemoveAria" xml:space="preserve"><value>Usuń źródło: {0}</value></data>
+</root>

@@ -27,7 +27,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [Fact]
     public async Task TheOwnerSeesTheEmptyBoardAndAnAddFormWithWebsiteNameFilterEnabledAndRunNow()
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google);
         var browser = await SignInAsync(factory, google);
@@ -37,7 +37,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Contains("No sources yet.", page, StringComparison.Ordinal);
-        Assert.Contains("<a href=\"/sources\" aria-current=\"page\">Źródła</a>", WebUtility.HtmlDecode(page), StringComparison.Ordinal);
+        Assert.Contains("<a href=\"/sources\" aria-current=\"page\">Sources</a>", WebUtility.HtmlDecode(page), StringComparison.Ordinal);
         Assert.True(page.IndexOf("href=\"/material\"", StringComparison.Ordinal) < page.IndexOf("href=\"/sources\"", StringComparison.Ordinal));
         var form = EditorForm(page);
         Assert.NotEmpty(Token(form));
@@ -59,7 +59,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [Fact]
     public async Task CheckingThePolishSentenceListsRemoteB2BAndTheSalaryFloorAndSavesNothing()
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         var model = FilterModel();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, model: model);
@@ -87,7 +87,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [Fact]
     public async Task APartTheModelCouldNotUseIsNamedNextToTheCriteriaAndNothingIsSaved()
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         const string filter = "only remote, nice team";
         var model = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("""
             {"criteria":[{"kind":"WorkMode","description":"Remote only","salary":null,"board_field":null}],"unusable":["nice team"]}
@@ -112,7 +112,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [InlineData("NoFluffJobs", "No Fluff Jobs", "https://nofluffjobs.com/api/posting")]
     public async Task AConfirmedCheckStoresTheWebsiteItsFixedUrlTheFilterAndTheCriteria(string website, string label, string url)
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, model: FilterModel());
         var browser = await SignInAsync(factory, google);
@@ -146,7 +146,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [InlineData("filter_changed")]
     public async Task ASaveWithoutAValidCheckOfTheSameFilterIsRefusedAndStoresNothing(string reason)
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, model: FilterModel());
         var browser = await SignInAsync(factory, google);
@@ -176,7 +176,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [InlineData("invalid-answer")]
     public async Task AFailedCheckShowsAFixedMessageKeepsTheValuesAndSavesNothing(string failure)
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         var canary = TelemetryCanary.Create();
         // not-configured uses the real OpenRouter client with no key or model configured.
         var model = failure switch
@@ -210,7 +210,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [Fact]
     public async Task SavingWithRunNowShowsTheRowAsRunningAndRefreshesUntilTheRequestClears()
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, model: FilterModel());
         var browser = await SignInAsync(factory, google);
@@ -251,7 +251,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [Fact]
     public async Task RunNowWithEnabledOffIsRefusedOnRunNowAndStoresNothing()
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, model: FilterModel());
         var browser = await SignInAsync(factory, google);
@@ -272,7 +272,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [Fact]
     public async Task EditingAnOlderBoardSourceNeedsAFreshCheckAndConfirmationAndKeepsItsId()
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         long id;
         await using (var context = PostgresContainerFixture.NewContext(db))
         {
@@ -318,7 +318,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [Fact]
     public async Task AnOlderRssSourceIsListedWithoutEditAndCanBeDisabledAndReenabled()
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         var id = await SeedAsync(db);
         var before = Assert.Single(await RowsAsync(db));
         await using var google = new FakeGoogle();
@@ -354,7 +354,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [InlineData("Fixture")]
     public async Task ASaveOrCheckForAWebsiteOtherThanTheTwoBoardsIsRefusedAndCreatesNoRow(string website)
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         var model = FilterModel();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, model: model);
@@ -380,7 +380,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [Fact]
     public async Task AnEmptyFilterSavesTheWholeBoardWithoutAModelCall()
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         var model = FilterModel();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, model: model);
@@ -398,7 +398,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [Fact]
     public async Task RemovingASourceRemovesItsRowAndStaleIdsReturnNotFound()
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         var id = await SeedAsync(db);
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google);
@@ -430,7 +430,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [Fact]
     public async Task EachRowShowsItsOwnLastFetchOutcomeAndOnlyTheSafeReason()
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         await SeedAsync(db);
         var now = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(new DateTimeOffset(2031, 1, 2, 3, 4, 0, TimeSpan.Zero));
         await using (var context = PostgresContainerFixture.NewContext(db))
@@ -470,7 +470,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [InlineData("unchecked_filter", "Check this filter and confirm its criteria before saving.")]
     public async Task ARejectedEditKeepsTheRowAndReportsOnlySafeMessagesAndLengths(string reason, string message)
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         long id;
         await using (var context = PostgresContainerFixture.NewContext(db))
         {
@@ -535,7 +535,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [Fact]
     public async Task ACheckAndConfirmLogOnlyLengthsCountsAndCodesNeverTheNameOrFilter()
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         var canary = TelemetryCanary.Create();
         var name = "Fictional " + canary.Value;
         var filter = "remote " + canary.Value;
@@ -578,7 +578,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [Fact]
     public async Task AFailedCheckLogsOnlyItsReasonCodeAndLengths()
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         var canary = TelemetryCanary.Create();
         var model = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Throw(new LlmRequestFailedException(500, canary.Value)));
         var logs = new CollectingLoggerProvider();
@@ -604,7 +604,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [Fact]
     public async Task SignedOutAndNonOwnerVisitorsAreSentToSignInWithoutSourceQueries()
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         var id = await SeedAsync(db);
         var sql = new CountingCommandInterceptor();
         var model = FilterModel();
@@ -645,7 +645,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [InlineData(true)]
     public async Task OwnerPostsWithoutAValidAntiforgeryTokenLeaveSourcesUnchanged(bool sendInvalidToken)
     {
-        var db = await postgres.CreateMigratedDatabaseAsync();
+        var db = await EnglishDatabaseAsync();
         var id = await SeedAsync(db);
         var before = Assert.Single(await RowsAsync(db));
         var model = FilterModel();
@@ -709,6 +709,30 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
 
         Assert.Equal(before, sql.Count);
         Assert.Empty(model.Calls);
+    }
+
+    /// <summary>A migrated database whose stored language is English, so /sources shows its English texts.</summary>
+    private async Task<string> EnglishDatabaseAsync()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
+        return db;
+    }
+
+    /// <summary>A migrated database whose stored language is Polish.</summary>
+    private async Task<string> PolishDatabaseAsync()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "pl");
+        return db;
+    }
+
+    private static string MainContent(string page)
+    {
+        var start = page.IndexOf("<main", StringComparison.Ordinal);
+        var end = page.IndexOf("</main>", StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start, "the page has no <main>");
+        return page[start..end];
     }
 
     /// <summary>A fake source-filter model that reads every sentence as remote only, B2B and at least 100 PLN per hour.</summary>
