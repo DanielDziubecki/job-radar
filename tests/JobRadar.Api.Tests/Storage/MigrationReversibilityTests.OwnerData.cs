@@ -252,10 +252,10 @@ public sealed partial class MigrationReversibilityTests
     [Trait("Category", "Integration")]
     public async Task RevertingAddAppSettingsDropsOnlyItsTableAndReapplyingRecreatesItEmpty()
     {
-        // Seed the predecessor (AddSourceCriteria) before Up so the snapshot also exposes any change Up made itself.
-        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddSourceCriteria");
+        // Seed the predecessor (AddCvVersionRetrySchedule) before Up so the snapshot also exposes any change Up made itself.
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddCvVersionRetrySchedule");
         Assert.Equal(SourceCriteriaTables, await AllAppTablesAsync(connectionString));
-        Assert.Equal(19, await HistoryCountAsync(connectionString));
+        Assert.Equal(20, await HistoryCountAsync(connectionString));
         await SeedEveryTableWithSearchEmbeddingsAsync(connectionString);
         await SeedProfileEmbeddingAsync(connectionString);
         await ExecuteAsync(connectionString, "UPDATE pipeline_scheduler SET paused = true, last_run_started_at = now();");
@@ -286,7 +286,7 @@ public sealed partial class MigrationReversibilityTests
         await MigrateToAsync(connectionString, "AddAppSettings");
 
         Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
-        Assert.Equal(20, await HistoryCountAsync(connectionString));
+        Assert.Equal(21, await HistoryCountAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryRowBeforeAppSettingsAsync(connectionString));
         Assert.Equal(schemaBefore, (await SchemaColumnsAsync(connectionString)).Where(c => !c.StartsWith("app_settings.", StringComparison.Ordinal)).ToList());
         Assert.Equal(AppSettingsColumns, await RowsAsync(connectionString,
@@ -302,17 +302,17 @@ public sealed partial class MigrationReversibilityTests
         Assert.Equal(PostgresErrorCodes.CheckViolation, otherLanguage.SqlState);
         Assert.Equal(1L, await AppSettingsCountAsync(connectionString));
 
-        await MigrateToAsync(connectionString, "AddSourceCriteria");
+        await MigrateToAsync(connectionString, "AddCvVersionRetrySchedule");
 
         Assert.Equal(SourceCriteriaTables, await AllAppTablesAsync(connectionString));
-        Assert.Equal(19, await HistoryCountAsync(connectionString));
+        Assert.Equal(20, await HistoryCountAsync(connectionString));
         Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryRowBeforeAppSettingsAsync(connectionString));
 
         await MigrateToAsync(connectionString, "AddAppSettings");
 
         Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
-        Assert.Equal(20, await HistoryCountAsync(connectionString));
+        Assert.Equal(21, await HistoryCountAsync(connectionString));
         Assert.Equal(0L, await AppSettingsCountAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryRowBeforeAppSettingsAsync(connectionString));
     }
@@ -416,9 +416,9 @@ public sealed partial class MigrationReversibilityTests
         var versionsBefore = await RowsAsync(connectionString, "SELECT to_jsonb(v)::text FROM cv_versions v ORDER BY status");
         var schemaBefore = await SchemaColumnsAsync(connectionString);
 
-        await MigrateToLatestAsync(connectionString);
+        await MigrateToAsync(connectionString, "AddCvVersionRetrySchedule");
 
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(20, await HistoryCountAsync(connectionString));
         Assert.Equal(["cv_versions.next_attempt_at timestamptz YES"],
             (await SchemaColumnsAsync(connectionString)).Except(schemaBefore).Select(c => string.Join(' ', c.Split(' ').Take(3))).ToList());
         Assert.Equal(["null", "null"], await RowsAsync(connectionString, "SELECT coalesce(next_attempt_at::text, 'null') FROM cv_versions"));
