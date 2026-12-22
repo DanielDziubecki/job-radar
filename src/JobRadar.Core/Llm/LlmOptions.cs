@@ -4,7 +4,7 @@ using Microsoft.Extensions.Configuration;
 namespace JobRadar.Core.Llm;
 
 /// <summary>
-/// Settings under <c>Llm</c>: <c>Llm:BaseUrl</c>, <c>Llm:Steps:{Extraction,Ranking,Screening,Tailoring,MarketClassify,MarketFilters,MarketRerank,MarketAnswer,ApplicationHelper,GroundingJudge,SourceFilter}:Model</c> and
+/// Settings under <c>Llm</c>: <c>Llm:BaseUrl</c>, <c>Llm:Steps:{Extraction,Ranking,Screening,Tailoring,MarketClassify,MarketFilters,MarketRerank,MarketAnswer,ApplicationHelper,GroundingJudge,SourceFilter,CriteriaJudge}:Model</c> and
 /// <c>Llm:Embeddings:Model</c>. The API key is not a setting here: it comes only from
 /// <see cref="ILlmApiKeyProvider"/>. Model settings may be blank; a step fails only when it is used.
 /// </summary>
@@ -69,6 +69,7 @@ public sealed class LlmOptions
             "ApplicationHelper" => Steps.ApplicationHelper.Model,
             "GroundingJudge" => Steps.GroundingJudge.Model,
             "SourceFilter" => Steps.SourceFilter.Model,
+            "CriteriaJudge" => Steps.CriteriaJudge.Model,
             _ => null,
         };
         return string.IsNullOrWhiteSpace(model) ? null : model.Trim();
@@ -102,6 +103,13 @@ public sealed class LlmOptions
             Effective(limits.MaxInputTokens, LlmLimits.MaxInputTokensSetting(step), defaults.MaxInputTokens),
             Effective(limits.MaxOutputTokens, LlmLimits.MaxOutputTokensSetting(step), defaults.MaxOutputTokens));
     }
+
+    /// <summary>
+    /// The effective largest request body of the criteria judge, in UTF-8 bytes (<c>Llm:Limits:CriteriaJudge:MaxInputTokens</c>,
+    /// default <see cref="LlmLimits.CriteriaJudgeMaxInputBytes"/>); throws like <see cref="ChatLimits"/>.
+    /// </summary>
+    public int CriteriaJudgeMaxInputBytes() => Effective(
+        Limits.CriteriaJudge.MaxInputTokens, LlmLimits.MaxInputTokensSetting(LlmSteps.CriteriaJudge), LlmLimits.CriteriaJudgeMaxInputBytes);
 
     /// <summary>The effective embedding limits; throws like <see cref="ChatLimits"/>.</summary>
     public LlmEmbeddingLimits EmbeddingLimits() => new(
@@ -185,6 +193,7 @@ public sealed class LlmOptions
         LlmSteps.ApplicationHelper => "ApplicationHelper",
         LlmSteps.GroundingJudge => "GroundingJudge",
         LlmSteps.SourceFilter => "SourceFilter",
+        LlmSteps.CriteriaJudge => "CriteriaJudge",
         _ => throw new ArgumentOutOfRangeException(nameof(step), step, "Unknown LLM step."),
     };
 
@@ -238,6 +247,9 @@ public sealed class LlmLimitsOptions
     /// <summary>The source-filter step's chat limits.</summary>
     public LlmChatLimitsOptions SourceFilter { get; set; } = new();
 
+    /// <summary>The criteria judge's input limit (the Decisions API takes no output cap).</summary>
+    public LlmInputLimitOptions CriteriaJudge { get; set; } = new();
+
     /// <summary>The embedding limits.</summary>
     public LlmEmbeddingLimitsOptions Embeddings { get; set; } = new();
 }
@@ -250,6 +262,13 @@ public sealed class LlmChatLimitsOptions
 
     /// <summary>The output cap sent as <c>max_tokens</c>.</summary>
     public string? MaxOutputTokens { get; set; }
+}
+
+/// <summary>The raw input limit of a step that has no output cap.</summary>
+public sealed class LlmInputLimitOptions
+{
+    /// <summary>The largest complete request body, in UTF-8 bytes (an upper bound on input tokens).</summary>
+    public string? MaxInputTokens { get; set; }
 }
 
 /// <summary>Raw embedding limits.</summary>
@@ -310,6 +329,9 @@ public static class LlmLimits
     /// <summary>The source-filter defaults: a short JSON list of criteria from one sentence.</summary>
     public static LlmChatLimits SourceFilter { get; } = new(16000, 1024);
 
+    /// <summary>The criteria judge default: one offer and a few short questions, in UTF-8 bytes.</summary>
+    public const int CriteriaJudgeMaxInputBytes = 16000;
+
     /// <summary>The embedding defaults.</summary>
     public static LlmEmbeddingLimits Embeddings { get; } = new(8000, 16);
 
@@ -343,6 +365,7 @@ public static class LlmLimits
         LlmSteps.ApplicationHelper => "ApplicationHelper",
         LlmSteps.GroundingJudge => "GroundingJudge",
         LlmSteps.SourceFilter => "SourceFilter",
+        LlmSteps.CriteriaJudge => "CriteriaJudge",
         _ => throw new ArgumentOutOfRangeException(nameof(step), step, "Unknown LLM step."),
     };
 }
@@ -382,6 +405,9 @@ public sealed class LlmStepsOptions
 
     /// <summary>The source-filter step: reads the owner's plain-text board filter into criteria (a cheap model).</summary>
     public LlmModelOptions SourceFilter { get; set; } = new();
+
+    /// <summary>The criteria judge: Jev on OpenRouter's Decisions API, one verdict per non-numeric source criterion.</summary>
+    public LlmModelOptions CriteriaJudge { get; set; } = new();
 }
 
 /// <summary>One model setting.</summary>
@@ -426,6 +452,9 @@ public static class LlmSteps
 
     /// <summary>Sources: the owner's plain-text board filter read into criteria.</summary>
     public const string SourceFilter = "source-filter";
+
+    /// <summary>Criteria: an offer judged against its source's non-numeric criteria (Decisions API, not a chat client).</summary>
+    public const string CriteriaJudge = "criteria-judge";
 }
 
 /// <summary>Thrown when an LLM step runs but a setting it needs (key, base URL or model) is missing or invalid.</summary>
