@@ -31,8 +31,8 @@ builder.Services.TryAddSingleton(TimeProvider.System);
 builder.Services.AddCvUpload();
 // GET /cv/offers/{offerId}/versions/{uploadId}/download: a Ready CV version rendered as a PDF on demand.
 builder.Services.AddCvDownload();
-// /ask: the walking-skeleton question service, always NotEnoughData until the real workflow lands.
-builder.Services.AddJobRadarMarketQuestions();
+// /ask: the market-question workflow (#129) with its OpenRouter step clients and prompts (#130).
+builder.Services.AddJobRadarMarketQuestions(builder.Configuration);
 builder.Services.AddOwnerAuthentication(builder.Configuration);
 builder.Services.AddRazorPages();
 
