@@ -3,6 +3,7 @@ using System.Text.Json;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Cv;
 using JobRadar.Core.Extraction;
+using JobRadar.Core.Grounding;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Ranking;
 using Microsoft.Extensions.Configuration;
@@ -22,7 +23,7 @@ public sealed class PushPromptsCommandTests
     // ---- AC10: a successful push ------------------------------------------------------------------------
 
     [Fact]
-    public async Task ValidKeysPushTheEightEmbeddedPromptsAsTextWithoutLabelsAndExitZero()
+    public async Task ValidKeysPushTheNineEmbeddedPromptsAsTextWithoutLabelsAndExitZero()
     {
         var keys = SyntheticLangfuseKeys.Create("push-prompts");
         var handler = new RecordingHttpHandler
@@ -33,7 +34,7 @@ public sealed class PushPromptsCommandTests
         var run = await RunAsync(Settings(keys), handler);
 
         Assert.Equal(0, run.ExitCode);
-        Assert.Equal(8, run.Handler.Requests.Count);
+        Assert.Equal(9, run.Handler.Requests.Count);
         var expected = new[]
         {
             ("extraction", ExtractionJob.SystemPrompt),
@@ -44,6 +45,7 @@ public sealed class PushPromptsCommandTests
             ("market-filters", EmbeddedPrompts.Text("market-filters")),
             ("market-rerank", EmbeddedPrompts.Text("market-rerank")),
             ("market-answer", EmbeddedPrompts.Text("market-answer")),
+            ("application-helper", ApplicationHelper.SystemPrompt),
         };
         foreach (var (request, (name, text)) in run.Handler.Requests.Zip(expected))
         {
@@ -64,8 +66,9 @@ public sealed class PushPromptsCommandTests
             Assert.DoesNotContain(RankingJob.SystemPrompt, logText, StringComparison.Ordinal);
             Assert.DoesNotContain(OfferScreen.SystemPrompt, logText, StringComparison.Ordinal);
             Assert.DoesNotContain(CvTailor.SystemPrompt, logText, StringComparison.Ordinal);
+            Assert.DoesNotContain(ApplicationHelper.SystemPrompt, logText, StringComparison.Ordinal);
         }));
-        Assert.Equal(8, run.Logs.Count(e => e.Level == LogLevel.Information && e.Message.Contains("version", StringComparison.Ordinal)));
+        Assert.Equal(9, run.Logs.Count(e => e.Level == LogLevel.Information && e.Message.Contains("version", StringComparison.Ordinal)));
     }
 
     // ---- AC10: missing keys send nothing and exit 2 -------------------------------------------------------

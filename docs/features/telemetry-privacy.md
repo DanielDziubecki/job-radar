@@ -15,7 +15,7 @@ message, a stack trace, a query parameter, a body, or text from the profile, the
 ## How to get there
 - `ContentFreeLogging` and `ContentFreeTelemetry` strip exceptions, and the text values of framework log categories.
 - They do **not** clean JobRadar's own log values: a `{Name}` in our own template is exported as it is.
-- `Redaction/` is a second layer for the profile text, not a permission to log it.
+- `Redaction/` is a second layer for the profile, CV and retrieved material text (`ApplicationHelper` adds each chunk), not a permission to log it.
 - `PrivateDataGuard` decides whether private data may be read at all. It caches nothing; check it before the query.
 
 ## How to verify
