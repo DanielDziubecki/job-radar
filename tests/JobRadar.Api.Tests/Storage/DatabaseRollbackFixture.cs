@@ -180,6 +180,7 @@ public sealed class DatabaseRollbackFixture : IAsyncLifetime
           VALUES ('Cv', 1, 0, E'Synthetic\tCV', repeat('a', 64), 'test/model', '{0.1,0.2}', now()), ('Material', 1, 0, E'Line 1\nLine 2', repeat('b', 64), 'test/model', '{0.3}', now());
         INSERT INTO offer_criteria_checks (raw_offer_id, content_hash, outcome, verdicts, reason_code, cost_usd, checked_at)
           VALUES (1, repeat('a', 64), 'Dropped', '[{"criterion": "c1", "verdict": "fails", "probability": 0.93}]', 'fails_high_probability', 0.00004, now());
+        INSERT INTO app_settings (id, language, updated_at) VALUES (1, 'en', now());
         UPDATE pipeline_scheduler SET paused = true, last_run_started_at = now()
         """;
 }
