@@ -195,7 +195,7 @@ public sealed class MaterialRetrieverTests(PostgresContainerFixture postgres) : 
             projectId = project!.Id;
         }
 
-        var cv = Chunk(MaterialSourceKind.Cv, OwnerCv.SingletonId, 0, "Fictional CV: led a team.\n\nSecond paragraph.", Unit(0));
+        var cv = Chunk(MaterialSourceKind.Cv, OwnerCv.SingletonId, 2, "Fictional CV: led a team.\n\nSecond paragraph.", Unit(0));
         var material = Chunk(MaterialSourceKind.Material, projectId, 0, "Fictional body.", Mix(0, 1, 1f));
         await SeedChunksAsync(db, cv, material);
         var generator = NewGenerator();
@@ -206,6 +206,7 @@ public sealed class MaterialRetrieverTests(PostgresContainerFixture postgres) : 
         Assert.Equal(2, result.Count);
         Assert.Equal(cv.Id.ToString(CultureInfo.InvariantCulture), result[0].ChunkId);
         Assert.Equal("CV", result[0].SourceLabel);
+        Assert.Equal(2, result[0].Ordinal);
         Assert.Equal(cv.Text, result[0].Text);
         Assert.Equal(1.0, result[0].Score, Tolerance);
         Assert.Equal(material.Id.ToString(CultureInfo.InvariantCulture), result[1].ChunkId);

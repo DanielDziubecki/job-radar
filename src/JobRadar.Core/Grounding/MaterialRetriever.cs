@@ -10,10 +10,10 @@ namespace JobRadar.Core.Grounding;
 
 /// <summary>
 /// One retrieved chunk of the owner's material: its id (the <c>material_chunks</c> id as text), a label of its source
-/// ("CV", or the material's kind and title), its text and its cosine similarity to the offer's query. Private data:
-/// never logged.
+/// ("CV", or the material's kind and title), its text, its cosine similarity to the offer's query and its 0-based
+/// position in its source (the 'CV §n' label of a CV chunk is <see cref="Ordinal"/> + 1). Private data: never logged.
 /// </summary>
-public sealed record RetrievedChunk(string ChunkId, string SourceLabel, string Text, double Score)
+public sealed record RetrievedChunk(string ChunkId, string SourceLabel, string Text, double Score, int Ordinal = 0)
 {
     /// <summary>The chunk as a source of the grounding validator.</summary>
     public GroundingSource ToGroundingSource() => new(ChunkId, Text);
@@ -106,7 +106,8 @@ public sealed class MaterialRetriever(
                 s.Chunk.Id.ToString(CultureInfo.InvariantCulture),
                 s.Chunk.SourceKind == MaterialSourceKind.Cv ? CvLabel : labels.GetValueOrDefault(s.Chunk.SourceId, "Material"),
                 s.Chunk.Text,
-                s.Score))
+                s.Score,
+                s.Chunk.Ordinal))
             .ToList();
     }
 
