@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Materiały · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="material.css">
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, strona główna">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="12" cy="12" r="1.75" fill="currentColor"/>
+        </svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Główna">
+        <a href="/digests/latest">Najnowsze</a>
+        <a href="/digests">Archiwum</a>
+        <a href="/profile">Profil</a>
+        <a href="/cv">CV</a>
+        <a href="/material" aria-current="page">Materiały</a>
+        <a href="/sources">Źródła</a>
+        <a href="/ask">Zapytaj</a>
+      </nav>
+      <div class="tools">
+        <form class="lang" method="post" action="/language" aria-label="Język">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <input type="hidden" name="returnUrl" value="/material">
+          <button type="submit" name="language" value="pl" lang="pl" aria-pressed="true" title="Polski">PL<span class="visually-hidden"> Polski</span></button>
+          <button type="submit" name="language" value="en" lang="en" aria-pressed="false" title="English">EN<span class="visually-hidden"> English</span></button>
+        </form>
+        <div class="session">
+          <span class="who" title="Zalogowano jako">owner.demo@example.test</span>
+          <form method="post" action="/signout">
+            <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+            <button class="btn btn-quiet" type="submit">Wyloguj</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Materiały · Jeszcze nic</p>
+        <h1>Pokaż radarowi <em>swoje projekty.</em></h1>
+        <p class="lead">Projekty i notatki, na które asystent zgłoszeń może się powołać obok twojego CV. Dodaj to, czego CV nie mówi.</p>
+
+        <form class="material-form" id="editor" method="post" action="/material">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <div class="panel">
+            <div class="form-head">
+              <h2 class="form-title">Dodaj materiał</h2>
+              <span class="panel-label">Nowa pozycja</span>
+            </div>
+
+            <fieldset class="kind">
+              <legend>Rodzaj</legend>
+              <div class="kind-options">
+                <label>
+                  <input type="radio" name="Kind" value="project" checked>
+                  <span><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2 4.5h4l1.5 1.5H14v7H2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Projekt</span>
+                </label>
+                <label>
+                  <input type="radio" name="Kind" value="note">
+                  <span><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 2.5h9v11h-9z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>Notatka</span>
+                </label>
+              </div>
+            </fieldset>
+
+            <div class="input-row">
+              <label class="input-label" for="title">Tytuł</label>
+              <input class="field input-title" id="title" name="Title" type="text" maxlength="200" required placeholder="np. Usługa deduplikacji ofert" aria-describedby="title-limit">
+              <div class="input-meta"><span class="count" id="title-limit">Do <strong>200</strong> znaków</span></div>
+            </div>
+
+            <div class="input-row">
+              <label class="input-label" for="body">Opis</label>
+              <textarea class="field" id="body" name="Body" rows="8" maxlength="20000" required placeholder="Czego dotyczył, jaka była twoja rola, stos technologiczny i co się dzięki temu zmieniło." aria-describedby="body-limit"></textarea>
+              <div class="input-meta"><span class="count" id="body-limit">Do <strong>20&nbsp;000</strong> znaków</span></div>
+            </div>
+
+            <div class="editor-foot">
+              <span class="count">Zapisywane w twojej bazie · nigdy w logach</span>
+              <div class="form-actions">
+                <button class="btn btn-primary" type="submit">Dodaj pozycję</button>
+              </div>
+            </div>
+          </div>
+        </form>
+
+        <section class="shelf" aria-labelledby="shelf-title">
+          <h2 class="shelf-head" id="shelf-title">Twoje materiały · <strong>0</strong></h2>
+          <div class="shelf-empty">
+            <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+              <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+              <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor" stroke-dasharray="2 3"/>
+              <circle cx="24" cy="24" r="2.5" fill="currentColor"/>
+            </svg>
+            <div>
+              <h3>Nie ma jeszcze projektów ani notatek.</h3>
+              <p>Zacznij od projektu, o którym najchętniej opowiesz na rozmowie. Każda dodana pozycja pojawi się tutaj, najnowsze na górze.</p>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+            <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
+            <line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/>
+            <circle class="blip" cx="24" cy="24" r="2.5"/>
+          </svg>
+          <span class="panel-label" id="usage-title">Do czego służą materiały</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Projekt</dt><dd>Coś, co zbudowano lub prowadzono z twoim udziałem: problem, twoja rola, stos, efekt.</dd></div>
+          <div><dt>Notatka</dt><dd>Wszystko inne, co warto przytoczyć: motywacja, mentoring, wystąpienia, ograniczenia.</dd></div>
+          <div><dt>Kto korzysta</dt><dd>Asystent zgłoszeń, który może twierdzić tylko to, co mówią twoje CV i te materiały.</dd></div>
+          <div><dt>Prywatność</dt><dd>Tylko w twojej bazie danych. <strong>Nigdy</strong> w logach ani w śladach telemetrii.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · prywatny, jeden właściciel</div>
+  </footer>
+</body>
+</html>
