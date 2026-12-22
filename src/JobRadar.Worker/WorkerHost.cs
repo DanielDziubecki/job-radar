@@ -44,7 +44,7 @@ public static class WorkerHost
     /// Everything a daily pipeline run needs (options, telemetry, the private-data guard, the database, every stage, the
     /// pipeline and the run gate), without the worker's own hosted services.
     /// </summary>
-    private static void AddPipelineServices(HostApplicationBuilder builder)
+    private static void AddPipelineServices(HostApplicationBuilder builder, bool fixtureOnly = false)
     {
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<IValidateOptions<WorkerOptions>, WorkerOptionsValidator>();
@@ -61,7 +61,7 @@ public static class WorkerHost
         builder.Services.Replace(ServiceDescriptor.Singleton<IDbConnectionFactory>(provider =>
             NpgsqlConnectionFactory.WithDriverLogging(
                 provider.GetRequiredService<IConfiguration>(), provider.GetRequiredService<ILoggerFactory>())));
-        builder.Services.AddJobRadarIngestion(builder.Configuration);
+        builder.Services.AddJobRadarIngestion(builder.Configuration, fixtureOnly);
         builder.Services.AddJobRadarLlm(builder.Configuration);
         builder.Services.AddJobRadarExtraction(builder.Configuration);
         builder.Services.AddJobRadarDeduplication(builder.Configuration);
@@ -81,12 +81,20 @@ public static class WorkerHost
     /// reverts them (0 printed, 2 unknown migration); with <c>cost-project</c> it projects the
     /// worst-case monthly LLM cost and records an approval (0 approved, 2 not approved, 1 failed); with
     /// <c>push-prompts</c> it uploads the embedded prompts to Langfuse (0 pushed, 2 no keys, 1 failed); with
-    /// <c>eval extraction</c> it runs the extraction eval (0 thresholds met, 1 below, 2 refused, 3 operational
-    /// failure); with <c>eval-market</c> it scores the market-question set through the registered question service
+    /// <c>eval extraction</c> it runs the extraction eval and with <c>eval ranking</c> the ranking eval (0 thresholds
+    /// met, 1 below, 2 refused, 3 operational failure); with <c>eval-market</c> it scores the market-question set through the registered question service
     /// (0 thresholds met, 2 below, 1 cannot run); otherwise it runs the scheduled jobs until stopped. Plain startup
     /// never applies migrations.
     /// </summary>
-    public static async Task<int> RunAsync(string[] args, Action<HostApplicationBuilder>? configure = null)
+    public static Task<int> RunAsync(string[] args, Action<HostApplicationBuilder>? configure = null) =>
+        RunAsync(args, configure, evalConfigPath: null);
+
+    /// <summary>
+    /// Like <see cref="RunAsync(string[], Action{HostApplicationBuilder}?)"/>; <paramref name="evalConfigPath"/> replaces
+    /// the tracked eval config for <c>eval ranking</c> (tests only: the command line never chooses the config, so a run
+    /// cannot lower its own gate).
+    /// </summary>
+    internal static async Task<int> RunAsync(string[] args, Action<HostApplicationBuilder>? configure, string? evalConfigPath)
     {
         ArgumentNullException.ThrowIfNull(args);
         if (args.Length > 0 && args[0] == MigrateCommand.Name)
@@ -149,7 +157,7 @@ public static class WorkerHost
         {
             var arguments = RunPipelineCommand.Parse(args[1..]);
             var builder = Host.CreateApplicationBuilder([]);
-            AddPipelineServices(builder);
+            AddPipelineServices(builder, fixtureOnly: true);
             LogToStandardError(builder);
             configure?.Invoke(builder);
             using var host = builder.Build();
@@ -158,6 +166,11 @@ public static class WorkerHost
             // flushes and shuts down the export processors, without ever starting the scheduler.
             _ = host.Services.GetRequiredService<TracerProvider>();
             return await RunPipelineCommand.RunAsync(host.Services, arguments, Console.Out, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        if (args.Length > 1 && args[0] == EvalExtractionCommand.Name && args[1] == EvalRankingCommand.Subcommand)
+        {
+            return await RunEvalRankingAsync(args[1..], configure, evalConfigPath).ConfigureAwait(false);
         }
 
         if (args.Length > 0 && args[0] == EvalExtractionCommand.Name)
@@ -217,5 +230,46 @@ public static class WorkerHost
         using var workerHost = workerBuilder.Build();
         await workerHost.RunAsync().ConfigureAwait(false);
         return 0;
+    }
+
+    /// <summary>
+    /// <c>eval ranking</c>: the whole invocation is parsed and refused before any host is built, so no argument ever
+    /// reaches host configuration. A valid run gets an isolated host with only the three model settings added.
+    /// </summary>
+    private static async Task<int> RunEvalRankingAsync(string[] args, Action<HostApplicationBuilder>? configure, string? evalConfigPath)
+    {
+        EvalRankingCommand.Arguments arguments;
+        try
+        {
+            arguments = EvalRankingCommand.Parse(args, evalConfigPath);
+        }
+        catch (Exception exception)
+        {
+            // An I/O failure reading the dataset, profile, prompt or config before the host exists: exit 3 with a
+            // type-only diagnostic, never a runtime crash carrying a local path.
+            await Console.Out.WriteLineAsync("status=failed").ConfigureAwait(false);
+            await Console.Error.WriteLineAsync("Eval ranking failed (" + exception.GetType().Name + ")").ConfigureAwait(false);
+            return EvalExtractionCommand.OperationalFailure;
+        }
+
+        if (!arguments.Valid)
+        {
+            await Console.Out.WriteLineAsync("refused=" + arguments.RefusalReason).ConfigureAwait(false);
+            return EvalExtractionCommand.Refused;
+        }
+
+        var builder = Host.CreateApplicationBuilder([]);
+        builder.Services.AddJobRadarLlm(builder.Configuration);
+        builder.Services.AddJobRadarContentFreeConsole();
+        LogToStandardError(builder);
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [LlmOptions.StepModelSetting(LlmSteps.Screening)] = arguments.ScreeningModel,
+            [LlmOptions.StepModelSetting(LlmSteps.Ranking)] = arguments.RankingModel,
+            [LlmOptions.EmbeddingModelSetting] = arguments.EmbeddingModel,
+        });
+        configure?.Invoke(builder);
+        using var host = builder.Build();
+        return await EvalRankingCommand.RunAsync(host.Services, arguments, Console.Out, CancellationToken.None).ConfigureAwait(false);
     }
 }
