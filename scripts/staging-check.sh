@@ -82,15 +82,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The linked project must be job-radar and staging must have postgres, api and worker. Returns 1 with the cause.
-# The CLI's raw stderr can carry request diagnostics: it is discarded, and a malformed response gets a fixed message.
-check_target() {
+# The linked project must be job-radar (check_project) and staging must have postgres, api and worker
+# (check_services). Each returns 1 with the cause. The CLI's raw stderr can carry request diagnostics: it is
+# discarded, and a malformed response gets a fixed message.
+check_project() {
   railway whoami >/dev/null 2>&1 || { problem "not logged in to Railway; run: railway login"; return 1; }
   local linked
   linked="$(railway status --json 2>/dev/null | json "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);console.log((j&&j.name)||(j&&j.project&&j.project.name)||'')}catch{console.log('')}})")" \
     || { problem "cannot read the linked Railway project"; return 1; }
   [[ -n "$linked" ]] || { problem "cannot read the linked Railway project (malformed response; diagnostics withheld)"; return 1; }
   [[ "$linked" == "$project" ]] || { problem "wrong project: this checkout is not linked to $project"; return 1; }
+}
+
+check_services() {
   local services
   services="$(railway service list --environment "$env_name" --json 2>/dev/null | json "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);console.log(Array.isArray(j)?j.map(v=>(v&&v.name)||v).join('\n'):'')}catch{console.log('')}})")" \
     || { problem "cannot list the services in $env_name"; return 1; }
@@ -267,7 +271,8 @@ recover_start() { # <why>
 }
 
 cmd_start() {
-  check_target || exit 1
+  check_project || exit 1
+  check_services || exit 1
   # The deployment-history cutoff is recorded BEFORE the first deployment snapshot: a deployment created during
   # startup (the worker SSH, the tunnel, the probe) is newer than the cutoff, so finish still fails the check even
   # when the active id never changes.
@@ -358,13 +363,20 @@ cmd_finish() {
   [[ "$result" == pass || "$result" == fail ]] || die "bad arguments: --result must be pass or fail"
   [[ -z "$digest" || "$digest" =~ ^[0-9]+$ ]] || die "bad arguments: --digest must be a number"
 
-  # A wrong target stops finish before any database write or scheduler call.
-  if ! check_target; then
+  # A wrong or unverified project stops finish before any database write or scheduler call.
+  if ! check_project; then
     say "staging-check date=$(date -u +%Y-%m-%dT%H:%M:%SZ) result=FAIL reason=target_check_failed"
     exit 1
   fi
 
-  local reason=ok
+  # On the verified project, a failed or incomplete service listing fails the check but must not strand the owner
+  # rows or the paused scheduler: restore (through the verified database path only) and resume still run, and
+  # service_check_failed stays the final reason unless the resume cannot be confirmed.
+  local reason=ok service_failed=0
+  if ! check_services; then
+    service_failed=1
+    reason=service_check_failed
+  fi
   local start_iso=unknown start_ms=0 s_api_id=unknown s_api_commit=unknown s_worker_id=unknown s_worker_commit=unknown s_last=unknown
   local have_state=0
   if [[ -f "$state_file" ]]; then
@@ -377,7 +389,7 @@ cmd_finish() {
     s_worker_commit="$(fact worker_commit "$(cat "$state_file")")"
     s_last="$(fact last_scheduled_run_start "$(cat "$state_file")")"
   else
-    reason=state_missing
+    if [[ "$reason" == ok ]]; then reason=state_missing; fi
     problem "no local state file ($state_file): the deployments cannot be compared; restoring and resuming anyway"
   fi
 
@@ -420,6 +432,8 @@ cmd_finish() {
     reason=scheduler_not_resumed
     problem "scheduler not resumed"
     problem "$manual_resume"
+  elif (( service_failed == 1 )); then
+    reason=service_check_failed
   fi
 
   local verdict=FAIL
