@@ -52,6 +52,8 @@
     <!-- The synthetic fixture offers the worker image ships (src/JobRadar.Worker/Fixtures), at the path the tests read. -->
     <None Include="../../src/JobRadar.Worker/Fixtures/*.json" LinkBase="Ingestion/Fixtures" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Redaction/Fixtures/*.md" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The made-up grounding eval case (#142); real cases stay in job-radar-evals. -->
+    <None Include="Grounding/Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
     <!-- The committed example profile at the repository root (#16). -->
     <None Include="../../profile.example.md" Link="Profile/profile.example.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
