@@ -1397,6 +1397,112 @@ public sealed class OpenRouterClientTests
         host.AssertNowhere(material);
     }
 
+    // ---- #238 AC6, AC7: the source-filter step ---------------------------------------------------------
+
+    private const string SourceFilterModel = "test/source-filter";
+    private const string SourceFilterText = "tylko zdalnie, remote zarobki na b2b od 100zł/h";
+
+    private static SourceFilterParser SourceFilterParserOf(LlmHost host) =>
+        new(host.Chat(LlmSteps.SourceFilter), new EmbeddedOnlyPrompts());
+
+    [Fact]
+    public async Task TheSourceFilterParserSendsOneMarkedStructuredRequestToTheConfiguredModelWithinTheOutputCap()
+    {
+        await using var host = await LlmHost.StartAsync(new()
+        {
+            ["Llm:Steps:SourceFilter:Model"] = SourceFilterModel,
+            ["Llm:Limits:SourceFilter:MaxOutputTokens"] = "300",
+        });
+        host.Handler.Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.ChatJson("""{"criteria":[],"unusable":[]}""", null));
+
+        var result = await SourceFilterParserOf(host).ParseAsync(SourceFilterText, JustJoinItOfferSource.KindName, CancellationToken.None);
+
+        Assert.True(result.Succeeded);
+        var request = Assert.Single(host.Handler.Requests);
+        var body = Body(request);
+        Assert.Equal(SourceFilterModel, body.GetProperty("model").GetString());
+        AssertPrivacyPolicy(request);
+        Assert.DoesNotContain(LlmProfileData.MarkerKey, request.Body, StringComparison.Ordinal);
+        Assert.Equal("json_schema", body.GetProperty("response_format").GetProperty("type").GetString());
+        Assert.True(body.GetProperty("max_tokens").GetInt32() <= 300);
+    }
+
+    [Fact]
+    public async Task TheSourceFilterStepDefaultsToItsOwnOutputCap()
+    {
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:Steps:SourceFilter:Model"] = SourceFilterModel });
+
+        await host.Chat(LlmSteps.SourceFilter).GetResponseAsync("hello", new ChatOptions().WithProfileData());
+
+        Assert.Equal(1024, Body(Assert.Single(host.Handler.Requests)).GetProperty("max_tokens").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnmarkedSourceFilterRequestIsRefusedBeforeSending(bool withOptions)
+    {
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:Steps:SourceFilter:Model"] = SourceFilterModel });
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            host.Chat(LlmSteps.SourceFilter).GetResponseAsync("hello", withOptions ? new ChatOptions() : null));
+
+        Assert.Contains(LlmSteps.SourceFilter, error.Message, StringComparison.Ordinal);
+        Assert.Empty(host.Handler.Requests);
+    }
+
+    [Fact]
+    public async Task ABlankSourceFilterModelThrowsNamingItsSettingAndTheParserReturnsNotConfiguredWithoutARequest()
+    {
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:Steps:SourceFilter:Model"] = " " });
+
+        var error = await Assert.ThrowsAsync<LlmNotConfiguredException>(() =>
+            host.Chat(LlmSteps.SourceFilter).GetResponseAsync("hello", new ChatOptions().WithProfileData()));
+        var result = await SourceFilterParserOf(host).ParseAsync(SourceFilterText, JustJoinItOfferSource.KindName, CancellationToken.None);
+
+        Assert.Equal("Llm:Steps:SourceFilter:Model", error.Setting);
+        Assert.Contains("Llm:Steps:SourceFilter:Model", error.Message, StringComparison.Ordinal);
+        Assert.Equal(SourceFilterFailures.NotConfigured, result.FailureReason);
+        Assert.Null(result.Criteria);
+        Assert.Empty(host.Handler.Requests);
+    }
+
+    [Fact]
+    public async Task ASourceFilterBodyOverTheInputLimitIsNotSentAndTheParserReturnsInputTooLarge()
+    {
+        await using var host = await LlmHost.StartAsync(new()
+        {
+            ["Llm:Steps:SourceFilter:Model"] = SourceFilterModel,
+            ["Llm:Limits:SourceFilter:MaxInputTokens"] = "100",
+        });
+
+        var error = await Assert.ThrowsAsync<LlmInputTooLargeException>(() =>
+            host.Chat(LlmSteps.SourceFilter).GetResponseAsync(SourceFilterText, new ChatOptions().WithProfileData()));
+        var result = await SourceFilterParserOf(host).ParseAsync(SourceFilterText, JustJoinItOfferSource.KindName, CancellationToken.None);
+
+        Assert.Equal("Llm:Limits:SourceFilter:MaxInputTokens", error.Setting);
+        Assert.Equal(SourceFilterFailures.InputTooLarge, result.FailureReason);
+        Assert.Empty(host.Handler.Requests);
+    }
+
+    [Fact]
+    public async Task AFailedSourceFilterCallIsNotRetriedAndTheParserReturnsRequestFailed()
+    {
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:Steps:SourceFilter:Model"] = SourceFilterModel });
+        host.Handler.Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.InternalServerError, "{}");
+
+        var result = await SourceFilterParserOf(host).ParseAsync(SourceFilterText, JustJoinItOfferSource.KindName, CancellationToken.None);
+
+        Assert.Equal(SourceFilterFailures.RequestFailed, result.FailureReason);
+        Assert.Single(host.Handler.Requests);
+    }
+
+    private sealed class EmbeddedOnlyPrompts : IPromptProvider
+    {
+        public Task<PromptResolution> GetAsync(string name, CancellationToken cancellationToken) =>
+            Task.FromResult(PromptResolution.Embedded(name, EmbeddedPrompts.Text(name)));
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------
 
     private static string Sentinel(string label) => $"{label}-sentinel-{Guid.NewGuid():N}";
