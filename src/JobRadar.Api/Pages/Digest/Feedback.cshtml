@@ -1,12 +1,13 @@
 @page "/digest/feedback"
 @model JobRadar.Api.Pages.Digest.FeedbackModel
 @using JobRadar.Core.Digest
+@inject Microsoft.AspNetCore.Mvc.Localization.IViewLocalizer L
 @{
-    ViewData["Title"] = "Rating links";
+    ViewData["Title"] = L["Title"].Value;
     var (eyebrow, headline, lead) = Model.Outcome switch
     {
-        FeedbackOutcome.Invalid => ("Rating link · Not valid", "This rating link is not valid.", "The link was changed or cut short on the way. Nothing was recorded, and any rating you gave earlier is kept as it was."),
-        _ => ("Rating link · Unavailable", "Rating links are not available right now.", "This environment can't check rating links yet. Nothing was recorded, and any rating you gave earlier is kept as it was."),
+        FeedbackOutcome.Invalid => (L["InvalidEyebrow"], L["InvalidHeadline"], L["InvalidLead"]),
+        _ => (L["UnavailableEyebrow"], L["UnavailableHeadline"], L["UnavailableLead"]),
     };
 }
 @if (Model.Outcome == FeedbackOutcome.Confirm && Model.Claims is { } claims)
@@ -15,34 +16,34 @@
     var glyph = up ? "👍" : "👎";
     var itemId = claims.DigestItemId.ToString(System.Globalization.CultureInfo.InvariantCulture);
 <div>
-  <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Rating link · Waiting for you</p>
-  <h1>Your <em>@glyph</em> is not recorded yet.</h1>
-  <p class="lead">This link came from a digest. Opening it changed nothing. Confirm below and the rating is stored, exactly as if you had tapped @glyph in the app.</p>
+  <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>@L["ConfirmEyebrow"]</p>
+  <h1>@L["ConfirmHeadlineBefore"] <em>@glyph</em> @L["ConfirmHeadlineAfter"]</h1>
+  <p class="lead">@L["ConfirmLead", glyph]</p>
 
   <div class="confirm">
     <section class="panel" aria-labelledby="confirm-title">
-      <span class="panel-label">Rating to record</span>
+      <span class="panel-label">@L["RatingToRecord"]</span>
       <div class="confirm-vote">
         <span class="confirm-glyph @(up ? "up" : "down")" aria-hidden="true">@glyph</span>
         <div>
-          <h2 id="confirm-title">@(up ? "Good fit" : "Not for me")</h2>
-          <span class="note">Digest item #@itemId · you can change it later in the digest</span>
+          <h2 id="confirm-title">@(up ? L["GoodFit"] : L["NotForMe"])</h2>
+          <span class="note">@L["ItemNote", itemId]</span>
         </div>
       </div>
       <form class="confirm-form" method="post" action="@JobRadar.Api.Digests.RatingEndpoint.Path(claims.DigestItemId)">
         <input type="hidden" name="vote" value="@(up ? "up" : "down")">
         @Html.AntiForgeryToken()
         <div class="actions">
-          <button class="btn btn-primary" type="submit">Record @glyph rating</button>
-          <a class="btn btn-quiet" href="/digests/latest">Not now</a>
+          <button class="btn btn-primary" type="submit">@L["RecordRating", glyph]</button>
+          <a class="btn btn-quiet" href="/digests/latest">@L["NotNow"]</a>
         </div>
       </form>
     </section>
   </div>
 
-  <ol class="steps" aria-label="Why a confirmation">
-    <li>Mail scanners and link previews open links on their own, so a link alone never writes.</li>
-    <li>Your tap on the button above, signed in as the owner, is what stores the rating.</li>
+  <ol class="steps" aria-label="@L["StepsLabel"]">
+    <li>@L["StepScanners"]</li>
+    <li>@L["StepTap"]</li>
   </ol>
 </div>
 
@@ -79,13 +80,13 @@ else
   <p class="lead">@lead</p>
 
   <section class="panel" aria-labelledby="why-title">
-    <span class="panel-label">Why the change</span>
-    <h2 id="why-title">A link should only ever show, never write.</h2>
-    <p>Mail scanners and link previews open links on their own, so a link that recorded a rating could rate offers you never saw. Rating moves into the app, behind your sign-in, in a later step.</p>
+    <span class="panel-label">@L["WhyLabel"]</span>
+    <h2 id="why-title">@L["WhyHeadline"]</h2>
+    <p>@L["WhyText"]</p>
   </section>
 
   <div class="actions">
-    <a class="btn btn-quiet" href="/">Back to home</a>
+    <a class="btn btn-quiet" href="/">@L["BackHome"]</a>
   </div>
 </div>
 
