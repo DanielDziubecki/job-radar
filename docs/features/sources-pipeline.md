@@ -18,11 +18,11 @@ toggled (`?handler=Toggle`) or removed. A job board added by its address is comi
 - Stages in order: `DailyPipeline.cs`. The schedule: `PipelineHostedService.cs`. A manual run: `RunPipelineCommand.cs`.
 - One adapter per kind in `src/JobRadar.Core/Ingestion`. Every HTTP adapter fetches through `PublicSourceFetcher`. A board added by address runs a saved `ReadPlan`
   (host-bound URLs) in `GenericBoardOfferSource`, sharing `FeedEntries` (`RssOfferSource.cs`). Tests: `ReadPlanJsonTests`, `GenericBoardOfferSourceTests`.
-- A plain-text board filter becomes `SourceCriteria` through `SourceFilterParser` (the `source-filter` LLM step, ZDR); it returns criteria plus the unusable parts, or a fixed failure code. Tests: `SourceFilterParserTests`.
+- A filter becomes `SourceCriteria` through `SourceFilterParser` (`source-filter` step, ZDR; `ParseWithoutBoardFieldsAsync` offers no board fields); `BoardFieldsStep` (`board-fields` prompt) adds a board's fields by id, never changes criteria, falls back with a fixed code. Tests: `SourceFilterParserTests`, `BoardFieldsStepTests`.
 - `ExtractionJob` asks `ICriteriaJudge` (`src/JobRadar.Core/Criteria`, OpenRouter's Decisions API, `docs/CRITERIA_JUDGE.md`) once per content
   hash; a `CriteriaDropRule` drop is Failed/`criteria_failed`, counted as `CriteriaDropped`, not `Failed`; `eval criteria-judge` measures that rule. Tests: `OpenRouterDecisionsJudgeTests`.
 - A managed source's criteria reach its adapter as `OfferSourceSettings.Criteria`. The board adapters send only
-  full-cover criteria for a field on their `SearchFields` list (which the parser also offers the model); the rest is judged after fetching.
+  full-cover criteria for a field on their `SearchFields` list (which the parser and `BoardFieldsStep` offer the model); the rest is judged after fetching.
 
 | | Scheduled run | `run-pipeline` |
 | --- | --- | --- |
