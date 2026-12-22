@@ -2524,6 +2524,8 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
     {
         [TelemetryTestSettings.LlmExtractionModel] = ExtractionModel,
         [TelemetryTestSettings.LlmRankingModel] = RankingModel,
+        // The shipped appsettings.json pins a judge model; blank here means no criteria-judge step.
+        ["Llm:Steps:CriteriaJudge:Model"] = string.Empty,
         ["Llm:Limits:Extraction:MaxInputTokens"] = "10000",
         ["Llm:Limits:Extraction:MaxOutputTokens"] = "1000",
         ["Llm:Limits:Ranking:MaxInputTokens"] = "20000",

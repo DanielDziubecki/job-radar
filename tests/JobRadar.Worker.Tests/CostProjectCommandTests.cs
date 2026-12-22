@@ -35,6 +35,8 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         ["Llm:BaseUrl"] = string.Empty,
         ["Llm:Steps:Extraction:Model"] = ExtractModel,
         ["Llm:Steps:Ranking:Model"] = RankModel,
+        // The shipped appsettings.json pins a judge model; blank here means no criteria-judge step.
+        ["Llm:Steps:CriteriaJudge:Model"] = string.Empty,
         ["Llm:Embeddings:Model"] = EmbedModel,
         ["Llm:Limits:Extraction:MaxInputTokens"] = "10000",
         ["Llm:Limits:Extraction:MaxOutputTokens"] = "1000",
@@ -628,6 +630,88 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         Assert.True(projected.Approved, projected.Reason);
         Assert.NotEqual(row.AssumptionsHash, projected.AssumptionsHash);
         Assert.Null(await FindValidAsync(db, on, Environment, T));
+    }
+
+    // ---- M1-T7: the criteria-judge step -------------------------------------------------------------------------
+
+    private const string JudgeModelSetting = "Llm:Steps:CriteriaJudge:Model";
+    private const string JudgeVolumeSetting = "CostProjection:Volumes:JudgedOffersPerDay";
+
+    /// <summary>
+    /// Approvable plus a pinned judge model, both judge limits, 300 judged offers a day and its price entry (Prices:3).
+    /// The step: 9300 requests of (16000 + 100) × 0.02/1e6 + 200 × 0.1/1e6 + 0.00001 = 0.000352 each, 3.2736;
+    /// 27.18733 USD a month in all.
+    /// </summary>
+    private static Dictionary<string, string?> WithCriteriaJudge() => With(
+        (JudgeModelSetting, "vendor-f/judge-1"),
+        ("Llm:Limits:CriteriaJudge:MaxInputTokens", "16000"),
+        ("Llm:Limits:CriteriaJudge:MaxOutputTokens", "200"),
+        (JudgeVolumeSetting, "300"),
+        ("CostProjection:Prices:3:Model", "vendor-f/judge-1"),
+        ("CostProjection:Prices:3:InputUsdPerMillionTokens", "0.02"),
+        ("CostProjection:Prices:3:OutputUsdPerMillionTokens", "0.1"),
+        ("CostProjection:Prices:3:RequestOverheadTokens", "100"),
+        ("CostProjection:Prices:3:RequestUsd", "0.00001"),
+        ("CostProjection:Prices:3:TokenBound", "utf8-bytes"),
+        ("CostProjection:Prices:3:Coverage", "all-charges"));
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AConfiguredCriteriaJudgeIsPersistedInTheBreakdownAndLoggedAsItsOwnStep()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+
+        var run = await RunAsync(db, WithCriteriaJudge());
+
+        Assert.Equal(0, run.ExitCode);
+        var row = Assert.Single(await ApprovalsAsync(db));
+        Assert.Equal(27.18733m, row.ProjectedMonthlyUsd);
+        using var breakdown = JsonDocument.Parse(row.Breakdown);
+        var judge = Assert.Single(breakdown.RootElement.EnumerateArray(), e => e.GetProperty("step").GetString() == "criteria-judge");
+        Assert.Equal(9300L, judge.GetProperty("requests").GetInt64());
+        Assert.Equal(3.2736m, judge.GetProperty("usd").GetDecimal());
+        var stepLog = Assert.Single(run.Logs, e => e.State.Any(p => p.Key == "Step" && Equals(p.Value, "criteria-judge")));
+        Assert.Contains(stepLog.State, p => p.Key == "Requests" && Equals(p.Value, 9300L));
+        Assert.Contains(stepLog.State, p => p.Key == "Usd" && Equals(p.Value, 3.2736m));
+    }
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData(JudgeModelSetting, "vendor-f/not-priced", "missing_price")]
+    [InlineData(JudgeVolumeSetting, "0", "invalid_volume")]
+    [InlineData(JudgeVolumeSetting, "many", "invalid_volume")]
+    public async Task AnIncompleteCriteriaJudgeConfigurationDoesNotApproveOrLogItsValue(string key, string value, string reason)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var settings = WithCriteriaJudge();
+        settings[key] = value;
+
+        var run = await RunAsync(db, settings);
+
+        Assert.Equal(2, run.ExitCode);
+        Assert.Empty(await ApprovalsAsync(db));
+        var entry = Assert.Single(run.Logs, e => e.Level >= LogLevel.Warning);
+        Assert.Equal(["Reason", "Setting", "{OriginalFormat}"], entry.State.Select(p => p.Key).Order(StringComparer.Ordinal));
+        Assert.Contains(entry.State, p => p.Key == "Reason" && Equals(p.Value, reason));
+        Assert.All(entry.AllText(), text => Assert.DoesNotContain(value, text, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnApprovalRecordedWithoutTheCriteriaJudgeHoldsUntilOnlyTheJudgeIsConfigured()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        Assert.Equal(0, (await RunAsync(db, Approvable())).ExitCode);
+        var withoutJudge = Assert.Single(await ApprovalsAsync(db));
+        Assert.Equal(withoutJudge.Id, (await FindValidAsync(db, Approvable(), Environment, T))?.Id);
+
+        var withJudge = WithCriteriaJudge();
+
+        Assert.Null(await FindValidAsync(db, withJudge, Environment, T));
+        Assert.Equal(0, (await RunAsync(db, withJudge)).ExitCode);
+        var renewed = await FindValidAsync(db, withJudge, Environment, T);
+        Assert.NotNull(renewed);
+        Assert.NotEqual(withoutJudge.Id, renewed.Id);
     }
 
     /// <summary>Approvable plus the screening model, both screening limits and the screening price entry (Prices:3).</summary>
