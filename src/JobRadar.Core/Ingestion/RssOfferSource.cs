@@ -36,8 +36,6 @@ public sealed class RssOfferSource : IOfferSource
     /// <summary>The prefix of an external id that was too long and is stored as its hash.</summary>
     public const string HashedIdPrefix = "sha256:";
 
-    private static readonly XNamespace Atom = "http://www.w3.org/2005/Atom";
-
     private readonly Func<Uri, CancellationToken, Task<string>> _fetch;
     private readonly Uri _feedUrl;
 
@@ -56,6 +54,33 @@ public sealed class RssOfferSource : IOfferSource
     {
         var body = await _fetch(_feedUrl, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
+        foreach (var item in FeedEntries.Read(body, _feedUrl, new FeedEntries.State(), cancellationToken))
+        {
+            yield return item;
+        }
+    }
+
+    /// <summary>Whether <paramref name="url"/> is an absolute http(s) URL; returns it parsed, else null.</summary>
+    internal static Uri? ParseFeedUrl(string? url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) && IsHttp(uri) ? uri : null;
+
+    private static bool IsHttp(Uri uri) => FeedEntries.IsHttp(uri);
+}
+
+/// <summary>
+/// The RSS 2.0 / Atom entry parsing shared by <see cref="RssOfferSource"/> and <see cref="GenericBoardOfferSource"/>:
+/// one body at a time, with the caller's seen ids and running ordinal so duplicates are found across pages.
+/// </summary>
+internal static class FeedEntries
+{
+    private static readonly XNamespace Atom = "http://www.w3.org/2005/Atom";
+
+    /// <summary>
+    /// Parses one feed body (DTDs prohibited, no resolver) into items; relative links resolve against
+    /// <paramref name="baseUri"/>. Throws <see cref="XmlException"/> when the body is not a well-formed RSS or Atom feed.
+    /// </summary>
+    public static List<SourceItem> Read(string body, Uri baseUri, State state, CancellationToken cancellationToken)
+    {
         var root = Parse(body);
         var isAtom = root.Name == Atom + "feed";
         var entries = isAtom
@@ -64,45 +89,51 @@ public sealed class RssOfferSource : IOfferSource
                 ? channel.Elements("item")
                 : throw new XmlException("Unsupported feed format.");
 
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        var ordinal = 0;
+        var items = new List<SourceItem>();
         foreach (var entry in entries)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            ordinal++;
-            var name = $"entry {ordinal.ToString(CultureInfo.InvariantCulture)}";
+            var name = $"entry {(++state.Ordinal).ToString(CultureInfo.InvariantCulture)}";
             var id = Text(entry.Element(isAtom ? Atom + "id" : "guid"));
             var link = isAtom ? AtomLink(entry) : Text(entry.Element("link"));
             var rawId = id ?? link;
             if (rawId is null)
             {
-                yield return SourceItem.Failed(name, MissingIdAndLinkReason);
+                items.Add(SourceItem.Failed(name, RssOfferSource.MissingIdAndLinkReason));
                 continue;
             }
 
-            if (ResolveOfferUrl(link) is not { } url)
+            if (ResolveOfferUrl(link, baseUri) is not { } url)
             {
-                yield return SourceItem.Failed(name, InvalidOfferUrlReason);
+                items.Add(SourceItem.Failed(name, RssOfferSource.InvalidOfferUrlReason));
                 continue;
             }
 
             var externalId = Bounded(rawId);
-            if (!seen.Add(externalId))
+            if (!state.Seen.Add(externalId))
             {
-                yield return SourceItem.Failed(name, DuplicateIdReason);
+                items.Add(SourceItem.Failed(name, RssOfferSource.DuplicateIdReason));
                 continue;
             }
 
             var title = entry.Element(isAtom ? Atom + "title" : "title")?.Value;
             var content = isAtom ? (entry.Element(Atom + "content") ?? entry.Element(Atom + "summary"))?.Value : entry.Element("description")?.Value;
             var date = isAtom ? (entry.Element(Atom + "published") ?? entry.Element(Atom + "updated"))?.Value : entry.Element("pubDate")?.Value;
-            yield return Fetched(externalId, url, title, content, date);
+            items.Add(Fetched(externalId, url, title, content, date));
         }
+
+        return items;
     }
 
-    /// <summary>Whether <paramref name="url"/> is an absolute http(s) URL; returns it parsed, else null.</summary>
-    internal static Uri? ParseFeedUrl(string? url) =>
-        Uri.TryCreate(url, UriKind.Absolute, out var uri) && IsHttp(uri) ? uri : null;
+    /// <summary>The ids already read and the last entry ordinal, kept by the caller across the pages of one run.</summary>
+    public sealed class State
+    {
+        /// <summary>The external ids read so far.</summary>
+        public HashSet<string> Seen { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The 1-based ordinal of the last entry read.</summary>
+        public int Ordinal { get; set; }
+    }
 
     private static XElement Parse(string body)
     {
@@ -121,11 +152,11 @@ public sealed class RssOfferSource : IOfferSource
         .Select(link => ((string?)link.Attribute("href"))?.Trim())
         .FirstOrDefault(href => !string.IsNullOrEmpty(href));
 
-    private static string Bounded(string id) => id.Length <= FixtureOfferSource.MaxExternalIdLength
+    internal static string Bounded(string id) => id.Length <= FixtureOfferSource.MaxExternalIdLength
         ? id
-        : HashedIdPrefix + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(id)));
+        : RssOfferSource.HashedIdPrefix + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(id)));
 
-    private string? ResolveOfferUrl(string? link)
+    internal static string? ResolveOfferUrl(string? link, Uri baseUri)
     {
         if (link is null || !Uri.TryCreate(link, UriKind.RelativeOrAbsolute, out var uri))
         {
@@ -137,7 +168,7 @@ public sealed class RssOfferSource : IOfferSource
             return IsHttp(uri) ? link : null;
         }
 
-        return Uri.TryCreate(_feedUrl, uri, out var resolved) && IsHttp(resolved) ? resolved.AbsoluteUri : null;
+        return Uri.TryCreate(baseUri, uri, out var resolved) && IsHttp(resolved) ? resolved.AbsoluteUri : null;
     }
 
     private static SourceItem Fetched(string externalId, string url, string? title, string? content, string? date)
@@ -149,7 +180,7 @@ public sealed class RssOfferSource : IOfferSource
         return SourceItem.Fetched(new SourceOffer(externalId, payload));
     }
 
-    private static bool IsHttp(Uri uri) => uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps;
+    internal static bool IsHttp(Uri uri) => uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps;
 }
 
 /// <summary>Creates RSS/Atom sources that fetch through the shared public-only fetcher, one fetcher per run.</summary>
