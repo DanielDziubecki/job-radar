@@ -81,7 +81,7 @@ public sealed partial class PipelineHostedService(
                     return;
                 }
 
-                await pipeline.RunAsync(deadline, stoppingToken).ConfigureAwait(false);
+                await pipeline.RunAsync(deadline, new PipelineRunOptions { IncludeManagedSources = true }, stoppingToken).ConfigureAwait(false);
             }
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !stoppingToken.IsCancellationRequested)

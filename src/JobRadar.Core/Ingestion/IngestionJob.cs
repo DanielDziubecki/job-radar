@@ -11,6 +11,9 @@ public interface IIngestionJob
 {
     /// <summary>Pulls from every enabled source and stores its raw offers; returns one summary per source.</summary>
     Task<IngestionRunSummary> RunAsync(CancellationToken cancellationToken);
+
+    /// <summary>Optionally includes managed sources for the scheduled worker.</summary>
+    Task<IngestionRunSummary> RunAsync(bool includeManagedSources, CancellationToken cancellationToken) => RunAsync(cancellationToken);
 }
 
 /// <summary>
@@ -32,7 +35,8 @@ public sealed record IngestionRunSummary(IReadOnlyList<SourceRunSummary> Sources
 }
 
 /// <summary>
-/// The outcome for one source. <see cref="SourceFailed"/> is true when the source threw; the counts then
+/// The outcome for one source. <see cref="Source"/> is the configured name or a content-free alias for a managed source.
+/// <see cref="SourceFailed"/> is true when the source threw; the counts then
 /// hold what was processed before it did (all zero when it threw before yielding anything). <see cref="SkipReason"/>
 /// is the reason code of a source that read nothing on purpose (all counts zero; not a failure), else null.
 /// </summary>
@@ -40,9 +44,9 @@ public sealed record SourceRunSummary(string Source, int New, int Updated, int U
 
 /// <summary>
 /// Pulls every enabled source from the <see cref="OfferSourceRegistry"/> and saves each offer through the
-/// <see cref="IRawOfferStore"/>, resolved in a new DI scope per source (so no database is touched when no
-/// source is enabled): new offers are inserted, offers with a new content hash are updated and
-/// the rest are left unchanged. A source that throws is logged and marked failed; the others still run.
+/// <see cref="IRawOfferStore"/>, resolved in a new DI scope per source: new offers are inserted, offers with a new
+/// content hash are updated and the rest are left unchanged. A source that throws is logged and marked failed;
+/// the others still run. Only scheduled runs read or record results in the managed source store.
 /// </summary>
 public sealed partial class IngestionJob(
     OfferSourceRegistry registry,
@@ -50,9 +54,23 @@ public sealed partial class IngestionJob(
     TimeProvider timeProvider,
     ILogger<IngestionJob> logger) : IIngestionJob
 {
+    private const string ManagedFailureReason = "source_failed";
+
     /// <inheritdoc />
-    public async Task<IngestionRunSummary> RunAsync(CancellationToken cancellationToken)
+    public Task<IngestionRunSummary> RunAsync(CancellationToken cancellationToken) => RunAsync(false, cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<IngestionRunSummary> RunAsync(bool includeManagedSources, CancellationToken cancellationToken)
     {
+        IReadOnlyList<ConfiguredSource> managed = [];
+        if (includeManagedSources)
+        {
+            var scope = scopes.CreateAsyncScope();
+            await using var lifetime = scope.ConfigureAwait(false);
+            managed = await registry.GetEnabledManagedSourcesAsync(scope.ServiceProvider.GetRequiredService<OfferSourceStore>(), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         var summaries = new List<SourceRunSummary>();
         string? fixture = null;
         foreach (var source in registry.GetEnabledSources())
@@ -65,21 +83,38 @@ public sealed partial class IngestionJob(
             }
         }
 
+        foreach (var source in managed)
+        {
+            var summary = await RunSourceAsync(source, cancellationToken).ConfigureAwait(false);
+            var completed = timeProvider.GetUtcNow().ToUniversalTime();
+            var result = new OfferSourceFetchResult(completed,
+                summary.SourceFailed ? OfferSourceFetchStatus.Failed : OfferSourceFetchStatus.Succeeded,
+                summary.New + summary.Updated + summary.Unchanged,
+                summary.SourceFailed ? ManagedFailureReason : null);
+            var scope = scopes.CreateAsyncScope();
+            await using var lifetime = scope.ConfigureAwait(false);
+            await scope.ServiceProvider.GetRequiredService<OfferSourceStore>()
+                .RecordFetchResultAsync(source.Name, result, cancellationToken).ConfigureAwait(false);
+            summaries.Add(summary);
+        }
+
         return new IngestionRunSummary(summaries) { Fixture = fixture ?? IngestionRunSummary.FixtureOff };
     }
 
     private async Task<SourceRunSummary> RunSourceAsync(ConfiguredSource configured, CancellationToken cancellationToken)
     {
-        var name = configured.Name;
-        int inserted = 0, updated = 0, unchanged = 0, failed = 0;
+        var managed = configured.ManagedLogName is not null;
+        var name = configured.ManagedLogName ?? configured.Name;
+        int inserted = 0, updated = 0, unchanged = 0, failed = 0, ordinal = 0;
         try
         {
             // Created inside the failure boundary: a source that can't be built fails alone.
             var source = configured.Create();
             if (source.SkipReason() is { } skipReason)
             {
-                LogSourceSkipped(logger, name, skipReason);
-                return new SourceRunSummary(name, 0, 0, 0, 0, SourceFailed: false, skipReason);
+                var reason = managed ? "source_skipped" : skipReason;
+                LogSourceSkipped(logger, name, reason);
+                return new SourceRunSummary(name, 0, 0, 0, 0, SourceFailed: false, reason);
             }
 
             var scope = scopes.CreateAsyncScope();
@@ -87,14 +122,23 @@ public sealed partial class IngestionJob(
             var store = scope.ServiceProvider.GetRequiredService<IRawOfferStore>();
             await foreach (var item in source.FetchAsync(cancellationToken).ConfigureAwait(false))
             {
+                ordinal++;
                 if (item.Offer is not { } offer)
                 {
                     failed++;
-                    LogEntrySkipped(logger, name, item.FailedEntry ?? string.Empty, item.FailureReason ?? string.Empty);
+                    if (managed)
+                    {
+                        LogManagedEntrySkipped(logger, name, ordinal, "parse_failed");
+                    }
+                    else
+                    {
+                        LogEntrySkipped(logger, name, item.FailedEntry ?? string.Empty, item.FailureReason ?? string.Empty);
+                    }
+
                     continue;
                 }
 
-                var raw = new RawOffer(name, offer.ExternalId, timeProvider.GetUtcNow().ToUniversalTime(), offer.Payload, ContentHash(offer.Payload));
+                var raw = new RawOffer(configured.Name, offer.ExternalId, timeProvider.GetUtcNow().ToUniversalTime(), offer.Payload, ContentHash(offer.Payload));
                 switch (await store.SaveAsync(raw, cancellationToken).ConfigureAwait(false))
                 {
                     case RawOfferSaveResult.Inserted:
@@ -111,7 +155,15 @@ public sealed partial class IngestionJob(
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            LogSourceFailed(logger, name, exception.GetType().Name);
+            if (managed)
+            {
+                LogManagedSourceFailed(logger, name, ManagedFailureReason);
+            }
+            else
+            {
+                LogSourceFailed(logger, name, exception.GetType().Name);
+            }
+
             var partial = new SourceRunSummary(name, inserted, updated, unchanged, failed, SourceFailed: true);
             LogSourceSummary(logger, name, partial.New, partial.Updated, partial.Unchanged, partial.Failed);
             return partial;
@@ -127,6 +179,12 @@ public sealed partial class IngestionJob(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Ingestion source {Source} skipped entry {Entry}: {Reason}")]
     private static partial void LogEntrySkipped(ILogger logger, string source, string entry, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Ingestion source {Source} skipped entry {Entry}: {Reason}")]
+    private static partial void LogManagedEntrySkipped(ILogger logger, string source, int entry, string reason);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Ingestion source {Source} failed: {Reason}")]
+    private static partial void LogManagedSourceFailed(ILogger logger, string source, string reason);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Ingestion source {Source} skipped: {SkipReason}")]
     private static partial void LogSourceSkipped(ILogger logger, string source, string skipReason);
