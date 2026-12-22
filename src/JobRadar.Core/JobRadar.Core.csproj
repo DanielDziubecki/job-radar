@@ -9,6 +9,7 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="DocumentFormat.OpenXml" />
+    <PackageReference Include="Microsoft.Agents.AI.Workflows" />
     <PackageReference Include="Microsoft.Extensions.AI" />
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" />
     <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks" />
@@ -29,6 +30,11 @@
     <!-- The screening system prompt (repo copy; Langfuse prompt management replaces it in M2). -->
     <EmbeddedResource Include="Ranking/Prompts/screening.md" LogicalName="JobRadar.Core.Ranking.Prompts.screening.md" />
     <EmbeddedResource Include="Cv/Prompts/tailoring.md" LogicalName="JobRadar.Core.Cv.Prompts.tailoring.md" />
+    <!-- The market-question workflow prompts (#129): fallbacks for the Langfuse versions. -->
+    <EmbeddedResource Include="Market/Prompts/market-classify.md" LogicalName="JobRadar.Core.Market.Prompts.market-classify.md" />
+    <EmbeddedResource Include="Market/Prompts/market-filters.md" LogicalName="JobRadar.Core.Market.Prompts.market-filters.md" />
+    <EmbeddedResource Include="Market/Prompts/market-rerank.md" LogicalName="JobRadar.Core.Market.Prompts.market-rerank.md" />
+    <EmbeddedResource Include="Market/Prompts/market-answer.md" LogicalName="JobRadar.Core.Market.Prompts.market-answer.md" />
     <!-- Pinned Unicode full case folding table for the dedup text key. -->
     <EmbeddedResource Include="Deduplication/CaseFolding.txt" LogicalName="JobRadar.Core.Deduplication.CaseFolding.txt" />
   </ItemGroup>

@@ -4,7 +4,7 @@ using Microsoft.Extensions.Configuration;
 namespace JobRadar.Core.Llm;
 
 /// <summary>
-/// Settings under <c>Llm</c>: <c>Llm:BaseUrl</c>, <c>Llm:Steps:{Extraction,Ranking,Screening,Tailoring}:Model</c> and
+/// Settings under <c>Llm</c>: <c>Llm:BaseUrl</c>, <c>Llm:Steps:{Extraction,Ranking,Screening,Tailoring,MarketClassify,MarketFilters,MarketRerank,MarketAnswer}:Model</c> and
 /// <c>Llm:Embeddings:Model</c>. The API key is not a setting here: it comes only from
 /// <see cref="ILlmApiKeyProvider"/>. Model settings may be blank; a step fails only when it is used.
 /// </summary>
@@ -62,6 +62,10 @@ public sealed class LlmOptions
             "Ranking" => Steps.Ranking.Model,
             "Screening" => Steps.Screening.Model,
             "Tailoring" => Steps.Tailoring.Model,
+            "MarketClassify" => Steps.MarketClassify.Model,
+            "MarketFilters" => Steps.MarketFilters.Model,
+            "MarketRerank" => Steps.MarketRerank.Model,
+            "MarketAnswer" => Steps.MarketAnswer.Model,
             _ => null,
         };
         return string.IsNullOrWhiteSpace(model) ? null : model.Trim();
@@ -82,6 +86,10 @@ public sealed class LlmOptions
             "Extraction" => (Limits.Extraction, LlmLimits.Extraction),
             "Screening" => (Limits.Screening, LlmLimits.Screening),
             "Tailoring" => (Limits.Tailoring, LlmLimits.Tailoring),
+            "MarketClassify" => (Limits.MarketClassify, LlmLimits.MarketClassify),
+            "MarketFilters" => (Limits.MarketFilters, LlmLimits.MarketFilters),
+            "MarketRerank" => (Limits.MarketRerank, LlmLimits.MarketRerank),
+            "MarketAnswer" => (Limits.MarketAnswer, LlmLimits.MarketAnswer),
             _ => (Limits.Ranking, LlmLimits.Ranking),
         };
         return new LlmChatLimits(
@@ -164,6 +172,10 @@ public sealed class LlmOptions
         LlmSteps.Ranking => "Ranking",
         LlmSteps.Screening => "Screening",
         LlmSteps.Tailoring => "Tailoring",
+        LlmSteps.MarketClassify => "MarketClassify",
+        LlmSteps.MarketFilters => "MarketFilters",
+        LlmSteps.MarketRerank => "MarketRerank",
+        LlmSteps.MarketAnswer => "MarketAnswer",
         _ => throw new ArgumentOutOfRangeException(nameof(step), step, "Unknown LLM step."),
     };
 
@@ -195,6 +207,18 @@ public sealed class LlmLimitsOptions
 
     /// <summary>The tailoring chat limits.</summary>
     public LlmChatLimitsOptions Tailoring { get; set; } = new();
+
+    /// <summary>The market-question classify step's chat limits.</summary>
+    public LlmChatLimitsOptions MarketClassify { get; set; } = new();
+
+    /// <summary>The market-question filters step's chat limits.</summary>
+    public LlmChatLimitsOptions MarketFilters { get; set; } = new();
+
+    /// <summary>The market-question rerank step's chat limits.</summary>
+    public LlmChatLimitsOptions MarketRerank { get; set; } = new();
+
+    /// <summary>The market-question answer step's chat limits.</summary>
+    public LlmChatLimitsOptions MarketAnswer { get; set; } = new();
 
     /// <summary>The embedding limits.</summary>
     public LlmEmbeddingLimitsOptions Embeddings { get; set; } = new();
@@ -247,6 +271,18 @@ public static class LlmLimits
     /// <summary>The tailoring defaults.</summary>
     public static LlmChatLimits Tailoring { get; } = new(64000, 4096);
 
+    /// <summary>The market classify defaults: a short JSON kind/tool answer.</summary>
+    public static LlmChatLimits MarketClassify { get; } = new(16000, 256);
+
+    /// <summary>The market filters defaults: a short JSON filters answer.</summary>
+    public static LlmChatLimits MarketFilters { get; } = new(16000, 512);
+
+    /// <summary>The market rerank defaults: a JSON list of offer ids.</summary>
+    public static LlmChatLimits MarketRerank { get; } = new(64000, 512);
+
+    /// <summary>The market answer defaults: JSON claims with citations.</summary>
+    public static LlmChatLimits MarketAnswer { get; } = new(64000, 2048);
+
     /// <summary>The embedding defaults.</summary>
     public static LlmEmbeddingLimits Embeddings { get; } = new(8000, 16);
 
@@ -273,6 +309,10 @@ public static class LlmLimits
         LlmSteps.Ranking => "Ranking",
         LlmSteps.Screening => "Screening",
         LlmSteps.Tailoring => "Tailoring",
+        LlmSteps.MarketClassify => "MarketClassify",
+        LlmSteps.MarketFilters => "MarketFilters",
+        LlmSteps.MarketRerank => "MarketRerank",
+        LlmSteps.MarketAnswer => "MarketAnswer",
         _ => throw new ArgumentOutOfRangeException(nameof(step), step, "Unknown LLM step."),
     };
 }
@@ -291,6 +331,18 @@ public sealed class LlmStepsOptions
 
     /// <summary>The CV tailoring step.</summary>
     public LlmModelOptions Tailoring { get; set; } = new();
+
+    /// <summary>The market-question classify step.</summary>
+    public LlmModelOptions MarketClassify { get; set; } = new();
+
+    /// <summary>The market-question filters step.</summary>
+    public LlmModelOptions MarketFilters { get; set; } = new();
+
+    /// <summary>The market-question rerank step.</summary>
+    public LlmModelOptions MarketRerank { get; set; } = new();
+
+    /// <summary>The market-question answer step.</summary>
+    public LlmModelOptions MarketAnswer { get; set; } = new();
 }
 
 /// <summary>One model setting.</summary>
@@ -314,6 +366,18 @@ public static class LlmSteps
 
     /// <summary>CV tailoring for one offer.</summary>
     public const string Tailoring = "tailoring";
+
+    /// <summary>Market question: lookup or aggregate (and which aggregate tool).</summary>
+    public const string MarketClassify = "market-classify";
+
+    /// <summary>Market question: the offer search filters as JSON.</summary>
+    public const string MarketFilters = "market-filters";
+
+    /// <summary>Market question: the reranked retrieved offers.</summary>
+    public const string MarketRerank = "market-rerank";
+
+    /// <summary>Market question: the cited answer claims.</summary>
+    public const string MarketAnswer = "market-answer";
 }
 
 /// <summary>Thrown when an LLM step runs but a setting it needs (key, base URL or model) is missing or invalid.</summary>

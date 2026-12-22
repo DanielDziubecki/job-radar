@@ -22,7 +22,7 @@ public sealed class PushPromptsCommandTests
     // ---- AC10: a successful push ------------------------------------------------------------------------
 
     [Fact]
-    public async Task ValidKeysPushTheFourEmbeddedPromptsAsTextWithoutLabelsAndExitZero()
+    public async Task ValidKeysPushTheEightEmbeddedPromptsAsTextWithoutLabelsAndExitZero()
     {
         var keys = SyntheticLangfuseKeys.Create("push-prompts");
         var handler = new RecordingHttpHandler
@@ -33,13 +33,17 @@ public sealed class PushPromptsCommandTests
         var run = await RunAsync(Settings(keys), handler);
 
         Assert.Equal(0, run.ExitCode);
-        Assert.Equal(4, run.Handler.Requests.Count);
+        Assert.Equal(8, run.Handler.Requests.Count);
         var expected = new[]
         {
             ("extraction", ExtractionJob.SystemPrompt),
             ("ranking", RankingJob.SystemPrompt),
             ("screening", OfferScreen.SystemPrompt),
             ("tailoring", CvTailor.SystemPrompt),
+            ("market-classify", EmbeddedPrompts.Text("market-classify")),
+            ("market-filters", EmbeddedPrompts.Text("market-filters")),
+            ("market-rerank", EmbeddedPrompts.Text("market-rerank")),
+            ("market-answer", EmbeddedPrompts.Text("market-answer")),
         };
         foreach (var (request, (name, text)) in run.Handler.Requests.Zip(expected))
         {
@@ -61,7 +65,7 @@ public sealed class PushPromptsCommandTests
             Assert.DoesNotContain(OfferScreen.SystemPrompt, logText, StringComparison.Ordinal);
             Assert.DoesNotContain(CvTailor.SystemPrompt, logText, StringComparison.Ordinal);
         }));
-        Assert.Equal(4, run.Logs.Count(e => e.Level == LogLevel.Information && e.Message.Contains("version", StringComparison.Ordinal)));
+        Assert.Equal(8, run.Logs.Count(e => e.Level == LogLevel.Information && e.Message.Contains("version", StringComparison.Ordinal)));
     }
 
     // ---- AC10: missing keys send nothing and exit 2 -------------------------------------------------------
