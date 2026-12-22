@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using JobRadar.Core.Digest;
 using JobRadar.Core.Extraction;
 using JobRadar.Core.Ranking;
@@ -8,8 +9,8 @@ namespace JobRadar.Worker.Tests.Evals;
 
 /// <summary>
 /// The tracked <c>Evals/eval-config.json</c> (#119 AC11): four concrete model pins, pipeline settings inside the
-/// existing validators' ranges, prompt files equal to the shipped system prompts, a null screening prompt slot,
-/// no embeddings prompt, and no property named like a secret.
+/// existing validators' ranges, prompt files equal to the shipped system prompts, and no embeddings prompt or property
+/// named like a secret; plus the ranking eval's prefilter, cascade and threshold pins (#121).
 /// </summary>
 public sealed class EvalConfigTests
 {
@@ -45,14 +46,83 @@ public sealed class EvalConfigTests
     }
 
     [Fact]
-    public void TheScreeningPromptSlotIsNullInTheReaderAndInTheTrackedFile()
+    public void TheTrackedScreeningPromptFileEqualsTheShippedScreeningPrompt()
     {
         var config = EvalConfig.Load();
 
-        Assert.Null(config.Prompts.Screening);
-        using var document = JsonDocument.Parse(File.ReadAllText(TrackedConfigPath()));
-        var screening = document.RootElement.GetProperty("prompts").GetProperty("screening");
-        Assert.Equal(JsonValueKind.Null, screening.ValueKind);
+        Assert.Equal(OfferScreen.SystemPrompt, File.ReadAllText(Path.Combine(RepoRoot(), config.Prompts.Screening)));
+    }
+
+    [Fact]
+    public void TheTrackedConfigRunsThePrefilterAndTheCascadeAndGatesRankingAt60Percent()
+    {
+        var config = EvalConfig.Load();
+
+        Assert.InRange(config.Pipeline.PrefilterTopN, EvalConfig.MinPrefilterTopN, EvalConfig.MaxPrefilterTopN);
+        Assert.True(config.Pipeline.CascadeEnabled);
+        Assert.Equal(0.6m, config.Thresholds.RankingPrecisionAt5);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(EvalConfig.MaxPrefilterTopN + 1)]
+    public void APrefilterTopNOutsideTheRangeIsRefused(int topN)
+    {
+        var path = Variant(config => config["pipeline"]!["prefilter"] = new JsonObject { ["topN"] = topN });
+
+        Assert.Throws<InvalidOperationException>(() => EvalConfig.Load(path));
+    }
+
+    [Theory]
+    [InlineData("false")]
+    [InlineData("\"true\"")]
+    [InlineData("null")]
+    public void ACascadeThatIsNotEnabledIsRefused(string enabled)
+    {
+        var path = Variant(config => config["pipeline"]!["cascade"] = new JsonObject { ["enabled"] = JsonNode.Parse(enabled) });
+
+        Assert.Throws<InvalidOperationException>(() => EvalConfig.Load(path));
+    }
+
+    [Fact]
+    public void AMissingOrNullScreeningPromptIsRefused()
+    {
+        var missing = Variant(config => config["prompts"]!.AsObject().Remove("screening"));
+        var nulled = Variant(config => config["prompts"]!["screening"] = null);
+
+        Assert.Throws<InvalidOperationException>(() => EvalConfig.Load(missing));
+        Assert.Throws<InvalidOperationException>(() => EvalConfig.Load(nulled));
+    }
+
+    [Fact]
+    public void AnAbsentRankingThresholdDefaultsTo60Percent()
+    {
+        var path = Variant(config => config.Remove("thresholds"));
+
+        Assert.Equal(0.6m, EvalConfig.Load(path).Thresholds.RankingPrecisionAt5);
+    }
+
+    [Theory]
+    [InlineData("0", 0)]
+    [InlineData("1", 1)]
+    [InlineData("0.75", 0.75)]
+    public void ARankingThresholdFrom0To1IsRead(string value, double expected)
+    {
+        var path = Variant(config => config["thresholds"] = new JsonObject { ["rankingPrecisionAt5"] = JsonNode.Parse(value) });
+
+        Assert.Equal((decimal)expected, EvalConfig.Load(path).Thresholds.RankingPrecisionAt5);
+    }
+
+    [Theory]
+    [InlineData("-0.1")]
+    [InlineData("1.01")]
+    [InlineData("\"0.6\"")]
+    public void ARankingThresholdOutside0To1IsRefused(string value)
+    {
+        var path = Variant(config => config["thresholds"] = new JsonObject { ["rankingPrecisionAt5"] = JsonNode.Parse(value) });
+
+        Assert.Throws<InvalidOperationException>(() => EvalConfig.Load(path));
     }
 
     [Fact]
@@ -132,6 +202,16 @@ public sealed class EvalConfigTests
 
                 break;
         }
+    }
+
+    /// <summary>A temp copy of the tracked config with <paramref name="change"/> applied.</summary>
+    private static string Variant(Action<JsonObject> change)
+    {
+        var config = JsonNode.Parse(File.ReadAllText(TrackedConfigPath()))!.AsObject();
+        change(config);
+        var path = Path.Combine(Path.GetTempPath(), "jobradar-eval-config-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(path, config.ToJsonString());
+        return path;
     }
 
     private static string TrackedConfigPath() => Path.Combine(RepoRoot(), "src", "JobRadar.Worker", "Evals", "eval-config.json");

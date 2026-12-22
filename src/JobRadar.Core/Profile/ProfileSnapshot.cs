@@ -193,18 +193,15 @@ public sealed class RunStartInputsReader(
                 var runStart = clock.GetUtcNow();
                 await context.Database.ExecuteSqlRawAsync("SELECT 1", cancellationToken).ConfigureAwait(false);
                 // Fail closed: the settings in use must project, and hash, exactly as the frozen ones do.
-                using var inUse = effective.Over(frozen);
-                var live = CostProjection.Evaluate(frozen);
-                var used = CostProjection.Evaluate(inUse);
-                var settingsMatch = live.AssumptionsHash is { } liveHash && used.AssumptionsHash is { } usedHash && string.Equals(liveHash, usedHash, StringComparison.Ordinal);
+                var projection = effective.MatchingProjection(frozen);
                 var row = await OwnerProfileStore.FindAsync(context, cancellationToken).ConfigureAwait(false);
-                if (row is null || !settingsMatch)
+                if (row is null || projection?.AssumptionsHash is not { } hash)
                 {
                     return new RunStartInputs(row, null);
                 }
 
-                var approval = await CostApprovals.FindValidAsync(
-                    context, inUse, CostApprovals.EnvironmentOf(frozen, environment.EnvironmentName), runStart, cancellationToken).ConfigureAwait(false);
+                var approval = await CostApprovals.FindValidByHashAsync(
+                    context, hash, CostApprovals.EnvironmentOf(frozen, environment.EnvironmentName), runStart, cancellationToken).ConfigureAwait(false);
                 // An approval recorded after the run started applies from the next run. Fail closed: when the newest valid
                 // approval is that late one, this run is fallback.
                 if (approval is null || approval.CreatedAt > runStart.ToUniversalTime())
@@ -224,11 +221,25 @@ public sealed class RunStartInputsReader(
 
 /// <summary>
 /// The LLM settings the process's clients and jobs send with: the <see cref="LlmOptions"/> bound when the container was
-/// built (endpoint, models, limits, including the screening step's) and the bound <c>Ranking:MaxAttempts</c>,
+/// built (endpoint, models, limits, including screening and tailoring) and the bound <c>Ranking:MaxAttempts</c>,
 /// <c>Ranking:Cascade:Enabled</c>, <c>Ranking:PrefilterTopN</c> and <c>Extraction:MaxAttempts</c>.
 /// </summary>
 public sealed class EffectiveLlmSettings(LlmOptions llm, IOptions<RankingOptions> ranking, IOptions<ExtractionOptions> extraction)
 {
+    /// <summary>Projects frozen live settings only if the settings bound by the clients and jobs give the same approval hash.</summary>
+    internal CostProjectionResult? MatchingProjection(IConfiguration frozen)
+    {
+        var live = CostProjection.Evaluate(frozen);
+        if (live.AssumptionsHash is not { } hash)
+        {
+            return null;
+        }
+
+        using var inUse = Over(frozen);
+        var effective = CostProjection.Evaluate(inUse);
+        return string.Equals(hash, effective.AssumptionsHash, StringComparison.Ordinal) ? effective : null;
+    }
+
     /// <summary>
     /// <paramref name="configuration"/> with every setting the clients cached replaced by the cached value, so a cost
     /// projection of it projects what is actually sent. Prices and volumes stay as configured.
@@ -246,6 +257,7 @@ public sealed class EffectiveLlmSettings(LlmOptions llm, IOptions<RankingOptions
             [LlmOptions.StepModelSetting(LlmSteps.MarketFilters)] = llm.Steps.MarketFilters.Model,
             [LlmOptions.StepModelSetting(LlmSteps.MarketRerank)] = llm.Steps.MarketRerank.Model,
             [LlmOptions.StepModelSetting(LlmSteps.MarketAnswer)] = llm.Steps.MarketAnswer.Model,
+            [LlmOptions.StepModelSetting(LlmSteps.Tailoring)] = llm.Steps.Tailoring.Model,
             [LlmOptions.EmbeddingModelSetting] = llm.Embeddings.Model,
             [LlmLimits.MaxInputTokensSetting(LlmSteps.Extraction)] = llm.Limits.Extraction.MaxInputTokens,
             [LlmLimits.MaxOutputTokensSetting(LlmSteps.Extraction)] = llm.Limits.Extraction.MaxOutputTokens,
@@ -261,6 +273,8 @@ public sealed class EffectiveLlmSettings(LlmOptions llm, IOptions<RankingOptions
             [LlmLimits.MaxOutputTokensSetting(LlmSteps.MarketRerank)] = llm.Limits.MarketRerank.MaxOutputTokens,
             [LlmLimits.MaxInputTokensSetting(LlmSteps.MarketAnswer)] = llm.Limits.MarketAnswer.MaxInputTokens,
             [LlmLimits.MaxOutputTokensSetting(LlmSteps.MarketAnswer)] = llm.Limits.MarketAnswer.MaxOutputTokens,
+            [LlmLimits.MaxInputTokensSetting(LlmSteps.Tailoring)] = llm.Limits.Tailoring.MaxInputTokens,
+            [LlmLimits.MaxOutputTokensSetting(LlmSteps.Tailoring)] = llm.Limits.Tailoring.MaxOutputTokens,
             [LlmLimits.EmbeddingMaxInputTokensSetting] = llm.Limits.Embeddings.MaxInputTokens,
             [LlmLimits.EmbeddingMaxBatchSizeSetting] = llm.Limits.Embeddings.MaxBatchSize,
             [RankingOptions.SectionName + ":" + nameof(RankingOptions.MaxAttempts)] =

@@ -1,4 +1,5 @@
 using JobRadar.Core.Cost;
+using JobRadar.Core.Profile;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 
@@ -69,7 +70,10 @@ public sealed class CostApproval
     public DateTimeOffset ExpiresAt { get; private set; }
 }
 
-/// <summary>Finding the cost approval that holds for the current settings (M1-T12 gates CV-backed ranking on it).</summary>
+/// <summary>The approved monthly tailoring allowance, not a balance, and the approval that authorized it.</summary>
+public sealed record ApprovedTailoringAllowance(long MonthlyAttempts, CostApproval Approval);
+
+/// <summary>Finding the cost approval that holds for the current settings.</summary>
 public static class CostApprovals
 {
     /// <summary>The variable Railway sets to the environment's name.</summary>
@@ -98,11 +102,38 @@ public static class CostApprovals
             return null;
         }
 
+        return await FindValidByHashAsync(context, hash, environment, now, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Finds the monthly tailoring allowance only when the live settings and the settings bound by the worker have
+    /// the same approvable projection and it has an unexpired approval in this environment.
+    /// </summary>
+    public static async Task<ApprovedTailoringAllowance?> FindTailoringAllowanceAsync(
+        OfferDbContext context, IConfiguration configuration, EffectiveLlmSettings effective,
+        string environment, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(configuration);
+        ArgumentNullException.ThrowIfNull(effective);
+        using var frozen = (ConfigurationRoot)new ConfigurationBuilder().AddInMemoryCollection(configuration.AsEnumerable()).Build();
+        if (effective.MatchingProjection(frozen) is not { TailoringAttemptsPerMonth: { } attempts, AssumptionsHash: { } hash })
+        {
+            return null;
+        }
+
+        var approval = await FindValidByHashAsync(context, hash, environment, now, cancellationToken).ConfigureAwait(false);
+        return approval is null ? null : new ApprovedTailoringAllowance(attempts, approval);
+    }
+
+    internal static Task<CostApproval?> FindValidByHashAsync(
+        OfferDbContext context, string hash, string environment, DateTimeOffset now, CancellationToken cancellationToken)
+    {
         var utcNow = now.ToUniversalTime();
-        return await context.CostApprovals.AsNoTracking()
+        return context.CostApprovals.AsNoTracking()
             .Where(a => a.Environment == environment && a.AssumptionsHash == hash && a.ExpiresAt > utcNow)
             .OrderByDescending(a => a.CreatedAt)
             .ThenByDescending(a => a.Id)
-            .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+            .FirstOrDefaultAsync(cancellationToken);
     }
 }

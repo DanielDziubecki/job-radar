@@ -1,4 +1,4 @@
--- The final staging check's backup (docs/RAILWAY.md, "Final staging check (M1)"): copies the owner's one
+-- The final staging check's backup (docs/runbooks/railway.md, "Final staging check (M1)"): copies the owner's one
 -- owner_profile row and one owner_cv row into ad-hoc tables inside the staging database. No EF migration:
 -- scripts/staging-check/restore.sql drops them after a verified restore. Refuses when a backup already exists
 -- (an unfinished check: run finish --result fail). Prints row counts only, never a private value.

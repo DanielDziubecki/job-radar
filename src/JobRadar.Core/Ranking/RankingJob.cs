@@ -450,12 +450,18 @@ public sealed partial class RankingJob(
         return vector;
     }
 
-    /// <summary>The profile text the prefilter embeds: the CV summary and the preferences between their delimiter lines.</summary>
-    private static string ProfileEmbeddingText(ProfileSnapshot snapshot) =>
-        new StringBuilder()
+    /// <summary>
+    /// The profile text the prefilter embeds: the CV summary and the preferences between their delimiter lines. Shared
+    /// with the ranking eval, which embeds the same text.
+    /// </summary>
+    public static string ProfileEmbeddingText(ProfileSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        return new StringBuilder()
             .Append(CvSummaryStart).Append('\n').Append(snapshot.Profile.CvSummary).Append('\n').Append(CvSummaryEnd).Append('\n')
             .Append(PreferencesStart).Append('\n').Append(snapshot.PreferencesText).Append(PreferencesEnd)
             .ToString();
+    }
 
     private static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
@@ -652,15 +658,25 @@ public sealed partial class RankingJob(
     /// steps. A database snapshot has empty must-haves and its saved text
     /// as the preferences; its CV summary is the capped CV in CV-backed mode and empty on fallback.
     /// </summary>
-    private static List<ChatMessage> Messages(ProfileSnapshot snapshot, DueOffer offer, string systemPrompt)
+    private static List<ChatMessage> Messages(ProfileSnapshot snapshot, DueOffer offer, string systemPrompt) =>
+        Messages(snapshot, offer.Offer, offer.Payload, systemPrompt);
+
+    /// <summary>
+    /// The screening or ranking request for <paramref name="offer"/> and its raw <paramref name="payload"/>: the system
+    /// message is exactly <paramref name="systemPrompt"/>, the user message the shared profile and offer text. Public
+    /// so the ranking eval builds byte-identical requests from an in-memory offer.
+    /// </summary>
+    public static List<ChatMessage> Messages(ProfileSnapshot snapshot, Offer offer, string payload, string systemPrompt)
     {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(offer);
         var profile = snapshot.Profile;
         var user = new StringBuilder()
             .Append(CvSummaryStart).Append('\n').Append(profile.CvSummary).Append('\n').Append(CvSummaryEnd).Append('\n')
             .Append(MustHavesStart).Append('\n').Append(Bullets(profile.MustHaves)).Append(MustHavesEnd).Append('\n')
             .Append(PreferencesStart).Append('\n').Append(snapshot.PreferencesText).Append(PreferencesEnd).Append('\n')
-            .Append(OfferFieldsStart).Append('\n').Append(OfferFields(offer.Offer)).Append('\n').Append(OfferFieldsEnd).Append('\n')
-            .Append(PayloadStart).Append('\n').Append(offer.Payload).Append('\n').Append(PayloadEnd)
+            .Append(OfferFieldsStart).Append('\n').Append(OfferFields(offer)).Append('\n').Append(OfferFieldsEnd).Append('\n')
+            .Append(PayloadStart).Append('\n').Append(payload).Append('\n').Append(PayloadEnd)
             .ToString();
         return
         [
