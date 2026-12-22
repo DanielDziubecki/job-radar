@@ -19,8 +19,8 @@ public sealed record MarketStepClients(IChatClient Classify, IChatClient Filters
 /// typed <see cref="MarketAggregates"/>) → rerank (lookups only) → answer → <see cref="MarketCitationValidator"/>.
 /// Only claims citing a retrieved offer URL or an SQL result id survive; aggregate numbers are rendered from the typed
 /// SQL results with the invariant culture, never from model text. Too little evidence, or no surviving claim, gives
-/// NotEnoughData. Spans carry the step, prompt name/version/source, counts and status; never question, prompt, model
-/// or offer text. The workflow's own telemetry is not enabled.
+/// NotEnoughData. Spans carry the step, prompt name/version/source, counts, status, error type and token and cost usage
+/// (per model step, summed on the ask span); never question, prompt, model or offer text. The workflow's own telemetry is not enabled.
 /// </summary>
 public sealed class MarketQuestionService(
     IHybridRetriever retriever,
@@ -57,7 +57,28 @@ public sealed class MarketQuestionService(
     {
         ArgumentNullException.ThrowIfNull(question);
         using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
-        var workflow = BuildWorkflow();
+        var usage = new UsageTotals();
+        try
+        {
+            var answer = await RunWorkflowAsync(question, usage, cancellationToken).ConfigureAwait(false);
+            usage.SetTags(activity);
+            activity?.SetTag("jobradar.market.status", answer.Status.ToString());
+            activity?.SetTag("jobradar.market.citation_count", answer.Citations.Count);
+            activity?.SetTag("jobradar.market.sql_result_count", answer.SqlResults.Count);
+            return answer;
+        }
+        catch (Exception exception) when (!(exception is OperationCanceledException && cancellationToken.IsCancellationRequested))
+        {
+            usage.SetTags(activity);
+            activity?.SetTag("error.type", exception.GetType().Name);
+            activity?.SetStatus(ActivityStatusCode.Error, exception.GetType().Name);
+            throw;
+        }
+    }
+
+    private async Task<MarketAnswer> RunWorkflowAsync(string question, UsageTotals usage, CancellationToken cancellationToken)
+    {
+        var workflow = BuildWorkflow(usage);
         await using var run = await InProcessExecution.RunAsync(workflow, new MarketRun(question), cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
@@ -70,32 +91,26 @@ public sealed class MarketQuestionService(
                     answer = produced;
                     break;
                 case ExecutorFailedEvent { Data: Exception failure }:
-                    activity?.SetStatus(ActivityStatusCode.Error, failure.GetType().Name);
                     throw failure;
                 case WorkflowErrorEvent { Exception: { } error }:
-                    activity?.SetStatus(ActivityStatusCode.Error, error.GetType().Name);
                     throw error;
             }
         }
 
-        answer ??= NotEnoughData();
-        activity?.SetTag("jobradar.market.status", answer.Status.ToString());
-        activity?.SetTag("jobradar.market.citation_count", answer.Citations.Count);
-        activity?.SetTag("jobradar.market.sql_result_count", answer.SqlResults.Count);
-        return answer;
+        return answer ?? NotEnoughData();
     }
 
     /// <summary>The not-enough-data answer: the fixed text, no citations and no SQL results.</summary>
     public static MarketAnswer NotEnoughData() =>
         new(MarketAnswerStatus.NotEnoughData, NotEnoughDataMarketQuestionService.NotEnoughDataText, [], []);
 
-    private Workflow BuildWorkflow()
+    private Workflow BuildWorkflow(UsageTotals usage)
     {
-        var classify = ((Func<MarketRun, IWorkflowContext, CancellationToken, ValueTask<MarketRun>>)ClassifyAsync).BindAsExecutor("classify");
-        var filters = ((Func<MarketRun, IWorkflowContext, CancellationToken, ValueTask<MarketRun>>)FiltersAsync).BindAsExecutor("filters");
+        var classify = ((Func<MarketRun, IWorkflowContext, CancellationToken, ValueTask<MarketRun>>)((r, _, ct) => ClassifyAsync(r, usage, ct))).BindAsExecutor("classify");
+        var filters = ((Func<MarketRun, IWorkflowContext, CancellationToken, ValueTask<MarketRun>>)((r, _, ct) => FiltersAsync(r, usage, ct))).BindAsExecutor("filters");
         var evidence = ((Func<MarketRun, IWorkflowContext, CancellationToken, ValueTask<MarketRun>>)EvidenceAsync).BindAsExecutor("evidence");
-        var rerank = ((Func<MarketRun, IWorkflowContext, CancellationToken, ValueTask<MarketRun>>)RerankAsync).BindAsExecutor("rerank");
-        var answer = ((Func<MarketRun, IWorkflowContext, CancellationToken, ValueTask<MarketAnswer>>)AnswerAsync).BindAsExecutor("answer");
+        var rerank = ((Func<MarketRun, IWorkflowContext, CancellationToken, ValueTask<MarketRun>>)((r, _, ct) => RerankAsync(r, usage, ct))).BindAsExecutor("rerank");
+        var answer = ((Func<MarketRun, IWorkflowContext, CancellationToken, ValueTask<MarketAnswer>>)((r, _, ct) => AnswerAsync(r, usage, ct))).BindAsExecutor("answer");
         var notEnough = ((Func<MarketRun, MarketAnswer>)(_ => NotEnoughData())).BindAsExecutor("not-enough-data");
 
         return new WorkflowBuilder(classify)
@@ -113,9 +128,9 @@ public sealed class MarketQuestionService(
 
     // ---- classify -------------------------------------------------------------------------------------------
 
-    private async ValueTask<MarketRun> ClassifyAsync(MarketRun run, IWorkflowContext context, CancellationToken cancellationToken)
+    private async ValueTask<MarketRun> ClassifyAsync(MarketRun run, UsageTotals usage, CancellationToken cancellationToken)
     {
-        var reply = await CallAsync(clients.Classify, EmbeddedPrompts.MarketClassify, new { question = run.Question }, cancellationToken)
+        var reply = await CallAsync(clients.Classify, usage, EmbeddedPrompts.MarketClassify, new { question = run.Question }, cancellationToken)
             .ConfigureAwait(false);
         var classification = ParseClassification(reply);
         Activity.Current?.SetTag("jobradar.market.kind", classification?.Kind ?? "invalid");
@@ -156,10 +171,10 @@ public sealed class MarketQuestionService(
 
     // ---- filters --------------------------------------------------------------------------------------------
 
-    private async ValueTask<MarketRun> FiltersAsync(MarketRun run, IWorkflowContext context, CancellationToken cancellationToken)
+    private async ValueTask<MarketRun> FiltersAsync(MarketRun run, UsageTotals usage, CancellationToken cancellationToken)
     {
         var today = DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime);
-        var reply = await CallAsync(clients.Filters, EmbeddedPrompts.MarketFilters,
+        var reply = await CallAsync(clients.Filters, usage, EmbeddedPrompts.MarketFilters,
             new { question = run.Question, today = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) }, cancellationToken)
             .ConfigureAwait(false);
         var filters = ParseFilters(reply);
@@ -248,10 +263,10 @@ public sealed class MarketQuestionService(
 
     // ---- rerank ---------------------------------------------------------------------------------------------
 
-    private async ValueTask<MarketRun> RerankAsync(MarketRun run, IWorkflowContext context, CancellationToken cancellationToken)
+    private async ValueTask<MarketRun> RerankAsync(MarketRun run, UsageTotals usage, CancellationToken cancellationToken)
     {
         var candidates = run.Offers;
-        var reply = await CallAsync(clients.Rerank, EmbeddedPrompts.MarketRerank, new
+        var reply = await CallAsync(clients.Rerank, usage, EmbeddedPrompts.MarketRerank, new
         {
             question = run.Question,
             offers = candidates.Select(o => new { id = o.OfferId, title = o.Title, company = o.Company, snippet = o.Snippet }),
@@ -291,10 +306,10 @@ public sealed class MarketQuestionService(
 
     // ---- answer and validation ------------------------------------------------------------------------------
 
-    private async ValueTask<MarketAnswer> AnswerAsync(MarketRun run, IWorkflowContext context, CancellationToken cancellationToken)
+    private async ValueTask<MarketAnswer> AnswerAsync(MarketRun run, UsageTotals usage, CancellationToken cancellationToken)
     {
         var sqlResults = run.SqlResults;
-        var reply = await CallAsync(clients.Answer, EmbeddedPrompts.MarketAnswer, new
+        var reply = await CallAsync(clients.Answer, usage, EmbeddedPrompts.MarketAnswer, new
         {
             question = run.Question,
             offers = run.Offers.Select(o => new { url = o.Url, title = o.Title, company = o.Company, snippet = o.Snippet }),
@@ -357,7 +372,7 @@ public sealed class MarketQuestionService(
     // ---- shared ---------------------------------------------------------------------------------------------
 
     /// <summary>One step's model call: the resolved prompt as the system message and the JSON input as the user message.</summary>
-    private async Task<string?> CallAsync(IChatClient client, string promptName, object input, CancellationToken cancellationToken)
+    private async Task<string?> CallAsync(IChatClient client, UsageTotals usage, string promptName, object input, CancellationToken cancellationToken)
     {
         using var activity = JobRadarActivitySources.ActivitySource.StartActivity(StepSpanName);
         activity?.SetTag("jobradar.market.step", promptName);
@@ -366,6 +381,10 @@ public sealed class MarketQuestionService(
         ChatMessage[] messages = [new(ChatRole.System, prompt.Text), new(ChatRole.User, JsonSerializer.Serialize(input, RequestJson))];
         var response = await client.GetResponseAsync(messages, new ChatOptions { ResponseFormat = ChatResponseFormat.Json }, cancellationToken)
             .ConfigureAwait(false);
+        var step = new UsageTotals();
+        step.Add(response);
+        step.SetTags(activity);
+        usage.Add(response);
         return response.Text;
     }
 
@@ -434,6 +453,63 @@ public sealed class MarketQuestionService(
     }
 
     private sealed record Classification(string Kind, string? Tool, string? Skill);
+
+    /// <summary>
+    /// The token counts and cost (USD) the model calls reported, summed; only the counts that some call reported are
+    /// set as <c>gen_ai.usage.*</c> tags. Numbers only, never content.
+    /// </summary>
+    private sealed class UsageTotals
+    {
+        private readonly Lock _gate = new();
+        private long? _input;
+        private long? _output;
+        private double? _cost;
+
+        public void Add(ChatResponse response)
+        {
+            var cost = response.AdditionalProperties?.TryGetValue(LlmUsage.CostKey, out var value) == true ? value switch
+            {
+                double d => d,
+                float f => f,
+                decimal m => (double)m,
+                _ => (double?)null,
+            } : null;
+            lock (_gate)
+            {
+                _input = Sum(_input, response.Usage?.InputTokenCount);
+                _output = Sum(_output, response.Usage?.OutputTokenCount);
+                _cost = cost is { } c ? (_cost ?? 0) + c : _cost;
+            }
+        }
+
+        public void SetTags(Activity? activity)
+        {
+            if (activity is null)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                if (_input is { } input)
+                {
+                    activity.SetTag("gen_ai.usage.input_tokens", input);
+                }
+
+                if (_output is { } output)
+                {
+                    activity.SetTag("gen_ai.usage.output_tokens", output);
+                }
+
+                if (_cost is { } cost)
+                {
+                    activity.SetTag("gen_ai.usage.cost", cost);
+                }
+            }
+        }
+
+        private static long? Sum(long? total, long? add) => add is { } a ? (total ?? 0) + a : total;
+    }
 
     /// <summary>The state passed between the workflow's executors.</summary>
     internal sealed record MarketRun(string Question)

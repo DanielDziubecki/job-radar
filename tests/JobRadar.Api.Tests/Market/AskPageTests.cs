@@ -1,8 +1,15 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Llm;
 using JobRadar.Core.Market;
 using JobRadar.Core.PrivateData;
+using JobRadar.Core.Storage;
+using Microsoft.Extensions.AI;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -22,29 +29,26 @@ namespace JobRadar.Api.Tests.Market;
 [Collection(HostTestsGroup.Name)]
 public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
-    // ---- AC9: the default registration is the fake, and it answers NotEnoughData ----------------------------------
+    private const string EmbeddingModel = "fake/embed";
+    private static readonly DateTimeOffset FetchedAt = new(2026, 12, 10, 6, 0, 0, TimeSpan.Zero);
+
+    // ---- #130 AC1: the default registration is the real workflow, even with no LLM configured ---------------------
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task TheDefaultRegistrationResolvesTheFakeServiceWhichAnswersNotEnoughDataWithNoSourcesOrTables()
+    public async Task TheDefaultRegistrationResolvesTheRealWorkflowWhichFailsOnlyWhenCalledWithoutAnLlmKey()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        using var environment = AmbientLlmEnvironment.WithoutKey();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google);
 
-        var service = factory.Services.GetRequiredService<IMarketQuestionService>();
-        Assert.IsType<NotEnoughDataMarketQuestionService>(service);
+        using var scope = factory.Services.CreateScope();
+        var service = scope.ServiceProvider.GetRequiredService<IMarketQuestionService>();
 
-        var first = await service.AskAsync("Which companies hire .NET engineers for AI work on B2B in Warsaw?", CancellationToken.None);
-        var second = await service.AskAsync("What is the median B2B rate for Python developers in Kraków?", CancellationToken.None);
-
-        foreach (var answer in new[] { first, second })
-        {
-            Assert.Equal(MarketAnswerStatus.NotEnoughData, answer.Status);
-            Assert.Equal("The archive doesn't hold enough offers to answer this yet, so no answer is given rather than a guess.", answer.Text);
-            Assert.Empty(answer.Citations);
-            Assert.Empty(answer.SqlResults);
-        }
+        Assert.IsType<MarketQuestionService>(service);
+        await Assert.ThrowsAsync<LlmNotConfiguredException>(
+            () => service.AskAsync("Which companies hire .NET engineers for AI work on B2B in Warsaw?", CancellationToken.None));
     }
 
     // ---- AC1: the owner's GET shows the form with its own token and the current Ask link --------------------------
@@ -81,7 +85,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google);
+        await using var factory = CreateFactory(db, google, service: new NotEnoughDataMarketQuestionService());
         var browser = new TestBrowser(CreateClient(factory));
         await GoogleSignIn.SignInOwnerAsync(browser, google);
         const string question = "Which companies hire .NET engineers for AI work on B2B above 200 PLN per hour in Warsaw?";
@@ -144,7 +148,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google);
+        await using var factory = CreateFactory(db, google, service: new NotEnoughDataMarketQuestionService());
         var browser = new TestBrowser(CreateClient(factory));
         await GoogleSignIn.SignInOwnerAsync(browser, google);
         var question = new string('q', 1000);
@@ -290,7 +294,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
         HttpResponseMessage valid;
         HttpResponseMessage overlong;
         using var output = new CapturedConsole();
-        await using (var factory = CreateFactory(db, google, otlp: otlp))
+        await using (var factory = CreateFactory(db, google, service: new NotEnoughDataMarketQuestionService(), otlp: otlp))
         {
             var browser = new TestBrowser(CreateClient(factory));
             await GoogleSignIn.SignInOwnerAsync(browser, google);
@@ -323,6 +327,237 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
         canary.AssertAbsentFrom(output);
     }
 
+    // ---- #130 AC2: the real workflow answers with clickable offer URLs ---------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheOwnerAsksTheRealWorkflowAndSeesTheAnswerWithALinkToEachCitedOffer()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var first = await SeedOfferAsync(db, "Senior .NET Engineer, AI Platform");
+        var second = await SeedOfferAsync(db, "LLM Backend Developer (.NET)");
+        var steps = MarketSteps.Lookup(Claims(
+            ("Northwind hires a senior .NET engineer for its AI platform.", [first.Url]),
+            ("Contoso hires an LLM backend developer.", [second.Url])));
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, steps: steps);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var post = await browser.PostFormAsync("/ask", [new("__RequestVerificationToken", await AskFormTokenAsync(browser)), new("Question", "Which companies hire .NET engineers for AI work?")]);
+        var page = await post.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+        Assert.Contains("Ask · Answered", WebUtility.HtmlDecode(page), StringComparison.Ordinal);
+        Assert.Contains("Northwind hires a senior .NET engineer for its AI platform. Contoso hires an LLM backend developer.", page, StringComparison.Ordinal);
+        var sources = SourcesList().Match(page);
+        Assert.True(sources.Success, "the answer has no sources list");
+        Assert.Equal(2, AnchorTag().Count(sources.Value));
+        Assert.Contains($"<a class=\"source-title\" href=\"{first.Url}\">Senior .NET Engineer, AI Platform</a>", sources.Value, StringComparison.Ordinal);
+        Assert.Contains($"<a class=\"source-title\" href=\"{second.Url}\">LLM Backend Developer (.NET)</a>", sources.Value, StringComparison.Ordinal);
+        Assert.DoesNotContain("Not enough data</h2>", page, StringComparison.Ordinal);
+    }
+
+    // ---- #130 AC3: an aggregate renders the SQL table, an empty archive says not enough data ----------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnAggregateQuestionShowsTheSqlCountAsATableUnderComputedFromTheArchive()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        for (var i = 0; i < 3; i++)
+        {
+            await SeedOfferAsync(db, $"Synthetic .NET offer {i}");
+        }
+
+        var steps = MarketSteps.Aggregate("count_offers", Claims(("The archive holds 3 matching offers.", ["sql:1"])));
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, steps: steps);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var post = await browser.PostFormAsync("/ask", [new("__RequestVerificationToken", await AskFormTokenAsync(browser)), new("Question", "How many .NET offers are there?")]);
+        var page = await post.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+        Assert.Contains("The archive holds 3 matching offers.", page, StringComparison.Ordinal);
+        Assert.Contains("<h2>Computed from the archive</h2>", page, StringComparison.Ordinal);
+        var table = Assert.Single(ResultTable().Matches(page));
+        Assert.Equal(["Offers"], HeaderCell().Matches(table.Value).Select(m => WebUtility.HtmlDecode(m.Groups["text"].Value)));
+        Assert.Equal(["3"], BodyCell().Matches(table.Value).Select(m => WebUtility.HtmlDecode(m.Groups["text"].Value)));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AQuestionTheArchiveCannotBackShowsNotEnoughDataWithNoLinksAndNoTable()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var steps = MarketSteps.Lookup(Claims(("Never shown.", ["https://jobs.example.test/never"])));
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, steps: steps);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var post = await browser.PostFormAsync("/ask", [new("__RequestVerificationToken", await AskFormTokenAsync(browser)), new("Question", "Which companies hire Rust engineers in Gdańsk?")]);
+        var page = await post.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+        Assert.Contains("<h2 id=\"nodata-title\">Not enough data</h2>", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("<a class=\"source-title\"", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("<table", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("Never shown.", page, StringComparison.Ordinal);
+    }
+
+    // ---- #130 AC4, AC5: an LLM or timeout failure is a friendly notice with the type name only ---------------------
+
+    public static TheoryData<string> Failures => new() { nameof(LlmRequestFailedException), nameof(TimeoutException) };
+
+    [Theory]
+    [MemberData(nameof(Failures))]
+    [Trait("Category", "Integration")]
+    public async Task AFailingModelCallShowsAFriendlyNoticeWithOnlyTheExceptionTypeAndLeaksNoContent(string failure)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var canary = TelemetryCanary.Create();
+        var messageCanary = TelemetryCanary.Create();
+        Exception exception = failure == nameof(TimeoutException)
+            ? new TimeoutException($"Synthetic timeout {messageCanary.Value}")
+            : new LlmRequestFailedException(null, messageCanary.Value);
+        var steps = MarketSteps.Lookup(Claims(("Never shown.", []))) with
+        {
+            Classify = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Throw(exception)),
+        };
+        var question = $"Which companies hire .NET engineers {canary.Value} for AI work?";
+        await using var otlp = new OtlpTestReceiver();
+        await using var google = new FakeGoogle();
+        string page;
+        HttpStatusCode status;
+        using var output = new CapturedConsole();
+        await using (var factory = CreateFactory(db, google, steps: steps, otlp: otlp))
+        {
+            var browser = new TestBrowser(CreateClient(factory));
+            await GoogleSignIn.SignInOwnerAsync(browser, google);
+            using var post = await browser.PostFormAsync("/ask", [new("__RequestVerificationToken", await AskFormTokenAsync(browser)), new("Question", question)]);
+            status = post.StatusCode;
+            page = await post.Content.ReadAsStringAsync();
+
+            Assert.True(
+                await otlp.WaitUntilAsync(r => AskLogs(r).Any(l => l.Attributes.ContainsKey("ExceptionType"))
+                    && AskSpans(r).Any()),
+                "the failure log record or the ask span never reached OTLP");
+            factory.Services.GetRequiredService<TracerProvider>().ForceFlush();
+            factory.Services.GetRequiredService<LoggerProvider>().ForceFlush();
+        }
+
+        // AC4: 200, one alert notice with the fixed text and the type name; no answer, no message, no question in it.
+        Assert.Equal(HttpStatusCode.OK, status);
+        var notice = FailureNotice().Match(page);
+        Assert.True(notice.Success, "the page has no failure notice");
+        Assert.Contains("The answer service failed.", notice.Value, StringComparison.Ordinal);
+        Assert.Contains($"<dd><code>{failure}</code></dd>", notice.Value, StringComparison.Ordinal);
+        Assert.DoesNotContain(canary.Value, notice.Value, StringComparison.Ordinal);
+        Assert.DoesNotContain(messageCanary.Value, page, StringComparison.Ordinal);
+        Assert.DoesNotContain(exception.Message, page, StringComparison.Ordinal);
+        Assert.DoesNotContain(" at JobRadar.", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("class=\"answer\"", page, StringComparison.Ordinal);
+        Assert.Contains("Ask · Not answered", WebUtility.HtmlDecode(page), StringComparison.Ordinal);
+        Assert.Contains("<button class=\"btn btn-primary\" type=\"submit\">Ask again</button>", page, StringComparison.Ordinal);
+        Assert.Equal(question, WebUtility.HtmlDecode(TextareaContent(page)));
+
+        // AC5: one content-free failure log with the type and the length; the ask span names the error type.
+        var failed = Assert.Single(AskLogs(otlp.Requests), l => l.Attributes.ContainsKey("ExceptionType"));
+        Assert.Equal(failure, failed.Attributes["ExceptionType"].Text);
+        Assert.Equal(question.Length.ToString(System.Globalization.CultureInfo.InvariantCulture), failed.Attributes["Length"].Text);
+        var ask = Assert.Single(AskSpans(otlp.Requests));
+        Assert.Equal(failure, ask.Attributes["error.type"].Text);
+        canary.AssertAbsentFrom(otlp);
+        canary.AssertAbsentFrom(output);
+        messageCanary.AssertAbsentFrom(otlp);
+        messageCanary.AssertAbsentFrom(output);
+    }
+
+    // ---- #130 AC6, AC7: the ask span and each step span carry tokens and cost, and no content ----------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnAnsweredRunExportsSummedUsageOnTheAskSpanAndEachStepsUsageOnItsSpanWithNoContent()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var questionCanary = TelemetryCanary.Create();
+        var offerCanary = TelemetryCanary.Create();
+        var answerCanary = TelemetryCanary.Create();
+        var offer = await SeedOfferAsync(db, $"Senior .NET Engineer {offerCanary.Value}");
+        var steps = new MarketSteps(
+            Always("""{"kind":"lookup"}""", cost: 0.001, input: 100, output: 10),
+            Always("{}", cost: 0.002, input: 200, output: 20),
+            new ScriptedChatClient().Respond(user => ScriptedAnswer.Reply(EchoIds(user), 0.004, 400, 40)),
+            Always(Claims(($"Northwind hires {answerCanary.Value}.", [offer.Url])), cost: 0.008, input: 800, output: 80));
+        await using var otlp = new OtlpTestReceiver();
+        await using var google = new FakeGoogle();
+        string page;
+        using var output = new CapturedConsole();
+        await using (var factory = CreateFactory(db, google, steps: steps, otlp: otlp))
+        {
+            var browser = new TestBrowser(CreateClient(factory));
+            await GoogleSignIn.SignInOwnerAsync(browser, google);
+            using var post = await browser.PostFormAsync("/ask", [new("__RequestVerificationToken", await AskFormTokenAsync(browser)), new("Question", $"Which companies hire .NET engineers {questionCanary.Value}?")]);
+            page = await post.Content.ReadAsStringAsync();
+
+            Assert.True(await otlp.WaitUntilAsync(r => AskSpans(r).Any() && StepSpans(r).Count() >= 5), "the ask and step spans never reached OTLP");
+            factory.Services.GetRequiredService<TracerProvider>().ForceFlush();
+            factory.Services.GetRequiredService<LoggerProvider>().ForceFlush();
+        }
+
+        Assert.Contains(answerCanary.Value, page, StringComparison.Ordinal);
+
+        // AC6: the ask span sums the four model calls; each model step's span carries its own usage.
+        var ask = Assert.Single(AskSpans(otlp.Requests));
+        Assert.Equal("Answered", ask.Attributes["jobradar.market.status"].Text);
+        Assert.Equal("1500", ask.Attributes["gen_ai.usage.input_tokens"].Text);
+        Assert.Equal("150", ask.Attributes["gen_ai.usage.output_tokens"].Text);
+        Assert.Equal(0.015, double.Parse(ask.Attributes["gen_ai.usage.cost"].Text, System.Globalization.CultureInfo.InvariantCulture), 9);
+        var byStep = StepSpans(otlp.Requests).ToDictionary(s => s.Attributes["jobradar.market.step"].Text);
+        Assert.Equal(["evidence", "market-answer", "market-classify", "market-filters", "market-rerank"], byStep.Keys.Order(StringComparer.Ordinal));
+        foreach (var (step, input, outputTokens, cost) in new[]
+        {
+            ("market-classify", "100", "10", 0.001), ("market-filters", "200", "20", 0.002),
+            ("market-rerank", "400", "40", 0.004), ("market-answer", "800", "80", 0.008),
+        })
+        {
+            Assert.Equal(input, byStep[step].Attributes["gen_ai.usage.input_tokens"].Text);
+            Assert.Equal(outputTokens, byStep[step].Attributes["gen_ai.usage.output_tokens"].Text);
+            Assert.Equal(cost, double.Parse(byStep[step].Attributes["gen_ai.usage.cost"].Text, System.Globalization.CultureInfo.InvariantCulture), 9);
+        }
+
+        // AC7: no question, offer or answer text in any span, exported log or console line.
+        foreach (var canary in new[] { questionCanary, offerCanary, answerCanary })
+        {
+            canary.AssertAbsentFrom(otlp);
+            canary.AssertAbsentFrom(output);
+        }
+    }
+
+    // ---- #130 AC8: the owner's own abort is not a failure ----------------------------------------------------------
+
+    [Fact]
+    public async Task ARequestAbortedByTheClientIsNeitherShownAsAFailureNorLoggedAsOne()
+    {
+        using var aborted = new CancellationTokenSource();
+        await aborted.CancelAsync();
+        var logs = new CollectingLoggerProvider();
+        using var loggers = LoggerFactory.Create(logging => logging.AddProvider(logs).SetMinimumLevel(LogLevel.Trace));
+        var model = new JobRadar.Api.Pages.AskModel(new CancelledMarketQuestionService(), loggers.CreateLogger<JobRadar.Api.Pages.AskModel>())
+        {
+            Question = "Which companies hire .NET engineers for AI work?",
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => model.OnPostAsync(aborted.Token));
+
+        Assert.Null(model.FailureType);
+        Assert.NotEqual(JobRadar.Api.Pages.AskPageState.Failed, model.State);
+        Assert.DoesNotContain(logs.Entries, e => e.Message.StartsWith("market question failed", StringComparison.Ordinal));
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------
 
     private static IEnumerable<Otlp.DetailedLog> AskLogs(IEnumerable<OtlpRequest> requests) =>
@@ -333,6 +568,74 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
         Otlp.DetailedSpans(requests.Where(r => r.Path == "/v1/traces"))
             .Where(s => s.Attributes.TryGetValue("url.path", out var path) && path.Text == "/ask"
                 && s.Attributes.TryGetValue("http.request.method", out var method) && method.Text == "POST");
+
+    private static IEnumerable<Otlp.DetailedSpan> AskSpans(IEnumerable<OtlpRequest> requests) =>
+        Otlp.DetailedSpans(requests.Where(r => r.Path == "/v1/traces")).Where(s => s.Name == MarketQuestionService.SpanName);
+
+    private static IEnumerable<Otlp.DetailedSpan> StepSpans(IEnumerable<OtlpRequest> requests) =>
+        Otlp.DetailedSpans(requests.Where(r => r.Path == "/v1/traces")).Where(s => s.Name == MarketQuestionService.StepSpanName);
+
+    private static string Claims(params (string Text, string[] Citations)[] claims) =>
+        JsonSerializer.Serialize(new { claims = claims.Select(c => new { text = c.Text, citations = c.Citations }) });
+
+    private static ScriptedChatClient Always(string reply, double cost = 0, long input = 0, long output = 0) =>
+        new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(reply, cost, input, output));
+
+    /// <summary>A rerank answer that keeps the retriever's order.</summary>
+    private static string EchoIds(string user) =>
+        JsonSerializer.Serialize(new { ids = JsonNode.Parse(user)!["offers"]!.AsArray().Select(o => (long)o!["id"]!) });
+
+    /// <summary>One scripted fake chat client per market step, replacing the keyed OpenRouter clients.</summary>
+    private sealed record MarketSteps(ScriptedChatClient Classify, ScriptedChatClient Filters, ScriptedChatClient Rerank, ScriptedChatClient Answer)
+    {
+        public static MarketSteps Lookup(string answer) => new(
+            Always("""{"kind":"lookup"}"""),
+            Always("{}"),
+            new ScriptedChatClient().Respond(user => ScriptedAnswer.Reply(EchoIds(user))),
+            Always(answer));
+
+        public static MarketSteps Aggregate(string tool, string answer) => new(
+            Always(JsonSerializer.Serialize(new { kind = "aggregate", tool })),
+            Always("{}"),
+            Always("""{"ids":[]}"""),
+            Always(answer));
+    }
+
+    private sealed record SeededOffer(long Id, string Url);
+
+    /// <summary>Seeds a raw offer with a Succeeded extraction, its normalized offer and an embedding of the configured model.</summary>
+    private static async Task<SeededOffer> SeedOfferAsync(string db, string title)
+    {
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var payload = new JsonObject { ["content"] = $"Made-up offer for tests {title}." }.ToJsonString();
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
+        var raw = new RawOffer("fixture", $"ext-{Guid.NewGuid():N}", FetchedAt, payload, hash);
+        context.RawOffers.Add(raw);
+        await context.SaveChangesAsync();
+        var url = $"https://jobs.example.test/offers/{Guid.NewGuid():N}";
+        var offer = new Offer(title, url, raw.Id);
+        context.Offers.Add(offer);
+        context.OfferExtractions.Add(new OfferExtraction(raw.Id, hash, ExtractionStatus.Succeeded, 1, null, null, FetchedAt));
+        await context.SaveChangesAsync();
+        var vector = new float[OfferEmbedding.SearchDimensions];
+        vector[0] = 1f;
+        context.OfferEmbeddings.Add(new OfferEmbedding(offer.Id, EmbeddingModel, new string('a', 64), vector, FetchedAt));
+        await context.SaveChangesAsync();
+        return new SeededOffer(offer.Id, url);
+    }
+
+    /// <summary>A question service that throws the cancellation of the token it is given, as an aborted request does.</summary>
+    private sealed class CancelledMarketQuestionService : IMarketQuestionService
+    {
+        public Task<MarketAnswer> AskAsync(string question, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new InvalidOperationException("The token was not cancelled.");
+        }
+    }
+
+    [GeneratedRegex("<div class=\"notice notice-stop failure\" role=\"alert\">.*?</dl>", RegexOptions.Singleline)]
+    private static partial Regex FailureNotice();
 
     private static async Task<string> AskFormTokenAsync(TestBrowser browser)
     {
@@ -417,7 +720,8 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
         string connectionString,
         FakeGoogle google,
         IMarketQuestionService? service = null,
-        OtlpTestReceiver? otlp = null) =>
+        OtlpTestReceiver? otlp = null,
+        MarketSteps? steps = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Production");
@@ -425,6 +729,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
             var settings = PrivateDataTestSettings.Open();
             settings["ConnectionStrings:JobRadar"] = connectionString;
             settings[TelemetryTestSettings.OtlpEndpoint] = otlp?.BaseUrl ?? string.Empty;
+            settings[TelemetryTestSettings.LlmEmbeddingModel] = EmbeddingModel;
             builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings)));
             builder.ConfigureLogging(logging => logging.SetMinimumLevel(LogLevel.Information));
             builder.ConfigureTestServices(services =>
@@ -434,6 +739,15 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
                 if (service is not null)
                 {
                     services.AddSingleton(service);
+                }
+
+                if (steps is not null)
+                {
+                    services.AddKeyedSingleton<IChatClient>(LlmSteps.MarketClassify, steps.Classify);
+                    services.AddKeyedSingleton<IChatClient>(LlmSteps.MarketFilters, steps.Filters);
+                    services.AddKeyedSingleton<IChatClient>(LlmSteps.MarketRerank, steps.Rerank);
+                    services.AddKeyedSingleton<IChatClient>(LlmSteps.MarketAnswer, steps.Answer);
+                    services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(new ScriptedEmbeddingGenerator(OfferEmbedding.SearchDimensions));
                 }
             });
         });

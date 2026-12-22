@@ -142,9 +142,10 @@ public static class WorkerHost
         if (args.Length > 0 && args[0] == EvalMarketCommand.Name)
         {
             var builder = Host.CreateApplicationBuilder(args[1..]);
-            builder.Services.AddJobRadarMarketQuestions();
+            builder.Services.AddJobRadarDatabase();
+            builder.Services.AddJobRadarMarketQuestions(builder.Configuration);
 
-            // Content-free stdout as in the scheduled worker, with no scheduler, no database and no exporters;
+            // Content-free stdout as in the scheduled worker, with no scheduler and no exporters;
             // stdout holds only the eval's score lines, so every log line goes to stderr.
             builder.Services.AddJobRadarContentFreeConsole();
             LogToStandardError(builder);

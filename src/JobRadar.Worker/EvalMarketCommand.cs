@@ -72,7 +72,9 @@ internal static partial class EvalMarketCommand
                 return Failed;
             }
 
-            if (services.GetService<IMarketQuestionService>() is not { } service)
+            // One scope per run: the real workflow uses the scoped OfferDbContext.
+            await using var scope = services.CreateAsyncScope();
+            if (scope.ServiceProvider.GetService<IMarketQuestionService>() is not { } service)
             {
                 LogCannotRun(logger, "service_not_registered");
                 return Failed;
