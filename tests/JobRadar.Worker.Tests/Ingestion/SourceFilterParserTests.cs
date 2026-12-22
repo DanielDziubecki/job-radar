@@ -208,6 +208,57 @@ public sealed class SourceFilterParserTests
         Assert.Empty(client.Calls);
     }
 
+    // ---- #291 AC7: the no-board parse never returns a board field -------------------------------------------
+
+    [Fact]
+    public async Task TheNoBoardParseOffersNoBoardFieldsAndDropsABoardFieldTheModelReturnsAnyway()
+    {
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("""
+            {
+              "criteria": [ { "kind": "Skill", "description": ".NET as the main stack", "salary": null, "board_field": { "name": "categories", "value": "net", "covers_fully": true } } ],
+              "unusable": []
+            }
+            """));
+
+        var result = await Parser(client).ParseWithoutBoardFieldsAsync("tylko .NET", CancellationToken.None);
+
+        Assert.True(result.Succeeded);
+        var criterion = Assert.Single(result.Criteria!.Criteria);
+        Assert.Equal((SourceCriterionKind.Skill, ".NET as the main stack"), (criterion.Kind, criterion.Description));
+        Assert.Null(criterion.BoardField);
+        var user = Assert.Single(Assert.Single(client.Calls).Messages, m => m.Role == ChatRole.User).Text;
+        Assert.Contains("\"board_fields\":[]", user, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TheNoBoardParseOfABlankFilterFailsAsFilterBlankWithoutACall()
+    {
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(ThreeCriteria));
+
+        var result = await Parser(client).ParseWithoutBoardFieldsAsync("  ", CancellationToken.None);
+
+        AssertFailed(result, SourceFilterFailures.FilterBlank);
+        Assert.Empty(client.Calls);
+    }
+
+    [Theory]
+    [MemberData(nameof(CallFailures))]
+    public async Task TheNoBoardParseOfAFailedCallGivesItsFailureCode(string failure, string expected)
+    {
+        Exception exception = failure switch
+        {
+            "request" => new LlmRequestFailedException(500, "test"),
+            "too-large" => new LlmInputTooLargeException(LlmSteps.SourceFilter, LlmLimits.MaxInputTokensSetting(LlmSteps.SourceFilter)),
+            "not-configured" => new LlmNotConfiguredException(LlmOptions.StepModelSetting(LlmSteps.SourceFilter), "is blank"),
+            _ => new TaskCanceledException("timed out"),
+        };
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Throw(exception));
+
+        var result = await Parser(client).ParseWithoutBoardFieldsAsync(Filter, CancellationToken.None);
+
+        AssertFailed(result, expected);
+    }
+
     private static string Answer(string criterion) => $$"""
         {
           "criteria": [
