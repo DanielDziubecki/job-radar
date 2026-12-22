@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Title" xml:space="preserve"><value>CV</value></data>
+  <data name="LockedEyebrow" xml:space="preserve"><value>CV · Niedostępne</value></data>
+  <data name="LockedHeadline" xml:space="preserve"><value>Twoje CV nie jest dostępne w tym środowisku.</value></data>
+  <data name="LockedLead" xml:space="preserve"><value>Prywatne dane są odczytywane i zapisywane tylko lokalnie w Development albo w stagingu z włączoną zgodą. Tutaj nic zapisanego nie jest pokazywane, a przesyłanie jest odrzucane.</value></data>
+  <data name="CurrentCv" xml:space="preserve"><value>Obecne CV</value></data>
+  <data name="LockedTitle" xml:space="preserve"><value>Nie jest tu pokazywane.</value></data>
+  <data name="LockedText" xml:space="preserve"><value>Strona nie odczytała twojego CV, więc nie pokazuje żadnego pliku, a przesłanie stąd zostanie odrzucone. Otwórz /cv tam, gdzie prywatne dane są włączone.</value></data>
+  <data name="LockedBox" xml:space="preserve"><value>CV ukryte · przesyłanie odrzucane</value></data>
+  <data name="BackHome" xml:space="preserve"><value>Wróć na stronę główną</value></data>
+  <data name="LockedWhy" xml:space="preserve"><value>Dlaczego jest zablokowane</value></data>
+  <data name="LockedWhereTitle" xml:space="preserve"><value>Gdzie działa</value></data>
+  <data name="LockedWhereText" xml:space="preserve"><value>Lokalnie w Development oraz w stagingu, gdy ma włączoną zgodę.</value></data>
+  <data name="LockedProductionTitle" xml:space="preserve"><value>Produkcja</value></data>
+  <data name="LockedProductionText" xml:space="preserve"><value>Pozostaje zablokowana, dopóki prywatne dane nie będą szyfrowane w spoczynku.</value></data>
+  <data name="EyebrowRefused" xml:space="preserve"><value>CV · Przesyłanie odrzucone</value></data>
+  <data name="EyebrowOnFile" xml:space="preserve"><value>CV · Zapisane</value></data>
+  <data name="EyebrowEmpty" xml:space="preserve"><value>CV · Jeszcze nie przesłane</value></data>
+  <data name="HeadlineEmpty" xml:space="preserve"><value>Pokaż radarowi</value></data>
+  <data name="HeadlineEmptyAccent" xml:space="preserve"><value>swoje CV.</value></data>
+  <data name="LeadEmpty" xml:space="preserve"><value>Prześlij plik PDF lub DOCX. Jego tekst zostanie odczytany raz i zapisany w twojej bazie danych, aby kolejne przebiegi mogły dopasowywać do niego oferty.</value></data>
+  <data name="HeadlineOnFile" xml:space="preserve"><value>CV, według którego</value></data>
+  <data name="HeadlineOnFileAccent" xml:space="preserve"><value>radar cię czyta.</value></data>
+  <data name="LeadOnFile" xml:space="preserve"><value>Jedno CV naraz. Prześlij nowe, aby je zastąpić; jeśli nowego pliku nie da się odczytać, to zostaje.</value></data>
+  <data name="StoredTitle" xml:space="preserve"><value>Zapisano.</value></data>
+  <data name="StoredText" xml:space="preserve"><value>To CV zastąpiło poprzednie.</value></data>
+  <data name="Unchanged" xml:space="preserve"><value>Twoje obecne CV się nie zmieniło.</value></data>
+  <data name="EmptyTitle" xml:space="preserve"><value>Brak CV.</value></data>
+  <data name="EmptyText" xml:space="preserve"><value>Gdy je prześlesz, pojawią się tu jego nazwa, typ, rozmiar i data przesłania.</value></data>
+  <data name="StillInUse" xml:space="preserve"><value>Nadal używane</value></data>
+  <data name="MetaType" xml:space="preserve"><value>Typ</value></data>
+  <data name="MetaSize" xml:space="preserve"><value>Rozmiar</value></data>
+  <data name="MetaUploaded" xml:space="preserve"><value>Przesłano</value></data>
+  <data name="BytesUnit" xml:space="preserve"><value>B</value></data>
+  <data name="ChooseTitle" xml:space="preserve"><value>Wybierz swoje CV</value></data>
+  <data name="ReplaceTitle" xml:space="preserve"><value>Zastąp CV</value></data>
+  <data name="ChooseHint" xml:space="preserve"><value>Tekstowy PDF lub dokument Word. Zeskanowanych plików, zawierających same obrazy, nie da się odczytać.</value></data>
+  <data name="ReplaceHint" xml:space="preserve"><value>Nowy plik zajmie miejsce obecnego tylko wtedy, gdy da się odczytać jego tekst.</value></data>
+  <data name="LimitsFormats" xml:space="preserve"><value>PDF lub DOCX</value></data>
+  <data name="LimitsRest" xml:space="preserve"><value>· do 5 MB · tekst, nie skany</value></data>
+  <data name="UploadButton" xml:space="preserve"><value>Prześlij CV</value></data>
+  <data name="ScriptBusy" xml:space="preserve"><value>Trwa inne przesyłanie. Spróbuj za chwilę. Twoje obecne CV się nie zmieniło.</value></data>
+  <data name="ScriptRefused" xml:space="preserve"><value>Przesyłanie zostało odrzucone. Odśwież stronę i spróbuj ponownie. Twoje obecne CV się nie zmieniło.</value></data>
+  <data name="ScriptFailed" xml:space="preserve"><value>Przesyłanie nie zostało ukończone. Spróbuj ponownie. Twoje obecne CV się nie zmieniło.</value></data>
+  <data name="WhyRefused" xml:space="preserve"><value>Dlaczego plik jest odrzucany</value></data>
+  <data name="WhatHappens" xml:space="preserve"><value>Co dzieje się z plikiem</value></data>
+  <data name="Short.unsupported_type" xml:space="preserve"><value>To nie PDF ani DOCX</value></data>
+  <data name="Alert.unsupported_type" xml:space="preserve"><value>Nie zapisano: ten plik nie jest plikiem PDF ani DOCX albo jego zawartość nie pasuje do rozszerzenia.</value></data>
+  <data name="Fact.unsupported_type" xml:space="preserve"><value>Odczytywane są tylko pliki PDF i DOCX, a zawartość pliku musi pasować do jego rozszerzenia.</value></data>
+  <data name="Short.too_large" xml:space="preserve"><value>Ponad 5 MB</value></data>
+  <data name="Alert.too_large" xml:space="preserve"><value>Nie zapisano: ten plik ma ponad 5 MB. Wyeksportuj go bez osadzonych obrazów i spróbuj ponownie.</value></data>
+  <data name="Fact.too_large" xml:space="preserve"><value>Plik jest za duży. Wyeksportuj go bez osadzonych obrazów.</value></data>
+  <data name="Short.malformed" xml:space="preserve"><value>Nie da się otworzyć</value></data>
+  <data name="Alert.malformed" xml:space="preserve"><value>Nie zapisano: tego pliku nie da się otworzyć. Może być uszkodzony lub niekompletny; zapisz go ponownie i spróbuj jeszcze raz.</value></data>
+  <data name="Fact.malformed" xml:space="preserve"><value>Plik jest uszkodzony lub niekompletny. Zapisz go ponownie i spróbuj jeszcze raz.</value></data>
+  <data name="Short.no_text" xml:space="preserve"><value>Brak tekstu</value></data>
+  <data name="Alert.no_text" xml:space="preserve"><value>Nie zapisano: ten plik nie zawiera czytelnego tekstu. Wygląda na skan lub obraz. Wyeksportuj CV jako tekstowy PDF lub DOCX i spróbuj ponownie.</value></data>
+  <data name="Fact.no_text" xml:space="preserve"><value>Skan lub plik z samymi obrazami. Wyeksportuj go jako tekst.</value></data>
+  <data name="Short.timeout" xml:space="preserve"><value>Za długo</value></data>
+  <data name="Alert.timeout" xml:space="preserve"><value>Nie zapisano: odczyt tego pliku trwał dłużej niż 10 sekund. Spróbuj prostszego eksportu.</value></data>
+  <data name="Fact.timeout" xml:space="preserve"><value>Odczyt przerwano po 10 sekundach. Spróbuj prostszego eksportu.</value></data>
+  <data name="FactReadTitle" xml:space="preserve"><value>Odczyt</value></data>
+  <data name="FactReadText" xml:space="preserve"><value>Tekst jest wyciągany raz, przy przesłaniu. Zeskanowane pliki z samymi obrazami nie mają tekstu i są odrzucane.</value></data>
+  <data name="FactKeptTitle" xml:space="preserve"><value>Przechowywanie</value></data>
+  <data name="FactKeptStrong" xml:space="preserve"><value>Jedno CV.</value></data>
+  <data name="FactKeptText" xml:space="preserve"><value>Nowe przesłanie zastępuje je tylko wtedy, gdy się powiedzie.</value></data>
+  <data name="FactRankingTitle" xml:space="preserve"><value>Ranking</value></data>
+  <data name="FactRankingText" xml:space="preserve"><value>Kolejne przebiegi będą dopasowywać oferty do jego tekstu.</value></data>
+  <data name="FactPrivacyTitle" xml:space="preserve"><value>Prywatność</value></data>
+  <data name="FactPrivacyText" xml:space="preserve"><value>Zapisane tylko w twojej bazie danych. Nigdy nie trafia do logów ani śladów.</value></data>
+</root>
