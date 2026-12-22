@@ -4,7 +4,7 @@ using Microsoft.Extensions.Configuration;
 namespace JobRadar.Core.Llm;
 
 /// <summary>
-/// Settings under <c>Llm</c>: <c>Llm:BaseUrl</c>, <c>Llm:Steps:{Extraction,Ranking,Screening,Tailoring,MarketClassify,MarketFilters,MarketRerank,MarketAnswer,ApplicationHelper}:Model</c> and
+/// Settings under <c>Llm</c>: <c>Llm:BaseUrl</c>, <c>Llm:Steps:{Extraction,Ranking,Screening,Tailoring,MarketClassify,MarketFilters,MarketRerank,MarketAnswer,ApplicationHelper,GroundingJudge}:Model</c> and
 /// <c>Llm:Embeddings:Model</c>. The API key is not a setting here: it comes only from
 /// <see cref="ILlmApiKeyProvider"/>. Model settings may be blank; a step fails only when it is used.
 /// </summary>
@@ -67,6 +67,7 @@ public sealed class LlmOptions
             "MarketRerank" => Steps.MarketRerank.Model,
             "MarketAnswer" => Steps.MarketAnswer.Model,
             "ApplicationHelper" => Steps.ApplicationHelper.Model,
+            "GroundingJudge" => Steps.GroundingJudge.Model,
             _ => null,
         };
         return string.IsNullOrWhiteSpace(model) ? null : model.Trim();
@@ -92,6 +93,7 @@ public sealed class LlmOptions
             "MarketRerank" => (Limits.MarketRerank, LlmLimits.MarketRerank),
             "MarketAnswer" => (Limits.MarketAnswer, LlmLimits.MarketAnswer),
             "ApplicationHelper" => (Limits.ApplicationHelper, LlmLimits.ApplicationHelper),
+            "GroundingJudge" => (Limits.GroundingJudge, LlmLimits.GroundingJudge),
             _ => (Limits.Ranking, LlmLimits.Ranking),
         };
         return new LlmChatLimits(
@@ -179,6 +181,7 @@ public sealed class LlmOptions
         LlmSteps.MarketRerank => "MarketRerank",
         LlmSteps.MarketAnswer => "MarketAnswer",
         LlmSteps.ApplicationHelper => "ApplicationHelper",
+        LlmSteps.GroundingJudge => "GroundingJudge",
         _ => throw new ArgumentOutOfRangeException(nameof(step), step, "Unknown LLM step."),
     };
 
@@ -225,6 +228,9 @@ public sealed class LlmLimitsOptions
 
     /// <summary>The application helper step's chat limits.</summary>
     public LlmChatLimitsOptions ApplicationHelper { get; set; } = new();
+
+    /// <summary>The grounding eval judge step's chat limits.</summary>
+    public LlmChatLimitsOptions GroundingJudge { get; set; } = new();
 
     /// <summary>The embedding limits.</summary>
     public LlmEmbeddingLimitsOptions Embeddings { get; set; } = new();
@@ -292,6 +298,9 @@ public static class LlmLimits
     /// <summary>The application helper defaults: JSON claims with citations, like tailoring.</summary>
     public static LlmChatLimits ApplicationHelper { get; } = new(64000, 4096);
 
+    /// <summary>The grounding judge defaults: a one-number JSON score.</summary>
+    public static LlmChatLimits GroundingJudge { get; } = new(16000, 64);
+
     /// <summary>The embedding defaults.</summary>
     public static LlmEmbeddingLimits Embeddings { get; } = new(8000, 16);
 
@@ -323,6 +332,7 @@ public static class LlmLimits
         LlmSteps.MarketRerank => "MarketRerank",
         LlmSteps.MarketAnswer => "MarketAnswer",
         LlmSteps.ApplicationHelper => "ApplicationHelper",
+        LlmSteps.GroundingJudge => "GroundingJudge",
         _ => throw new ArgumentOutOfRangeException(nameof(step), step, "Unknown LLM step."),
     };
 }
@@ -356,6 +366,9 @@ public sealed class LlmStepsOptions
 
     /// <summary>The grounded application helper step (the strong model).</summary>
     public LlmModelOptions ApplicationHelper { get; set; } = new();
+
+    /// <summary>The grounding eval's relevance judge (a cheap model).</summary>
+    public LlmModelOptions GroundingJudge { get; set; } = new();
 }
 
 /// <summary>One model setting.</summary>
@@ -394,6 +407,9 @@ public static class LlmSteps
 
     /// <summary>Application helper: grounded fit claims, talking points and an optional cover letter for one offer.</summary>
     public const string ApplicationHelper = "application-helper";
+
+    /// <summary>Grounding eval: the 1–5 relevance of one helper claim to the offer.</summary>
+    public const string GroundingJudge = "grounding-judge";
 }
 
 /// <summary>Thrown when an LLM step runs but a setting it needs (key, base URL or model) is missing or invalid.</summary>

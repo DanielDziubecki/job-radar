@@ -259,6 +259,7 @@ public sealed class EffectiveLlmSettings(LlmOptions llm, IOptions<RankingOptions
             [LlmOptions.StepModelSetting(LlmSteps.MarketAnswer)] = llm.Steps.MarketAnswer.Model,
             [LlmOptions.StepModelSetting(LlmSteps.Tailoring)] = llm.Steps.Tailoring.Model,
             [LlmOptions.StepModelSetting(LlmSteps.ApplicationHelper)] = llm.Steps.ApplicationHelper.Model,
+            [LlmOptions.StepModelSetting(LlmSteps.GroundingJudge)] = llm.Steps.GroundingJudge.Model,
             [LlmOptions.EmbeddingModelSetting] = llm.Embeddings.Model,
             [LlmLimits.MaxInputTokensSetting(LlmSteps.Extraction)] = llm.Limits.Extraction.MaxInputTokens,
             [LlmLimits.MaxOutputTokensSetting(LlmSteps.Extraction)] = llm.Limits.Extraction.MaxOutputTokens,
@@ -278,6 +279,8 @@ public sealed class EffectiveLlmSettings(LlmOptions llm, IOptions<RankingOptions
             [LlmLimits.MaxOutputTokensSetting(LlmSteps.Tailoring)] = llm.Limits.Tailoring.MaxOutputTokens,
             [LlmLimits.MaxInputTokensSetting(LlmSteps.ApplicationHelper)] = llm.Limits.ApplicationHelper.MaxInputTokens,
             [LlmLimits.MaxOutputTokensSetting(LlmSteps.ApplicationHelper)] = llm.Limits.ApplicationHelper.MaxOutputTokens,
+            [LlmLimits.MaxInputTokensSetting(LlmSteps.GroundingJudge)] = llm.Limits.GroundingJudge.MaxInputTokens,
+            [LlmLimits.MaxOutputTokensSetting(LlmSteps.GroundingJudge)] = llm.Limits.GroundingJudge.MaxOutputTokens,
             [LlmLimits.EmbeddingMaxInputTokensSetting] = llm.Limits.Embeddings.MaxInputTokens,
             [LlmLimits.EmbeddingMaxBatchSizeSetting] = llm.Limits.Embeddings.MaxBatchSize,
             [RankingOptions.SectionName + ":" + nameof(RankingOptions.MaxAttempts)] =
