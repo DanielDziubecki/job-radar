@@ -15,6 +15,19 @@ public sealed record SourceCriteriaResult(bool RejectedByFloor, IReadOnlyList<st
     public static SourceCriteriaResult None { get; } = new(false, []);
 }
 
+/// <summary>How an offer's salary ranges compare with a source's salary floor.</summary>
+public enum SalaryFloorCheck
+{
+    /// <summary>At least one range in the floor's currency reaches the floor.</summary>
+    Meets,
+
+    /// <summary>At least one range is in the floor's currency and every such range is below the floor.</summary>
+    Fails,
+
+    /// <summary>No range is in the floor's currency.</summary>
+    Unclear,
+}
+
 /// <summary>
 /// Applies the confirmed criteria of an offer's own source and its raw offer's stored check, in code, next to the
 /// profile's <see cref="HardFilter"/>. A pure function: no I/O, logging or spans. The rules are in docs/PROFILE.md,
@@ -76,15 +89,32 @@ public static class SourceCriteriaDecision
         return new SourceCriteriaResult(rejected, marks);
     }
 
-    private static bool IsBelowFloor(List<SalaryRange> ranges, SalaryFloor floor)
+    /// <summary>
+    /// How <paramref name="ranges"/> compare with a source's salary <paramref name="floor"/>, by the rule
+    /// <see cref="Evaluate(IEnumerable{SalaryRange}, SourceCriteria?, CriteriaCheckOutcome?, string?)"/> rejects on:
+    /// <see cref="SalaryFloorCheck.Fails"/> when at least one range is in the floor's currency and every such range is
+    /// below it, <see cref="SalaryFloorCheck.Unclear"/> when no range is in its currency, and
+    /// <see cref="SalaryFloorCheck.Meets"/> otherwise. Used by the ranking and the criteria-judge eval.
+    /// </summary>
+    public static SalaryFloorCheck CompareFloor(IEnumerable<SalaryRange> ranges, SalaryFloor floor)
     {
+        ArgumentNullException.ThrowIfNull(ranges);
+        ArgumentNullException.ThrowIfNull(floor);
         var comparable = ranges
             .Where(r => string.Equals(r.Currency, floor.Currency, StringComparison.OrdinalIgnoreCase))
             .Select(r => ToHours(r.Max ?? r.Min, r.Period))
             .ToList();
+        if (comparable.Count == 0)
+        {
+            return SalaryFloorCheck.Unclear;
+        }
+
         var floorPerHour = ToHours(floor.Amount, floor.Period);
-        return comparable.Count > 0 && comparable.All(amount => amount < floorPerHour);
+        return comparable.All(amount => amount < floorPerHour) ? SalaryFloorCheck.Fails : SalaryFloorCheck.Meets;
     }
+
+    private static bool IsBelowFloor(List<SalaryRange> ranges, SalaryFloor floor) =>
+        CompareFloor(ranges, floor) == SalaryFloorCheck.Fails;
 
     private static decimal ToHours(decimal amount, SalaryPeriod period) => period switch
     {
