@@ -160,6 +160,28 @@ public sealed class ApplicationHelper(
     {
         using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
         var result = await RunAsync(offerId, includeCoverLetter, activity, cancellationToken).ConfigureAwait(false);
+        SetResultTags(activity, result);
+        return result;
+    }
+
+    /// <summary>
+    /// Builds the grounded helper answer for an offer given as text with the chunks supplied by the caller (the
+    /// grounding eval, #142): no database, no retrieval and no private-data guard, since the caller owns the input.
+    /// The model call, parsing and grounding are the same as for <see cref="GenerateAsync(long, bool, CancellationToken)"/>.
+    /// </summary>
+    public async Task<ApplicationHelperResult> GenerateAsync(
+        string offerText, IReadOnlyList<RetrievedChunk> chunks, bool includeCoverLetter, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(offerText);
+        ArgumentNullException.ThrowIfNull(chunks);
+        using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
+        var result = await AnswerAsync(new { text = offerText }, chunks, includeCoverLetter, activity, cancellationToken).ConfigureAwait(false);
+        SetResultTags(activity, result);
+        return result;
+    }
+
+    private static void SetResultTags(System.Diagnostics.Activity? activity, ApplicationHelperResult result)
+    {
         activity?.SetTag(KeptCountTag, result.FitClaims.Count + result.TalkingPoints.Count + result.CoverLetter.Count);
         activity?.SetTag(RemovedCountTag, result.RemovedCounts.Values.Sum());
         activity?.SetTag(OutcomeTag, result.Status switch
@@ -169,7 +191,6 @@ public sealed class ApplicationHelper(
             ApplicationHelperStatus.OfferNotFound => "offer_not_found",
             _ => result.FailureReason,
         });
-        return result;
     }
 
     private async Task<ApplicationHelperResult> RunAsync(
@@ -191,7 +212,22 @@ public sealed class ApplicationHelper(
             return ApplicationHelperResult.Empty(ApplicationHelperStatus.OfferNotFound, null);
         }
 
-        var chunks = loaded.Chunks;
+        var offer = loaded.Offer;
+        var offerInput = new
+        {
+            title = offer.Title,
+            company = offer.Company,
+            seniority = offer.Seniority,
+            required_skills = offer.RequiredSkills,
+            nice_to_have_skills = offer.NiceToHaveSkills,
+        };
+        return await AnswerAsync(offerInput, loaded.Chunks, includeCoverLetter, activity, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<ApplicationHelperResult> AnswerAsync(
+        object offerInput, IReadOnlyList<RetrievedChunk> chunks, bool includeCoverLetter, System.Diagnostics.Activity? activity,
+        CancellationToken cancellationToken)
+    {
         activity?.SetTag(ChunkCountTag, chunks.Count);
         if (chunks.Count == 0)
         {
@@ -206,17 +242,9 @@ public sealed class ApplicationHelper(
 
         var prompt = await prompts.GetAsync(EmbeddedPrompts.ApplicationHelper, cancellationToken).ConfigureAwait(false);
         prompt.SetTags(activity);
-        var offer = loaded.Offer;
         var input = JsonSerializer.Serialize(new
         {
-            offer = new
-            {
-                title = offer.Title,
-                company = offer.Company,
-                seniority = offer.Seniority,
-                required_skills = offer.RequiredSkills,
-                nice_to_have_skills = offer.NiceToHaveSkills,
-            },
+            offer = offerInput,
             include_cover_letter = includeCoverLetter,
             chunks = chunks.Select(c => new { id = c.ChunkId, text = c.Text }),
         });

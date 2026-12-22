@@ -42,7 +42,7 @@ public static partial class LlmServiceCollectionExtensions
         {
             LlmSteps.Extraction, LlmSteps.Ranking, LlmSteps.Screening, LlmSteps.Tailoring,
             LlmSteps.MarketClassify, LlmSteps.MarketFilters, LlmSteps.MarketRerank, LlmSteps.MarketAnswer,
-            LlmSteps.ApplicationHelper,
+            LlmSteps.ApplicationHelper, LlmSteps.GroundingJudge,
         })
         {
             services.AddKeyedSingleton<IChatClient>(step, (provider, _) =>

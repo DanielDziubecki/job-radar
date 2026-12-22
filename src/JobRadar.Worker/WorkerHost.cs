@@ -3,6 +3,7 @@ using JobRadar.Core.Database;
 using JobRadar.Core.Deduplication;
 using JobRadar.Core.Digest;
 using JobRadar.Core.Extraction;
+using JobRadar.Core.Grounding;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Market;
 using JobRadar.Core.Pipeline;
@@ -152,6 +153,25 @@ public static class WorkerHost
             configure?.Invoke(builder);
             using var host = builder.Build();
             return await EvalMarketCommand.RunAsync(host.Services, Console.Out, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        if (args.Length > 0 && args[0] == EvalGroundingCommand.Name)
+        {
+            var builder = Host.CreateApplicationBuilder(args[1..]);
+            builder.Services.AddJobRadarTelemetry(TelemetryServiceCollectionExtensions.WorkerServiceName);
+            builder.Services.AddJobRadarLlm(builder.Configuration);
+            builder.Services.AddJobRadarPrompts(builder.Configuration);
+            builder.Services.AddJobRadarGroundingEval();
+            builder.Services.AddJobRadarGroundingEvalScores();
+
+            // Content-free telemetry and stdout; stdout holds only the eval's lines, so every log line goes to stderr.
+            LogToStandardError(builder);
+            configure?.Invoke(builder);
+            using var host = builder.Build();
+            // The host is never started: resolving the tracer provider records and exports the grounding-eval span,
+            // and disposing the host flushes it.
+            _ = host.Services.GetRequiredService<TracerProvider>();
+            return await EvalGroundingCommand.RunAsync(host.Services, Console.Out, CancellationToken.None).ConfigureAwait(false);
         }
 
         if (args.Length > 0 && args[0] == RunPipelineCommand.Name)

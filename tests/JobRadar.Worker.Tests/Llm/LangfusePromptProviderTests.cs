@@ -242,10 +242,10 @@ public sealed class LangfusePromptProviderTests
     }
 
     [Fact]
-    public void TheEmbeddedPromptNamesListTheMarketPromptsThenTheApplicationHelperAfterTheExistingOnes()
+    public void TheEmbeddedPromptNamesListTheMarketPromptsThenTheApplicationHelperAndTheGroundingJudgeAfterTheExistingOnes()
     {
         Assert.Equal(
-            ["extraction", "ranking", "screening", "tailoring", "market-classify", "market-filters", "market-rerank", "market-answer", "application-helper"],
+            ["extraction", "ranking", "screening", "tailoring", "market-classify", "market-filters", "market-rerank", "market-answer", "application-helper", "grounding-judge"],
             EmbeddedPrompts.Names);
     }
 
