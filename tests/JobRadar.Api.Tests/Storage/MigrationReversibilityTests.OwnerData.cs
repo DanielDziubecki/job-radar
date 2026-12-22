@@ -285,7 +285,7 @@ public sealed partial class MigrationReversibilityTests
 
         await MigrateToAsync(connectionString, "AddAppSettings");
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(AppSettingsTables, await AllAppTablesAsync(connectionString));
         Assert.Equal(21, await HistoryCountAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryRowBeforeAppSettingsAsync(connectionString));
         Assert.Equal(schemaBefore, (await SchemaColumnsAsync(connectionString)).Where(c => !c.StartsWith("app_settings.", StringComparison.Ordinal)).ToList());
@@ -311,7 +311,7 @@ public sealed partial class MigrationReversibilityTests
 
         await MigrateToAsync(connectionString, "AddAppSettings");
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(AppSettingsTables, await AllAppTablesAsync(connectionString));
         Assert.Equal(21, await HistoryCountAsync(connectionString));
         Assert.Equal(0L, await AppSettingsCountAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryRowBeforeAppSettingsAsync(connectionString));

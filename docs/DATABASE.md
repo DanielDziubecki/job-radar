@@ -22,7 +22,8 @@ backup, `Down` and restore is in [runbooks/database-rollback.md](runbooks/databa
 | `owner_material` | The owner's projects and notes, one row per item. Private data: never logged. |
 | `material_chunks` | The embedded chunks of the CV and of each project or note, derived from `owner_cv` and `owner_material` (`source_kind`, `source_id`, `ordinal`, unique together). No foreign key; `MaterialIndexer` replaces stale chunks and removes orphans. Private data: never logged. |
 | `cv_versions` | One tailored CV version per offer and CV upload. Private data: never logged. |
-| `offer_sources` | The offer sources the owner manages in the app, with each one's last fetch result (null until the first), optional confirmed `criteria` (jsonb) and a pending run-now request (`run_requested_at`, null when none). No foreign key to `raw_offers`. |
+| `offer_sources` | The offer sources the owner manages in the app, with each one's last fetch result (null until the first), optional confirmed `criteria` (jsonb) and a pending run-now request (`run_requested_at`, null when none) and the saved filter it uses (`filter_id`, nullable, restricting foreign key to `source_filters`). No foreign key to `raw_offers`. |
+| `source_filters` | The saved filters (#290): a `name` (not unique, at most 100 characters), the owner's `sentence` and its confirmed `criteria` (jsonb, `SourceCriteria` without any `boardField` key), and created and updated times. A filter a source's `filter_id` points to can't be deleted. |
 | `offer_criteria_checks` | The last criteria check of a raw offer from a source with criteria, keyed by `raw_offer_id` (foreign key to `raw_offers`, restrict): the content hash it was judged on, `outcome` (`Checked`, `Dropped` or `NotChecked`), `verdicts` (jsonb: criterion id, meets/fails/unclear, probability), a fixed reason code, cost and `checked_at`. |
 | `pipeline_scheduler` | One row: `paused` (set by `scheduler pause` / `resume`; due runs are then skipped) and `last_run_started_at`, set when a due scheduled run starts, even one then skipped while paused. Manual `run-pipeline` runs never change it. A missing row means not paused. |
 | `profile_embeddings` | The profile embedding for the vector prefilter, one row per profile version and model. No foreign key: the version may be a profile file's hash. |
@@ -213,6 +214,21 @@ and records each fetch result. The display name is never the archive key: offers
   changes nothing and the request runs the new settings.
 
 The owner can recreate source settings in the app after a rollback.
+
+### Saved filters: `source_filters` and `offer_sources.filter_id`
+
+`SourceFilterStore` (`src/JobRadar.Core/Storage/SourceFilterStore.cs`) adds, renames, lists (each filter with the
+sources that use it, by id) and removes saved filters. Removal refuses while a source's `filter_id` points to the filter
+and returns those sources; the foreign key (`ON DELETE RESTRICT`) refuses it in SQL too. A saved filter's criteria carry
+no board fields; `SourceFilter` refuses criteria that aren't valid `SourceCriteria` JSON or that have one.
+
+- A source keeps its **own `filter` and `criteria` copy**, board fields included: the adapters read that copy, not the
+  saved filter. Source edits don't keep `filter_id` in step with the copy yet (M1-T4 and M1-T5 do that).
+- `AddSourceFilters` turned every board source (`JustJoinIt`, `NoFluffJobs`) with a `filter` and `criteria` into a
+  saved filter: its criteria with each criterion's `boardField` key removed (order kept), grouped on the exact sentence
+  and the stripped criteria as jsonb, so the same filter on two boards became one. Groups were named `Filter 1`,
+  `Filter 2`, … by their lowest source id. RSS sources and board sources without a filter or criteria keep a null
+  `filter_id`. Down drops only `filter_id` and `source_filters`; the sources' own copies are untouched.
 
 ## Ratings: `digest_feedback`
 
