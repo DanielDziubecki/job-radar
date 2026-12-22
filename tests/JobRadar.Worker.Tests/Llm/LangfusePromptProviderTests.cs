@@ -4,6 +4,7 @@ using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Cv;
 using JobRadar.Core.Extraction;
 using JobRadar.Core.Grounding;
+using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Ranking;
 using JobRadar.Core.Telemetry;
@@ -242,10 +243,10 @@ public sealed class LangfusePromptProviderTests
     }
 
     [Fact]
-    public void TheEmbeddedPromptNamesListTheMarketPromptsThenTheApplicationHelperTheGroundingJudgeAndTheSourceFilterAfterTheExistingOnes()
+    public void TheEmbeddedPromptNamesListTheMarketPromptsThenTheApplicationHelperTheGroundingJudgeTheSourceFilterAndTheBoardFieldsAfterTheExistingOnes()
     {
         Assert.Equal(
-            ["extraction", "ranking", "screening", "tailoring", "market-classify", "market-filters", "market-rerank", "market-answer", "application-helper", "grounding-judge", "source-filter"],
+            ["extraction", "ranking", "screening", "tailoring", "market-classify", "market-filters", "market-rerank", "market-answer", "application-helper", "grounding-judge", "source-filter", "board-fields"],
             EmbeddedPrompts.Names);
     }
 
@@ -261,6 +262,23 @@ public sealed class LangfusePromptProviderTests
 
         Assert.False(string.IsNullOrWhiteSpace(EmbeddedPrompts.Text("source-filter")));
         Assert.Equal(("source-filter", EmbeddedPrompts.Text("source-filter"), "embedded", "embedded"),
+            (resolution.Name, resolution.Text, resolution.Version, resolution.Source));
+        Assert.Empty(handler.Requests);
+    }
+
+    // ---- #291 AC9: the board-fields prompt is embedded ------------------------------------------------------
+
+    [Fact]
+    public async Task WithoutLangfuseKeysTheBoardFieldsPromptResolvesToItsEmbeddedCopy()
+    {
+        var handler = new RecordingHttpHandler();
+        await using var services = Build(new Dictionary<string, string?>(), handler, new FakeTimeProvider(), new CollectingLoggerProvider());
+
+        var resolution = await services.GetRequiredService<IPromptProvider>().GetAsync("board-fields", CancellationToken.None);
+
+        Assert.Equal(BoardFieldsStep.SystemPrompt, EmbeddedPrompts.Text("board-fields"));
+        Assert.False(string.IsNullOrWhiteSpace(EmbeddedPrompts.Text("board-fields")));
+        Assert.Equal(("board-fields", EmbeddedPrompts.Text("board-fields"), "embedded", "embedded"),
             (resolution.Name, resolution.Text, resolution.Version, resolution.Source));
         Assert.Empty(handler.Requests);
     }

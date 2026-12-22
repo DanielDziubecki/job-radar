@@ -38,6 +38,7 @@
     <EmbeddedResource Include="Grounding/Prompts/application-helper.md" LogicalName="JobRadar.Core.Grounding.Prompts.application-helper.md" />
     <EmbeddedResource Include="Grounding/Prompts/grounding-judge.md" LogicalName="JobRadar.Core.Grounding.Prompts.grounding-judge.md" />
     <EmbeddedResource Include="Ingestion/Prompts/source-filter.md" LogicalName="JobRadar.Core.Ingestion.Prompts.source-filter.md" />
+    <EmbeddedResource Include="Ingestion/Prompts/board-fields.md" LogicalName="JobRadar.Core.Ingestion.Prompts.board-fields.md" />
     <EmbeddedResource Include="Criteria/Prompts/criteria-judge.md" LogicalName="JobRadar.Core.Criteria.Prompts.criteria-judge.md" />
     <!-- Pinned Unicode full case folding table for the dedup text key. -->
     <EmbeddedResource Include="Deduplication/CaseFolding.txt" LogicalName="JobRadar.Core.Deduplication.CaseFolding.txt" />
