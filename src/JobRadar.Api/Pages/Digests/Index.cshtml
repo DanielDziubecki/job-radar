@@ -2,26 +2,28 @@
 @model JobRadar.Api.Pages.Digests.IndexModel
 @using System.Globalization
 @{
-    ViewData["Title"] = "All digests";
+    ViewData["Title"] = Model.Text["TitleArchive"].Value;
+    var T = Model.Text;
     ViewData["Nav"] = Model.Nav;
+    var nothing = new JobRadar.Api.Pages.Digests.NothingPublishedPartial(Model.Text, Model.Text["EyebrowArchive"].Value);
 }
 @if (Model.Digests.Count == 0)
 {
-  <partial name="Digests/_NothingPublished" model="@("Archive")" />
+  <partial name="Digests/_NothingPublished" model="nothing" />
 }
 else
 {
   <div>
-    <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Archive · @Model.Digests.Count @(Model.Digests.Count == 1 ? "digest" : "digests")</p>
-    <h1>Every morning, <em>on record.</em></h1>
-    <p class="lead">Each digest keeps what it showed on the day it was published, newest first.</p>
+    <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>@T["EyebrowArchive"] · @JobRadar.Api.Pages.Digests.DigestPageModel.DigestCount(T, Model.Digests.Count)</p>
+    <h1>@T["ArchiveHeadline"] <em>@T["ArchiveHeadlineEm"]</em></h1>
+    <p class="lead">@T["ArchiveLead"]</p>
 
     <ol class="archive" reversed>
       @for (var i = 0; i < Model.Digests.Count; i++)
       {
         var digest = Model.Digests[i];
         var href = "/digests/" + digest.Id.ToString(CultureInfo.InvariantCulture);
-        <li><a href="@href"><span class="day">@Model.ShortDate(digest.ComposedAt)@if (i == 0) {<span class="tag tag-on newest">latest</span>}</span><span class="count@(digest.OfferCount == 0 ? " zero" : "")">@JobRadar.Api.Pages.Digests.DigestPageModel.Offers(digest.OfferCount)</span><span class="arrow" aria-hidden="true">→</span></a></li>
+        <li><a href="@href"><span class="day">@Model.ShortDate(digest.ComposedAt)@if (i == 0) {<span class="tag tag-on newest">@T["LatestTag"]</span>}</span><span class="count@(digest.OfferCount == 0 ? " zero" : "")">@JobRadar.Api.Pages.Digests.DigestPageModel.Offers(T, digest.OfferCount)</span><span class="arrow" aria-hidden="true">→</span></a></li>
       }
     </ol>
   </div>

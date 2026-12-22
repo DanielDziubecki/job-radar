@@ -534,6 +534,7 @@ footer .frame {
 .offer-sub .salary { font-family: var(--font-mono); font-size: var(--font-size-meta); color: var(--color-ink-soft); }
 .not-given { color: var(--color-muted); font-style: italic; }
 .offer-sub .salary.not-given { font-style: normal; color: var(--color-muted); }
+.offer-sub .company.not-given { color: var(--color-muted); font-weight: var(--font-weight-regular); }
 
 .offer-url {
   display: block;
@@ -817,8 +818,9 @@ footer .frame {
   text-transform: uppercase;
   color: var(--color-muted);
   min-width: var(--space-xxxl);
+  white-space: nowrap; /* #230: "Twoja ocena" stays on one line */
 }
-.rate-buttons { display: inline-flex; gap: var(--space-sm); }
+.rate-buttons { display: inline-flex; flex-wrap: wrap; gap: var(--space-sm); } /* #230: wrap */
 
 .vote {
   display: inline-flex;
@@ -834,6 +836,7 @@ footer .frame {
   font-size: var(--font-size-small);
   font-weight: var(--font-weight-medium);
   line-height: var(--line-height-tight);
+  white-space: nowrap; /* #230: "Nie dla mnie" stays one pill */
   cursor: pointer;
 }
 .vote .glyph { font-size: var(--font-size-body); line-height: var(--line-height-tight); filter: grayscale(1); opacity: 0.85; }
@@ -936,8 +939,8 @@ footer .frame {
   .archive .arrow { display: none; }
   .archive .day { font-size: var(--font-size-body); }
   .rate-label { min-width: 0; width: 100%; }
-  .rate-buttons { flex: 1; }
-  .vote { flex: 1; justify-content: center; min-height: var(--space-xxl); }
+  .rate-buttons { flex: 1; flex-wrap: nowrap; }
+  .vote { flex: 1; justify-content: center; min-height: var(--space-xxl); padding: var(--space-xs) var(--space-sm); }
   .rate-state { margin-left: 0; width: 100%; }
   .confirm { margin-top: var(--space-xl); }
   .confirm-vote { gap: var(--space-md); }

@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="TitleLatest" xml:space="preserve"><value>Latest digest</value></data>
+  <data name="TitleArchive" xml:space="preserve"><value>All digests</value></data>
+  <data name="TitleDetails" xml:space="preserve"><value>Digest</value></data>
+  <data name="EyebrowLatest" xml:space="preserve"><value>Latest digest</value></data>
+  <data name="EyebrowArchive" xml:space="preserve"><value>Archive</value></data>
+  <data name="NoneYet" xml:space="preserve"><value>None yet</value></data>
+  <data name="NothingHeadline" xml:space="preserve"><value>The radar is on.</value></data>
+  <data name="NothingHeadlineEm" xml:space="preserve"><value>Nothing published yet.</value></data>
+  <data name="NothingPublished" xml:space="preserve"><value>No digest has been published yet.</value></data>
+  <data name="NothingLeadTail" xml:space="preserve"><value>The first one appears here after the next daily run, by 07:00.</value></data>
+  <data name="ExpectLabel" xml:space="preserve"><value>What to expect</value></data>
+  <data name="ExpectHeadline" xml:space="preserve"><value>Each morning, a short ranked list.</value></data>
+  <data name="ExpectText" xml:space="preserve"><value>Every offer comes with its company, salary, a link to the posting, one paragraph on why it fits and the gaps to close. Earlier digests stay in the archive exactly as they were published.</value></data>
+  <data name="ArchiveHeadline" xml:space="preserve"><value>Every morning,</value></data>
+  <data name="ArchiveHeadlineEm" xml:space="preserve"><value>on record.</value></data>
+  <data name="ArchiveLead" xml:space="preserve"><value>Each digest keeps what it showed on the day it was published, newest first.</value></data>
+  <data name="LatestTag" xml:space="preserve"><value>latest</value></data>
+  <data name="Digests_Zero" xml:space="preserve"><value>no digests</value></data>
+  <data name="Digests_One" xml:space="preserve"><value>{0} digest</value></data>
+  <data name="Digests_Few" xml:space="preserve"><value>{0} digests</value></data>
+  <data name="Digests_Many" xml:space="preserve"><value>{0} digests</value></data>
+  <data name="Offers_Zero" xml:space="preserve"><value>no offers</value></data>
+  <data name="Offers_One" xml:space="preserve"><value>{0} offer</value></data>
+  <data name="Offers_Few" xml:space="preserve"><value>{0} offers</value></data>
+  <data name="Offers_Many" xml:space="preserve"><value>{0} offers</value></data>
+  <data name="OfferWord_One" xml:space="preserve"><value>offer</value></data>
+  <data name="OfferWord_Few" xml:space="preserve"><value>offers</value></data>
+  <data name="OfferWord_Many" xml:space="preserve"><value>offers</value></data>
+  <data name="Versions_Zero" xml:space="preserve"><value>no versions</value></data>
+  <data name="Versions_One" xml:space="preserve"><value>{0} version</value></data>
+  <data name="Versions_Few" xml:space="preserve"><value>{0} versions</value></data>
+  <data name="Versions_Many" xml:space="preserve"><value>{0} versions</value></data>
+  <data name="AllDigestsBack" xml:space="preserve"><value>← All digests</value></data>
+  <data name="EyebrowLatestPublished" xml:space="preserve"><value>Latest digest · Published {0}</value></data>
+  <data name="EyebrowDigestLocked" xml:space="preserve"><value>Digest #{0} · Private data locked</value></data>
+  <data name="EyebrowDigestOffers" xml:space="preserve"><value>Digest #{0} · {1}</value></data>
+  <data name="RankedByFit" xml:space="preserve"><value>, ranked by fit</value></data>
+  <data name="DigestNumber" xml:space="preserve"><value>Digest #{0}</value></data>
+  <data name="PublishedAt" xml:space="preserve"><value>Published {0}</value></data>
+  <data name="TimesIn" xml:space="preserve"><value>Times in {0}</value></data>
+  <data name="LockedBannerStrong" xml:space="preserve"><value>Reasons and gaps are hidden here.</value></data>
+  <data name="LockedBannerText" xml:space="preserve"><value>They come from your profile, and private data stays locked in this environment. Offers, companies and salaries are shown as published. You can still rate every offer.</value></data>
+  <data name="QuietMorning" xml:space="preserve"><value>Quiet morning</value></data>
+  <data name="EmptyMessage" xml:space="preserve"><value>No new offers match your profile today.</value></data>
+  <data name="EmptyText" xml:space="preserve"><value>The run finished and checked every new offer; none passed your hard filters and ranking.</value></data>
+  <data name="EarlierDigests" xml:space="preserve"><value>Earlier digests</value></data>
+  <data name="LatestDigestButton" xml:space="preserve"><value>Latest digest</value></data>
+  <data name="CompanyNotGiven" xml:space="preserve"><value>Company not given</value></data>
+  <data name="SalaryNotGiven" xml:space="preserve"><value>Salary not given</value></data>
+  <data name="Period_Hour" xml:space="preserve"><value>hour</value></data>
+  <data name="Period_Day" xml:space="preserve"><value>day</value></data>
+  <data name="Period_Month" xml:space="preserve"><value>month</value></data>
+  <data name="Period_Year" xml:space="preserve"><value>year</value></data>
+  <data name="CurrentDataTitle" xml:space="preserve"><value>This item was published before snapshots existed; it shows the offer as it is now.</value></data>
+  <data name="CurrentDataTag" xml:space="preserve"><value>current offer data</value></data>
+  <data name="Why" xml:space="preserve"><value>Why</value></data>
+  <data name="Gaps" xml:space="preserve"><value>Gaps</value></data>
+  <data name="NotRecorded" xml:space="preserve"><value>not recorded</value></data>
+  <data name="LockedNotice" xml:space="preserve"><value>Reason and gaps hidden while private data is locked.</value></data>
+  <data name="MissingList" xml:space="preserve"><value>Missing: {0}</value></data>
+  <data name="MissingNothing" xml:space="preserve"><value>Missing: nothing</value></data>
+  <data name="ApplyLabel" xml:space="preserve"><value>Apply</value></data>
+  <data name="PrepareApplication" xml:space="preserve"><value>Prepare application</value></data>
+  <data name="CvVersionsLabel" xml:space="preserve"><value>CV versions, newest first</value></data>
+  <data name="Status_Generating" xml:space="preserve"><value>Generating</value></data>
+  <data name="Status_Ready" xml:space="preserve"><value>Ready</value></data>
+  <data name="Status_Failed" xml:space="preserve"><value>Failed</value></data>
+  <data name="Download" xml:space="preserve"><value>Download</value></data>
+  <data name="DownloadHidden" xml:space="preserve"><value>, CV version of {0}, {1}</value></data>
+  <data name="CvNeededStrong" xml:space="preserve"><value>A CV must be uploaded first.</value></data>
+  <data name="CvNeededText" xml:space="preserve"><value>Nothing was tailored for this 👍.</value></data>
+  <data name="UploadCv" xml:space="preserve"><value>Upload your CV →</value></data>
+  <data name="RateThisOffer" xml:space="preserve"><value>Rate this offer</value></data>
+  <data name="YourRating" xml:space="preserve"><value>Your rating</value></data>
+  <data name="GoodFit" xml:space="preserve"><value>Good fit</value></data>
+  <data name="NotForMe" xml:space="preserve"><value>Not for me</value></data>
+  <data name="Rated" xml:space="preserve"><value>Rated</value></data>
+  <data name="TapDownToChange" xml:space="preserve"><value>· tap 👎 to change</value></data>
+  <data name="TapUpToChange" xml:space="preserve"><value>· tap 👍 to change</value></data>
+  <data name="NotRatedYet" xml:space="preserve"><value>Not rated yet</value></data>
+  <data name="AboutThisDigest" xml:space="preserve"><value>About this digest</value></data>
+  <data name="ThisDigest" xml:space="preserve"><value>This digest</value></data>
+  <data name="RailDate" xml:space="preserve"><value>Date</value></data>
+  <data name="RailPublished" xml:space="preserve"><value>Published</value></data>
+  <data name="RailOffers" xml:space="preserve"><value>Offers</value></data>
+  <data name="RailPrivateData" xml:space="preserve"><value>Private data</value></data>
+  <data name="RailLocked" xml:space="preserve"><value>locked</value></data>
+  <data name="SourceCriteriaHidden" xml:space="preserve"><value>Source criteria: </value></data>
+  <data name="MarkUncertain" xml:space="preserve"><value>uncertain:</value></data>
+  <data name="MarkUncertainTitle" xml:space="preserve"><value>The source's criterion could not be settled from the offer text</value></data>
+  <data name="MarkNotChecked" xml:space="preserve"><value>not checked</value></data>
+  <data name="MarkNotCheckedTitle" xml:space="preserve"><value>The source's criteria were not checked for this offer</value></data>
+</root>
