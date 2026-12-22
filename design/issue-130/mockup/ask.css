@@ -1,0 +1,158 @@
+/* /ask (#125) as it is in Styles/site.css, plus the #130 failure notice at the end. Tokens only. */
+
+.ask { margin-top: var(--space-xl); }
+.ask .panel { margin-top: 0; }
+.ask .field { min-height: calc(var(--space-xxxl) + var(--space-xl)); }
+
+.answer { margin-top: var(--space-xxl); }
+.answer-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  margin: 0 0 var(--space-lg);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+.answer-head::after { content: ""; flex: 1; border-top: var(--space-hair) solid var(--color-line-strong); }
+
+.answer-text {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: var(--font-size-lead);
+  line-height: var(--line-height-body);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.answer h2 {
+  margin: var(--space-xl) 0 var(--space-md);
+  font-family: var(--font-mono);
+  font-weight: var(--font-weight-regular);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+
+.sources { list-style: none; margin: 0; padding: 0; counter-reset: source; }
+.sources li {
+  counter-increment: source;
+  display: grid;
+  grid-template-columns: var(--space-xl) minmax(0, 1fr);
+  gap: var(--space-md);
+  padding: var(--space-md) 0;
+  border-top: var(--space-hair) solid var(--color-line);
+}
+.sources li:last-child { border-bottom: var(--space-hair) solid var(--color-line); }
+.sources li::before {
+  content: counter(source, decimal-leading-zero);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-small);
+  color: var(--color-accent);
+}
+.source-title { color: var(--color-ink); overflow-wrap: anywhere; }
+a.source-title { color: var(--color-ink); text-decoration-color: var(--color-accent); }
+a.source-title:hover { color: var(--color-accent-strong); }
+.source-url {
+  display: block;
+  margin-top: var(--space-xs);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  color: var(--color-muted);
+  overflow-wrap: anywhere;
+}
+
+.result { margin: 0; }
+.result + .result { margin-top: var(--space-lg); }
+.result-scroll {
+  overflow-x: auto;
+  background: var(--color-surface);
+  border: var(--space-hair) solid var(--color-line);
+  border-radius: var(--radius-md);
+}
+.result table { width: 100%; border-collapse: collapse; font-size: var(--font-size-small); }
+.result caption {
+  padding: var(--space-md) var(--space-lg);
+  text-align: left;
+  font-family: var(--font-serif);
+  font-size: var(--font-size-lead);
+  line-height: var(--line-height-tight);
+  color: var(--color-ink);
+  border-bottom: var(--space-hair) solid var(--color-line);
+}
+.result th, .result td { padding: var(--space-sm) var(--space-lg); text-align: left; white-space: nowrap; }
+.result th {
+  font-family: var(--font-mono);
+  font-weight: var(--font-weight-regular);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+  border-bottom: var(--space-hair) solid var(--color-line-strong);
+}
+.result td { font-family: var(--font-mono); color: var(--color-ink); border-top: var(--space-hair) solid var(--color-line); }
+.result tbody tr:first-child td { border-top: 0; }
+.result td:first-child { font-family: var(--font-sans); color: var(--color-ink); }
+
+/* ---------- #130: the answer service failed ----------
+   One notice, in the place the answer would take, built from the existing red .notice-stop.
+   A fixed sentence, then the exception's short type name in a mono chip. Never its message. */
+.failure {
+  margin-top: var(--space-xl);
+  padding: var(--space-lg);
+  gap: var(--space-lg);
+  border-left: var(--space-xs) solid var(--color-stop);
+}
+.failure svg { width: var(--space-xl); height: var(--space-xl); margin-top: 0; }
+.failure-body { min-width: 0; }
+.failure-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-weight: var(--font-weight-regular);
+  font-size: var(--font-size-lead);
+  line-height: var(--line-height-tight);
+  color: var(--color-ink);
+}
+.failure .failure-text { margin: var(--space-sm) 0 0; color: var(--color-ink-soft); }
+.failure-type {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+  margin: var(--space-md) 0 0;
+  padding-top: var(--space-md);
+  border-top: var(--space-hair) dashed var(--color-line-strong);
+}
+.failure-type dt {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+.failure-type dd { margin: 0; min-width: 0; }
+.failure-type code {
+  display: inline-block;
+  padding: 0 var(--space-sm);
+  border: var(--space-hair) solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-field);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  line-height: var(--line-height-body);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .answer { margin-top: var(--space-xl); }
+  .answer-text { font-size: var(--font-size-body); }
+  .result caption { font-size: var(--font-size-body); padding: var(--space-md); }
+  .result th, .result td { padding: var(--space-sm) var(--space-md); }
+  .failure { padding: var(--space-md); gap: var(--space-md); }
+  .failure svg { width: var(--space-lg); height: var(--space-lg); }
+  .failure-title { font-size: var(--font-size-body); font-weight: var(--font-weight-medium); }
+}
