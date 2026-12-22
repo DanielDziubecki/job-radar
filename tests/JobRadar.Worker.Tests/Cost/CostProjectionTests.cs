@@ -1070,4 +1070,149 @@ public sealed class CostProjectionTests
 
         Assert.Null(result.AssumptionsHash);
     }
+
+    // ---- M1-T7: the criteria-judge step ---------------------------------------------------------------------------
+
+    private const string JudgeModel = "vendor-f/judge-1";
+    private const string JudgeModelSetting = "Llm:Steps:CriteriaJudge:Model";
+    private const string JudgeInputSetting = "Llm:Limits:CriteriaJudge:MaxInputTokens";
+    private const string JudgeOutputSetting = "Llm:Limits:CriteriaJudge:MaxOutputTokens";
+    private const string JudgeVolumeSetting = "CostProjection:Volumes:JudgedOffersPerDay";
+
+    /// <summary>
+    /// The baseline with the criteria judge configured: a pinned model, both limits, 300 judged offers a day and its
+    /// price entry (input 0.02, output 0.1, overhead 100, RequestUsd 0.00001).
+    /// </summary>
+    private static Dictionary<string, string?> WithCriteriaJudge() => With(
+        (JudgeModelSetting, JudgeModel),
+        (JudgeInputSetting, "16000"),
+        (JudgeOutputSetting, "200"),
+        (JudgeVolumeSetting, "300"),
+        ("CostProjection:Prices:3:Model", JudgeModel),
+        ("CostProjection:Prices:3:InputUsdPerMillionTokens", "0.02"),
+        ("CostProjection:Prices:3:OutputUsdPerMillionTokens", "0.1"),
+        ("CostProjection:Prices:3:RequestOverheadTokens", "100"),
+        ("CostProjection:Prices:3:RequestUsd", "0.00001"),
+        ("CostProjection:Prices:3:TokenBound", "utf8-bytes"),
+        ("CostProjection:Prices:3:Coverage", "all-charges"));
+
+    [Fact]
+    public void AConfiguredCriteriaJudgePricesEveryJudgedOfferOnceAtItsFullLimits()
+    {
+        var result = Evaluate(WithCriteriaJudge());
+
+        Assert.True(result.Approved, result.Reason);
+        // 300 × 31 = 9300 requests, never retried; each (16000 + 100) × 0.02/1e6 + 200 × 0.1/1e6 + 0.00001
+        //   = 0.000322 + 0.00002 + 0.00001 = 0.000352 → 3.2736.
+        Assert.Equal(new CostStepProjection("criteria-judge", 9300, 3.2736m), Step(result, "criteria-judge"));
+        Assert.Equal(27.06333m, result.MonthlyUsd);
+        var baseline = Evaluate(Baseline());
+        Assert.Equal(baseline.Steps, result.Steps.Where(s => s.Step != "criteria-judge"));
+    }
+
+    [Fact]
+    public void ACriteriaJudgeThatTakesTheTotalAboveTheBudgetIsOverBudgetWithNoHash()
+    {
+        // 1000 × 31 = 31000 requests × 0.000352 = 10.912; with the baseline 23.78973 that is 34.70173.
+        var result = Evaluate(Changed(WithCriteriaJudge(), JudgeVolumeSetting, "1000"));
+
+        Assert.Equal(CostRejection.OverBudget, result.Reason);
+        Assert.Equal(new CostStepProjection("criteria-judge", 31000, 10.912m), Step(result, "criteria-judge"));
+        Assert.Equal(34.70173m, result.MonthlyUsd);
+        Assert.Null(result.AssumptionsHash);
+    }
+
+    [Theory]
+    [InlineData(JudgeModelSetting, "vendor-f/judge-2")]
+    [InlineData(JudgeInputSetting, "15999")]
+    [InlineData(JudgeOutputSetting, "199")]
+    [InlineData(JudgeVolumeSetting, "301")]
+    public void ChangingAnyCriteriaJudgeAssumptionChangesTheHash(string key, string value)
+    {
+        // Both sides also price a second judge model the same way, so only the changed setting differs.
+        Dictionary<string, string?> WithSecondJudgePrice()
+        {
+            var settings = WithCriteriaJudge();
+            foreach (var field in new[] { "InputUsdPerMillionTokens", "OutputUsdPerMillionTokens", "RequestOverheadTokens", "RequestUsd", "TokenBound", "Coverage" })
+            {
+                settings[$"CostProjection:Prices:4:{field}"] = settings[$"CostProjection:Prices:3:{field}"];
+            }
+
+            settings["CostProjection:Prices:4:Model"] = "vendor-f/judge-2";
+            return settings;
+        }
+
+        var configured = Evaluate(WithSecondJudgePrice());
+
+        var changed = Evaluate(Changed(WithSecondJudgePrice(), key, value));
+
+        Assert.True(changed.Approved, changed.Reason);
+        Assert.NotNull(configured.AssumptionsHash);
+        Assert.NotEqual(configured.AssumptionsHash, changed.AssumptionsHash);
+    }
+
+    [Fact]
+    public void TurningTheCriteriaJudgeOnChangesTheHashOfTheBaseline()
+    {
+        var configured = Evaluate(WithCriteriaJudge());
+
+        Assert.True(configured.Approved, configured.Reason);
+        Assert.NotEqual(Evaluate(Baseline()).AssumptionsHash, configured.AssumptionsHash);
+    }
+
+    public static TheoryData<string, string?, string, string> CriteriaJudgeRejections() => new()
+    {
+        { JudgeModelSetting, "vendor-f/unpriced", CostRejection.MissingPrice, "CostProjection:Prices" },
+        { JudgeModelSetting, "@preset/judge", CostRejection.UnpinnedModel, JudgeModelSetting },
+        { JudgeModelSetting, "openrouter/auto", CostRejection.UnpinnedModel, JudgeModelSetting },
+        { JudgeModelSetting, "vendor-f/judge-1:online", CostRejection.UnsupportedRoute, JudgeModelSetting },
+        { JudgeVolumeSetting, null, CostRejection.InvalidVolume, JudgeVolumeSetting },
+        { JudgeVolumeSetting, "", CostRejection.InvalidVolume, JudgeVolumeSetting },
+        { JudgeVolumeSetting, "0", CostRejection.InvalidVolume, JudgeVolumeSetting },
+        { JudgeVolumeSetting, "x", CostRejection.InvalidVolume, JudgeVolumeSetting },
+        { JudgeVolumeSetting, "10000001", CostRejection.InvalidVolume, JudgeVolumeSetting },
+        { JudgeInputSetting, null, CostRejection.InvalidLimit, JudgeInputSetting },
+        { JudgeInputSetting, "0", CostRejection.InvalidLimit, JudgeInputSetting },
+        { JudgeOutputSetting, null, CostRejection.InvalidLimit, JudgeOutputSetting },
+        { JudgeOutputSetting, "0", CostRejection.InvalidLimit, JudgeOutputSetting },
+    };
+
+    [Theory]
+    [MemberData(nameof(CriteriaJudgeRejections))]
+    public void AConfiguredCriteriaJudgeRequiresEveryValidAssumption(string key, string? value, string reason, string setting)
+    {
+        var settings = WithCriteriaJudge();
+        if (value is null)
+        {
+            settings.Remove(key);
+        }
+        else
+        {
+            settings[key] = value;
+        }
+
+        var result = Evaluate(settings);
+
+        Assert.Equal(reason, result.Reason);
+        Assert.Equal(setting, result.Setting);
+        Assert.Null(result.AssumptionsHash);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(" ")]
+    public void WithoutAJudgeModelTheProjectionAndHashAreTheBaselineEvenWithStrayJudgeSettings(string? model)
+    {
+        // The same pinned constant as TailoringOffPreservesThePreChangeHashEvenWithStrayLimits.
+        const string BaselineHashOnMain = "5f4ba194380abd04f8445c9828cf1d451191236fc8f14142b8aca71b6b509c57";
+
+        var baseline = Evaluate(Baseline());
+        var result = Evaluate(With(
+            (JudgeModelSetting, model), (JudgeVolumeSetting, "300"), (JudgeInputSetting, "not-needed"), (JudgeOutputSetting, "0")));
+
+        Assert.Equal(BaselineHashOnMain, result.AssumptionsHash);
+        Assert.Equal(baseline.Steps, result.Steps);
+        Assert.Equal(23.78973m, result.MonthlyUsd);
+        Assert.DoesNotContain(result.Steps, s => s.Step == "criteria-judge");
+    }
 }

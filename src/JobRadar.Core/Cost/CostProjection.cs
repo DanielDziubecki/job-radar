@@ -100,7 +100,10 @@ public sealed record CostProjectionResult(
 /// batch requests and CvReplacementsPerMonth × (1 + ceil(OffersRescoredPerCvReplacement / MaxBatchSize)) requests,
 /// each input at the full embedding MaxInputTokens and each request with its overhead and RequestUsd, never retried;
 /// the value joins the hash only while it is on. When tailoring is configured, its monthly attempt allowance (including
-/// retries) is priced at the full chat limits, and its model, limits and allowance join the hash. A month is 31 days.
+/// retries) is priced at the full chat limits, and its model, limits and allowance join the hash. While
+/// <c>Llm:Steps:CriteriaJudge:Model</c> is nonblank, a 'criteria-judge' step prices <c>JudgedOffersPerDay</c> × 31
+/// requests (one per judged offer, never retried) at the judge's full limits, and its model, limits and volume join the
+/// hash. A month is 31 days.
 /// </summary>
 public static partial class CostProjection
 {
@@ -146,6 +149,9 @@ public static partial class CostProjection
     /// <summary>The step name of the vector prefilter's embeddings in the breakdown.</summary>
     public const string PrefilterStep = "prefilter";
 
+    /// <summary>The step name of the criteria judge in the breakdown.</summary>
+    public const string CriteriaJudgeStep = LlmSteps.CriteriaJudge;
+
     /// <summary>The cascade switch: absent means off; a non-boolean value gives <see cref="CostRejection.InvalidCascade"/>.</summary>
     public const string CascadeSetting = RankingOptions.SectionName + ":Cascade:Enabled";
 
@@ -184,6 +190,9 @@ public static partial class CostProjection
 
         /// <summary>All potentially billable tailoring attempts per month, initial and retry attempts combined (at least 1 when configured).</summary>
         public const string TailoringAttemptsPerMonth = "CostProjection:Volumes:TailoringAttemptsPerMonth";
+
+        /// <summary>Offers sent to the criteria judge per day, run-now included (at least 1 while the judge is configured).</summary>
+        public const string JudgedOffersPerDay = "CostProjection:Volumes:JudgedOffersPerDay";
     }
 
     private const string ExtractionAttemptsSetting = ExtractionOptions.SectionName + ":" + nameof(ExtractionOptions.MaxAttempts);
@@ -351,6 +360,30 @@ public static partial class CostProjection
             ]);
         }
 
+        // Only a nonblank judge model turns the step on; stray judge limits or volume alone change nothing.
+        var judgeLines = new List<string>();
+        var judgeModelSetting = LlmOptions.StepModelSetting(LlmSteps.CriteriaJudge);
+        var judgeModelRaw = configuration[judgeModelSetting];
+        if (!string.IsNullOrWhiteSpace(judgeModelRaw))
+        {
+            var model = PinnedModel(judgeModelRaw, judgeModelSetting);
+            var inputSetting = LlmLimits.MaxInputTokensSetting(LlmSteps.CriteriaJudge);
+            var outputSetting = LlmLimits.MaxOutputTokensSetting(LlmSteps.CriteriaJudge);
+            var input = RequiredLimit(configuration, inputSetting);
+            var output = RequiredLimit(configuration, outputSetting);
+            var judgedPerDay = Volume(configuration, Volumes.JudgedOffersPerDay, minimum: 1);
+            var price = PriceOf(prices, model, chat: true);
+
+            var requests = judgedPerDay * DaysPerMonth;
+            allSteps.Add((CriteriaJudgeStep, requests, requests * ChatRequestUnits(new LlmChatLimits(input, output), price)));
+            judgeLines.AddRange([
+                $"model.{LlmSteps.CriteriaJudge}={model}",
+                $"limit.{inputSetting}={input.ToString(CultureInfo.InvariantCulture)}",
+                $"limit.{outputSetting}={output.ToString(CultureInfo.InvariantCulture)}",
+                $"volume.{Volumes.JudgedOffersPerDay}={judgedPerDay.ToString(CultureInfo.InvariantCulture)}",
+            ]);
+        }
+
         var totalUnits = allSteps.Aggregate(BigInteger.Zero, (sum, step) => sum + step.Units);
 
         List<CostStepProjection> steps;
@@ -384,6 +417,8 @@ public static partial class CostProjection
                 $"limit.{screeningOutputSetting}={screeningOutput.ToString(CultureInfo.InvariantCulture)}",
             ]);
         }
+
+        optionLines.AddRange(judgeLines);
 
         var hash = Hash(
             LlmOptions.DefaultBaseUrl,
