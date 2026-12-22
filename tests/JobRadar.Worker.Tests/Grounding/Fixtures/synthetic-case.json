@@ -1,0 +1,12 @@
+{
+  "cases": [
+    {
+      "id": "synthetic-1",
+      "offer_text": "A fictional logistics company looks for a backend engineer who runs services on Kubernetes and builds event-driven systems in .NET.",
+      "chunks": [
+        { "id": "c1", "text": "Led the fictional payments team through a Kubernetes migration." },
+        { "id": "c2", "text": "Built a fictional event-driven invoicing service in .NET." }
+      ]
+    }
+  ]
+}
