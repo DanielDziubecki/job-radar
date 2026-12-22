@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Title" xml:space="preserve"><value>Profile</value></data>
+  <data name="EyebrowLocked" xml:space="preserve"><value>Profile · Locked</value></data>
+  <data name="LockedHeadline" xml:space="preserve"><value>Your profile is locked in this environment.</value></data>
+  <data name="LockedLead" xml:space="preserve"><value>Private data is read and written only in local Development or in opted-in staging. Here, nothing stored is shown and nothing can be saved.</value></data>
+  <data name="LockedPanelLabel" xml:space="preserve"><value>What I'm looking for · Hard filters</value></data>
+  <data name="LockedPanelTitle" xml:space="preserve"><value>Not shown here.</value></data>
+  <data name="LockedPanelText" xml:space="preserve"><value>The page did not read your preferences or hard filters, so it cannot show them, and a save from here is refused. Open the profile where private data is enabled to read or change them.</value></data>
+  <data name="LockedBox" xml:space="preserve"><value>Preferences and hard filters hidden · saving refused</value></data>
+  <data name="BackToHome" xml:space="preserve"><value>Back to home</value></data>
+  <data name="WhyLocked" xml:space="preserve"><value>Why it's locked</value></data>
+  <data name="WhereItOpens" xml:space="preserve"><value>Where it opens</value></data>
+  <data name="WhereItOpensText" xml:space="preserve"><value>Local Development, and staging when it is opted in.</value></data>
+  <data name="Production" xml:space="preserve"><value>Production</value></data>
+  <data name="ProductionText" xml:space="preserve"><value>Stays locked until private data is encrypted at rest.</value></data>
+  <data name="EyebrowSaved" xml:space="preserve"><value>Profile · Saved</value></data>
+  <data name="EyebrowNotSaved" xml:space="preserve"><value>Profile · Not saved</value></data>
+  <data name="EyebrowNotSet" xml:space="preserve"><value>Profile · Not set yet</value></data>
+  <data name="Headline" xml:space="preserve"><value>Tell the radar &lt;em&gt;what you're after.&lt;/em&gt;</value></data>
+  <data name="Lead" xml:space="preserve"><value>Write it the way you'd brief a friend who reads job boards for you. The next run ranks every new offer against it.</value></data>
+  <data name="SavedNotice" xml:space="preserve"><value>&lt;strong&gt;Saved.&lt;/strong&gt; The next run ranks with this text. A run already in progress keeps the version it started with.</value></data>
+  <data name="NothingSaved" xml:space="preserve"><value>Nothing was saved.</value></data>
+  <data name="EarlierStillUsed" xml:space="preserve"><value>Your earlier preferences are still the ones the ranking uses.</value></data>
+  <data name="ShortenAndSave" xml:space="preserve"><value>Shorten the text below and save again.</value></data>
+  <data name="WriteAndSave" xml:space="preserve"><value>Write your preferences below and save again.</value></data>
+  <data name="PreferencesLabel" xml:space="preserve"><value>What I'm looking for</value></data>
+  <data name="PreferencesHint" xml:space="preserve"><value>This text goes to the ranking model, which weighs every offer against it. It filters out no offer: nothing is hidden because of what you write here.</value></data>
+  <data name="PreferencesPlaceholder" xml:space="preserve"><value>For example: the kind of role, the stack you want to grow into, work mode, rate, what makes an offer a great fit or a poor one.</value></data>
+  <data name="UpToCharacters" xml:space="preserve"><value>Up to &lt;strong&gt;{0}&lt;/strong&gt; characters</value></data>
+  <data name="CharactersOf" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; of {1} characters</value></data>
+  <data name="SavePreferences" xml:space="preserve"><value>Save preferences</value></data>
+  <data name="LastSaved" xml:space="preserve"><value>Last saved</value></data>
+  <data name="Unchanged" xml:space="preserve"><value> · unchanged</value></data>
+  <data name="TooLong" xml:space="preserve"><value>Too long: {0} characters. Keep it to {1} or fewer.</value></data>
+  <data name="Blank" xml:space="preserve"><value>Write at least a few words; blank text can't be saved.</value></data>
+  <data name="HardFilters" xml:space="preserve"><value>Hard filters</value></data>
+  <data name="FieldsToFixOne" xml:space="preserve"><value>field to fix</value></data>
+  <data name="FieldsToFixFew" xml:space="preserve"><value>fields to fix</value></data>
+  <data name="FieldsToFixMany" xml:space="preserve"><value>fields to fix</value></data>
+  <data name="RulesSet" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; of 7 rules set</value></data>
+  <data name="DropNote" xml:space="preserve"><value>&lt;strong&gt;Matching offers are dropped before ranking.&lt;/strong&gt; The model never sees them and they never reach the digest. Separate values with commas; leave a field blank for no rule.</value></data>
+  <data name="FiltersSavedNotice" xml:space="preserve"><value>&lt;strong&gt;Hard filters saved.&lt;/strong&gt; The next run uses them as a new profile version. A run already in progress keeps the version it started with.</value></data>
+  <data name="FiltersRejectedNotice" xml:space="preserve"><value>Your earlier hard filters still apply and the profile version is unchanged. Fix the marked fields and save again.</value></data>
+  <data name="NoProfileYet" xml:space="preserve"><value>Save your preferences first; hard filters are added to that profile.</value></data>
+  <data name="RuleCompany" xml:space="preserve"><value>Company</value></data>
+  <data name="RuleSeniority" xml:space="preserve"><value>Seniority</value></data>
+  <data name="RuleContractType" xml:space="preserve"><value>Contract type</value></data>
+  <data name="RuleWorkMode" xml:space="preserve"><value>Work mode</value></data>
+  <data name="RuleLocation" xml:space="preserve"><value>Location</value></data>
+  <data name="RuleSkill" xml:space="preserve"><value>Skill</value></data>
+  <data name="HintCompany" xml:space="preserve"><value>Exact company names, any case.</value></data>
+  <data name="HintSeniority" xml:space="preserve"><value>For example &lt;code&gt;junior, mid&lt;/code&gt;.</value></data>
+  <data name="HintContractType" xml:space="preserve"><value>Dropped only when every contract the offer lists is here.</value></data>
+  <data name="HintWorkMode" xml:space="preserve"><value>Any of &lt;code&gt;remote&lt;/code&gt;, &lt;code&gt;hybrid&lt;/code&gt;, &lt;code&gt;office&lt;/code&gt; or &lt;code&gt;on-site&lt;/code&gt;.</value></data>
+  <data name="HintLocation" xml:space="preserve"><value>Dropped only when every location the offer lists is here.</value></data>
+  <data name="HintSkill" xml:space="preserve"><value>Dropped when the offer requires any of these.</value></data>
+  <data name="EnterAgain" xml:space="preserve"><value>Enter the values again</value></data>
+  <data name="NoRule" xml:space="preserve"><value>No rule</value></data>
+  <data name="SalaryFloor" xml:space="preserve"><value>Salary floor</value></data>
+  <data name="Amount" xml:space="preserve"><value>Amount</value></data>
+  <data name="Currency" xml:space="preserve"><value>Currency</value></data>
+  <data name="Per" xml:space="preserve"><value>Per</value></data>
+  <data name="PeriodHour" xml:space="preserve"><value>hour</value></data>
+  <data name="PeriodDay" xml:space="preserve"><value>day</value></data>
+  <data name="PeriodMonth" xml:space="preserve"><value>month</value></data>
+  <data name="PeriodYear" xml:space="preserve"><value>year</value></data>
+  <data name="FloorHint" xml:space="preserve"><value>Dropped when every salary in this currency and period tops out below it. Fill all three, or none.</value></data>
+  <data name="FootRejected" xml:space="preserve"><value>Nothing changed in the stored filters</value></data>
+  <data name="FootNoRules" xml:space="preserve"><value>No rules: every offer is ranked</value></data>
+  <data name="FootChecked" xml:space="preserve"><value>Checked against the next run</value></data>
+  <data name="SaveHardFilters" xml:space="preserve"><value>Save hard filters</value></data>
+  <data name="ErrorEmptyValue" xml:space="preserve"><value>A value between two commas is empty. Remove the extra comma.</value></data>
+  <data name="ErrorUnknownWorkMode" xml:space="preserve"><value>Unknown work mode. Use remote, hybrid, office or on-site.</value></data>
+  <data name="ErrorPartialSalaryFloor" xml:space="preserve"><value>Fill in amount, currency and period, or leave all three blank.</value></data>
+  <data name="ErrorSalaryAmount" xml:space="preserve"><value>Amount is not a number of at least 0. Use digits and a dot, like 180.50.</value></data>
+  <data name="ErrorSalaryCurrency" xml:space="preserve"><value>Currency is not 3 letters, like PLN.</value></data>
+  <data name="ErrorSalaryPeriod" xml:space="preserve"><value>Period is not hour, day, month or year.</value></data>
+  <data name="UsageTitle" xml:space="preserve"><value>How the radar uses this</value></data>
+  <data name="FactPreferences" xml:space="preserve"><value>Preferences</value></data>
+  <data name="FactPreferencesText" xml:space="preserve"><value>Read by the ranking model with &lt;strong&gt;every offer&lt;/strong&gt;. They drop nothing.</value></data>
+  <data name="FactHardFiltersText" xml:space="preserve"><value>Applied &lt;strong&gt;first&lt;/strong&gt;. A matching offer is not scored and not shown.</value></data>
+  <data name="FactRunReport" xml:space="preserve"><value>Run report</value></data>
+  <data name="FactRunReportText" xml:space="preserve"><value>Each run counts the offers the filters dropped and lists their ids, nothing else.</value></data>
+  <data name="FactVersions" xml:space="preserve"><value>Versions</value></data>
+  <data name="FactVersionsText" xml:space="preserve"><value>Changing either one makes a new version. A run that already started keeps its version.</value></data>
+  <data name="FactPrivacy" xml:space="preserve"><value>Privacy</value></data>
+  <data name="FactPrivacyText" xml:space="preserve"><value>Stored in your database only. Never written to logs or traces.</value></data>
+</root>
