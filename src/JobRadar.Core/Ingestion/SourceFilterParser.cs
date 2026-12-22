@@ -121,10 +121,20 @@ public sealed class SourceFilterParser(IChatClient client, IPromptProvider promp
         BoardFields.TryGetValue(boardKind ?? string.Empty, out var fields) ? fields : [];
 
     /// <summary>Reads <paramref name="filterText"/> for a board of <paramref name="boardKind"/> (a <c>KindName</c>).</summary>
-    public async Task<SourceFilterResult> ParseAsync(string filterText, string boardKind, CancellationToken cancellationToken)
+    public Task<SourceFilterResult> ParseAsync(string filterText, string boardKind, CancellationToken cancellationToken) =>
+        TracedAsync(filterText, boardKind, FieldsOf(boardKind), cancellationToken);
+
+    /// <summary>
+    /// Reads <paramref name="filterText"/> with no board fields offered (#291), to confirm a new filter: no criterion of
+    /// a successful result carries a <see cref="BoardField"/>; one the model returns anyway is dropped.
+    /// </summary>
+    public Task<SourceFilterResult> ParseWithoutBoardFieldsAsync(string filterText, CancellationToken cancellationToken) =>
+        TracedAsync(filterText, string.Empty, null, cancellationToken);
+
+    private async Task<SourceFilterResult> TracedAsync(string filterText, string boardKind, IReadOnlyList<string>? fields, CancellationToken cancellationToken)
     {
         using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
-        var result = await RunAsync(filterText, boardKind, activity, cancellationToken).ConfigureAwait(false);
+        var result = await RunAsync(filterText, boardKind, fields, activity, cancellationToken).ConfigureAwait(false);
         activity?.SetTag(OutcomeTag, result.FailureReason ?? "success");
         activity?.SetTag("jobradar.source_filter.criteria", result.Criteria?.Criteria.Count ?? 0);
         activity?.SetTag("jobradar.source_filter.unusable", result.Unusable.Count);
@@ -137,7 +147,11 @@ public sealed class SourceFilterParser(IChatClient client, IPromptProvider promp
     }
 
     /// <summary>Validates <paramref name="answer"/> against the schema and the filter text.</summary>
-    public static SourceFilterResult ParseAnswer(string? answer, string filterText, string boardKind)
+    public static SourceFilterResult ParseAnswer(string? answer, string filterText, string boardKind) =>
+        ParseAnswer(answer, filterText, FieldsOf(boardKind));
+
+    /// <summary>Validates against <paramref name="fields"/>; null fields means none were offered and any is dropped.</summary>
+    private static SourceFilterResult ParseAnswer(string? answer, string filterText, IReadOnlyList<string>? fields)
     {
         ArgumentNullException.ThrowIfNull(filterText);
         if (string.IsNullOrWhiteSpace(answer))
@@ -164,7 +178,7 @@ public sealed class SourceFilterParser(IChatClient client, IPromptProvider promp
 
             try
             {
-                return Validate(document.RootElement, filterText, FieldsOf(boardKind));
+                return Validate(document.RootElement, filterText, fields);
             }
             catch (Exception exception) when (exception is InvalidOperationException or FormatException or ArgumentException or OutOfSchema)
             {
@@ -174,7 +188,7 @@ public sealed class SourceFilterParser(IChatClient client, IPromptProvider promp
         }
     }
 
-    private async Task<SourceFilterResult> RunAsync(string filterText, string boardKind, Activity? activity, CancellationToken cancellationToken)
+    private async Task<SourceFilterResult> RunAsync(string filterText, string boardKind, IReadOnlyList<string>? fields, Activity? activity, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(filterText))
         {
@@ -185,11 +199,11 @@ public sealed class SourceFilterParser(IChatClient client, IPromptProvider promp
         {
             var prompt = await prompts.GetAsync(EmbeddedPrompts.SourceFilter, cancellationToken).ConfigureAwait(false);
             prompt.SetTags(activity);
-            var input = JsonSerializer.Serialize(new { filter_text = filterText, board = boardKind, board_fields = FieldsOf(boardKind) });
+            var input = JsonSerializer.Serialize(new { filter_text = filterText, board = boardKind, board_fields = fields ?? [] });
             ChatMessage[] messages = [new(ChatRole.System, prompt.Text), new(ChatRole.User, input)];
             var options = new ChatOptions { ResponseFormat = ResponseFormat }.WithProfileData();
             var response = await client.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
-            return ParseAnswer(response.Text, filterText, boardKind);
+            return ParseAnswer(response.Text, filterText, fields);
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -202,7 +216,7 @@ public sealed class SourceFilterParser(IChatClient client, IPromptProvider promp
         }
     }
 
-    private static SourceFilterResult Validate(JsonElement root, string filterText, IReadOnlyList<string> fields)
+    private static SourceFilterResult Validate(JsonElement root, string filterText, IReadOnlyList<string>? fields)
     {
         var properties = Properties(root, required: ["criteria", "unusable"], optional: []);
         var criteriaElement = properties["criteria"];
@@ -234,7 +248,7 @@ public sealed class SourceFilterParser(IChatClient client, IPromptProvider promp
         return new SourceFilterResult(new SourceCriteria(criteria), unusable, null);
     }
 
-    private static SourceCriterion Criterion(JsonElement element, string id, IReadOnlyList<string> fields)
+    private static SourceCriterion Criterion(JsonElement element, string id, IReadOnlyList<string>? fields)
     {
         var properties = Properties(element, required: ["kind", "description"], optional: ["salary", "board_field"]);
         var kind = String(properties["kind"]) switch
@@ -252,7 +266,7 @@ public sealed class SourceFilterParser(IChatClient client, IPromptProvider promp
         var salary = properties.TryGetValue("salary", out var salaryElement) && salaryElement.ValueKind != JsonValueKind.Null
             ? Salary(salaryElement)
             : null;
-        var boardField = properties.TryGetValue("board_field", out var fieldElement) && fieldElement.ValueKind != JsonValueKind.Null
+        var boardField = fields is not null && properties.TryGetValue("board_field", out var fieldElement) && fieldElement.ValueKind != JsonValueKind.Null
             ? Field(fieldElement, fields)
             : null;
         return new SourceCriterion(id, kind, description, salary, boardField);
@@ -338,13 +352,16 @@ public sealed class SourceFilterParser(IChatClient client, IPromptProvider promp
 public static class SourceFilterServiceCollectionExtensions
 {
     /// <summary>
-    /// Adds <see cref="SourceFilterParser"/> over the keyed <see cref="LlmSteps.SourceFilter"/> chat client. Needs
+    /// Adds <see cref="SourceFilterParser"/> and <see cref="BoardFieldsStep"/> over the keyed <see cref="LlmSteps.SourceFilter"/> chat client. Needs
     /// AddJobRadarLlm and AddJobRadarPrompts.
     /// </summary>
     public static IServiceCollection AddJobRadarSourceFilter(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddSingleton(provider => new SourceFilterParser(
+            provider.GetRequiredKeyedService<IChatClient>(LlmSteps.SourceFilter),
+            provider.GetRequiredService<IPromptProvider>()));
+        services.TryAddSingleton(provider => new BoardFieldsStep(
             provider.GetRequiredKeyedService<IChatClient>(LlmSteps.SourceFilter),
             provider.GetRequiredService<IPromptProvider>()));
         return services;

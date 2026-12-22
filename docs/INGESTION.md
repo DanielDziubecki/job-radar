@@ -57,6 +57,12 @@ judged after fetching. Without such criteria the source reads the board's unfilt
 The adapters trust the board with the values they send: offers of a managed source are not checked again on the
 client. The post-deploy checklist below confirms the field names on staging.
 
+For one filter used on several boards (milestone M1), `BoardFieldsStep` works out a board's fields for the confirmed
+criteria with one call on the same `source-filter` step (prompt `board-fields`): it sends only the criteria and the
+board's field names and copies each valid answer onto the criterion with that id, so the criteria never change. On a
+failed call, a bad answer or a board with no field list it returns the criteria with no board fields and a fixed
+code on its `board-fields` span; those offers are judged after fetching.
+
 An existing justjoin.it or No Fluff Jobs row opens with its filter text and no criteria; saving it needs a check and a
 confirmation. **RSS / Atom** sources can no longer be added: older RSS rows stay listed with their address and can be
 enabled, disabled (**Enable** / **Disable**) or removed, but not edited.

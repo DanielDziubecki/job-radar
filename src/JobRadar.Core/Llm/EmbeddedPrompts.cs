@@ -46,9 +46,12 @@ public static class EmbeddedPrompts
     /// <summary>The source-filter prompt's name.</summary>
     public const string SourceFilter = "source-filter";
 
+    /// <summary>The board-fields prompt's name.</summary>
+    public const string BoardFields = "board-fields";
+
     /// <summary>Every prompt name, in upload order.</summary>
     public static IReadOnlyList<string> Names { get; } =
-        [Extraction, Ranking, Screening, Tailoring, MarketClassify, MarketFilters, MarketRerank, MarketAnswer, ApplicationHelper, GroundingJudge, SourceFilter];
+        [Extraction, Ranking, Screening, Tailoring, MarketClassify, MarketFilters, MarketRerank, MarketAnswer, ApplicationHelper, GroundingJudge, SourceFilter, BoardFields];
 
     /// <summary>The embedded text of <paramref name="name"/>.</summary>
     public static string Text(string name) => name switch
@@ -61,6 +64,7 @@ public static class EmbeddedPrompts
         ApplicationHelper => Grounding.ApplicationHelper.SystemPrompt,
         GroundingJudge => Grounding.GroundingEval.JudgePrompt,
         SourceFilter => SourceFilterParser.SystemPrompt,
+        BoardFields => BoardFieldsStep.SystemPrompt,
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown prompt name."),
     };
 }
