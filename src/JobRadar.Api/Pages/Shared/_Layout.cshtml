@@ -1,25 +1,31 @@
 @using JobRadar.Api.Auth
 @using JobRadar.Api.Styles
 @using JobRadar.Api.Pages.Digests
+@using System.Globalization
+@inject Microsoft.AspNetCore.Mvc.Localization.IViewLocalizer L
 @{
+    var lang = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "en" ? "en" : "pl";
+    // The switch returns to this page. A query carrying a capability (the signed rating link's token) is left out,
+    // so the token is never written into the page.
+    var returnUrl = Context.Request.Path.Value + (Context.Request.Query.ContainsKey("token") ? string.Empty : Context.Request.QueryString.Value);
     var nav = ViewData["Nav"] as DigestNav? ?? DigestNav.None;
     var signedIn = User.Identity?.IsAuthenticated == true && !(ViewData["HideSession"] is true);
     var email = User.FindFirst(OwnerAuthentication.EmailClaim)?.Value;
 }
 <!doctype html>
-<html lang="en">
+<html lang="@lang">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>@ViewData["Title"] · Job Radar</title>
+  <title>@L["TitleFormat", ViewData["Title"] ?? string.Empty]</title>
   <style>@Html.Raw(Stylesheets.All)</style>
 </head>
 <body>
-  <a class="skip" href="#main">Skip to content</a>
+  <a class="skip" href="#main">@L["SkipToContent"]</a>
 
   <header class="topbar">
     <div class="frame">
-      <a class="brand" href="/" aria-label="Job Radar, home">
+      <a class="brand" href="/" aria-label="@L["BrandLabel"]">
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
           <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
           <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
@@ -30,23 +36,34 @@
       </a>
       @if (signedIn)
       {
-        <nav class="topnav" aria-label="Main">
-          <a href="/digests/latest" aria-current="@(nav == DigestNav.Latest ? "page" : null)">Latest</a>
-          <a href="/digests" aria-current="@(nav == DigestNav.Archive ? "page" : null)">Archive</a>
-          <a href="/profile" aria-current="@(nav == DigestNav.Profile ? "page" : null)">Profile</a>
-          <a href="/cv" aria-current="@(nav == DigestNav.Cv ? "page" : null)">CV</a>
-          <a href="/material" aria-current="@(nav == DigestNav.Material ? "page" : null)">Material</a>
-          <a href="/sources" aria-current="@(nav == DigestNav.Sources ? "page" : null)">Sources</a>
-          <a href="/ask" aria-current="@(nav == DigestNav.Ask ? "page" : null)">Ask</a>
+        <nav class="topnav" aria-label="@L["NavLabel"]">
+          <a href="/digests/latest" aria-current="@(nav == DigestNav.Latest ? "page" : null)">@L["NavLatest"]</a>
+          <a href="/digests" aria-current="@(nav == DigestNav.Archive ? "page" : null)">@L["NavArchive"]</a>
+          <a href="/profile" aria-current="@(nav == DigestNav.Profile ? "page" : null)">@L["NavProfile"]</a>
+          <a href="/cv" aria-current="@(nav == DigestNav.Cv ? "page" : null)">@L["NavCv"]</a>
+          <a href="/material" aria-current="@(nav == DigestNav.Material ? "page" : null)">@L["NavMaterial"]</a>
+          <a href="/sources" aria-current="@(nav == DigestNav.Sources ? "page" : null)">@L["NavSources"]</a>
+          <a href="/ask" aria-current="@(nav == DigestNav.Ask ? "page" : null)">@L["NavAsk"]</a>
         </nav>
-        <div class="session">
-          <span class="who" title="Signed in as">@email</span>
-          <form method="post" action="/signout">
-            @Html.AntiForgeryToken()
-            <button class="btn btn-quiet" type="submit">Sign out</button>
-          </form>
-        </div>
       }
+      <div class="tools">
+        <form class="lang" method="post" action="/language" aria-label="@L["LanguageLabel"]">
+          @Html.AntiForgeryToken()
+          <input type="hidden" name="returnUrl" value="@returnUrl">
+          <button type="submit" name="language" value="pl" lang="pl" aria-pressed="@(lang == "pl" ? "true" : "false")" title="Polski">PL<span class="visually-hidden"> Polski</span></button>
+          <button type="submit" name="language" value="en" lang="en" aria-pressed="@(lang == "en" ? "true" : "false")" title="English">EN<span class="visually-hidden"> English</span></button>
+        </form>
+        @if (signedIn)
+        {
+          <div class="session">
+            <span class="who" title="@L["SignedInAs"]">@email</span>
+            <form method="post" action="/signout">
+              @Html.AntiForgeryToken()
+              <button class="btn btn-quiet" type="submit">@L["SignOut"]</button>
+            </form>
+          </div>
+        }
+      </div>
     </div>
   </header>
 
@@ -57,7 +74,7 @@
   </main>
 
   <footer>
-    <div class="frame">Job Radar · private, single owner</div>
+    <div class="frame">@L["Footer"]</div>
   </footer>
 </body>
 </html>

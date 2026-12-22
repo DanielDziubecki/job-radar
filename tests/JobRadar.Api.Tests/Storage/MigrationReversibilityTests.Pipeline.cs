@@ -249,7 +249,7 @@ public sealed partial class MigrationReversibilityTests
 
         await MigrateToAsync(connectionString, "AddSourceCriteria");
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(SourceCriteriaTables, await AllAppTablesAsync(connectionString));
         Assert.Equal(19, await HistoryCountAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryRowWithoutSourceCriteriaAsync(connectionString));
         var schemaAfter = await SchemaColumnsAsync(connectionString);
@@ -279,7 +279,7 @@ public sealed partial class MigrationReversibilityTests
 
         await MigrateToAsync(connectionString, "AddSourceCriteria");
 
-        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(SourceCriteriaTables, await AllAppTablesAsync(connectionString));
         Assert.Equal(19, await HistoryCountAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryRowWithoutSourceCriteriaAsync(connectionString));
         Assert.Equal(["null null", "null null"], await RowsAsync(connectionString,
