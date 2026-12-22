@@ -63,7 +63,8 @@ what I have seen, and has no archive of offers to answer market questions from.
 - Frontend: server-rendered Razor Pages inside `JobRadar.Api`; no separate frontend app.
 - A single owner signs in with Google; that one account is the only one allowed in.
 - Ingest new offers once a day from the sources the owner enables in `/sources` (justjoin.it, No Fluff
-  Jobs, public RSS/Atom feeds; see `docs/INGESTION.md`); store raw + normalized.
+  Jobs, public RSS/Atom feeds, and job boards added by their address; see `docs/INGESTION.md`); store raw +
+  normalized.
 - Structured extraction with an LLM into a typed record: title, company, seniority,
   contract types, salary ranges per contract (amount, currency, period), work mode,
   locations, required skills, nice-to-have skills, posted date, URL.
@@ -115,7 +116,9 @@ what I have seen, and has no archive of offers to answer market questions from.
 ## Not doing
 - No auto-applying or contacting recruiters on my behalf.
 - No LinkedIn or any source that requires login or forbids automated access.
-- No generic web-page ingestion (scraping arbitrary pages by URL); deferred.
+- No reading of pages that aren't job boards (arbitrary pages by URL), no boards behind a sign-in, and no
+  getting around bot protection (CAPTCHAs, anti-bot challenges). Job boards added by their address are allowed
+  (see Constraints → Source permission).
 - No multi-user SaaS or billing before M4 is proven for me; the only account is the single
   owner, who signs in with Google.
 - No mobile app; the digest is read in the web app.
@@ -133,8 +136,11 @@ what I have seen, and has no archive of offers to answer market questions from.
   enabling a source in `/sources`, the owner checks that its terms and robots.txt permit both **automated
   reading** and **storing** its offers (archive, RAG); being publicly reachable is not permission. A source
   that allows reading but not storing is not enabled. LinkedIn, any source that requires login and any
-  source that forbids automated access stay excluded (see "Not doing"). Generic web-page ingestion (any
-  page by URL, outside the supported board and feed kinds) stays deferred.
+  source that forbids automated access stay excluded (see "Not doing"). A job board added by its address in
+  `/sources` is allowed: at setup the app tries the board's public JSON API first, then an RSS/Atom feed, and
+  reads its HTML listing pages only when the board has neither. The daily run may open an offer's own page once
+  per new offer, within a cap per run. Still excluded: boards behind a sign-in, getting around bot protection
+  (for example CAPTCHAs or anti-bot challenges), and pages that aren't job boards (arbitrary pages by URL).
 - Privacy: my CV and profile never leave my infrastructure except in LLM calls; no CV data
   in logs or traces. Telemetry is content-free (exception types only, no framework values,
   parameters or bodies), and the `profile.md` redaction stays as a brake: tests prove a span
