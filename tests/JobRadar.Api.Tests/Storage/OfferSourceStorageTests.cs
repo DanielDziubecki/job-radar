@@ -745,4 +745,229 @@ public sealed class OfferSourceStorageTests(PostgresContainerFixture postgres) :
         Assert.Equal(added.Id, listed.Id);
         Assert.Equal(requestedAt, listed.RunRequestedAt);
     }
+
+    // ---- #263: a Board source's read plan (AC2–AC6) ----
+
+    private const string BoardUrl = "https://board.example.test/";
+    private const string PlanA = """{"method":"JsonApi","boardHost":"board.example.test","listingUrlTemplate":"https://board.example.test/api?page={page}","paging":{"start":1,"step":1,"maxPages":2},"items":{"itemsPath":"$.data","idPath":"$.id","urlPath":"$.url"},"searchOptions":[]}""";
+    private const string PlanAReordered = """
+        {
+          "searchOptions" : [ ],
+          "items" : { "urlPath" : "$.url", "idPath" : "$.id", "itemsPath" : "$.data" },
+          "paging" : { "maxPages" : 2, "step" : 1, "start" : 1 },
+          "listingUrlTemplate" : "https://board.example.test/api?page={page}",
+          "boardHost" : "board.example.test",
+          "method" : "JsonApi"
+        }
+        """;
+    private const string PlanB = """{"method":"Feed","boardHost":"board.example.test","listingUrlTemplate":"https://board.example.test/feed.xml","paging":{"start":1,"step":1,"maxPages":1},"searchOptions":[]}""";
+    private const string NotAPlan = """{"method":"JsonApi","boardHost":"board.example.test"}""";
+
+    public static TheoryData<string?> InvalidBoardPlans => new() { null, "{not json", NotAPlan };
+
+    [Theory]
+    [MemberData(nameof(InvalidBoardPlans))]
+    [Trait("Category", "Integration")]
+    public async Task AddingABoardWithoutAValidReadPlanThrowsNamingReadPlanAndInsertsNothing(string? readPlan)
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+                new OfferSourceStore(context).AddAsync("Board", OfferSource.BoardKind, BoardUrl, null, CriteriaA, readPlan, enabled: true, CancellationToken.None));
+            Assert.Equal("readPlan", error.ParamName);
+        }
+
+        await using var fresh = PostgresContainerFixture.NewContext(connectionString);
+        Assert.Empty(await new OfferSourceStore(fresh).ListAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AddingABoardThroughTheOverloadWithoutAPlanThrowsNamingReadPlanAndInsertsNothing()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+                new OfferSourceStore(context).AddAsync("Board", OfferSource.BoardKind, BoardUrl, null, enabled: true, CancellationToken.None));
+            Assert.Equal("readPlan", error.ParamName);
+        }
+
+        await using var fresh = PostgresContainerFixture.NewContext(connectionString);
+        Assert.Empty(await new OfferSourceStore(fresh).ListAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AddingAPlanToAnotherKindThrowsNamingReadPlanAndInsertsNothing()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+                new OfferSourceStore(context).AddAsync("Feed", OfferSource.RssKind, "https://example.test/feed", null, null, PlanA, enabled: true, CancellationToken.None));
+            Assert.Equal("readPlan", error.ParamName);
+        }
+
+        await using var fresh = PostgresContainerFixture.NewContext(connectionString);
+        Assert.Empty(await new OfferSourceStore(fresh).ListAsync(CancellationToken.None));
+    }
+
+    public static TheoryData<string, string?> InvalidBoardEdits => new()
+    {
+        { OfferSource.BoardKind, null },
+        { OfferSource.BoardKind, "{not json" },
+        { OfferSource.BoardKind, NotAPlan },
+        { OfferSource.RssKind, PlanA },
+    };
+
+    [Theory]
+    [MemberData(nameof(InvalidBoardEdits))]
+    [Trait("Category", "Integration")]
+    public async Task EditingABoardWithAnInvalidOrMisplacedPlanThrowsNamingReadPlanAndChangesNothing(string kind, string? readPlan)
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        var (id, key, runAt) = await AddBoardWithPlanAAndResultAsync(connectionString);
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+                new OfferSourceStore(context).EditAsync(id, "Board", kind, BoardUrl, null, CriteriaA, readPlan, enabled: true, CancellationToken.None));
+            Assert.Equal("readPlan", error.ParamName);
+        }
+
+        await AssertKeyStatusAndPlanAAsync(connectionString, key, runAt);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task EditingABoardToRssThroughTheEditWithoutAPlanThrowsNamingReadPlanAndChangesNothing()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        var (id, key, runAt) = await AddBoardWithPlanAAndResultAsync(connectionString);
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+                new OfferSourceStore(context).EditAsync(id, "Board", OfferSource.RssKind, "https://example.test/feed", null, enabled: true, CancellationToken.None));
+            Assert.Equal("readPlan", error.ParamName);
+        }
+
+        await AssertKeyStatusAndPlanAAsync(connectionString, key, runAt);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ChangingOnlyTheReadPlanGetsAFreshKeyResetsStatusAndKeepsTheOldArchive()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        var (id, oldKey, _) = await AddBoardWithPlanAAndResultAsync(connectionString, OfferSourceFetchStatus.Failed, "http_error");
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await SeedArchiveAsync(context, oldKey);
+        }
+
+        var before = await ArchiveSnapshotAsync(connectionString, oldKey);
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            Assert.True(await new OfferSourceStore(context).EditAsync(id, "Board", OfferSource.BoardKind, BoardUrl, null, CriteriaA, PlanB, enabled: true, CancellationToken.None));
+        }
+
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var row = Assert.Single(await new OfferSourceStore(fresh).ListAsync(CancellationToken.None));
+            Assert.Equal(id, row.Id);
+            Assert.NotEqual(oldKey, row.ArchiveKey);
+            Assert.Matches("^src-[0-9a-f]{12}$", row.ArchiveKey);
+            Assert.True(SameJson(PlanB, row.ReadPlan));
+            Assert.Null(row.LastRunAt);
+            Assert.Null(row.LastStatus);
+            Assert.Null(row.OffersRead);
+            Assert.Null(row.FailureReason);
+        }
+
+        Assert.Equal(before, await ArchiveSnapshotAsync(connectionString, oldKey));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task EditingWithAReorderedSamePlanKeepsTheKeyStatusAndPlan()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        var (id, key, runAt) = await AddBoardWithPlanAAndResultAsync(connectionString);
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            Assert.True(await new OfferSourceStore(context).EditAsync(id, "Board", OfferSource.BoardKind, BoardUrl, null, CriteriaA, PlanAReordered, enabled: true, CancellationToken.None));
+        }
+
+        await AssertKeyStatusAndPlanAAsync(connectionString, key, runAt);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task EditingABoardWithoutAPlanKeepsThePlan()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        var (id, key, runAt) = await AddBoardWithPlanAAndResultAsync(connectionString);
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            Assert.True(await new OfferSourceStore(context).EditAsync(id, "Board", OfferSource.BoardKind, BoardUrl, null, CriteriaA, enabled: true, CancellationToken.None));
+        }
+
+        await AssertKeyStatusAndPlanAAsync(connectionString, key, runAt);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ABoardAddedWithAPlanReadsItBackFromAFreshContext()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        long id;
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var store = new OfferSourceStore(context);
+            id = (await store.AddAsync("Board", OfferSource.BoardKind, BoardUrl, null, CriteriaA, PlanAReordered, enabled: true, CancellationToken.None)).Id;
+            await store.AddAsync("Feed", OfferSource.RssKind, "https://example.test/feed", null, enabled: true, CancellationToken.None);
+        }
+
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var store = new OfferSourceStore(fresh);
+            var rows = await store.ListAsync(CancellationToken.None);
+            Assert.Equal(2, rows.Count);
+            Assert.Equal(OfferSource.BoardKind, rows[0].Kind);
+            Assert.True(SameJson(PlanA, rows[0].ReadPlan));
+            Assert.True(SameJson(CriteriaA, rows[0].Criteria));
+            Assert.Null(rows[1].ReadPlan);
+            Assert.True(SameJson(PlanA, (await store.FindAsync(id, CancellationToken.None))!.ReadPlan));
+        }
+    }
+
+    private static async Task<(long Id, string Key, DateTimeOffset RunAt)> AddBoardWithPlanAAndResultAsync(
+        string connectionString, OfferSourceFetchStatus status = OfferSourceFetchStatus.Succeeded, string? failureReason = null)
+    {
+        var runAt = new DateTimeOffset(2026, 12, 26, 9, 0, 0, TimeSpan.Zero);
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        var store = new OfferSourceStore(context);
+        var added = await store.AddAsync("Board", OfferSource.BoardKind, BoardUrl, null, CriteriaA, PlanA, enabled: true, CancellationToken.None);
+        await store.RecordFetchResultAsync(added.ArchiveKey, new OfferSourceFetchResult(runAt, status, 4, failureReason), CancellationToken.None);
+        return (added.Id, added.ArchiveKey, runAt);
+    }
+
+    private static async Task AssertKeyStatusAndPlanAAsync(string connectionString, string key, DateTimeOffset runAt)
+    {
+        await using var fresh = PostgresContainerFixture.NewContext(connectionString);
+        var row = Assert.Single(await new OfferSourceStore(fresh).ListAsync(CancellationToken.None));
+        Assert.Equal(key, row.ArchiveKey);
+        Assert.Equal(OfferSource.BoardKind, row.Kind);
+        Assert.Equal(runAt, row.LastRunAt);
+        Assert.Equal(OfferSourceFetchStatus.Succeeded, row.LastStatus);
+        Assert.Equal(4, row.OffersRead);
+        Assert.Null(row.FailureReason);
+        Assert.True(SameJson(PlanA, row.ReadPlan));
+    }
 }
