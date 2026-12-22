@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Najnowszy przegląd · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="digest.css">
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, strona główna">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Główna">
+        <a href="/digests/latest" aria-current="page">Najnowsze</a>
+        <a href="/digests">Archiwum</a>
+        <a href="/profile">Profil</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Materiały</a>
+        <a href="/sources">Źródła</a>
+        <a href="/ask">Zapytaj</a>
+      </nav>
+      <div class="tools">
+        <form class="lang" method="post" action="/language" aria-label="Język">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <input type="hidden" name="returnUrl" value="/digests/latest">
+          <button type="submit" name="language" value="pl" lang="pl" aria-pressed="true" title="Polski">PL<span class="visually-hidden"> Polski</span></button>
+          <button type="submit" name="language" value="en" lang="en" aria-pressed="false" title="English">EN<span class="visually-hidden"> English</span></button>
+        </form>
+        <div class="session">
+          <span class="who" title="Zalogowano jako">owner.demo@example.test</span>
+          <form method="post" action="/signout">
+            <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+            <button class="btn btn-quiet" type="submit">Wyloguj</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <!-- _NothingPublished: the same partial on /digests, with the eyebrow "Archiwum · Jeszcze nic". -->
+      <div>
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Najnowszy przegląd · Jeszcze nic</p>
+        <h1>Radar działa. <em>Jeszcze nic nie opublikowano.</em></h1>
+        <p class="lead">Nie opublikowano jeszcze żadnego przeglądu. Pierwszy pojawi się tutaj po najbliższym dziennym przebiegu, do 07:00.</p>
+
+        <section class="panel" aria-labelledby="empty-title">
+          <span class="panel-label">Czego się spodziewać</span>
+          <h2 id="empty-title">Każdego ranka krótka, uszeregowana lista.</h2>
+          <p>Każda oferta ma firmę, wynagrodzenie, link do ogłoszenia, akapit o tym, dlaczego pasuje, i braki do uzupełnienia. Wcześniejsze przeglądy zostają w archiwum dokładnie takie, jak je opublikowano.</p>
+        </section>
+      </div>
+
+      <div class="radar" aria-hidden="true">
+        <svg viewBox="0 0 400 400" focusable="false">
+          <circle class="ring-faint" cx="200" cy="200" r="196"/>
+          <circle class="ring" cx="200" cy="200" r="150"/>
+          <circle class="ring-faint" cx="200" cy="200" r="104"/>
+          <circle class="ring" cx="200" cy="200" r="58"/>
+          <line class="ring-faint" x1="4" y1="200" x2="396" y2="200"/>
+          <line class="ring-faint" x1="200" y1="4" x2="200" y2="396"/>
+          <path class="sweep" d="M200 200 L338 59 A196 196 0 0 1 393 165 Z"/>
+          <line class="beam" x1="200" y1="200" x2="338" y2="59"/>
+          <circle class="blip-dim" cx="200" cy="200" r="4"/>
+        </svg>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · prywatny, jeden właściciel</div>
+  </footer>
+</body>
+</html>

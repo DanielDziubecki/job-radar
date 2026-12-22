@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Linki do ocen · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="digest.css">
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, strona główna">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Główna">
+        <a href="/digests/latest">Najnowsze</a>
+        <a href="/digests">Archiwum</a>
+        <a href="/profile">Profil</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Materiały</a>
+        <a href="/sources">Źródła</a>
+        <a href="/ask">Zapytaj</a>
+      </nav>
+      <div class="tools">
+        <form class="lang" method="post" action="/language" aria-label="Język">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <input type="hidden" name="returnUrl" value="/digest/feedback?token=demo">
+          <button type="submit" name="language" value="pl" lang="pl" aria-pressed="true" title="Polski">PL<span class="visually-hidden"> Polski</span></button>
+          <button type="submit" name="language" value="en" lang="en" aria-pressed="false" title="English">EN<span class="visually-hidden"> English</span></button>
+        </form>
+        <div class="session">
+          <span class="who" title="Zalogowano jako">owner.demo@example.test</span>
+          <form method="post" action="/signout">
+            <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+            <button class="btn btn-quiet" type="submit">Wyloguj</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Link do oceny · Czeka na Ciebie</p>
+        <h1>Twoje <em>👍</em> nie jest jeszcze zapisane.</h1>
+        <p class="lead">Ten link pochodzi z przeglądu. Jego otwarcie niczego nie zmieniło. Potwierdź poniżej, a ocena zostanie zapisana, tak jakbyś dotknął 👍 w aplikacji.</p>
+
+        <div class="confirm">
+          <section class="panel" aria-labelledby="confirm-title">
+            <span class="panel-label">Ocena do zapisania</span>
+            <div class="confirm-vote">
+              <span class="confirm-glyph up" aria-hidden="true">👍</span>
+              <div>
+                <h2 id="confirm-title">Pasuje</h2>
+                <span class="note">Pozycja przeglądu #5201 · możesz ją później zmienić w przeglądzie</span>
+              </div>
+            </div>
+            <form class="confirm-form" method="post" action="/digests/items/5201/rating">
+              <input type="hidden" name="vote" value="up">
+              <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+              <div class="actions">
+                <button class="btn btn-primary" type="submit">Zapisz ocenę 👍</button>
+                <a class="btn btn-quiet" href="/digests/latest">Nie teraz</a>
+              </div>
+            </form>
+          </section>
+        </div>
+
+        <ol class="steps" aria-label="Dlaczego potwierdzenie">
+          <li>Skanery poczty i podglądy linków otwierają linki same, więc sam link nigdy niczego nie zapisuje.</li>
+          <li>Ocenę zapisuje dopiero Twoje kliknięcie przycisku powyżej, gdy jesteś zalogowany jako właściciel.</li>
+        </ol>
+      </div>
+
+      <div class="radar" aria-hidden="true">
+        <svg viewBox="0 0 400 400" focusable="false">
+          <circle class="ring-faint" cx="200" cy="200" r="196"/>
+          <circle class="ring" cx="200" cy="200" r="150"/>
+          <circle class="ring-faint" cx="200" cy="200" r="104"/>
+          <circle class="ring" cx="200" cy="200" r="58"/>
+          <line class="ring-faint" x1="4" y1="200" x2="396" y2="200"/>
+          <line class="ring-faint" x1="200" y1="4" x2="200" y2="396"/>
+          <path class="sweep" d="M200 200 L330 70 A184 184 0 0 1 384 200 Z"/>
+          <line class="beam" x1="200" y1="200" x2="330" y2="70"/>
+          <circle class="blip-dim" cx="200" cy="200" r="4"/>
+          <circle class="blip" cx="318" cy="128" r="5"/>
+          <circle class="blip-dim" cx="120" cy="262" r="3"/>
+        </svg>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · prywatny, jeden właściciel</div>
+  </footer>
+</body>
+</html>
