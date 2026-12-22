@@ -1,0 +1,198 @@
+/* /ask as it is in src/JobRadar.Api/Styles/site.css (#125, #130). Tokens only.
+   New for #235: only the three small rules at the end marked "#235", for the longer Polish texts. */
+
+.ask { margin-top: var(--space-xl); }
+.ask .panel { margin-top: 0; }
+.ask .field { min-height: calc(var(--space-xxxl) + var(--space-xl)); }
+
+.answer { margin-top: var(--space-xxl); }
+.answer-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  margin: 0 0 var(--space-lg);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+.answer-head::after { content: ""; flex: 1; border-top: var(--space-hair) solid var(--color-line-strong); }
+.answer-text {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: var(--font-size-lead);
+  line-height: var(--line-height-body);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+.answer h2 {
+  margin: var(--space-xl) 0 var(--space-md);
+  font-family: var(--font-mono);
+  font-weight: var(--font-weight-regular);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+
+.sources { list-style: none; margin: 0; padding: 0; counter-reset: source; }
+.sources li {
+  counter-increment: source;
+  display: grid;
+  grid-template-columns: var(--space-xl) minmax(0, 1fr);
+  gap: var(--space-md);
+  padding: var(--space-md) 0;
+  border-top: var(--space-hair) solid var(--color-line);
+}
+.sources li:last-child { border-bottom: var(--space-hair) solid var(--color-line); }
+.sources li::before {
+  content: counter(source, decimal-leading-zero);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-small);
+  color: var(--color-accent);
+}
+.source-title { color: var(--color-ink); overflow-wrap: anywhere; }
+a.source-title { color: var(--color-ink); text-decoration-color: var(--color-accent); }
+a.source-title:hover { color: var(--color-accent-strong); }
+.source-url {
+  display: block;
+  margin-top: var(--space-xs);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  color: var(--color-muted);
+  overflow-wrap: anywhere;
+}
+.sources li.unlinked::before { color: var(--color-muted); }
+.sources li.unlinked .source-title { color: var(--color-ink-soft); }
+.unlinked-tag {
+  display: inline-block;
+  margin-left: var(--space-sm);
+  padding: 0 var(--space-sm);
+  border: var(--space-hair) dashed var(--color-line-strong);
+  border-radius: var(--radius-pill);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  color: var(--color-muted);
+  white-space: nowrap;
+}
+
+.result { margin: 0; }
+.result + .result { margin-top: var(--space-lg); }
+.result-scroll {
+  overflow-x: auto;
+  background: var(--color-surface);
+  border: var(--space-hair) solid var(--color-line);
+  border-radius: var(--radius-md);
+}
+.result table { width: 100%; border-collapse: collapse; font-size: var(--font-size-small); }
+.result caption {
+  padding: var(--space-md) var(--space-lg);
+  text-align: left;
+  font-family: var(--font-serif);
+  font-size: var(--font-size-lead);
+  line-height: var(--line-height-tight);
+  color: var(--color-ink);
+  border-bottom: var(--space-hair) solid var(--color-line);
+}
+.result th, .result td { padding: var(--space-sm) var(--space-lg); text-align: left; white-space: nowrap; }
+.result th {
+  font-family: var(--font-mono);
+  font-weight: var(--font-weight-regular);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+  border-bottom: var(--space-hair) solid var(--color-line-strong);
+}
+.result td { font-family: var(--font-mono); color: var(--color-ink); border-top: var(--space-hair) solid var(--color-line); }
+.result tbody tr:first-child td { border-top: 0; }
+.result td:first-child { font-family: var(--font-sans); color: var(--color-ink); }
+
+.nodata {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-lg);
+  align-items: start;
+  padding: var(--space-lg);
+  border: var(--space-hair) dashed var(--color-line-strong);
+  border-radius: var(--radius-md);
+}
+.nodata svg { width: var(--space-xxl); height: var(--space-xxl); color: var(--color-line-strong); }
+.nodata svg .blip-dim { fill: var(--color-muted); }
+.nodata h2 {
+  margin: 0 0 var(--space-sm);
+  font-family: var(--font-serif);
+  font-size: var(--font-size-title);
+  font-weight: var(--font-weight-regular);
+  letter-spacing: normal;
+  text-transform: none;
+  line-height: var(--line-height-tight);
+  color: var(--color-ink);
+}
+.nodata p { margin: 0; color: var(--color-ink-soft); }
+
+.failure {
+  margin-top: var(--space-xl);
+  padding: var(--space-lg);
+  gap: var(--space-lg);
+  border-left: var(--space-xs) solid var(--color-stop);
+}
+.failure svg { width: var(--space-xl); height: var(--space-xl); margin-top: 0; }
+.failure-body { min-width: 0; }
+.failure-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-weight: var(--font-weight-regular);
+  font-size: var(--font-size-lead);
+  line-height: var(--line-height-tight);
+  color: var(--color-ink);
+}
+.failure .failure-text { margin: var(--space-sm) 0 0; color: var(--color-ink-soft); }
+.failure-type {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+  margin: var(--space-md) 0 0;
+  padding-top: var(--space-md);
+  border-top: var(--space-hair) dashed var(--color-line-strong);
+}
+.failure-type dt {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+.failure-type dd { margin: 0; min-width: 0; }
+.failure-type code {
+  display: inline-block;
+  padding: 0 var(--space-sm);
+  border: var(--space-hair) solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-field);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  line-height: var(--line-height-body);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+/* #235: Polish runs longer. The eyebrow may wrap onto two lines on a phone ("Zapytaj · Za mało danych"),
+   the "1 000" group never splits at its non-breaking space, and the heading's two halves break cleanly. */
+.eyebrow { flex-wrap: wrap; }
+.count strong, .count .num { white-space: nowrap; }
+h1 { overflow-wrap: break-word; hyphens: manual; }
+
+@media (max-width: 720px) {
+  .answer { margin-top: var(--space-xl); }
+  .answer-text { font-size: var(--font-size-body); }
+  .result caption { font-size: var(--font-size-body); padding: var(--space-md); }
+  .result th, .result td { padding: var(--space-sm) var(--space-md); }
+  .nodata { grid-template-columns: minmax(0, 1fr); gap: var(--space-md); padding: var(--space-md); }
+  .nodata h2 { font-size: var(--font-size-lead); }
+  .failure { padding: var(--space-md); gap: var(--space-md); }
+  .failure svg { width: var(--space-lg); height: var(--space-lg); }
+  .failure-title { font-size: var(--font-size-body); font-weight: var(--font-weight-medium); }
+}
