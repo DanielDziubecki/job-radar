@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Przegląd · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="digest.css">
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, strona główna">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Główna">
+        <a href="/digests/latest">Najnowsze</a>
+        <a href="/digests" aria-current="page">Archiwum</a>
+        <a href="/profile">Profil</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Materiały</a>
+        <a href="/sources">Źródła</a>
+        <a href="/ask">Zapytaj</a>
+      </nav>
+      <div class="tools">
+        <form class="lang" method="post" action="/language" aria-label="Język">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <input type="hidden" name="returnUrl" value="/digests/127">
+          <button type="submit" name="language" value="pl" lang="pl" aria-pressed="true" title="Polski">PL<span class="visually-hidden"> Polski</span></button>
+          <button type="submit" name="language" value="en" lang="en" aria-pressed="false" title="English">EN<span class="visually-hidden"> English</span></button>
+        </form>
+        <div class="session">
+          <span class="who" title="Zalogowano jako">owner.demo@example.test</span>
+          <form method="post" action="/signout">
+            <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+            <button class="btn btn-quiet" type="submit">Wyloguj</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <a class="back" href="/digests">← Wszystkie przeglądy</a>
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Przegląd #127 · brak ofert</p>
+        <h1>czwartek, <em>17 grudnia</em></h1>
+        <ul class="digest-meta">
+          <li>Opublikowano 06:52</li>
+          <li>Godziny w strefie Europe/Warsaw</li>
+        </ul>
+
+        <section class="panel" aria-labelledby="empty-title">
+          <span class="panel-label">Spokojny poranek</span>
+          <h2 id="empty-title">Dziś żadna nowa oferta nie pasuje do Twojego profilu.</h2>
+          <p>Przebieg się zakończył i sprawdził każdą nową ofertę; żadna nie przeszła Twoich twardych filtrów i rankingu.</p>
+          <div class="actions">
+            <a class="btn btn-quiet" href="/digests">Wcześniejsze przeglądy</a>
+          </div>
+        </section>
+      </div>
+
+      <div class="radar" aria-hidden="true">
+        <svg viewBox="0 0 400 400" focusable="false">
+          <circle class="ring-faint" cx="200" cy="200" r="196"/>
+          <circle class="ring" cx="200" cy="200" r="150"/>
+          <circle class="ring-faint" cx="200" cy="200" r="104"/>
+          <circle class="ring" cx="200" cy="200" r="58"/>
+          <line class="ring-faint" x1="4" y1="200" x2="396" y2="200"/>
+          <line class="ring-faint" x1="200" y1="4" x2="200" y2="396"/>
+          <path class="sweep" d="M200 200 L338 59 A196 196 0 0 1 393 165 Z"/>
+          <line class="beam" x1="200" y1="200" x2="338" y2="59"/>
+          <circle class="blip-dim" cx="200" cy="200" r="4"/>
+        </svg>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · prywatny, jeden właściciel</div>
+  </footer>
+</body>
+</html>
