@@ -15,6 +15,8 @@ manages the sources on `/sources`: justjoin.it, No Fluff Jobs, or an RSS or Atom
 ## How to get there
 - Stages in order: `DailyPipeline.cs`. The schedule: `PipelineHostedService.cs`. A manual run: `RunPipelineCommand.cs`.
 - One adapter per kind in `src/JobRadar.Core/Ingestion`. Every HTTP adapter fetches through `PublicSourceFetcher`.
+- A plain-text board filter becomes `SourceCriteria` through `SourceFilterParser` (the `source-filter` LLM step, ZDR);
+  it returns criteria plus the unusable parts, or a fixed failure code. Tests: `SourceFilterParserTests`.
 
 | | Scheduled run | `run-pipeline` |
 | --- | --- | --- |
