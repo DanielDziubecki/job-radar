@@ -16,7 +16,8 @@ backup, `Down` and restore is in [runbooks/database-rollback.md](runbooks/databa
 | `digests` | One row per composed digest, empty ones included, with the profile version whose scores it used. |
 | `digest_items` | One row per offer a digest listed, with its publication snapshot and optional `criteria_marks` (jsonb: an array of the marks shown, such as `uncertain: B2B` or `not checked`; `[]` when none; null for items recorded before the marks). The 👍/👎 link tokens carry its `id`. An offer listed in a digest cannot be deleted. |
 | `digest_feedback` | The current 👍/👎 vote of a digest item. Personal data: never logged. |
-| `cost_approvals` | One row per approval `cost-project` recorded, valid for 30 days. Nothing private. |
+| `cost_approvals` | One row per approval `cost-project` recorded, valid for 30 days, with the application helper's monthly submit allowance (`application_helper_submits_per_month`, null when the projection had no helper step). Nothing private. |
+| `application_helper_submits` | One row per counted application helper submit: an `id` and its UTC `submitted_at` (indexed), nothing else. Nothing private. |
 | `owner_profile` | The owner's profile, at most one row. Personal data: never logged. |
 | `owner_cv` | The owner's current CV, at most one row: the file and its extracted text. `upload_id` is fresh for every accepted upload, even of identical bytes. Private data: never logged. |
 | `owner_material` | The owner's projects and notes, one row per item. Private data: never logged. |
@@ -128,6 +129,17 @@ environment whose `assumptions_hash` equals the hash of the current settings and
 future; changing a model, a limit, a retry count, a price declaration, a volume or `Llm:BaseUrl` makes it invalid.
 Rows are never updated or deleted by the app. They hold no personal data and can always be recreated by running
 `cost-project` again.
+
+### Application helper submits: `application_helper_submits` and `cost_approvals.application_helper_submits_per_month`
+
+`cost-project` stores the approved monthly helper allowance on the approval; rows recorded before
+`AddApplicationHelperSubmits` keep null. A POST of `/offers/{id}/application`, once the guard, schema and offer checks
+pass, takes in one transaction under a `pg_advisory_xact_lock` the allowance of the newest unexpired approval of its
+environment with a non-null allowance (`CostApprovals.FindApplicationHelperAllowanceAsync`, the hash is not matched)
+and counts the rows whose `submitted_at` is later than now minus 31 days. Below the allowance it inserts one row and
+commits before the model call, so a failed call still counts; otherwise it inserts nothing and calls no model. Rows are
+never updated or deleted by the app; older rows just stop counting. Down of `AddApplicationHelperSubmits` drops only the
+table and the column.
 
 ## The owner's profile: `owner_profile`
 
