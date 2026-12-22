@@ -41,6 +41,10 @@ what I have seen, and has no archive of offers to answer market questions from.
 ## Scope by milestone
 
 ### M0 — Data access spike (time-boxed, 1 week)
+> **Superseded as the source-selection gate** (M1 offer sources, #171): sources are no longer cleared by
+> this research or by `docs/DATA_SOURCES.md` before use. The owner chooses and enables sources in `/sources`
+> and is responsible for checking each one first (see "Source permission" under Constraints). The source
+> bullets below are kept as the checklist of what to look at; the model, ZDR and Langfuse work is unchanged.
 - For each candidate source (justjoin.it, No Fluff Jobs, optionally others), find out:
   official API or feed (e.g. RSS), terms of service on automated access, robots.txt,
   rate limits, which fields are available (description, salary, skills, dates).
@@ -58,7 +62,8 @@ what I have seen, and has no archive of offers to answer market questions from.
 - .NET 10 solution: worker service (scheduled ingestion), API, Postgres.
 - Frontend: server-rendered Razor Pages inside `JobRadar.Api`; no separate frontend app.
 - A single owner signs in with Google; that one account is the only one allowed in.
-- Ingest new offers once a day from the approved source(s); store raw + normalized.
+- Ingest new offers once a day from the sources the owner enables in `/sources` (justjoin.it, No Fluff
+  Jobs, public RSS/Atom feeds; see `docs/INGESTION.md`); store raw + normalized.
 - Structured extraction with an LLM into a typed record: title, company, seniority,
   contract types, salary ranges per contract (amount, currency, period), work mode,
   locations, required skills, nice-to-have skills, posted date, URL.
@@ -81,7 +86,7 @@ what I have seen, and has no archive of offers to answer market questions from.
 - 👍/👎 feedback from the digest; stored as Langfuse scores and in the database.
 - Eval sets: (a) extraction — 100 offers with hand-checked fields; (b) ranking — my
   labelled offers. Both live in the private `job-radar-evals` repo, never in this one: the
-  labels are personal, the offers may not be republishable (M0), and an agent that can read
+  labels are personal, the offers may not be republishable (see "Source permission"), and an agent that can read
   the answer key learns to pass it instead of doing the task.
 - Evals run in CI on prompt/model changes, safely: a workflow from `main` (not from the PR)
   reads the changed prompt files as data, checks out `job-radar-evals` and calls OpenRouter
@@ -110,6 +115,7 @@ what I have seen, and has no archive of offers to answer market questions from.
 ## Not doing
 - No auto-applying or contacting recruiters on my behalf.
 - No LinkedIn or any source that requires login or forbids automated access.
+- No generic web-page ingestion (scraping arbitrary pages by URL); deferred.
 - No multi-user SaaS or billing before M4 is proven for me; the only account is the single
   owner, who signs in with Google.
 - No mobile app; the digest is read in the web app.
@@ -122,7 +128,13 @@ what I have seen, and has no archive of offers to answer market questions from.
 - Hosting: Railway (see `docs/RAILWAY.md`): Postgres, the worker and the API, each in a
   `staging` and a `production` environment. Langfuse hosting: see open question 1.
 - Ingestion cadence: at most a few times a day per source, polite rate limits, identifiable
-  user agent; follow each source's terms as decided in M0.
+  user agent; follow each source's terms as the owner verified them before enabling it.
+- Source permission: the owner decides which sources the app reads and is responsible for it. Before
+  enabling a source in `/sources`, the owner checks that its terms and robots.txt permit both **automated
+  reading** and **storing** its offers (archive, RAG); being publicly reachable is not permission. A source
+  that allows reading but not storing is not enabled. LinkedIn, any source that requires login and any
+  source that forbids automated access stay excluded (see "Not doing"). Generic web-page ingestion (any
+  page by URL, outside the supported board and feed kinds) stays deferred.
 - Privacy: my CV and profile never leave my infrastructure except in LLM calls; no CV data
   in logs or traces. Telemetry is content-free (exception types only, no framework values,
   parameters or bodies), and the `profile.md` redaction stays as a brake: tests prove a span
@@ -168,7 +180,7 @@ This repository is public. Nothing personal is committed to it, not even as an e
   OpenRouter key or any production secret (factory ADR-005); their own model access is the
   factory's.
 - Job boards are **not** on the sandbox allowlist. Ingestion and extraction are tested with
-  recorded fixtures (only from sources whose terms allow storing them, M0) and fake LLM
+  recorded fixtures (synthetic, or only from sources whose terms allow storing and copying them; see "Source permission") and fake LLM
   clients; live calls happen only in the deployed app and in the eval workflow.
 - Risk areas, always `risk:high`: database migrations, prompts (`**/Prompts/**`), PII
   redaction (`**/Redaction/**`), ingestion from external sources (`**/Ingestion/**`), CI and
@@ -191,7 +203,7 @@ Every bug fix starts with a failing test; every prompt change runs the eval sets
 ## Product decisions (2026-12-02)
 | # | Decision |
 | --- | --- |
-| D2 | Data sources are decided by the M0 research, done in a separate session; results go to `docs/DATA_SOURCES.md`. |
+| D2 | ~~Data sources are decided by the M0 research, done in a separate session; results go to `docs/DATA_SOURCES.md`.~~ Superseded (M1 offer sources, #171): the owner chooses sources in `/sources` after verifying that automated reading and storage are permitted (Constraints → Source permission); no wait for M0 or `docs/DATA_SOURCES.md`. |
 | D3 | Observability and evals: **Langfuse** (traces, scores, datasets, experiments). |
 | D4 | Prompt versions: **Langfuse prompt management**. The app caches prompts and falls back to a repo copy if Langfuse is unreachable; CI evals pin a prompt version. |
 | D5 | Budget: 30 USD/month for LLM usage is accepted. Measure real cost in M1 and revisit. |
@@ -216,5 +228,6 @@ Every bug fix starts with a failing test; every prompt change runs the eval sets
 - Encryption of private data at rest; production private data stays locked until it ships.
 
 ## Blocked
-- Source settings (which job boards to read, in the app): blocked pending M0, until a source is
-  cleared.
+- ~~Source settings (which job boards to read, in the app): blocked pending M0, until a source is
+  cleared.~~ Superseded: source settings ship in `/sources` (M1 offer sources); the owner verifies each
+  source's permission before enabling it (Constraints → Source permission).
