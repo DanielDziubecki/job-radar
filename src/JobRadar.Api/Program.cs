@@ -7,6 +7,7 @@ using JobRadar.Core.Database;
 using JobRadar.Core.Digest;
 using JobRadar.Core.Grounding;
 using JobRadar.Core.Health;
+using JobRadar.Core.Ingestion;
 using JobRadar.Core.Market;
 using JobRadar.Core.Pipeline;
 using JobRadar.Core.PrivateData;
@@ -38,6 +39,8 @@ builder.Services.AddJobRadarMarketQuestions(builder.Configuration);
 // /offers/{id}/application: the grounded application helper (#140). Its LLM clients and prompts come from
 // AddJobRadarMarketQuestions above, which calls AddJobRadarLlm and AddJobRadarPrompts (both TryAdd-safe).
 builder.Services.AddJobRadarApplicationHelper();
+// /sources 'Check filter': the source-filter step (#238) over the same LLM clients and prompts.
+builder.Services.AddJobRadarSourceFilter();
 builder.Services.AddOwnerAuthentication(builder.Configuration);
 // The language: pl-PL (default) or en-GB, from app_settings for the owner and a cookie for anyone else.
 builder.Services.AddAppLocalization();

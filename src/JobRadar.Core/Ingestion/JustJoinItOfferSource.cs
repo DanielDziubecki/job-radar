@@ -7,7 +7,8 @@ namespace JobRadar.Core.Ingestion;
 /// <summary>Reads public offers from the justjoin.it search API.</summary>
 public sealed class JustJoinItOfferSource : IOfferSource
 {
-    private const string SearchEndpoint = "https://justjoin.it/api/offers/search";
+    /// <summary>The board's search endpoint; a managed source of this kind stores it as its URL.</summary>
+    public const string SearchEndpoint = "https://justjoin.it/api/offers/search";
     private const int PageSize = 100;
     private const int MaxPages = 20;
     private readonly Func<OfferSourceSettings, IPublicSourceFetcher> _createFetcher;
