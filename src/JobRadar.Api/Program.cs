@@ -29,6 +29,8 @@ builder.Services.AddJobRadarPrivateDataGuard();
 builder.Services.TryAddSingleton(TimeProvider.System);
 // /cv and POST /profile/cv: the in-process text extractor and the one-upload-at-a-time gate.
 builder.Services.AddCvUpload();
+// GET /cv/offers/{offerId}/versions/{uploadId}/download: a Ready CV version rendered as a PDF on demand.
+builder.Services.AddCvDownload();
 // /ask: the walking-skeleton question service, always NotEnoughData until the real workflow lands.
 builder.Services.AddJobRadarMarketQuestions();
 builder.Services.AddOwnerAuthentication(builder.Configuration);
@@ -85,6 +87,7 @@ app.MapGet(
     .AllowAnonymous();
 app.MapPost(OwnerAuthentication.SignOutPath, OwnerAuthentication.SignOutAsync);
 app.MapCvUpload();
+app.MapCvDownload();
 app.MapRating();
 app.MapRazorPages();
 
