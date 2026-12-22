@@ -3,14 +3,16 @@ area: sources-pipeline
 code: [src/JobRadar.Core/Ingestion, src/JobRadar.Core/Pipeline/DailyPipeline.cs, src/JobRadar.Worker/Pipeline, src/JobRadar.Worker/RunPipelineCommand.cs, src/JobRadar.Core/Storage/OfferSourceStore.cs, src/JobRadar.Api/Pages/Sources.cshtml.cs]
 tests: [tests/JobRadar.Worker.Tests/Pipeline/SourcesRoundTripTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunPipelineCommandTests.cs, tests/JobRadar.Worker.Tests/Pipeline/SchedulerGateTests.cs]
 docs: [docs/INGESTION.md, docs/DATABASE.md, docs/runbooks/railway.md]
-tickets: [72, 163, 168, 169, 170]
+tickets: [72, 163, 168, 169, 170, 240]
 verified: 2026-12-22
 ---
 # Sources and the daily pipeline
 
 ## Role
 Once a day the worker fetches offers, extracts them, removes duplicates, ranks them and publishes a digest. The owner
-manages the sources on `/sources`: justjoin.it, No Fluff Jobs, or an RSS or Atom feed.
+manages the sources on `/sources`: a website (justjoin.it or No Fluff Jobs), a name and a plain-text filter that
+'Check filter' reads into criteria and the owner confirms before it is saved. Older RSS / Atom rows can only be
+listed, toggled (`?handler=Toggle`) or removed.
 
 ## How to get there
 - Stages in order: `DailyPipeline.cs`. The schedule: `PipelineHostedService.cs`. A manual run: `RunPipelineCommand.cs`.
@@ -26,11 +28,13 @@ manages the sources on `/sources`: justjoin.it, No Fluff Jobs, or an RSS or Atom
 | Another run in progress | waits for the lock, no time limit | the same |
 
 ## How to verify
-- `SourcesRoundTripTests` goes from a source saved on `/sources` to an archived offer and the result shown on reload.
+- `SourcesRoundTripTests` goes from an RSS source seeded through `OfferSourceStore` to an archived offer and the result
+  shown on `/sources` on reload. `SourcesPageTests` covers the form with a keyed fake `source-filter` chat client.
 - Tests never call a job board: use synthetic responses. The boards are not reachable from the sandbox either.
 
 ## Keep in mind
-- Saving a source fetches nothing. The next scheduled run does.
+- Saving a source fetches nothing by itself. The next scheduled run does; 'Run now' only sets `run_requested_at`.
+- The confirm is stateless: the check's text and criteria JSON travel in hidden fields and are re-validated on save.
 - Offers of a managed source are stored under its generated `src-…` key, never its display name. The name is private:
   logs use an alias.
 - Changing a source's kind, URL, filter or criteria (compared as JSON) gives it a new key and clears the last result. Archived offers stay.

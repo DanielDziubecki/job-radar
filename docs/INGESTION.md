@@ -28,24 +28,45 @@ Open `/sources` (the **Sources** link in the app's navigation) and fill in **Add
 
 | Control | What to enter |
 | --- | --- |
+| **Website** | **justjoin.it** or **No Fluff Jobs**. There is no address to type: the source stores the board's fixed search endpoint (`JustJoinItOfferSource.SearchEndpoint`, `NoFluffJobsOfferSource.ListingEndpoint`) as its URL. |
 | **Name** | Your own label, up to 100 characters. It is never the archive key: offers are stored under a generated `src-…` key (docs/DATABASE.md, "Managed offer sources"). |
-| **Kind** | **justjoin.it**, **No Fluff Jobs** or **RSS / Atom**. |
-| **Address** | An absolute http(s) address, up to 2,000 characters. For **RSS / Atom** this is the feed URL the source reads. For the two boards, see their access notes: [justjoin.it](#justjoinit) and [No Fluff Jobs](#no-fluff-jobs). |
-| **Filter** *(optional)* | Up to 2,000 characters; leave it empty for a feed. For the boards, see their access notes. |
-| **Enabled** | On: the next daily run reads the source. Off: it is kept with its settings and archive, but skipped. |
+| **Filter** *(optional)* | A plain Polish or English sentence, up to 2,000 characters, for example `tylko zdalnie, remote zarobki na b2b od 100zł/h`. Leave it empty to read the whole board. |
+| **Enabled** | On: the daily run reads the source. Off: it is kept with its settings and archive, but skipped. |
+| **Run now** | Asks the worker to fetch the source right after saving (sets `run_requested_at`). Needs **Enabled** on. |
 
-**Known gap (current build):** a managed board source passes its **Address** and **Filter** to the adapter, but the
-justjoin.it adapter always calls its fixed search endpoint and filters only on `Technologies`/`Cities`, and the
-No Fluff Jobs adapter does the same with `Technology`/`City`. Neither reads **Address** or **Filter**. So on this build
-a managed justjoin.it or No Fluff Jobs source reads the board's unfiltered listing (up to 20 pages), whatever filter
-you save. The post-deploy checklist below is designed to catch this. Do not count a board check as passed until a
-build applies the saved filter.
+**Check filter** makes one call on the api's `source-filter` step (`SourceFilterParser`) and lists the criteria it
+read, by their descriptions, plus every part of the sentence it couldn't use. Nothing is saved yet. To correct a
+criterion, edit the sentence and check again; otherwise **Confirm and save** stores the sentence and the confirmed
+criteria (JSON in `offer_sources.criteria`). A save with a filter that wasn't checked, or that changed after its
+check, is refused with "Nothing was saved.". If the step has no model configured or the call fails, the page says
+"The filter could not be checked." and saves nothing. An empty filter saves with no criteria and makes no call.
 
-Saving is **not** a fetch: the page says the source "will be read on the next daily run", and its row shows
-**Never fetched** until then. Changing the kind, address, filter or criteria gives the source a new archive key and
-resets its fetch status to **Never fetched**. The next fetch stores the listing under the new key, so its offers are
-judged and extracted again, at the cost of a first fetch: one judge call and at most one extraction per offer read.
-Renaming or enabling/disabling keeps both. Removing a source keeps its archived offers.
+An existing justjoin.it or No Fluff Jobs row opens with its filter text and no criteria; saving it needs a check and a
+confirmation. **RSS / Atom** sources can no longer be added: older RSS rows stay listed with their address and can be
+enabled, disabled (**Enable** / **Disable**) or removed, but not edited.
+
+The api's settings for the check (configuration keys; on Railway use `__` for `:`):
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `Llm:Steps:SourceFilter:Model` | none | The chat model for **Check filter**. Without it every check shows the fixed failure message. |
+| `Llm:Limits:SourceFilter:MaxInputTokens` | 16000 | Estimated input tokens above which the call is not sent. |
+| `Llm:Limits:SourceFilter:MaxOutputTokens` | 1024 | The answer's token cap. |
+
+The check, save and refusal logs carry only lengths, counts and fixed reason codes, never the name or the sentence.
+
+**Known gap (current build):** the confirmed criteria are stored but not yet used: the justjoin.it adapter always
+calls its fixed search endpoint and filters only on `Technologies`/`Cities`, and the No Fluff Jobs adapter does the
+same with `Technology`/`City`. So on this build a managed justjoin.it or No Fluff Jobs source reads the board's
+unfiltered listing (up to 20 pages), whatever filter you confirm. The post-deploy checklist below is designed to catch
+this. Do not count a board check as passed until a build applies the saved criteria.
+
+Saving without **Run now** is **not** a fetch: the page says the source "will be read on the next daily run", and its
+row shows **Never fetched** until then. With **Run now** the row shows **Running…** and the page refreshes itself
+every 5 seconds until the worker clears the request. Changing the website, filter or criteria gives the source a new
+archive key and resets its fetch status to **Never fetched**. The next fetch stores the listing under the new key, so
+its offers are judged and extracted again, at the cost of a first fetch: one judge call and at most one extraction per
+offer read. Renaming or enabling/disabling keeps both. Removing a source keeps its archived offers.
 
 ## When sources are fetched, and what `/sources` shows
 
@@ -55,12 +76,14 @@ source, each with the shared polite fetcher, and records the result on that sour
 scheduler is paused (docs/runbooks/railway.md) fetches nothing. Disabled sources are not fetched and keep their last result.
 
 The manual `run-pipeline` command (with or without `--rehearsal`, `--preview` or `--batch`) **never** fetches managed
-sources and never changes their status. It accepts only `Fixture` sources. There is no manual fetch.
+sources and never changes their status. It accepts only `Fixture` sources. **Run now** on `/sources` only records a
+request (`run_requested_at`); the worker step that fetches a requested source is a separate change.
 
 Each source row shows one of:
 
 | What you see | Meaning |
 | --- | --- |
+| **Running…** with the request time | A run was requested with **Run now** and the worker hasn't finished it yet. The page refreshes itself. |
 | **Never fetched** ("Read on the next daily run" when enabled) | No result yet: no scheduled run has fetched it since it was added or its kind, address, filter or criteria changed. |
 | **Last fetch** with a time (UTC) and **N offers read**, N > 0 | The run at that time read the source successfully. N counts the offers it stored as new, updated or unchanged (entries it could not parse are not counted). |
 | **Last fetch** with **0 offers read** | A successful fetch that returned no offers. Not an error, but no evidence that the source works either. |
@@ -78,9 +101,9 @@ key holds only offers from this run.
 ### justjoin.it
 
 1. Confirm that the board's current terms and robots.txt permit automated reading and storage (see "The owner's responsibility").
-2. In `/sources`, add a source: Kind **justjoin.it**, an address and a filter in the format the
-   [justjoin.it access notes](#justjoinit) give (for example category `net`), chosen so that current offers match.
-   Leave **Enabled** on and save. The row shows **Never fetched**.
+2. In `/sources`, add a source: Website **justjoin.it** and a filter sentence (for example "only .NET offers"),
+   chosen so that current offers match. **Check filter**, confirm, leave **Enabled** on and save. The row shows
+   **Never fetched**.
 3. Wait for the next scheduled run (`Pipeline:RunAt`) and make sure the scheduler is not paused.
 4. Reload `/sources`. **Pass** only if the row shows **Last fetch** with a time after step 2 and **offers read > 0**.
 5. Inspect what was archived, read-only (a `psql` session as in docs/runbooks/railway.md, "The connection"):
@@ -91,9 +114,8 @@ key holds only offers from this run.
 ### No Fluff Jobs
 
 1. Confirm that the board's current terms and robots.txt permit automated reading and storage.
-2. In `/sources`, add a source: Kind **No Fluff Jobs**, an address and a filter in the format the
-   [No Fluff Jobs access notes](#no-fluff-jobs) give (for example technology `net`), chosen so that current offers
-   match. Leave **Enabled** on and save.
+2. In `/sources`, add a source: Website **No Fluff Jobs** and a filter sentence (for example "only .NET offers"),
+   chosen so that current offers match. **Check filter**, confirm, leave **Enabled** on and save.
 3. Wait for the next scheduled run, as above.
 4. Reload `/sources`. **Pass** only if the row shows a fresh **Last fetch** with **offers read > 0**.
 5. Inspect the archived offers under the new source's `archive_key`, as above. **Pass** only if they match the
@@ -237,7 +259,7 @@ resolve to an absolute http(s) URL (`invalid_offer_url`), or it repeats an exter
 Access notes. `NoFluffJobs` uses the shared public-only fetcher for `GET https://nofluffjobs.com/api/posting`, the assumed public,
 login-free search endpoint. Live confirmation of the access method and wire contract is the post-deploy checklist
 above; tests use only synthetic responses. The owner must still confirm that the board's terms permit automated
-reading and storage before enabling it. Set it up in `/sources` (Kind **No Fluff Jobs**). The shipped `nofluffjobs`
+reading and storage before enabling it. Set it up in `/sources` (Website **No Fluff Jobs**). The shipped `nofluffjobs`
 configuration entry is disabled and names no kind (so `run-pipeline`, which accepts only `Fixture`, still starts); it
 is not a supported live setup. The adapter needs no `Directory`, `Url` or private-data guard opt-in.
 
@@ -263,7 +285,7 @@ Access notes. The adapter uses the public, login-free JSON search API: `GET http
 through the shared fetcher, with no `Directory` setting and no private-data guard. The live response
 contract is checked on staging (the post-deploy checklist above); adapter tests use only synthetic responses. The
 owner must still confirm that the board's terms permit automated reading and storage before enabling it. Set it up in
-`/sources` (Kind **justjoin.it**).
+`/sources` (Website **justjoin.it**).
 
 Supported filter format: category slugs and/or city names, today read only from the `Technologies` and `Cities`
 adapter settings (see "Known gap" above).
