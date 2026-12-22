@@ -1168,6 +1168,78 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
     }
 
     [BashNodeFact]
+    public void FinishWithAFailedServiceListingStillRestoresAndResumesAndPrintsFail()
+    {
+        using var layout = new StagingCheckLayout();
+        var start = layout.Run("start");
+        Assert.Equal(0, start.ExitCode);
+        layout.SetServicesJson($$"""[{"name":"postgres"},{"name":"{{layout.CanarySecret}}""");
+
+        var run = layout.Run("finish --result fail");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("result=FAIL", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("reason=service_check_failed", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("api_start=", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("cannot list the services", run.StandardError, StringComparison.Ordinal);
+        Assert.DoesNotContain(layout.CanarySecret, run.StandardOutput + run.StandardError, StringComparison.Ordinal);
+        var calls = run.Calls.Skip(start.Calls.Count).ToList();
+        var restore = IndexOf(calls, "restore.sql");
+        var resume = IndexOf(calls, "scheduler resume");
+        Assert.True(restore >= 0, Describe(run));
+        Assert.True(resume > restore, Describe(run));
+        Assert.True(IndexOf(calls.Skip(resume).ToList(), "scheduler status") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void FinishWithAMissingApiServicePrintsFailNeverPassAfterRestoringAndResuming()
+    {
+        using var layout = new StagingCheckLayout();
+        var start = layout.Run("start");
+        Assert.Equal(0, start.ExitCode);
+        layout.RemoveService("api");
+
+        var run = layout.Run("finish --digest 42 --result pass");
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("reason=service_check_failed", run.StandardOutput, StringComparison.Ordinal);
+        Assert.DoesNotContain("result=PASS", run.StandardOutput, StringComparison.Ordinal);
+        var calls = run.Calls.Skip(start.Calls.Count).ToList();
+        Assert.True(IndexOf(calls, "restore.sql") >= 0, Describe(run));
+        Assert.True(IndexOf(calls, "scheduler resume") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void FinishKeepsTheServiceCheckReasonWhenTheRestoreAlsoFails()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+        layout.RemoveService("api");
+
+        var run = layout.Run("finish --result fail", extraEnv: new Dictionary<string, string> { ["STUB_RESTORE_EXIT"] = "1" });
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("reason=service_check_failed", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("restore failed", run.StandardError, StringComparison.Ordinal);
+        Assert.True(IndexOf(run.Calls, "scheduler resume") >= 0, Describe(run));
+    }
+
+    [BashNodeFact]
+    public void FinishWithAFailedServiceListingPrintsTheRecoveryCommandWhenTheResumeFails()
+    {
+        using var layout = new StagingCheckLayout();
+        Assert.Equal(0, layout.Run("start").ExitCode);
+        layout.SetServicesJson($$"""[{"name":"postgres"},{"name":"{{layout.CanarySecret}}""");
+
+        var run = layout.Run("finish --result fail", extraEnv: new Dictionary<string, string> { ["STUB_RESUME_EXIT"] = "1" });
+
+        Assert.NotEqual(0, run.ExitCode);
+        Assert.Contains("reason=scheduler_not_resumed", run.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("scheduler not resumed", run.StandardError, StringComparison.Ordinal);
+        Assert.Contains("dotnet JobRadar.Worker.dll scheduler resume", run.StandardError, StringComparison.Ordinal);
+    }
+
+    [BashNodeFact]
     public void FinishPrintsFailAndAUsableRetryCommandWhenTheRestoreFailsWithoutADigest()
     {
         using var layout = new StagingCheckLayout();
@@ -1263,6 +1335,7 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
 
         Assert.NotEqual(0, run.ExitCode);
         Assert.Contains("wrong project", run.StandardError, StringComparison.Ordinal);
+        Assert.Contains("result=FAIL reason=target_check_failed", run.StandardOutput, StringComparison.Ordinal);
         var calls = run.Calls.Skip(start.Calls.Count).ToList();
         Assert.True(IndexOf(calls, "psql") < 0, Describe(run));
         Assert.True(IndexOf(calls, "scheduler resume") < 0, Describe(run));

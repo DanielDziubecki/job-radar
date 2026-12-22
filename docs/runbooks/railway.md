@@ -237,7 +237,10 @@ last scheduled run start) to a 0700 directory outside the repository
 copies `owner_profile` and `owner_cv` into the
 ad-hoc `staging_check_owner_profile` and `staging_check_owner_cv` tables **inside the staging database** (no EF
 migration, nothing private on disk), then runs `scheduler pause` and confirms paused with no run in progress.
-`finish` verifies the target again, records the deployments and scheduler status **before** the restore and again
+`finish` verifies the target again (a wrong or unverified project stops it before any write or scheduler call,
+`reason=target_check_failed`; on the verified job-radar project a failed or incomplete staging service listing
+reads FAIL with `reason=service_check_failed`, but `finish` still restores through the same verified database
+path and still resumes and confirms the scheduler), records the deployments and scheduler status **before** the restore and again
 **after** it, immediately before resuming (so a deployment that lands during the restore still fails the check),
 restores the owner rows in one transaction (deleting a row that did not exist before), drops the backup tables, runs
 `scheduler resume`, confirms running and prints one PASS/FAIL evidence line. It never touches `digests`,
@@ -320,8 +323,8 @@ whatever happens, including an early abort.
 2. `dotnet JobRadar.Worker.dll cost-project` with the deployed pinned settings — **approval required** (exit 0,
    "Cost approval" in [../RAILWAY.md](../RAILWAY.md)). No approval: fail, go to `finish --result fail`.
 3. On `/profile`: save **fictional** preferences containing a made-up canary word 1 (note it privately), and
-   **clear all hard filters**.
-4. On `/cv`: upload a **fictional** CV containing a second made-up canary word 2.
+   **clear all hard filters**. Note the time of the save (step 11 finds its API trace by it).
+4. On `/cv`: upload a **fictional** CV containing a second made-up canary word 2. Note the time of the upload.
 5. `dotnet JobRadar.Worker.dll run-pipeline --rehearsal --preview` — it must print the **CV-backed** input mode
    (`input_mode`; a fallback mode, or no input mode at all, fails the check), the batch id (`rehearsal_id`), the
    would-be top N (`preview_offer_ids`) and each top-N offer's company (`preview_offer_companies`, comma-separated
@@ -340,17 +343,20 @@ whatever happens, including an early abort.
 10. **Compare the baseline** (preflight step 4): every baseline digest is still listed on `/digests`, and the
     baseline rated item still shows the same vote where one existed (otherwise not applicable). Any mismatch:
     `finish --result fail`, never `--result pass`.
-11. **Find the rehearsal traces, then search for both canaries.** In Langfuse (project `job-radar`), first find
-    the trace of the preview run and the trace of the publishing run (service `job-radar-worker`, around the times
-    you ran them; the one-shot command exports them without the scheduler running). If either trace is missing,
-    an empty canary search proves nothing: fail. Then search for both canaries in the Railway logs of **both**
-    services (`api` and `worker`, staging) and in the Langfuse traces: neither canary may appear. A hit is a
-    private-data leak: fail.
+11. **Find the API and rehearsal traces, then search for both canaries.** In Langfuse (project `job-radar`), first
+    find four traces: the staging API traces (service `job-radar-api`) of the profile save (step 3, the `POST
+    /profile` request at the time you noted) and of the CV upload (step 4, the `POST /profile/cv` request at the
+    time you noted), and the trace of the preview run and the trace of the publishing run (service
+    `job-radar-worker`, around the times you ran them; the one-shot command exports them without the scheduler
+    running). If any of the four traces is missing, an empty canary search proves nothing: fail. Then search for
+    both canaries in all four traces and in the Railway logs of **both** services (`api` and `worker`, staging):
+    neither canary may appear. A hit is a private-data leak: fail.
 12. `bash scripts/staging-check.sh finish --digest <digest_id> --result pass` — it records the deployments and
     scheduler status before the restore and again after it, immediately before resuming, restores the owner rows,
     resumes, confirms running and prints the evidence line. PASS only when everything held **and** a numeric digest
     id was given; `--result pass` without a digest id still restores and resumes but reads FAIL
-    (`reason=missing_digest`).
+    (`reason=missing_digest`). A failed or incomplete staging service listing on the verified project also reads
+    FAIL (`reason=service_check_failed`), after the restore and the confirmed resume.
 
 **After any failed step, still run `finish`**: `bash scripts/staging-check.sh finish --result fail` (add
 `--digest <id>` when you have one). It restores and resumes even without a digest id, and even when the local state
@@ -378,7 +384,9 @@ The check **fails** (evidence FAIL, `finish --result fail`) when any of these ho
 - the 👍 is not stored after a reload;
 - a baseline digest is missing from `/digests`, or an earlier vote that existed changed;
 - a canary appears in a staging log or a Langfuse trace, or a rehearsal trace (the preview or the publishing run)
-  is missing from Langfuse, so the canary search proves nothing;
+  or an API trace (the profile save or the CV upload, service `job-radar-api`) is missing from Langfuse, so the
+  canary search proves nothing;
+- `finish` cannot list the staging services, or the list lacks `postgres`, `api` or `worker`;
 - `--result pass` is given without a numeric digest id;
 - the restore fails, or the scheduler cannot be confirmed running after the resume.
 
@@ -393,7 +401,9 @@ staging-check date=<UTC> start=<start UTC> api_start=<id> api_finish=<id> worker
 `reason` is `ok` on PASS; on FAIL it names the cause (`deployment_changed`, `commit_changed`, `new_deployment`,
 `not_paused`, `run_in_progress`, `scheduled_run_changed`, `status_unavailable`, `deployments_unreadable`, `missing_digest`, `result_fail`,
 `restore_failed`, `connection_failed`, `state_missing`, `state_update_failed`, `scheduler_not_resumed`,
-`target_check_failed`). Post the line on the issue with the yes/no checks (CV-backed mode, rejection ids exactly the
+`target_check_failed` for a wrong or unverified project, where `finish` stops before any write or resume;
+`service_check_failed` for a failed or incomplete service listing on the verified project, where `finish` still
+restores and resumes). Post the line on the issue with the yes/no checks (CV-backed mode, rejection ids exactly the
 chosen id, offer absent, vote survived the reload, baseline kept or not applicable, canaries absent). Never post
 offer text, the profile, the CV, filter values, the canaries, logs or screenshots.
 
