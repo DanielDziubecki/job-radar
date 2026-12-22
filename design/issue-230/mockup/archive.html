@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wszystkie przeglądy · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="digest.css">
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, strona główna">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Główna">
+        <a href="/digests/latest">Najnowsze</a>
+        <a href="/digests" aria-current="page">Archiwum</a>
+        <a href="/profile">Profil</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Materiały</a>
+        <a href="/sources">Źródła</a>
+        <a href="/ask">Zapytaj</a>
+      </nav>
+      <div class="tools">
+        <form class="lang" method="post" action="/language" aria-label="Język">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <input type="hidden" name="returnUrl" value="/digests">
+          <button type="submit" name="language" value="pl" lang="pl" aria-pressed="true" title="Polski">PL<span class="visually-hidden"> Polski</span></button>
+          <button type="submit" name="language" value="en" lang="en" aria-pressed="false" title="English">EN<span class="visually-hidden"> English</span></button>
+        </form>
+        <div class="session">
+          <span class="who" title="Zalogowano jako">owner.demo@example.test</span>
+          <form method="post" action="/signout">
+            <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+            <button class="btn btn-quiet" type="submit">Wyloguj</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Archiwum · 7 przeglądów</p>
+        <h1>Każdy poranek, <em>w archiwum.</em></h1>
+        <p class="lead">Każdy przegląd zachowuje to, co pokazał w dniu publikacji, od najnowszego.</p>
+
+        <!-- Every Polish plural form: 1 oferta, 2/22 oferty, 5/12 ofert, brak ofert. Dates are pl-PL ShortDate. -->
+        <ol class="archive" reversed>
+          <li><a href="/digests/131"><span class="day">pon., 21 gru 2026<span class="tag tag-on newest">najnowszy</span></span><span class="count">4 oferty</span><span class="arrow" aria-hidden="true">→</span></a></li>
+          <li><a href="/digests/130"><span class="day">niedz., 20 gru 2026</span><span class="count">1 oferta</span><span class="arrow" aria-hidden="true">→</span></a></li>
+          <li><a href="/digests/129"><span class="day">sob., 19 gru 2026</span><span class="count">2 oferty</span><span class="arrow" aria-hidden="true">→</span></a></li>
+          <li><a href="/digests/128"><span class="day">pt., 18 gru 2026</span><span class="count">5 ofert</span><span class="arrow" aria-hidden="true">→</span></a></li>
+          <li><a href="/digests/127"><span class="day">czw., 17 gru 2026</span><span class="count zero">brak ofert</span><span class="arrow" aria-hidden="true">→</span></a></li>
+          <li><a href="/digests/126"><span class="day">śr., 16 gru 2026</span><span class="count">12 ofert</span><span class="arrow" aria-hidden="true">→</span></a></li>
+          <li><a href="/digests/125"><span class="day">wt., 15 gru 2026</span><span class="count">22 oferty</span><span class="arrow" aria-hidden="true">→</span></a></li>
+        </ol>
+      </div>
+
+      <div class="radar" aria-hidden="true">
+        <svg viewBox="0 0 400 400" focusable="false">
+          <circle class="ring-faint" cx="200" cy="200" r="196"/>
+          <circle class="ring" cx="200" cy="200" r="150"/>
+          <circle class="ring-faint" cx="200" cy="200" r="104"/>
+          <circle class="ring" cx="200" cy="200" r="58"/>
+          <line class="ring-faint" x1="4" y1="200" x2="396" y2="200"/>
+          <line class="ring-faint" x1="200" y1="4" x2="200" y2="396"/>
+          <path class="sweep" d="M200 200 L338 59 A196 196 0 0 1 393 165 Z"/>
+          <line class="beam" x1="200" y1="200" x2="338" y2="59"/>
+          <circle class="blip" cx="290" cy="138" r="5"/>
+          <circle class="blip-dim" cx="200" cy="200" r="4"/>
+        </svg>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · prywatny, jeden właściciel</div>
+  </footer>
+</body>
+</html>
