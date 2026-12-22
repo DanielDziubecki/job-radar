@@ -173,3 +173,47 @@ public sealed class GenericBoardOfferSource : IOfferSource
             { } value => value.GetRawText(),
         };
 }
+
+/// <summary>
+/// Creates <see cref="GenericBoardOfferSource"/>s for managed <see cref="Storage.OfferSource.BoardKind"/> sources from the
+/// saved plan in <see cref="OfferSourceSettings.ReadPlan"/>, with no model call. A source without a valid plan fails
+/// when it is created, inside the run's per-source failure boundary.
+/// </summary>
+public sealed class GenericBoardOfferSourceFactory : IOfferSourceFactory
+{
+    private readonly Func<OfferSourceSettings, IPublicSourceFetcher> _createFetcher;
+
+    /// <summary>Uses the shared fetcher, one per source with its pacing and user agent.</summary>
+    public GenericBoardOfferSourceFactory(PublicSourceFetcherFactory fetchers)
+    {
+        ArgumentNullException.ThrowIfNull(fetchers);
+        _createFetcher = fetchers.Create;
+    }
+
+    /// <summary>Fetches through <paramref name="fetch"/> instead (tests).</summary>
+    internal GenericBoardOfferSourceFactory(Func<OfferSourceSettings, Uri, CancellationToken, Task<string>> fetch)
+    {
+        ArgumentNullException.ThrowIfNull(fetch);
+        _createFetcher = settings => new DelegateFetcher((uri, ct) => fetch(settings, uri, ct));
+    }
+
+    /// <inheritdoc />
+    public string Kind => Storage.OfferSource.BoardKind;
+
+    /// <inheritdoc />
+    public IOfferSource Create(OfferSourceSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var plan = settings.ReadPlan is { } json
+            ? ReadPlan.FromJson(json)
+            : throw new InvalidOperationException("The Board source has no read plan.");
+        return new GenericBoardOfferSource(settings, plan, _createFetcher);
+    }
+
+    private sealed class DelegateFetcher(Func<Uri, CancellationToken, Task<string>> fetch) : IPublicSourceFetcher
+    {
+        public Task<string> FetchAsync(Uri uri, CancellationToken cancellationToken) => fetch(uri, cancellationToken);
+
+        public void Dispose() { }
+    }
+}
