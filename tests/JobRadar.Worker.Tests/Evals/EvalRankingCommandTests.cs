@@ -306,11 +306,15 @@ public sealed class EvalRankingCommandTests : IDisposable
         {
             Assert.Equal(pinned.Models.Screening, c.Options?.ModelId);
             Assert.Equal(OfferScreen.SystemPrompt, SystemText(c.Messages));
+            Assert.EndsWith(RankingJob.PayloadEnd, UserText(c.Messages), StringComparison.Ordinal);
+            Assert.DoesNotContain(RankingJob.ReasonLanguageStart, UserText(c.Messages), StringComparison.Ordinal);
         });
         Assert.All(ranking.Calls, c =>
         {
             Assert.Equal(pinned.Models.Ranking, c.Options?.ModelId);
             Assert.Equal(RankingJob.SystemPrompt, SystemText(c.Messages));
+            Assert.EndsWith(
+                $"{RankingJob.PayloadEnd}\n{RankingJob.ReasonLanguageStart}\nEnglish\n{RankingJob.ReasonLanguageEnd}", UserText(c.Messages), StringComparison.Ordinal);
         });
         using var metrics = Metrics(outFile);
         Assert.Equal("vendor-x/embed-1", metrics.RootElement.GetProperty("models").GetProperty("embeddings").GetString());

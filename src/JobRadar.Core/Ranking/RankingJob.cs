@@ -136,6 +136,12 @@ public sealed partial class RankingJob(
     /// <summary>The line after the raw payload in the user message.</summary>
     public const string PayloadEnd = "<<<OFFER PAYLOAD END>>>";
 
+    /// <summary>The line before the language the reason is written in, the last part of a ranking request.</summary>
+    public const string ReasonLanguageStart = "<<<REASON LANGUAGE START>>>";
+
+    /// <summary>The line after the reason language in a ranking request.</summary>
+    public const string ReasonLanguageEnd = "<<<REASON LANGUAGE END>>>";
+
     /// <summary>The name of the span of one offer's scoring.</summary>
     public const string SpanName = "ranking.offer";
 
@@ -171,11 +177,15 @@ public sealed partial class RankingJob(
         var maxAttempts = options.Value.MaxAttempts;
         var tally = new Tally();
         var due = new List<DueOffer>();
+        AppLanguage reasonLanguage;
         var scope = scopes.CreateAsyncScope();
         await using (scope.ConfigureAwait(false))
         {
             var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
             guard.EnsureOpenFor(context);
+
+            // Read once per run, like the prompt; not part of any score or version key, so a switch never rescores.
+            reasonLanguage = await new AppSettingsStore(context).GetLanguageAsync(cancellationToken).ConfigureAwait(false) ?? AppLanguage.Pl;
 
             // Every query reads one snapshot; it ends before any model call.
             var snapshot = await context.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
@@ -260,7 +270,7 @@ public sealed partial class RankingJob(
                         continue;
                     }
 
-                    await ScoreAsync(client, prompt, profile, profileVersion, offer, maxAttempts, tally, cancellationToken).ConfigureAwait(false);
+                    await ScoreAsync(client, prompt, profile, profileVersion, offer, reasonLanguage, maxAttempts, tally, cancellationToken).ConfigureAwait(false);
                 }
             }
         }
@@ -529,7 +539,7 @@ public sealed partial class RankingJob(
     }
 
     private async Task ScoreAsync(
-        IChatClient client, PromptResolution prompt, ProfileSnapshot profile, string profileVersion, DueOffer offer, int maxAttempts, Tally tally, CancellationToken cancellationToken)
+        IChatClient client, PromptResolution prompt, ProfileSnapshot profile, string profileVersion, DueOffer offer, AppLanguage reasonLanguage, int maxAttempts, Tally tally, CancellationToken cancellationToken)
     {
         var offerId = offer.Offer.Id;
         using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
@@ -540,7 +550,7 @@ public sealed partial class RankingJob(
         var attempts = 0;
         string? failureReason = null;
         RankingAnswer? answer = null;
-        var messages = Messages(profile, offer, prompt.Text);
+        var messages = Messages(profile, offer, prompt.Text, reasonLanguage);
         while (attempts < maxAttempts)
         {
             attempts++;
@@ -660,17 +670,20 @@ public sealed partial class RankingJob(
     /// The system message is exactly <paramref name="systemPrompt"/> (ranking or screening); the user message holds the
     /// profile (without deal-breakers) and the offer, each part between fixed delimiter lines, and is shared by both
     /// steps. A database snapshot has empty must-haves and its saved text
-    /// as the preferences; its CV summary is the capped CV in CV-backed mode and empty on fallback.
+    /// as the preferences; its CV summary is the capped CV in CV-backed mode and empty on fallback. A ranking request
+    /// passes <paramref name="reasonLanguage"/>; a screening request passes none.
     /// </summary>
-    private static List<ChatMessage> Messages(ProfileSnapshot snapshot, DueOffer offer, string systemPrompt) =>
-        Messages(snapshot, offer.Offer, offer.Payload, systemPrompt);
+    private static List<ChatMessage> Messages(ProfileSnapshot snapshot, DueOffer offer, string systemPrompt, AppLanguage? reasonLanguage = null) =>
+        Messages(snapshot, offer.Offer, offer.Payload, systemPrompt, reasonLanguage);
 
     /// <summary>
     /// The screening or ranking request for <paramref name="offer"/> and its raw <paramref name="payload"/>: the system
     /// message is exactly <paramref name="systemPrompt"/>, the user message the shared profile and offer text. Public
-    /// so the ranking eval builds byte-identical requests from an in-memory offer.
+    /// so the ranking eval builds byte-identical requests from an in-memory offer. With <paramref name="reasonLanguage"/>
+    /// (ranking requests) the user message ends with a sixth part: the language's English name between
+    /// <see cref="ReasonLanguageStart"/> and <see cref="ReasonLanguageEnd"/>; without it (screening) it ends at the payload.
     /// </summary>
-    public static List<ChatMessage> Messages(ProfileSnapshot snapshot, Offer offer, string payload, string systemPrompt)
+    public static List<ChatMessage> Messages(ProfileSnapshot snapshot, Offer offer, string payload, string systemPrompt, AppLanguage? reasonLanguage = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(offer);
@@ -680,14 +693,21 @@ public sealed partial class RankingJob(
             .Append(MustHavesStart).Append('\n').Append(Bullets(profile.MustHaves)).Append(MustHavesEnd).Append('\n')
             .Append(PreferencesStart).Append('\n').Append(snapshot.PreferencesText).Append(PreferencesEnd).Append('\n')
             .Append(OfferFieldsStart).Append('\n').Append(OfferFields(offer)).Append('\n').Append(OfferFieldsEnd).Append('\n')
-            .Append(PayloadStart).Append('\n').Append(payload).Append('\n').Append(PayloadEnd)
-            .ToString();
+            .Append(PayloadStart).Append('\n').Append(payload).Append('\n').Append(PayloadEnd);
+        if (reasonLanguage is { } language)
+        {
+            user.Append('\n').Append(ReasonLanguageStart).Append('\n').Append(LanguageName(language)).Append('\n').Append(ReasonLanguageEnd);
+        }
+
         return
         [
             new(ChatRole.System, systemPrompt),
-            new(ChatRole.User, user),
+            new(ChatRole.User, user.ToString()),
         ];
     }
+
+    /// <summary>The English name the ranking prompt reads for <paramref name="language"/>.</summary>
+    public static string LanguageName(AppLanguage language) => language == AppLanguage.En ? "English" : "Polish";
 
     private static string Bullets(IEnumerable<string> items) =>
         string.Concat(items.Select(item => $"- {item}\n"));
