@@ -197,6 +197,135 @@ public sealed partial class MigrationReversibilityTests
         return Assert.IsType<long>(await command.ExecuteScalarAsync());
     }
 
+    // ---- #239 AC1/AC2: AddSourceCriteria adds and drops only its three columns and offer_criteria_checks -------
+
+    private static readonly string[] SourceCriteriaColumns =
+    [
+        "digest_items.criteria_marks jsonb YES ",
+        "offer_criteria_checks.raw_offer_id int8 NO ",
+        "offer_criteria_checks.content_hash bpchar NO ",
+        "offer_criteria_checks.outcome varchar NO ",
+        "offer_criteria_checks.verdicts jsonb YES ",
+        "offer_criteria_checks.reason_code varchar YES ",
+        "offer_criteria_checks.cost_usd numeric YES ",
+        "offer_criteria_checks.checked_at timestamptz NO ",
+        "offer_sources.criteria jsonb YES ",
+        "offer_sources.run_requested_at timestamptz YES ",
+    ];
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddSourceCriteriaDropsOnlyItsColumnsAndTableAndKeepsEveryRow()
+    {
+        // Seed the predecessor (AddMaterialChunks) before Up so the snapshot also exposes any change Up made itself.
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddMaterialChunks");
+        Assert.Equal(MaterialChunksTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(18, await HistoryCountAsync(connectionString));
+        await SeedEveryTableWithSearchEmbeddingsAsync(connectionString);
+        await SeedProfileEmbeddingAsync(connectionString);
+        await ExecuteAsync(connectionString, "UPDATE pipeline_scheduler SET paused = true, last_run_started_at = now();");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO owner_material (kind, title, body, updated_at) VALUES ('Project', 'Fictional project.', 'Fictional project body.', now()), "
+            + "('Note', 'Fictional note.', 'Fictional note body.', now());");
+        await ExecuteAsync(connectionString,
+            "INSERT INTO cv_versions (offer_id, upload_id, status, source_text, queued_at) "
+            + "SELECT 1, upload_id, 'Generating', 'Fictional text.', now() FROM owner_cv;");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO offer_sources (display_name, archive_key, kind, url, filter, enabled, created_at, updated_at) "
+            + "VALUES ('Feed', 'src-333333333333', 'Rss', 'https://example.test/feed', NULL, true, now(), now()), "
+            + "('Board', 'src-444444444444', 'JustJoinIt', 'https://example.test/api', 'remote ok', false, now(), now());");
+        await ExecuteAsync(
+            connectionString,
+            "UPDATE offer_sources SET last_run_at = now(), last_status = 'Succeeded', offers_read = 3 WHERE archive_key = 'src-444444444444';");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO material_chunks (source_kind, source_id, ordinal, text, text_hash, model, embedding, embedded_at) "
+            + $"VALUES ('Cv', 1, 0, 'Fictional CV chunk.', '{new string('a', 64)}', 'test/embedding-model', '{{0.5,0.25}}', now()), "
+            + $"('Material', 1, 0, 'Fictional material chunk.', '{new string('b', 64)}', 'test/embedding-model', '{{0.125}}', now());");
+        var rowsBefore = await EveryRowWithoutSourceCriteriaAsync(connectionString);
+        var schemaBefore = await SchemaColumnsAsync(connectionString);
+
+        await MigrateToAsync(connectionString, "AddSourceCriteria");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(19, await HistoryCountAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowWithoutSourceCriteriaAsync(connectionString));
+        var schemaAfter = await SchemaColumnsAsync(connectionString);
+        Assert.Equal(schemaBefore, schemaAfter.Where(c => !SourceCriteriaColumns.Contains(c)).ToList());
+        Assert.Equal(SourceCriteriaColumns.Order(StringComparer.Ordinal), schemaAfter.Except(schemaBefore).Order(StringComparer.Ordinal));
+        Assert.Equal(["null null", "null null"], await RowsAsync(connectionString,
+            "SELECT coalesce(criteria::text, 'null') || ' ' || coalesce(run_requested_at::text, 'null') FROM offer_sources ORDER BY id"));
+        Assert.Equal(["null"], await RowsAsync(connectionString, "SELECT coalesce(criteria_marks::text, 'null') FROM digest_items"));
+        Assert.Equal(0L, await CriteriaCheckCountAsync(connectionString));
+
+        await ExecuteAsync(
+            connectionString,
+            """UPDATE offer_sources SET criteria = '{"criteria": [{"id": "c1"}]}', run_requested_at = now() WHERE archive_key = 'src-444444444444';""");
+        await ExecuteAsync(connectionString, """UPDATE digest_items SET criteria_marks = '[{"description": "Remote", "mark": "uncertain"}]';""");
+        await ExecuteAsync(
+            connectionString,
+            "INSERT INTO offer_criteria_checks (raw_offer_id, content_hash, outcome, verdicts, reason_code, cost_usd, checked_at) "
+            + """VALUES (1, repeat('a', 64), 'Dropped', '[{"criterion": "c1", "verdict": "fails", "probability": 0.9}]', 'fails', 0.00004, now());""");
+        Assert.Equal(1L, await CriteriaCheckCountAsync(connectionString));
+
+        await MigrateToAsync(connectionString, "AddMaterialChunks");
+
+        Assert.Equal(MaterialChunksTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(18, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowWithoutSourceCriteriaAsync(connectionString));
+
+        await MigrateToAsync(connectionString, "AddSourceCriteria");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(19, await HistoryCountAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowWithoutSourceCriteriaAsync(connectionString));
+        Assert.Equal(["null null", "null null"], await RowsAsync(connectionString,
+            "SELECT coalesce(criteria::text, 'null') || ' ' || coalesce(run_requested_at::text, 'null') FROM offer_sources ORDER BY id"));
+        Assert.Equal(["null"], await RowsAsync(connectionString, "SELECT coalesce(criteria_marks::text, 'null') FROM digest_items"));
+        Assert.Equal(0L, await CriteriaCheckCountAsync(connectionString));
+    }
+
+    /// <summary>Every column of every row of the eighteen tables AddSourceCriteria must keep, minus the columns it adds.</summary>
+    private static async Task<List<string>> EveryRowWithoutSourceCriteriaAsync(string connectionString)
+    {
+        var rows = await RowsAsync(
+            connectionString,
+            """
+            SELECT 'raw ' || to_jsonb(r)::text FROM raw_offers r
+            UNION ALL SELECT 'offer ' || to_jsonb(o)::text FROM offers o
+            UNION ALL SELECT 'range ' || to_jsonb(s)::text FROM offer_salary_ranges s
+            UNION ALL SELECT 'extraction ' || to_jsonb(e)::text FROM offer_extractions e
+            UNION ALL SELECT 'embedding ' || to_jsonb(m)::text FROM offer_embeddings m
+            UNION ALL SELECT 'score ' || to_jsonb(c)::text FROM offer_scores c
+            UNION ALL SELECT 'digest ' || to_jsonb(d)::text FROM digests d
+            UNION ALL SELECT 'item ' || (to_jsonb(i) - 'criteria_marks')::text FROM digest_items i
+            UNION ALL SELECT 'feedback ' || to_jsonb(f)::text FROM digest_feedback f
+            UNION ALL SELECT 'approval ' || to_jsonb(a)::text FROM cost_approvals a
+            UNION ALL SELECT 'profile ' || to_jsonb(p)::text FROM owner_profile p
+            UNION ALL SELECT 'cv ' || to_jsonb(v)::text FROM owner_cv v
+            UNION ALL SELECT 'cv_version ' || to_jsonb(cv)::text FROM cv_versions cv
+            UNION ALL SELECT 'material ' || to_jsonb(mat)::text FROM owner_material mat
+            UNION ALL SELECT 'chunk ' || to_jsonb(ch)::text FROM material_chunks ch
+            UNION ALL SELECT 'source ' || (to_jsonb(os) - 'criteria' - 'run_requested_at')::text FROM offer_sources os
+            UNION ALL SELECT 'scheduler ' || to_jsonb(ps)::text FROM pipeline_scheduler ps
+            UNION ALL SELECT 'profile_embedding ' || to_jsonb(pe)::text FROM profile_embeddings pe
+            ORDER BY 1
+            """);
+        Assert.Equal(24, rows.Count);
+        return rows;
+    }
+
+    private static async Task<long> CriteriaCheckCountAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT count(*) FROM offer_criteria_checks", connection);
+        return Assert.IsType<long>(await command.ExecuteScalarAsync());
+    }
+
     // ---- #72: AddPipelineSchedulerLastRun adds and drops only last_run_started_at -----------------------------
 
     [Fact]

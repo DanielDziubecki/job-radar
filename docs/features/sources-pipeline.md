@@ -31,5 +31,5 @@ manages the sources on `/sources`: justjoin.it, No Fluff Jobs, or an RSS or Atom
 - Saving a source fetches nothing. The next scheduled run does.
 - Offers of a managed source are stored under its generated `src-…` key, never its display name. The name is private:
   logs use an alias.
-- Changing a source's kind, URL or filter gives it a new key and clears the last result. Archived offers stay.
+- Changing a source's kind, URL, filter or criteria (compared as JSON) gives it a new key and clears the last result. Archived offers stay.
 - A failed source fails the Ingestion stage and stops the run, so no digest that day. A skipped one doesn't.

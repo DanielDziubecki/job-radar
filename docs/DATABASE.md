@@ -14,7 +14,7 @@ backup, `Down` and restore is in [runbooks/database-rollback.md](runbooks/databa
 | `offer_embeddings` | The deduplication embedding, one row per embedded offer. Used only while its `model` is the pinned `Llm:Embeddings:Model` and its `text_hash` matches the offer's current text; otherwise the offer is embedded again (at LLM cost). |
 | `offer_scores` | The ranking outcome per offer and profile version. `profile_version` is `owner_profile.version`, or the profile file's SHA-256 when there is no row. `Failed`: no score, reason or gaps. `Rejected` (the screening model): none of those and no failure reason, attempts 1 and the screening cost. `Cut` (the prefilter): the same, but attempts 0 and no cost. |
 | `digests` | One row per composed digest, empty ones included, with the profile version whose scores it used. |
-| `digest_items` | One row per offer a digest listed, with its publication snapshot. The 👍/👎 link tokens carry its `id`. An offer listed in a digest cannot be deleted. |
+| `digest_items` | One row per offer a digest listed, with its publication snapshot and optional `criteria_marks` (jsonb: each criterion's description and 'uncertain' or 'not checked'; null when none). The 👍/👎 link tokens carry its `id`. An offer listed in a digest cannot be deleted. |
 | `digest_feedback` | The current 👍/👎 vote of a digest item. Personal data: never logged. |
 | `cost_approvals` | One row per approval `cost-project` recorded, valid for 30 days. Nothing private. |
 | `owner_profile` | The owner's profile, at most one row. Personal data: never logged. |
@@ -22,7 +22,8 @@ backup, `Down` and restore is in [runbooks/database-rollback.md](runbooks/databa
 | `owner_material` | The owner's projects and notes, one row per item. Private data: never logged. |
 | `material_chunks` | The embedded chunks of the CV and of each project or note, derived from `owner_cv` and `owner_material` (`source_kind`, `source_id`, `ordinal`, unique together). No foreign key; `MaterialIndexer` replaces stale chunks and removes orphans. Private data: never logged. |
 | `cv_versions` | One tailored CV version per offer and CV upload. Private data: never logged. |
-| `offer_sources` | The offer sources the owner manages in the app, with each one's last fetch result (null until the first). No foreign key to `raw_offers`. |
+| `offer_sources` | The offer sources the owner manages in the app, with each one's last fetch result (null until the first), optional confirmed `criteria` (jsonb) and a pending run-now request (`run_requested_at`, null when none). No foreign key to `raw_offers`. |
+| `offer_criteria_checks` | The last criteria check of a raw offer from a source with criteria, keyed by `raw_offer_id` (foreign key to `raw_offers`, restrict): the content hash it was judged on, `outcome` (`Checked`, `Dropped` or `NotChecked`), `verdicts` (jsonb: criterion id, meets/fails/unclear, probability), a fixed reason code, cost and `checked_at`. |
 | `pipeline_scheduler` | One row: `paused` (set by `scheduler pause` / `resume`; due runs are then skipped) and `last_run_started_at`, set when a due scheduled run starts, even one then skipped while paused. Manual `run-pipeline` runs never change it. A missing row means not paused. |
 | `profile_embeddings` | The profile embedding for the vector prefilter, one row per profile version and model. No foreign key: the version may be a profile file's hash. |
 
@@ -183,8 +184,9 @@ and records each fetch result. The display name is never the archive key: offers
 `raw_offers` under its generated `archive_key`.
 
 - **Rename or enable/disable** keeps the archive key and the last fetch result.
-- **Replacing the kind, URL or filter** keeps the row's `id` but gives it a fresh archive key and resets the four
-  fetch-status columns to null, in the same update.
+- **Replacing the kind, URL, filter or criteria** keeps the row's `id` but gives it a fresh archive key and resets the
+  four fetch-status columns to null, in the same update. Criteria are compared as JSON values (whitespace and key order
+  don't count). The edit overload without criteria keeps the stored criteria.
 - **Removing** deletes only the `offer_sources` row. Adding the same settings again gets a fresh archive key.
 - Archived offers are **never deleted or rekeyed**: offers under an old key stay in `raw_offers` (and `offers`) as
   they were.
@@ -193,6 +195,10 @@ and records each fetch result. The display name is never the archive key: offers
   and the rehearsal batch uses `rehearsal`, so configured, rehearsal and managed archives stay disjoint.
 - A fetch result is recorded against the archive key that was fetched: the `UPDATE` matches the row's current
   `archive_key`, so a result for a replaced or removed source's old key changes nothing.
+- A **run request** is set by `RequestRunAsync(id)` (`run_requested_at` = now, UTC; false for an unknown id), listed by
+  `ListRunRequestsAsync()` (oldest request first) and cleared by `ClearRunRequestAsync(id, archiveKey)`, one `UPDATE`
+  matching both the id and the current archive key. A replace keeps the request, so clearing it with the old key
+  changes nothing and the request runs the new settings.
 
 The owner can recreate source settings in the app after a rollback.
 

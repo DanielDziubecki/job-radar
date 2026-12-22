@@ -10,11 +10,16 @@ namespace JobRadar.Core.Storage;
 /// </summary>
 public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archiveKeyFactory = null)
 {
-    /// <summary>Stores a new source with a fresh archive key and no fetch result yet.</summary>
-    public async Task<OfferSource> AddAsync(string displayName, string kind, string url, string? filter, bool enabled, CancellationToken cancellationToken)
+    /// <summary>Stores a new source without criteria, with a fresh archive key and no fetch result yet.</summary>
+    public Task<OfferSource> AddAsync(string displayName, string kind, string url, string? filter, bool enabled, CancellationToken cancellationToken) =>
+        AddAsync(displayName, kind, url, filter, criteria: null, enabled, cancellationToken);
+
+    /// <summary>Stores a new source with <paramref name="criteria"/> (null or JSON text), a fresh archive key and no fetch result yet.</summary>
+    public async Task<OfferSource> AddAsync(string displayName, string kind, string url, string? filter, string? criteria, bool enabled, CancellationToken cancellationToken)
     {
         OfferSource.ValidateSettings(displayName, kind, url);
-        var source = new OfferSource(displayName, await FreshArchiveKeyAsync(cancellationToken).ConfigureAwait(false), kind, url, filter, enabled, DateTimeOffset.UtcNow);
+        OfferSource.ValidateJson(criteria, nameof(criteria));
+        var source = new OfferSource(displayName, await FreshArchiveKeyAsync(cancellationToken).ConfigureAwait(false), kind, url, filter, enabled, DateTimeOffset.UtcNow, criteria);
         context.OfferSources.Add(source);
         await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         return source;
@@ -24,14 +29,32 @@ public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archi
     /// Saves the settings of the source with <paramref name="id"/>; false when no such row exists. A rename or an
     /// enabled toggle keeps the archive key and every fetch-status value; replacing the kind, URL or filter gets a
     /// fresh archive key and resets all four fetch-status fields in the same update, without touching archived offers.
+    /// The stored criteria are kept.
     /// </summary>
-    public async Task<bool> EditAsync(long id, string displayName, string kind, string url, string? filter, bool enabled, CancellationToken cancellationToken)
+    public Task<bool> EditAsync(long id, string displayName, string kind, string url, string? filter, bool enabled, CancellationToken cancellationToken) =>
+        EditAsync(id, displayName, kind, url, filter, keepCriteria: true, criteria: null, enabled, cancellationToken);
+
+    /// <summary>
+    /// Like the overload without criteria, but also saves <paramref name="criteria"/> (null or JSON text). A change of
+    /// criteria, compared as JSON values (whitespace and key order don't count), is a replace like a filter change.
+    /// A pending run request is kept either way.
+    /// </summary>
+    public Task<bool> EditAsync(long id, string displayName, string kind, string url, string? filter, string? criteria, bool enabled, CancellationToken cancellationToken) =>
+        EditAsync(id, displayName, kind, url, filter, keepCriteria: false, criteria, enabled, cancellationToken);
+
+    private async Task<bool> EditAsync(long id, string displayName, string kind, string url, string? filter, bool keepCriteria, string? criteria, bool enabled, CancellationToken cancellationToken)
     {
         OfferSource.ValidateSettings(displayName, kind, url);
+        OfferSource.ValidateJson(criteria, nameof(criteria));
         var source = await context.OfferSources.FirstOrDefaultAsync(s => s.Id == id, cancellationToken).ConfigureAwait(false);
         if (source is null)
         {
             return false;
+        }
+
+        if (keepCriteria)
+        {
+            criteria = source.Criteria;
         }
 
         var now = DateTimeOffset.UtcNow;
@@ -39,10 +62,11 @@ public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archi
         source.SetEnabled(enabled, now);
         var replaced = !string.Equals(source.Kind, OfferSource.CanonicalKind(kind), StringComparison.Ordinal)
             || !string.Equals(source.Url, url, StringComparison.Ordinal)
-            || !string.Equals(source.Filter, filter, StringComparison.Ordinal);
+            || !string.Equals(source.Filter, filter, StringComparison.Ordinal)
+            || !OfferSource.SameJson(source.Criteria, criteria);
         if (replaced)
         {
-            source.Replace(kind, url, filter, await FreshArchiveKeyAsync(cancellationToken).ConfigureAwait(false), now);
+            source.Replace(kind, url, filter, criteria, await FreshArchiveKeyAsync(cancellationToken).ConfigureAwait(false), now);
             // Force the four status columns into the same UPDATE as the new key: a result recorded between the read
             // and this save is reset too, even when the tracked values were already null.
             var entry = context.Entry(source);
@@ -114,5 +138,42 @@ public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archi
                 .SetProperty(s => s.OffersRead, result.OffersRead)
                 .SetProperty(s => s.FailureReason, result.FailureReason), cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Asks for the source with <paramref name="id"/> to run now: sets its run request to the current UTC time,
+    /// overwriting an earlier one; false when no such row exists.
+    /// </summary>
+    public async Task<bool> RequestRunAsync(long id, CancellationToken cancellationToken)
+    {
+        var now = DateTimeOffset.UtcNow;
+        now = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
+        return await context.OfferSources
+            .Where(s => s.Id == id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(s => s.RunRequestedAt, now), cancellationToken)
+            .ConfigureAwait(false) > 0;
+    }
+
+    /// <summary>Every source with a pending run request, oldest request first, then by id; never tracked.</summary>
+    public async Task<IReadOnlyList<OfferSource>> ListRunRequestsAsync(CancellationToken cancellationToken) =>
+        await context.OfferSources.AsNoTracking()
+            .Where(s => s.RunRequestedAt != null)
+            .OrderBy(s => s.RunRequestedAt)
+            .ThenBy(s => s.Id)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+    /// <summary>
+    /// Clears the run request of the source with <paramref name="id"/> only while its archive key is still
+    /// <paramref name="archiveKey"/>: one UPDATE matching both, so a request for a source replaced since stays.
+    /// True only when a pending request was cleared.
+    /// </summary>
+    public async Task<bool> ClearRunRequestAsync(long id, string archiveKey, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(archiveKey);
+        return await context.OfferSources
+            .Where(s => s.Id == id && s.ArchiveKey == archiveKey && s.RunRequestedAt != null)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(s => s.RunRequestedAt, (DateTimeOffset?)null), cancellationToken)
+            .ConfigureAwait(false) > 0;
     }
 }

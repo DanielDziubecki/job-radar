@@ -37,11 +37,11 @@ public sealed class Digest
 
     /// <summary>
     /// Appends <paramref name="offerId"/> with <paramref name="score"/> and what it shows (<paramref name="snapshot"/>)
-    /// at the next position (from 1).
+    /// at the next position (from 1), with optional criteria marks as JSON text.
     /// </summary>
-    public DigestItem Add(long offerId, int score, DigestItemSnapshot snapshot)
+    public DigestItem Add(long offerId, int score, DigestItemSnapshot snapshot, string? criteriaMarks = null)
     {
-        var item = new DigestItem(offerId, Items.Count + 1, score, snapshot);
+        var item = new DigestItem(offerId, Items.Count + 1, score, snapshot, criteriaMarks);
         Items.Add(item);
         OfferCount = Items.Count;
         return item;
