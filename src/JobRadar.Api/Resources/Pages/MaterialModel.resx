@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="BlankTitle" xml:space="preserve"><value>Write a title.</value></data>
+  <data name="BlankBody" xml:space="preserve"><value>Write a description.</value></data>
+  <data name="TitleTooLong" xml:space="preserve"><value>The title is longer than {0} characters. It was cleared; write a shorter one.</value></data>
+  <data name="BodyTooLong" xml:space="preserve"><value>The description is longer than {0} characters. It was cleared; write a shorter one.</value></data>
+  <data name="UnknownKind" xml:space="preserve"><value>Choose project or note.</value></data>
+</root>

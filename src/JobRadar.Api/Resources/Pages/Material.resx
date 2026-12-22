@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Title" xml:space="preserve"><value>Material</value></data>
+  <data name="LockedEyebrow" xml:space="preserve"><value>Material · Not available</value></data>
+  <data name="LockedHeadline" xml:space="preserve"><value>Your material is not available in this environment.</value></data>
+  <data name="LockedLead" xml:space="preserve"><value>Private data is read and written only in local Development or in opted-in staging. Here, nothing stored is shown and saves are refused.</value></data>
+  <data name="LockedPanelLabel" xml:space="preserve"><value>Projects and notes</value></data>
+  <data name="LockedPanelTitle" xml:space="preserve"><value>Not shown here.</value></data>
+  <data name="LockedPanelText" xml:space="preserve"><value>The page did not read your material, so it lists nothing, and a save or delete from here is refused. Open /material where private data is enabled.</value></data>
+  <data name="LockedBox" xml:space="preserve"><value>Material hidden · saves and deletes refused</value></data>
+  <data name="BackHome" xml:space="preserve"><value>Back to home</value></data>
+  <data name="LockedAside" xml:space="preserve"><value>Why it's locked</value></data>
+  <data name="LockedWhereTerm" xml:space="preserve"><value>Where it opens</value></data>
+  <data name="LockedWhereText" xml:space="preserve"><value>Local Development, and staging when it is opted in.</value></data>
+  <data name="LockedProductionTerm" xml:space="preserve"><value>Production</value></data>
+  <data name="LockedProductionText" xml:space="preserve"><value>Stays locked until private data is encrypted at rest.</value></data>
+  <data name="EyebrowRejected" xml:space="preserve"><value>Material · Not saved</value></data>
+  <data name="EyebrowEmpty" xml:space="preserve"><value>Material · Nothing yet</value></data>
+  <data name="EyebrowEditingProject" xml:space="preserve"><value>Material · Editing a project</value></data>
+  <data name="EyebrowEditingNote" xml:space="preserve"><value>Material · Editing a note</value></data>
+  <data name="EyebrowCountOne" xml:space="preserve"><value>Material · {0} item</value></data>
+  <data name="EyebrowCountMany" xml:space="preserve"><value>Material · {0} items</value></data>
+  <data name="HeadlineEmpty" xml:space="preserve"><value>Tell the radar &lt;em&gt;what you've built.&lt;/em&gt;</value></data>
+  <data name="Headline" xml:space="preserve"><value>What you've built, &lt;em&gt;in your words.&lt;/em&gt;</value></data>
+  <data name="Lead" xml:space="preserve"><value>Projects and notes the application helper may cite, next to your CV. Add what the CV leaves out.</value></data>
+  <data name="SavedNotice" xml:space="preserve"><value>&lt;strong&gt;Saved.&lt;/strong&gt; The list below shows your stored material.</value></data>
+  <data name="RejectedNotice" xml:space="preserve"><value>&lt;strong&gt;Nothing was saved.&lt;/strong&gt; Fix the field marked below and save again. Your stored items are unchanged.</value></data>
+  <data name="FormTitleAdd" xml:space="preserve"><value>Add material</value></data>
+  <data name="FormTitleEditProject" xml:space="preserve"><value>Edit project</value></data>
+  <data name="FormTitleEditNote" xml:space="preserve"><value>Edit note</value></data>
+  <data name="LastSaved" xml:space="preserve"><value>Last saved {0}</value></data>
+  <data name="NewItem" xml:space="preserve"><value>New item</value></data>
+  <data name="KindLegend" xml:space="preserve"><value>Kind</value></data>
+  <data name="KindProject" xml:space="preserve"><value>Project</value></data>
+  <data name="KindNote" xml:space="preserve"><value>Note</value></data>
+  <data name="TitleLabel" xml:space="preserve"><value>Title</value></data>
+  <data name="TitlePlaceholder" xml:space="preserve"><value>e.g. Offer deduplication service</value></data>
+  <data name="BodyLabel" xml:space="preserve"><value>Description</value></data>
+  <data name="BodyPlaceholder" xml:space="preserve"><value>What it was, what you did, the stack, and what changed because of it.</value></data>
+  <data name="CountSent" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; of {1} characters sent</value></data>
+  <data name="CountOf" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; of {1} characters</value></data>
+  <data name="CountUpTo" xml:space="preserve"><value>Up to &lt;strong&gt;{0}&lt;/strong&gt; characters</value></data>
+  <data name="FootEditing" xml:space="preserve"><value>Saving replaces this item · same id</value></data>
+  <data name="FootAdding" xml:space="preserve"><value>Stored in your database · never logged</value></data>
+  <data name="Cancel" xml:space="preserve"><value>Cancel</value></data>
+  <data name="SaveChanges" xml:space="preserve"><value>Save changes</value></data>
+  <data name="AddItem" xml:space="preserve"><value>Add item</value></data>
+  <data name="ShelfHeading" xml:space="preserve"><value>Your material · &lt;strong&gt;{0}&lt;/strong&gt;</value></data>
+  <data name="EmptyHeading" xml:space="preserve"><value>No projects or notes yet.</value></data>
+  <data name="EmptyText" xml:space="preserve"><value>Start with the project you'd most like to talk about in an interview. Each item you add appears here, newest first.</value></data>
+  <data name="EditingAbove" xml:space="preserve"><value>editing above</value></data>
+  <data name="Updated" xml:space="preserve"><value>Updated</value></data>
+  <data name="RowCharacters" xml:space="preserve"><value>&lt;span class="n"&gt;{0}&lt;/span&gt; characters</value></data>
+  <data name="Edit" xml:space="preserve"><value>Edit</value></data>
+  <data name="Delete" xml:space="preserve"><value>Delete</value></data>
+  <data name="EditProjectLabel" xml:space="preserve"><value>Edit project: {0}</value></data>
+  <data name="EditNoteLabel" xml:space="preserve"><value>Edit note: {0}</value></data>
+  <data name="DeleteProjectLabel" xml:space="preserve"><value>Delete project: {0}</value></data>
+  <data name="DeleteNoteLabel" xml:space="preserve"><value>Delete note: {0}</value></data>
+  <data name="AsideRejected" xml:space="preserve"><value>What a save needs</value></data>
+  <data name="AsideEditing" xml:space="preserve"><value>Editing</value></data>
+  <data name="AsideDefault" xml:space="preserve"><value>What material is for</value></data>
+  <data name="RejectedTitleText" xml:space="preserve"><value>"Write a title." Up to {0} characters.</value></data>
+  <data name="RejectedBodyText" xml:space="preserve"><value>"Write a description." Up to {0} characters.</value></data>
+  <data name="RejectedKindText" xml:space="preserve"><value>"Choose project or note."</value></data>
+  <data name="RejectedNothingTerm" xml:space="preserve"><value>Nothing saved</value></data>
+  <data name="RejectedNothingText" xml:space="preserve"><value>A refused save changes &lt;strong&gt;no&lt;/strong&gt; stored item, and its text is never logged.</value></data>
+  <data name="EditingSameTerm" xml:space="preserve"><value>Same item</value></data>
+  <data name="EditingSameProject" xml:space="preserve"><value>Saving updates this project in place; it does not add a copy.</value></data>
+  <data name="EditingSameNote" xml:space="preserve"><value>Saving updates this note in place; it does not add a copy.</value></data>
+  <data name="EditingGoodTerm" xml:space="preserve"><value>Good material</value></data>
+  <data name="EditingGoodText" xml:space="preserve"><value>The problem, &lt;strong&gt;your&lt;/strong&gt; part, the stack, and a result you can stand behind.</value></data>
+  <data name="PrivacyTerm" xml:space="preserve"><value>Privacy</value></data>
+  <data name="PrivacyText" xml:space="preserve"><value>Stored in your database only. &lt;strong&gt;Never&lt;/strong&gt; written to logs or traces.</value></data>
+  <data name="FactProjectText" xml:space="preserve"><value>Something you built or led: the problem, your part, the stack, the result.</value></data>
+  <data name="FactNoteText" xml:space="preserve"><value>Anything else worth citing: motivation, mentoring, talks, constraints.</value></data>
+  <data name="FactUsedByTerm" xml:space="preserve"><value>Used by</value></data>
+  <data name="FactUsedByText" xml:space="preserve"><value>The application helper, which may only claim what your CV and this material say.</value></data>
+</root>

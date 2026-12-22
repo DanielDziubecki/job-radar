@@ -1,3 +1,4 @@
+using System.Globalization;
 using JobRadar.Core.Database;
 using JobRadar.Core.Material;
 using JobRadar.Core.PrivateData;
@@ -5,6 +6,7 @@ using JobRadar.Core.Storage;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Localization;
 
 namespace JobRadar.Api.Pages;
 
@@ -40,26 +42,9 @@ public sealed partial class MaterialModel(
     SchemaReadinessHealthCheck schema,
     OfferDbContext context,
     TimeProvider timeProvider,
+    IStringLocalizer<MaterialModel> localizer,
     ILogger<MaterialModel> logger) : PageModel
 {
-    /// <summary>The headline of the locked page.</summary>
-    public const string LockedHeadline = "Your material is not available in this environment.";
-
-    /// <summary>The message of a blank title.</summary>
-    public const string BlankTitleMessage = "Write a title.";
-
-    /// <summary>The message of a blank body.</summary>
-    public const string BlankBodyMessage = "Write a description.";
-
-    /// <summary>The message of a too-long title; the value is cleared, never echoed.</summary>
-    public const string TitleTooLongMessage = "The title is longer than 200 characters. It was cleared; write a shorter one.";
-
-    /// <summary>The message of a too-long body; the value is cleared, never echoed.</summary>
-    public const string BodyTooLongMessage = "The description is longer than 20,000 characters. It was cleared; write a shorter one.";
-
-    /// <summary>The message of a kind that is neither project nor note.</summary>
-    public const string UnknownKindMessage = "Choose project or note.";
-
     /// <summary>What the page shows.</summary>
     public MaterialPageState State { get; private set; }
 
@@ -244,13 +229,14 @@ public sealed partial class MaterialModel(
         _ => null,
     };
 
-    private static string Message(OwnerMaterialRejection rejection) => rejection switch
+    /// <summary>The fixed message of <paramref name="rejection"/> in the current UI culture; limits in the current culture.</summary>
+    private string Message(OwnerMaterialRejection rejection) => rejection switch
     {
-        OwnerMaterialRejection.BlankTitle => BlankTitleMessage,
-        OwnerMaterialRejection.BlankBody => BlankBodyMessage,
-        OwnerMaterialRejection.TitleTooLong => TitleTooLongMessage,
-        OwnerMaterialRejection.BodyTooLong => BodyTooLongMessage,
-        _ => UnknownKindMessage,
+        OwnerMaterialRejection.BlankTitle => localizer["BlankTitle"],
+        OwnerMaterialRejection.BlankBody => localizer["BlankBody"],
+        OwnerMaterialRejection.TitleTooLong => localizer["TitleTooLong", OwnerMaterial.MaxTitleLength.ToString("N0", CultureInfo.CurrentCulture)],
+        OwnerMaterialRejection.BodyTooLong => localizer["BodyTooLong", OwnerMaterial.MaxBodyLength.ToString("N0", CultureInfo.CurrentCulture)],
+        _ => localizer["UnknownKind"],
     };
 
     private static string ReasonCode(OwnerMaterialRejection rejection) => rejection switch
