@@ -108,7 +108,17 @@ public sealed class OtlpTestReceiver : IAsyncDisposable
             }
 
             using var body = new MemoryStream();
-            await context.Request.InputStream.CopyToAsync(body);
+            try
+            {
+                await context.Request.InputStream.CopyToAsync(body);
+            }
+            catch (Exception exception) when (exception is IOException or HttpListenerException or ObjectDisposedException)
+            {
+                // The exporter gave up on this export (its timeout) or Stop() cut it off: it was never received.
+                // Keep accepting, so the exporter's retry and later exports still arrive.
+                context.Response.Abort();
+                continue;
+            }
             var headers = context.Request.Headers.AllKeys
                 .OfType<string>()
                 .ToDictionary(k => k, k => context.Request.Headers[k] ?? string.Empty, StringComparer.OrdinalIgnoreCase);
