@@ -181,6 +181,8 @@ public sealed class DatabaseRollbackFixture : IAsyncLifetime
         INSERT INTO offer_criteria_checks (raw_offer_id, content_hash, outcome, verdicts, reason_code, cost_usd, checked_at)
           VALUES (1, repeat('a', 64), 'Dropped', '[{"criterion": "c1", "verdict": "fails", "probability": 0.93}]', 'fails_high_probability', 0.00004, now());
         INSERT INTO app_settings (id, language, updated_at) VALUES (1, 'en', now());
+        INSERT INTO source_filters (name, sentence, criteria, created_at, updated_at) VALUES ('Filter 1', E'Zdalnie\tB2B', '{"criteria": [{"id": "c1", "kind": "Contract", "description": "B2B"}]}', now(), now());
+        UPDATE offer_sources SET filter_id = (SELECT min(id) FROM source_filters);
         UPDATE pipeline_scheduler SET paused = true, last_run_started_at = now()
         """;
 }
