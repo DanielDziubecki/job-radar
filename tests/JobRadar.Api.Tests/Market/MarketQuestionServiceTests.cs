@@ -203,6 +203,7 @@ public sealed class MarketQuestionServiceTests(PostgresContainerFixture postgres
     public async Task NoSpanFromALookupAndAnAggregateQuestionCarriesQuestionPromptAnswerOrOfferText()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await SetLanguageAsync(db, AppLanguage.Pl);
         var questionCanary = TelemetryCanary.Create();
         var answerCanary = TelemetryCanary.Create();
         var offerCanary = TelemetryCanary.Create();
@@ -254,6 +255,155 @@ public sealed class MarketQuestionServiceTests(PostgresContainerFixture postgres
         }
     }
 
+    // ---- #237: the answer step is asked for claims in the owner's language ---------------------------------
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData(AppLanguage.Pl, "pl")]
+    [InlineData(AppLanguage.En, "en")]
+    public async Task ALookupSendsTheChosenLanguageToTheAnswerStepWithTheEvidenceAndTheMarketAnswerPrompt(AppLanguage language, string code)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await SetLanguageAsync(db, language);
+        var offer = await SeedOfferAsync(db, "LangGraph Engineer Acme");
+        var steps = Steps.Lookup(answer: Claims(("Acme zatrudnia inżyniera LangGraph.", [offer.Url])));
+        await using var context = PostgresContainerFixture.NewContext(db);
+
+        await NewService(context, steps).AskAsync(Query, CancellationToken.None);
+
+        var call = Assert.Single(steps.Answer.Calls);
+        var request = UserJson(call);
+        Assert.Equal(code, (string?)request["language"]);
+        Assert.Equal(Query, (string?)request["question"]);
+        var sent = Assert.Single(request["offers"]!.AsArray())!;
+        Assert.Equal(["url", "title", "company", "snippet"], sent.AsObject().Select(p => p.Key));
+        Assert.Equal(offer.Url, (string?)sent["url"]);
+        Assert.Empty(request["sqlResults"]!.AsArray());
+        Assert.Equal(EmbeddedPrompts.Text(EmbeddedPrompts.MarketAnswer), call.Messages.Single(m => m.Role == ChatRole.System).Text);
+    }
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData(AppLanguage.Pl, "pl")]
+    [InlineData(AppLanguage.En, "en")]
+    public async Task AnAggregateSendsTheChosenLanguageToTheAnswerStep(AppLanguage language, string code)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await SetLanguageAsync(db, language);
+        for (var i = 0; i < 3; i++)
+        {
+            await SeedOfferAsync(db, $"LangGraph Offer {i}");
+        }
+
+        var steps = Steps.Aggregate("count_offers", answer: Claims(("There are 3 offers.", ["sql:1"])));
+        await using var context = PostgresContainerFixture.NewContext(db);
+
+        await NewService(context, steps).AskAsync("How many offers?", CancellationToken.None);
+
+        var request = UserJson(Assert.Single(steps.Answer.Calls));
+        Assert.Equal(code, (string?)request["language"]);
+        Assert.Single(request["sqlResults"]!.AsArray());
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithPolishChosenAClaimCitingAFabricatedUrlIsStillDropped()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await SetLanguageAsync(db, AppLanguage.Pl);
+        var offer = await SeedOfferAsync(db, "LangGraph Engineer Acme");
+        const string fabricated = "https://fabricated.example.test/offers/999";
+        var steps = Steps.Lookup(answer: Claims(
+            ("Acme zatrudnia inżyniera LangGraph.", [offer.Url]),
+            ("Gamma płaci 400 PLN za godzinę.", [fabricated])));
+        await using var context = PostgresContainerFixture.NewContext(db);
+
+        var answer = await NewService(context, steps).AskAsync(Query, CancellationToken.None);
+
+        Assert.Equal(MarketAnswerStatus.Answered, answer.Status);
+        Assert.Equal("Acme zatrudnia inżyniera LangGraph.", answer.Text);
+        var citation = Assert.Single(answer.Citations);
+        Assert.Equal((offer.Url, "LangGraph Engineer Acme"), (citation.Url, citation.Title));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithPolishChosenAnAggregateKeepsTheSqlCountAndDropsTheClaimWithAnotherNumber()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await SetLanguageAsync(db, AppLanguage.Pl);
+        for (var i = 0; i < 4; i++)
+        {
+            await SeedOfferAsync(db, $"LangGraph Offer {i}");
+        }
+
+        var steps = Steps.Aggregate("count_offers", answer: Claims(
+            ("Archiwum zawiera 4 pasujące oferty.", ["sql:1"]),
+            ("Archiwum zawiera 57 pasujących ofert.", ["sql:1"])));
+        await using var context = PostgresContainerFixture.NewContext(db);
+
+        var answer = await NewService(context, steps).AskAsync("Ile jest ofert LangGraph?", CancellationToken.None);
+
+        Assert.Equal(MarketAnswerStatus.Answered, answer.Status);
+        Assert.Equal("Archiwum zawiera 4 pasujące oferty.", answer.Text);
+        var table = Assert.Single(answer.SqlResults);
+        Assert.Equal([["4"]], table.Rows.Select(r => r.ToArray()));
+        Assert.DoesNotContain(table.Rows.SelectMany(r => r), cell => cell.Contains("57", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData(AppLanguage.Pl)]
+    [InlineData(AppLanguage.En)]
+    public async Task TheClassifyFiltersAndRerankRequestsCarryNoLanguage(AppLanguage language)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await SetLanguageAsync(db, language);
+        var offer = await SeedOfferAsync(db, "LangGraph Engineer Acme");
+        var steps = Steps.Lookup(answer: Claims(("Acme hires.", [offer.Url])));
+        await using var context = PostgresContainerFixture.NewContext(db);
+
+        await NewService(context, steps).AskAsync(Query, CancellationToken.None);
+
+        Assert.Equal(["question"], TopLevelFields(Assert.Single(steps.Classify.Calls)));
+        Assert.Equal(["question", "today"], TopLevelFields(Assert.Single(steps.Filters.Calls)));
+        Assert.Equal(["question", "offers"], TopLevelFields(Assert.Single(steps.Rerank.Calls)));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithPolishChosenFiltersMatchingNoOfferGiveNotEnoughDataAndTheAnswerStepIsNeverCalled()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await SetLanguageAsync(db, AppLanguage.Pl);
+        await SeedOfferAsync(db, "LangGraph Engineer Acme", locations: ["Warszawa"]);
+        var steps = Steps.Lookup(filters: """{"locations":["Nowhere"]}""", answer: Claims(("Nigdy niepokazane.", ["https://example.test/x"])));
+        await using var context = PostgresContainerFixture.NewContext(db);
+
+        var answer = await NewService(context, steps).AskAsync(Query, CancellationToken.None);
+
+        AssertNotEnoughData(answer);
+        Assert.Empty(steps.Answer.Calls);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithPolishChosenALookupWhoseClaimsAreAllDroppedGivesNotEnoughData()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await SetLanguageAsync(db, AppLanguage.Pl);
+        await SeedOfferAsync(db, "LangGraph Engineer Acme");
+        var steps = Steps.Lookup(answer: Claims(
+            ("Twierdzenie bez źródła.", []),
+            ("Twierdzenie ze zmyślonym źródłem.", ["https://fabricated.example.test/1"])));
+        await using var context = PostgresContainerFixture.NewContext(db);
+
+        var answer = await NewService(context, steps).AskAsync(Query, CancellationToken.None);
+
+        AssertNotEnoughData(answer);
+        Assert.Single(steps.Answer.Calls);
+    }
+
     // ---- helpers --------------------------------------------------------------------------------------------
 
     private static string[] AllPromptTexts() =>
@@ -267,6 +417,14 @@ public sealed class MarketQuestionServiceTests(PostgresContainerFixture postgres
         Assert.Empty(answer.Citations);
         Assert.Empty(answer.SqlResults);
     }
+
+    private static async Task SetLanguageAsync(string db, AppLanguage language)
+    {
+        await using var context = PostgresContainerFixture.NewContext(db);
+        await new AppSettingsStore(context).SetLanguageAsync(language, CancellationToken.None);
+    }
+
+    private static string[] TopLevelFields(FakeChatCall call) => [.. UserJson(call).AsObject().Select(p => p.Key)];
 
     private static JsonNode UserJson(FakeChatCall call) =>
         JsonNode.Parse(call.Messages.Single(m => m.Role == ChatRole.User).Text)!;
@@ -291,6 +449,7 @@ public sealed class MarketQuestionServiceTests(PostgresContainerFixture postgres
         return new MarketQuestionService(
             retriever,
             new MarketAggregates(context),
+            new AppSettingsStore(context),
             new EmbeddedPromptProvider(),
             new MarketStepClients(steps.Classify, steps.Filters, steps.Rerank, steps.Answer),
             Options.Create(new MarketOptions { MinAggregateSampleSize = 3, RerankTopN = rerankTopN }),
