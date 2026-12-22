@@ -198,7 +198,8 @@ public sealed partial class OwnerSignInTests
         Assert.Equal("/digests/latest", home.Headers.Location?.OriginalString);
         Assert.Equal(HttpStatusCode.OK, latest.StatusCode);
         Assert.StartsWith("text/html", latest.Content.Headers.ContentType?.ToString(), StringComparison.Ordinal);
-        Assert.Contains("No digest has been published yet.", page, StringComparison.Ordinal);
+        // No database here, so no stored language: the page is Polish, the default (M1-T1).
+        Assert.Contains("Nie opublikowano jeszcze żadnego przeglądu.", WebUtility.HtmlDecode(page), StringComparison.Ordinal);
         Assert.Contains("<form method=\"post\" action=\"/signout\">", page, StringComparison.Ordinal);
         Assert.False(string.IsNullOrEmpty(AntiforgeryToken(page)));
     }

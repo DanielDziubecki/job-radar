@@ -3,7 +3,7 @@ area: digest-ratings
 code: [src/JobRadar.Core/Digest, src/JobRadar.Api/Pages/Digests, src/JobRadar.Api/Digests/RatingEndpoint.cs]
 tests: [tests/JobRadar.Api.Tests/Digest/DigestRatingEndpointTests.cs, tests/JobRadar.Api.Tests/Digest/DigestPagesTests.cs, tests/JobRadar.Api.Tests/Digest/DigestComposerStorageTests.cs]
 docs: [docs/DATABASE.md, docs/PROFILE.md]
-tickets: [62, 65, 67, 118, 176]
+tickets: [62, 65, 67, 118, 176, 230]
 verified: 2026-12-22
 ---
 # Digest and ratings
@@ -36,3 +36,6 @@ The digest lists the best offers not shown before. The owner reads it on `/diges
 - The 👍/👎 link in a digest file only opens a confirmation page. A GET never stores a vote, because mail scanners
   open links.
 - A Langfuse failure never fails the vote. The database is the source of truth.
+- Page texts come from `Resources/Pages/Digests/DigestPageModel(.pl).resx` (one file for all digest pages, via
+  `DigestPageModel.Text`); counts use `DigestCountFormat` plurals. Polish is the default, so English page tests store 'en'
+  first. The digest file (`DigestRenderer.Html/Text`) and stored snapshot values stay as written.

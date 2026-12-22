@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="TitleLatest" xml:space="preserve"><value>Najnowszy przegląd</value></data>
+  <data name="TitleArchive" xml:space="preserve"><value>Wszystkie przeglądy</value></data>
+  <data name="TitleDetails" xml:space="preserve"><value>Przegląd</value></data>
+  <data name="EyebrowLatest" xml:space="preserve"><value>Najnowszy przegląd</value></data>
+  <data name="EyebrowArchive" xml:space="preserve"><value>Archiwum</value></data>
+  <data name="NoneYet" xml:space="preserve"><value>Jeszcze nic</value></data>
+  <data name="NothingHeadline" xml:space="preserve"><value>Radar działa.</value></data>
+  <data name="NothingHeadlineEm" xml:space="preserve"><value>Jeszcze nic nie opublikowano.</value></data>
+  <data name="NothingPublished" xml:space="preserve"><value>Nie opublikowano jeszcze żadnego przeglądu.</value></data>
+  <data name="NothingLeadTail" xml:space="preserve"><value>Pierwszy pojawi się tutaj po najbliższym dziennym przebiegu, do 07:00.</value></data>
+  <data name="ExpectLabel" xml:space="preserve"><value>Czego się spodziewać</value></data>
+  <data name="ExpectHeadline" xml:space="preserve"><value>Każdego ranka krótka, uszeregowana lista.</value></data>
+  <data name="ExpectText" xml:space="preserve"><value>Każda oferta ma firmę, wynagrodzenie, link do ogłoszenia, akapit o tym, dlaczego pasuje, i braki do uzupełnienia. Wcześniejsze przeglądy zostają w archiwum dokładnie takie, jak je opublikowano.</value></data>
+  <data name="ArchiveHeadline" xml:space="preserve"><value>Każdy poranek,</value></data>
+  <data name="ArchiveHeadlineEm" xml:space="preserve"><value>w archiwum.</value></data>
+  <data name="ArchiveLead" xml:space="preserve"><value>Każdy przegląd zachowuje to, co pokazał w dniu publikacji, od najnowszego.</value></data>
+  <data name="LatestTag" xml:space="preserve"><value>najnowszy</value></data>
+  <data name="Digests_Zero" xml:space="preserve"><value>brak przeglądów</value></data>
+  <data name="Digests_One" xml:space="preserve"><value>{0} przegląd</value></data>
+  <data name="Digests_Few" xml:space="preserve"><value>{0} przeglądy</value></data>
+  <data name="Digests_Many" xml:space="preserve"><value>{0} przeglądów</value></data>
+  <data name="Offers_Zero" xml:space="preserve"><value>brak ofert</value></data>
+  <data name="Offers_One" xml:space="preserve"><value>{0} oferta</value></data>
+  <data name="Offers_Few" xml:space="preserve"><value>{0} oferty</value></data>
+  <data name="Offers_Many" xml:space="preserve"><value>{0} ofert</value></data>
+  <data name="OfferWord_One" xml:space="preserve"><value>oferta</value></data>
+  <data name="OfferWord_Few" xml:space="preserve"><value>oferty</value></data>
+  <data name="OfferWord_Many" xml:space="preserve"><value>ofert</value></data>
+  <data name="Versions_Zero" xml:space="preserve"><value>brak wersji</value></data>
+  <data name="Versions_One" xml:space="preserve"><value>{0} wersja</value></data>
+  <data name="Versions_Few" xml:space="preserve"><value>{0} wersje</value></data>
+  <data name="Versions_Many" xml:space="preserve"><value>{0} wersji</value></data>
+  <data name="AllDigestsBack" xml:space="preserve"><value>← Wszystkie przeglądy</value></data>
+  <data name="EyebrowLatestPublished" xml:space="preserve"><value>Najnowszy przegląd · Opublikowano {0}</value></data>
+  <data name="EyebrowDigestLocked" xml:space="preserve"><value>Przegląd #{0} · Dane prywatne zablokowane</value></data>
+  <data name="EyebrowDigestOffers" xml:space="preserve"><value>Przegląd #{0} · {1}</value></data>
+  <data name="RankedByFit" xml:space="preserve"><value>, według dopasowania</value></data>
+  <data name="DigestNumber" xml:space="preserve"><value>Przegląd #{0}</value></data>
+  <data name="PublishedAt" xml:space="preserve"><value>Opublikowano {0}</value></data>
+  <data name="TimesIn" xml:space="preserve"><value>Godziny w strefie {0}</value></data>
+  <data name="LockedBannerStrong" xml:space="preserve"><value>Uzasadnienia i braki są tu ukryte.</value></data>
+  <data name="LockedBannerText" xml:space="preserve"><value>Pochodzą z Twojego profilu, a dane prywatne są w tym środowisku zablokowane. Oferty, firmy i wynagrodzenia są pokazane tak, jak je opublikowano. Nadal możesz ocenić każdą ofertę.</value></data>
+  <data name="QuietMorning" xml:space="preserve"><value>Spokojny poranek</value></data>
+  <data name="EmptyMessage" xml:space="preserve"><value>Dziś żadna nowa oferta nie pasuje do Twojego profilu.</value></data>
+  <data name="EmptyText" xml:space="preserve"><value>Przebieg się zakończył i sprawdził każdą nową ofertę; żadna nie przeszła Twoich twardych filtrów i rankingu.</value></data>
+  <data name="EarlierDigests" xml:space="preserve"><value>Wcześniejsze przeglądy</value></data>
+  <data name="LatestDigestButton" xml:space="preserve"><value>Najnowszy przegląd</value></data>
+  <data name="CompanyNotGiven" xml:space="preserve"><value>Nie podano firmy</value></data>
+  <data name="SalaryNotGiven" xml:space="preserve"><value>Nie podano wynagrodzenia</value></data>
+  <data name="Period_Hour" xml:space="preserve"><value>godz.</value></data>
+  <data name="Period_Day" xml:space="preserve"><value>dzień</value></data>
+  <data name="Period_Month" xml:space="preserve"><value>mies.</value></data>
+  <data name="Period_Year" xml:space="preserve"><value>rok</value></data>
+  <data name="CurrentDataTitle" xml:space="preserve"><value>Ta pozycja została opublikowana, zanim powstały migawki; pokazuje ofertę w obecnej postaci.</value></data>
+  <data name="CurrentDataTag" xml:space="preserve"><value>bieżące dane oferty</value></data>
+  <data name="Why" xml:space="preserve"><value>Dlaczego</value></data>
+  <data name="Gaps" xml:space="preserve"><value>Braki</value></data>
+  <data name="NotRecorded" xml:space="preserve"><value>nie zapisano</value></data>
+  <data name="LockedNotice" xml:space="preserve"><value>Uzasadnienie i braki są ukryte, dopóki dane prywatne są zablokowane.</value></data>
+  <data name="MissingList" xml:space="preserve"><value>Brakuje: {0}</value></data>
+  <data name="MissingNothing" xml:space="preserve"><value>Brakuje: niczego</value></data>
+  <data name="ApplyLabel" xml:space="preserve"><value>Aplikacja</value></data>
+  <data name="PrepareApplication" xml:space="preserve"><value>Przygotuj aplikację</value></data>
+  <data name="CvVersionsLabel" xml:space="preserve"><value>Wersje CV, od najnowszej</value></data>
+  <data name="Status_Generating" xml:space="preserve"><value>Generowanie</value></data>
+  <data name="Status_Ready" xml:space="preserve"><value>Gotowe</value></data>
+  <data name="Status_Failed" xml:space="preserve"><value>Nieudane</value></data>
+  <data name="Download" xml:space="preserve"><value>Pobierz</value></data>
+  <data name="DownloadHidden" xml:space="preserve"><value>, wersja CV z {0}, {1}</value></data>
+  <data name="CvNeededStrong" xml:space="preserve"><value>Najpierw trzeba przesłać CV.</value></data>
+  <data name="CvNeededText" xml:space="preserve"><value>Dla tego 👍 nic nie zostało dopasowane.</value></data>
+  <data name="UploadCv" xml:space="preserve"><value>Prześlij swoje CV →</value></data>
+  <data name="RateThisOffer" xml:space="preserve"><value>Oceń tę ofertę</value></data>
+  <data name="YourRating" xml:space="preserve"><value>Twoja ocena</value></data>
+  <data name="GoodFit" xml:space="preserve"><value>Pasuje</value></data>
+  <data name="NotForMe" xml:space="preserve"><value>Nie dla mnie</value></data>
+  <data name="Rated" xml:space="preserve"><value>Oceniono</value></data>
+  <data name="TapDownToChange" xml:space="preserve"><value>· dotknij 👎, aby zmienić</value></data>
+  <data name="TapUpToChange" xml:space="preserve"><value>· dotknij 👍, aby zmienić</value></data>
+  <data name="NotRatedYet" xml:space="preserve"><value>Jeszcze nie oceniono</value></data>
+  <data name="AboutThisDigest" xml:space="preserve"><value>O tym przeglądzie</value></data>
+  <data name="ThisDigest" xml:space="preserve"><value>Ten przegląd</value></data>
+  <data name="RailDate" xml:space="preserve"><value>Data</value></data>
+  <data name="RailPublished" xml:space="preserve"><value>Opublikowano</value></data>
+  <data name="RailOffers" xml:space="preserve"><value>Oferty</value></data>
+  <data name="RailPrivateData" xml:space="preserve"><value>Dane prywatne</value></data>
+  <data name="RailLocked" xml:space="preserve"><value>zablokowane</value></data>
+  <data name="SourceCriteriaHidden" xml:space="preserve"><value>Kryteria źródła: </value></data>
+  <data name="MarkUncertain" xml:space="preserve"><value>niepewne:</value></data>
+  <data name="MarkUncertainTitle" xml:space="preserve"><value>Kryterium źródła nie dało się rozstrzygnąć z treści oferty</value></data>
+  <data name="MarkNotChecked" xml:space="preserve"><value>nie sprawdzono</value></data>
+  <data name="MarkNotCheckedTitle" xml:space="preserve"><value>Kryteriów źródła nie sprawdzono dla tej oferty</value></data>
+</root>
