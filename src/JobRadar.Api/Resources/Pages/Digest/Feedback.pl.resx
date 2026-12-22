@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Title" xml:space="preserve"><value>Linki do oceny</value></data>
+  <data name="InvalidEyebrow" xml:space="preserve"><value>Link do oceny · Nieprawidłowy</value></data>
+  <data name="InvalidHeadline" xml:space="preserve"><value>Ten link do oceny jest nieprawidłowy.</value></data>
+  <data name="InvalidLead" xml:space="preserve"><value>Link został po drodze zmieniony albo ucięty. Niczego nie zapisano, a każda wcześniejsza ocena zostaje bez zmian.</value></data>
+  <data name="UnavailableEyebrow" xml:space="preserve"><value>Link do oceny · Niedostępny</value></data>
+  <data name="UnavailableHeadline" xml:space="preserve"><value>Linki do oceny są teraz niedostępne.</value></data>
+  <data name="UnavailableLead" xml:space="preserve"><value>To środowisko nie umie jeszcze sprawdzać linków do oceny. Niczego nie zapisano, a każda wcześniejsza ocena zostaje bez zmian.</value></data>
+  <data name="ConfirmEyebrow" xml:space="preserve"><value>Link do oceny · Czeka na Ciebie</value></data>
+  <data name="ConfirmHeadlineBefore" xml:space="preserve"><value>Twoje</value></data>
+  <data name="ConfirmHeadlineAfter" xml:space="preserve"><value>nie jest jeszcze zapisane.</value></data>
+  <data name="ConfirmLead" xml:space="preserve"><value>Ten link pochodzi z przeglądu. Jego otwarcie niczego nie zmieniło. Potwierdź poniżej, a ocena zostanie zapisana, tak jakbyś dotknął {0} w aplikacji.</value></data>
+  <data name="RatingToRecord" xml:space="preserve"><value>Ocena do zapisania</value></data>
+  <data name="GoodFit" xml:space="preserve"><value>Pasuje</value></data>
+  <data name="NotForMe" xml:space="preserve"><value>Nie dla mnie</value></data>
+  <data name="ItemNote" xml:space="preserve"><value>Pozycja przeglądu #{0} · możesz ją później zmienić w przeglądzie</value></data>
+  <data name="RecordRating" xml:space="preserve"><value>Zapisz ocenę {0}</value></data>
+  <data name="NotNow" xml:space="preserve"><value>Nie teraz</value></data>
+  <data name="StepsLabel" xml:space="preserve"><value>Dlaczego potwierdzenie</value></data>
+  <data name="StepScanners" xml:space="preserve"><value>Skanery poczty i podglądy linków otwierają linki same, więc sam link nigdy niczego nie zapisuje.</value></data>
+  <data name="StepTap" xml:space="preserve"><value>Ocenę zapisuje dopiero Twoje kliknięcie przycisku powyżej, gdy jesteś zalogowany jako właściciel.</value></data>
+  <data name="WhyLabel" xml:space="preserve"><value>Dlaczego ta zmiana</value></data>
+  <data name="WhyHeadline" xml:space="preserve"><value>Link ma tylko pokazywać, nigdy zapisywać.</value></data>
+  <data name="WhyText" xml:space="preserve"><value>Skanery poczty i podglądy linków otwierają linki same, więc link, który zapisywałby ocenę, mógłby ocenić oferty, których nigdy nie widziałeś. Ocenianie przenosi się do aplikacji, za Twoje logowanie, w kolejnym kroku.</value></data>
+  <data name="BackHome" xml:space="preserve"><value>Wróć na stronę główną</value></data>
+</root>
