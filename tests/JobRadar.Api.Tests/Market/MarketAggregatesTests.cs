@@ -167,6 +167,31 @@ public sealed class MarketAggregatesTests(PostgresContainerFixture postgres) : I
         Assert.Equal(2, percentiles.SampleSize);
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ContractLabelsDifferingOnlyByCaseShareOneGroupUnderAFloorWhicheverCaseTheFilterUses()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await SeedMixedCaseFloorArchiveAsync(db);
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var aggregates = new MarketAggregates(context);
+        var floor = new SalaryFloor(150m, "PLN", SalaryPeriod.Hour);
+
+        foreach (var label in new[] { "b2b", "B2B" })
+        {
+            var filters = new OfferSearchFilters(contractTypes: [label], salaryFloor: floor);
+
+            var count = await aggregates.CountOffersAsync(filters);
+            var percentiles = await aggregates.SalaryPercentilesAsync(filters);
+
+            // "B2B" 200 and "b2b" 160 qualify; the "B2B" 100 offer is below the floor and in neither result.
+            Assert.Equal((2, 2), (count.Count, count.SampleSize));
+            var group = Assert.Single(percentiles.Groups);
+            AssertGroup(group, "b2b", "PLN", SalaryPeriod.Hour, 170m, 180m, 190m, 2);
+            Assert.Equal(2, percentiles.SampleSize);
+        }
+    }
+
     // ---- AC6: an incomplete salary floor is rejected, naming the missing part ---------------------------
 
     [Fact]
@@ -462,6 +487,26 @@ public sealed class MarketAggregatesTests(PostgresContainerFixture postgres) : I
         });
         await SeedOfferAsync(db, "floor-n1", raw => new Offer("N1", "https://example.test/n1", raw));
         await SeedOfferAsync(db, "floor-n2", raw => new Offer("N2", "https://example.test/n2", raw));
+    }
+
+    /// <summary>
+    /// Three B2B PLN Hour offers whose labels differ only by case: "B2B" midpoint 200, "b2b" midpoint 160 and a
+    /// "B2B" midpoint 100 below the 150 PLN per Hour floor under test.
+    /// </summary>
+    private static async Task SeedMixedCaseFloorArchiveAsync(string db)
+    {
+        await SeedOfferAsync(db, "case-upper", raw => new Offer("Upper", "https://example.test/upper", raw)
+        {
+            SalaryRanges = [new SalaryRange("B2B", 190m, 210m, "PLN", SalaryPeriod.Hour)],
+        });
+        await SeedOfferAsync(db, "case-lower", raw => new Offer("Lower", "https://example.test/lower", raw)
+        {
+            SalaryRanges = [new SalaryRange("b2b", 150m, 170m, "PLN", SalaryPeriod.Hour)],
+        });
+        await SeedOfferAsync(db, "case-below", raw => new Offer("Below", "https://example.test/below", raw)
+        {
+            SalaryRanges = [new SalaryRange("B2B", 90m, 110m, "PLN", SalaryPeriod.Hour)],
+        });
     }
 
     /// <summary>
