@@ -1,13 +1,26 @@
 @model SourcesModel
+@using JobRadar.Core.Ingestion
 @using JobRadar.Core.Storage
 @using System.Globalization
 @{
-    var kinds = new[] { OfferSource.JustJoinItKind, OfferSource.NoFluffJobsKind, OfferSource.RssKind };
+    var reading = Model.CheckedCriteria;
+    var criteriaCount = reading?.Criteria.Count ?? 0;
+    static string Aspect(SourceCriterionKind kind) => kind switch
+    {
+        SourceCriterionKind.WorkMode => "Work mode",
+        SourceCriterionKind.SalaryFloor => "Salary floor",
+        _ => kind.ToString(),
+    };
 }
 <form class="source-form" id="editor" method="post" action="/sources" asp-antiforgery="true">
   @if (Model.Editing is { } source)
   {
     <input type="hidden" name="Id" value="@source.Id">
+  }
+  @if (reading is not null)
+  {
+    <input type="hidden" name="CheckedFilter" value="@Model.CheckedFilter">
+    <input type="hidden" name="Criteria" value="@Model.Criteria">
   }
   <div class="panel">
     <div class="form-head">
@@ -19,12 +32,27 @@
       else
       {
         <h2 class="form-title">Add a source</h2>
-        <span class="panel-label">New source</span>
+        <span class="panel-label">@(reading is null ? "New source" : "Step 2 of 2 · confirm")</span>
       }
     </div>
+
+    <fieldset class="kind" aria-invalid="@(Model.WebsiteError is null ? null : "true")" aria-describedby="@(Model.WebsiteError is null ? null : "website-error")">
+      <legend>Website</legend>
+      <div class="kind-options">
+        @foreach (var website in SourcesModel.Websites)
+        {
+          <label><input type="radio" name="Website" value="@website" checked="@(Model.Website == website)" required><span><partial name="_SourceKind" model="website" /></span></label>
+        }
+      </div>
+      @if (Model.WebsiteError is { } websiteError)
+      {
+        <partial name="_SourceFieldError" model='("website", websiteError, (int?)null)' />
+      }
+    </fieldset>
+
     <div class="input-row">
       <label class="input-label" for="name">Name</label>
-      <input class="field input-name" id="name" name="Name" type="text" maxlength="@OfferSource.MaxDisplayNameLength" required value="@Model.Name" placeholder="@(Model.NameError is null ? "e.g. justjoin.it · .NET, remote" : null)" aria-invalid="@(Model.NameError is null ? null : "true")" aria-describedby="@(Model.NameError is null ? "name-limit" : "name-error name-limit")">
+      <input class="field input-name" id="name" name="Name" type="text" maxlength="@OfferSource.MaxDisplayNameLength" required value="@Model.Name" placeholder="@(Model.NameError is null ? "e.g. Remote .NET, B2B" : null)" aria-invalid="@(Model.NameError is null ? null : "true")" aria-describedby="@(Model.NameError is null ? "name-limit" : "name-error name-limit")">
       @if (Model.NameError is { } nameError)
       {
         <partial name="_SourceFieldError" model='("name", nameError, (int?)OfferSource.MaxDisplayNameLength)' />
@@ -35,69 +63,89 @@
       }
     </div>
 
-    <fieldset class="kind" aria-invalid="@(Model.KindError is null ? null : "true")" aria-describedby="@(Model.KindError is null ? null : "kind-error")">
-      <legend>Kind</legend>
-      <div class="kind-options">
-        @foreach (var kind in kinds)
-        {
-          <label><input type="radio" name="Kind" value="@kind" checked="@(Model.Kind == kind)" required><span><partial name="_SourceKind" model="kind" /></span></label>
-        }
-      </div>
-      @if (Model.KindError is { } kindError)
-      {
-        <partial name="_SourceFieldError" model='("kind", kindError, (int?)null)' />
-      }
-    </fieldset>
-
     <div class="input-row">
-      <label class="input-label" for="url">Address</label>
-      <input class="field input-mono" id="url" name="Url" type="url" maxlength="@SourcesModel.MaxSettingLength" required value="@Model.Address" placeholder="@(Model.AddressError is null ? "https://" : null)" aria-invalid="@(Model.AddressError is null ? null : "true")" aria-describedby="@(Model.AddressError is null ? "url-hint" : "url-error url-limit")">
-      @if (Model.AddressError is { } addressError)
-      {
-        <partial name="_SourceFieldError" model='("url", addressError, (int?)SourcesModel.MaxSettingLength)' />
-      }
-      else
-      {
-        <p class="hint" id="url-hint">An absolute http or https address: the board's listing page or the feed's URL.</p>
-      }
-    </div>
-
-    <div class="input-row">
-      <label class="input-label" for="filter">Filter <span class="opt">(optional)</span></label>
-      <input class="field input-mono" id="filter" name="Filter" type="text" maxlength="@SourcesModel.MaxSettingLength" value="@Model.Filter" placeholder="@(Model.FilterError is null ? "e.g. skills=.net,llm;remote=true" : null)" aria-invalid="@(Model.FilterError is null ? null : "true")" aria-describedby="@(Model.FilterError is null ? "filter-hint" : "filter-error filter-limit")">
+      <label class="input-label" for="filter">What you want <span class="opt">(optional, Polish or English)</span></label>
+      <textarea class="field input-filter" id="filter" name="Filter" rows="3" maxlength="@SourcesModel.MaxSettingLength" placeholder="@(Model.FilterError is null && Model.Filter is null ? "e.g. only remote, B2B from 150 PLN an hour, senior .NET with some AI" : null)" aria-invalid="@(Model.FilterError is null ? null : "true")" aria-describedby="@(Model.FilterError is null ? "filter-hint" : "filter-error")">@Model.Filter</textarea>
       @if (Model.FilterError is { } filterError)
       {
-        <partial name="_SourceFieldError" model='("filter", filterError, (int?)SourcesModel.MaxSettingLength)' />
+        <partial name="_SourceFieldError" model='("filter", filterError, (int?)(filterError.Reason == "filter_too_long" ? SourcesModel.MaxSettingLength : null))' />
       }
-      else
-      {
-        <p class="hint" id="filter-hint">Narrows what the board returns. Leave empty for a feed.</p>
-      }
+      <div class="check-row">
+        <button class="btn btn-quiet" type="submit" formaction="/sources?handler=Check"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>@(reading is null ? "Check filter" : "Check again")</button>
+        @if (Model.FilterError is null)
+        {
+          <p class="hint" id="filter-hint">@(reading is null ? "One short model call reads it as criteria. Nothing is saved yet. Leave it empty to read the whole board." : "Not quite right? Edit the sentence and check again.")</p>
+        }
+      </div>
     </div>
 
-    <div class="switch-row">
-      <div class="switch-text">
-        <strong id="enabled-label">Enabled</strong>
-        <span id="enabled-hint">The daily run reads only enabled sources.</span>
+    @if (reading is not null)
+    {
+      <section class="reading" aria-labelledby="reading-title" role="status">
+        <div class="reading-head">
+          <h3 class="reading-title" id="reading-title">The radar read <em>@criteriaCount @(criteriaCount == 1 ? "criterion" : "criteria")</em></h3>
+          <span class="panel-label">Not saved yet</span>
+        </div>
+        @if (criteriaCount > 0)
+        {
+          <ol class="criteria">
+            @foreach (var criterion in reading.Criteria)
+            {
+              <li><span class="desc">@criterion.Description</span><span class="aspect">@Aspect(criterion.Kind)</span></li>
+            }
+          </ol>
+        }
+        @if (Model.Unusable.Count > 0)
+        {
+          <div class="unusable">
+            <p class="unusable-label"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 5v3.5M8 10.75v.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Couldn't use · @Model.Unusable.Count @(Model.Unusable.Count == 1 ? "part" : "parts")</p>
+            <ul>
+              @foreach (var part in Model.Unusable)
+              {
+                <li>@part</li>
+              }
+            </ul>
+            <p class="hint">This part is ignored. Rephrase it as something an offer can show, or leave it out.</p>
+          </div>
+        }
+      </section>
+    }
+
+    <div class="switches">
+      <div class="switch-row">
+        <div class="switch-text">
+          <strong id="enabled-label">Enabled</strong>
+          <span id="enabled-hint">The daily run reads only enabled sources.</span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" name="Enabled" value="true" checked="@Model.Enabled" aria-labelledby="enabled-label" aria-describedby="enabled-hint">
+          <span class="switch-track" aria-hidden="true"></span>
+        </label>
       </div>
-      <label class="switch">
-        <input type="checkbox" name="Enabled" value="true" checked="@Model.Enabled" aria-labelledby="enabled-label" aria-describedby="enabled-hint">
-        <span class="switch-track" aria-hidden="true"></span>
-      </label>
+      <div class="switch-row" aria-invalid="@(Model.RunNowError is null ? null : "true")">
+        <div class="switch-text">
+          <strong id="runnow-label">Run now</strong>
+          <span id="runnow-hint">Fetch this source right after saving. Needs Enabled on.</span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" name="RunNow" value="true" checked="@Model.RunNow" aria-labelledby="runnow-label" aria-describedby="@(Model.RunNowError is null ? "runnow-hint" : "runnow-hint runnow-error")">
+          <span class="switch-track" aria-hidden="true"></span>
+        </label>
+      </div>
+      @if (Model.RunNowError is { } runNowError)
+      {
+        <partial name="_SourceFieldError" model='("runnow", runNowError, (int?)null)' />
+      }
     </div>
 
     <div class="editor-foot">
-      <span class="count">@(Model.Editing is null ? "Settings are never written to logs" : "Changing kind, address or filter resets fetch history")</span>
+      <span class="count">@if (reading is not null) { <text>Saves the sentence and these </text><strong>@criteriaCount</strong><text> criteria</text> } else if (Model.Editing is not null) { <text>Changing the filter resets fetch history</text> } else { <text>Your sentence is never written to logs</text> }</span>
       <div class="form-actions">
-        @if (Model.Editing is not null)
+        @if (Model.Editing is not null || reading is not null)
         {
           <a class="btn btn-quiet" href="/sources">Cancel</a>
-          <button class="btn btn-primary" type="submit">Save changes</button>
         }
-        else
-        {
-          <button class="btn btn-primary" type="submit">Add source</button>
-        }
+        <button class="btn btn-primary" type="submit">@(reading is not null ? "Confirm and save" : Model.Editing is not null ? "Save changes" : "Add source")</button>
       </div>
     </div>
   </div>

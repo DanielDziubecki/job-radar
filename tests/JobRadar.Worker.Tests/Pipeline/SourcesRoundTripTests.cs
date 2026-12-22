@@ -26,7 +26,7 @@ namespace JobRadar.Worker.Tests.Pipeline;
 
 /// <summary>
 /// The owner's /sources page in the real API host and the real scheduled worker host over one migrated Postgres
-/// database: a feed saved through the form is read by the next daily run and its result shows on the page. Only the
+/// database: an older RSS source in the store is listed on the page, read by the next daily run and its result shows there. Only the
 /// feed transport (a fake that serves one synthetic RSS item) and the model clients (scripted) are replaced.
 /// </summary>
 [Collection(HostTestsGroup.Name)]
@@ -69,18 +69,15 @@ public sealed partial class SourcesRoundTripTests(PostgresContainerFixture postg
         await worker.StartAsync(timeout.Token);
         try
         {
-            // AC1: the worker waits for its 06:00 run while the owner saves the feed through the rendered form.
+            // AC1: the worker waits for its 06:00 run while an older RSS source sits in the store (/sources no
+            // longer creates RSS sources, #240), and the owner sees it listed.
             await clock.Ready.Task.WaitAsync(timeout.Token);
             Assert.Empty(await SourcesAsync(database));
-            using var empty = await browser.GetAsync("/sources");
-            Assert.Equal(HttpStatusCode.OK, empty.StatusCode);
-            var token = FormToken(await empty.Content.ReadAsStringAsync(), "/sources");
-            using var save = await browser.PostFormAsync("/sources",
-            [
-                new("__RequestVerificationToken", token), new("Name", FeedName), new("Kind", OfferSource.RssKind),
-                new("Url", FeedUrl), new("Filter", ""), new("Enabled", "true"),
-            ]);
-            Assert.Equal(HttpStatusCode.OK, save.StatusCode);
+            await using (var context = PostgresContainerFixture.NewContext(database))
+            {
+                await new OfferSourceStore(context).AddAsync(FeedName, OfferSource.RssKind, FeedUrl, null, true, CancellationToken.None);
+            }
+
             using var before = await browser.GetAsync("/sources");
             Assert.Equal(HttpStatusCode.OK, before.StatusCode);
             var pending = SourceRow(await before.Content.ReadAsStringAsync(), FeedName);
@@ -210,22 +207,8 @@ public sealed partial class SourcesRoundTripTests(PostgresContainerFixture postg
     private static string SourceRow(string page, string name) =>
         Assert.Single(SourceRows().Matches(page), m => m.Value.Contains($">{name}</h3>", StringComparison.Ordinal)).Value;
 
-    private static string FormToken(string page, string action)
-    {
-        var form = Assert.Single(Forms().Matches(page), m => m.Groups["action"].Value == action);
-        var field = AntiforgeryField().Match(form.Groups["body"].Value);
-        Assert.True(field.Success, "No antiforgery field in the form.");
-        return WebUtility.HtmlDecode(field.Groups["value"].Value);
-    }
-
     [GeneratedRegex("<li[^>]*>.*?</li>", RegexOptions.Singleline)]
     private static partial Regex SourceRows();
-
-    [GeneratedRegex("<form[^>]*action=\"(?<action>[^\"]+)\"[^>]*>(?<body>.*?)</form>", RegexOptions.Singleline)]
-    private static partial Regex Forms();
-
-    [GeneratedRegex("name=\"__RequestVerificationToken\" type=\"hidden\" value=\"(?<value>[^\"]+)\"")]
-    private static partial Regex AntiforgeryField();
 
     /// <summary>Serves <paramref name="body"/> at <paramref name="url"/> only; records every request and refuses any other URL.</summary>
     private sealed class FakeFeedTransport(string url, string body)

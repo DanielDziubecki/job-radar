@@ -12,6 +12,9 @@ public sealed class NoFluffJobsOfferSource : IOfferSource
     /// <summary>The configuration kind for No Fluff Jobs.</summary>
     public const string KindName = "NoFluffJobs";
 
+    /// <summary>The board's listing endpoint; a managed source of this kind stores it as its URL.</summary>
+    public const string ListingEndpoint = "https://nofluffjobs.com/api/posting";
+
     /// <summary>
     /// The terms of the board's <c>criteria</c> search value a managed source's criteria may send, each only when its
     /// criterion is marked 'covers fully'. Each is a full cover because the board matches the posting's own field:
@@ -117,7 +120,7 @@ public sealed class NoFluffJobsOfferSource : IOfferSource
 
         criteria.AddRange(BoardSearchFields.FullCovers(Settings.Criteria, SearchFields).Select(c => $"{c.Name}={c.Value}"));
 
-        var url = FormattableString.Invariant($"https://nofluffjobs.com/api/posting?page={page}");
+        var url = FormattableString.Invariant($"{ListingEndpoint}?page={page}");
         return new Uri(criteria.Count == 0 ? url : url + "&criteria=" + Uri.EscapeDataString(string.Join(' ', criteria)));
     }
 
