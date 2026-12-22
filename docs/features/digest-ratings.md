@@ -18,6 +18,7 @@ The digest lists the best offers not shown before. The owner reads it on `/diges
 | | Guard open | Guard closed (production) |
 | --- | --- | --- |
 | Title, company, URL, salary | shown | shown |
+| Criteria marks (`uncertain: <criterion>`, `not checked`) | shown | shown |
 | Reason, gaps, tailored CV versions | shown | hidden |
 | 'Prepare application' link to `/offers/{offerId}/application` | shown | shown (that page shows its own locked state) |
 | Rating an offer | stored | **stored** |

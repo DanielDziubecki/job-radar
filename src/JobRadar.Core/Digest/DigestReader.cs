@@ -1,3 +1,4 @@
+using System.Text.Json;
 using JobRadar.Core.PrivateData;
 using JobRadar.Core.Storage;
 using Microsoft.EntityFrameworkCore;
@@ -18,6 +19,8 @@ public sealed record DigestCvVersion(long OfferId, Guid UploadId, DateTimeOffset
 /// (null when unrated), read in both guard states: ratings are not private-data guarded.
 /// <see cref="CvVersions"/> is null and <see cref="CvUploadRequired"/> is false while private data is locked.
 /// <see cref="OfferId"/> is the <c>offers</c> id the item points to (the application page's id).
+/// <see cref="CriteriaMarks"/> are the recorded criteria marks ('uncertain: B2B', 'not checked'), read in both guard
+/// states (source data, not profile data); empty when none were recorded.
 /// </summary>
 public sealed record DigestItemView(
     long Id,
@@ -32,7 +35,11 @@ public sealed record DigestItemView(
     IReadOnlyList<string>? Gaps,
     IReadOnlyList<DigestCvVersion>? CvVersions,
     bool CvUploadRequired,
-    long OfferId);
+    long OfferId)
+{
+    /// <summary>The criteria marks recorded for this item, in order; empty for an item without any.</summary>
+    public IReadOnlyList<string> CriteriaMarks { get; init; } = [];
+}
 
 /// <summary>A digest with its items in position order; <see cref="PrivateDataLocked"/> says private fields were not read.</summary>
 public sealed record DigestView(DigestSummary Digest, bool PrivateDataLocked, IReadOnlyList<DigestItemView> Items);
@@ -98,7 +105,7 @@ public sealed class DigestReader(OfferDbContext context, PrivateDataGuard guard)
                 from item in items
                 join offer in offers on item.OfferId equals offer.Id
                 orderby item.Position
-                select new Row(item.Id, item.Position, item.OfferId, item.Title, item.Company, item.Url, item.SalaryRanges, offer.Title, offer.Company, offer.Url)
+                select new Row(item.Id, item.Position, item.OfferId, item.Title, item.Company, item.Url, item.SalaryRanges, offer.Title, offer.Company, offer.Url, item.CriteriaMarks)
                 {
                     Reason = item.Reason,
                     Gaps = item.Gaps,
@@ -112,7 +119,7 @@ public sealed class DigestReader(OfferDbContext context, PrivateDataGuard guard)
                 from item in items
                 join offer in offers on item.OfferId equals offer.Id
                 orderby item.Position
-                select new Row(item.Id, item.Position, item.OfferId, item.Title, item.Company, item.Url, item.SalaryRanges, offer.Title, offer.Company, offer.Url))
+                select new Row(item.Id, item.Position, item.OfferId, item.Title, item.Company, item.Url, item.SalaryRanges, offer.Title, offer.Company, offer.Url, item.CriteriaMarks))
                 .ToListAsync(cancellationToken).ConfigureAwait(false);
         }
 
@@ -168,9 +175,30 @@ public sealed class DigestReader(OfferDbContext context, PrivateDataGuard guard)
                 open && !current ? r.Gaps?.ToList() ?? [] : null,
                 cvVersions,
                 cvMissing && vote == DigestVote.Up && cvVersions is { Count: 0 },
-                r.OfferId);
+                r.OfferId)
+            {
+                CriteriaMarks = ReadMarks(r.CriteriaMarks),
+            };
         }).ToList();
         return new DigestView(digest, !open, views);
+    }
+
+    /// <summary>The marks a <c>criteria_marks</c> JSON array of strings holds; null, or anything else, reads as none.</summary>
+    private static List<string> ReadMarks(string? json)
+    {
+        if (json is null)
+        {
+            return [];
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<string>>(json) ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
     }
 
     /// <summary>The guard, evaluated now, and bound to the database this context targets; any refusal means locked.</summary>
@@ -202,7 +230,8 @@ public sealed class DigestReader(OfferDbContext context, PrivateDataGuard guard)
         string? SalaryRanges,
         string OfferTitle,
         string? OfferCompany,
-        string OfferUrl)
+        string OfferUrl,
+        string? CriteriaMarks)
     {
         public string? Reason { get; init; }
 

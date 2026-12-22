@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json;
 using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
 using JobRadar.Core.Ranking;
@@ -115,6 +116,7 @@ public sealed partial class DigestComposer(
                     .Include(o => o.SalaryRanges)
                     .Where(o => ids.Contains(o.Id))
                     .ToDictionaryAsync(o => o.Id, cancellationToken).ConfigureAwait(false);
+                var criteria = await SourceCriteriaInputs.ForOffersAsync(context, ids, cancellationToken).ConfigureAwait(false);
 
                 // Postgres keeps microseconds; the result reports the time exactly as stored.
                 var now = timeProvider.GetUtcNow().ToUniversalTime();
@@ -122,7 +124,7 @@ public sealed partial class DigestComposer(
                 var digest = new Storage.Digest(composedAt, profileVersion);
                 // The snapshot of what each item shows, written with the digest row in this transaction and never updated.
                 var snapshots = selected.Select(s => Snapshot(offers[s.OfferId], s)).ToList();
-                var items = selected.Select((s, index) => digest.Add(s.OfferId, s.Score, snapshots[index])).ToList();
+                var items = selected.Select((s, index) => digest.Add(s.OfferId, s.Score, snapshots[index], Marks(offers[s.OfferId], criteria))).ToList();
                 context.Digests.Add(digest);
                 await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
@@ -184,6 +186,18 @@ public sealed partial class DigestComposer(
         offer.SalaryRanges.OrderBy(r => r.Position).Select(DigestSalarySnapshot.Of).ToList(),
         selected.Reason,
         selected.Gaps);
+
+    /// <summary>
+    /// The item's criteria marks as a JSON array of strings, from its own raw offer's source criteria and check
+    /// (<see cref="SourceCriteriaDecision"/>); an empty array when there are none.
+    /// </summary>
+    private static string Marks(Offer offer, Dictionary<long, SourceCriteriaInput> criteria)
+    {
+        var marks = criteria.TryGetValue(offer.Id, out var input)
+            ? SourceCriteriaDecision.EvaluateStored(offer.SalaryRanges, input.Criteria, input.Outcome, input.Verdicts).Marks
+            : [];
+        return JsonSerializer.Serialize(marks);
+    }
 
     private static string Link(DigestOptions settings, long digestItemId, DigestVote vote) =>
         $"{settings.FeedbackBaseUrl}?token={DigestLinkToken.Create(settings.LinkSigningKey ?? string.Empty, digestItemId, vote)}";
