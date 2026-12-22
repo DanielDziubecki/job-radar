@@ -4,6 +4,7 @@
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="Testcontainers.PostgreSql" />
@@ -12,6 +13,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/JobRadar.Worker/JobRadar.Worker.csproj" />
+    <!-- The API host, for the /sources-to-daily-worker round trip (SourcesRoundTripTests); aliased because both hosts declare a global Program. -->
+    <ProjectReference Include="../../src/JobRadar.Api/JobRadar.Api.csproj" Aliases="Api" />
   </ItemGroup>
   <ItemGroup>
     <!-- One pin for the Postgres image, shared with the API tests and docker-compose.yml. -->
@@ -42,6 +45,8 @@
     <Compile Include="../JobRadar.Api.Tests/Support/CountingCommandInterceptor.cs" Link="Support/CountingCommandInterceptor.cs" />
     <!-- The port-scoped proxy and counting proxy listener, for the source fetcher's no-proxy test. -->
     <Compile Include="../JobRadar.Api.Tests/Support/TestNetwork.cs" Link="Support/TestNetwork.cs" />
+    <!-- The fake Google sign-in and cookie-holding browser, for the owner's /sources requests in the round trip. -->
+    <Compile Include="../JobRadar.Api.Tests/Support/FakeGoogle.cs" Link="Support/FakeGoogle.cs" />
   </ItemGroup>
   <ItemGroup>
     <!-- The synthetic fixture offers the worker image ships (src/JobRadar.Worker/Fixtures), at the path the tests read. -->
