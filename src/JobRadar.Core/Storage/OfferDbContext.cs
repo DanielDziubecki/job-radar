@@ -8,7 +8,7 @@ namespace JobRadar.Core.Storage;
 /// <summary>
 /// The offer tables (raw_offers, offers, offer_salary_ranges, offer_extractions, offer_embeddings and offer_scores),
 /// the digest tables (digests, digest_items and digest_feedback), cost_approvals, owner_profile, owner_cv,
-/// owner_material, cv_versions, offer_sources, pipeline_scheduler and profile_embeddings.
+/// owner_material, material_chunks, cv_versions, offer_sources, pipeline_scheduler and profile_embeddings.
 /// </summary>
 public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : DbContext(options)
 {
@@ -66,6 +66,9 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
 
     /// <summary>The owner's projects and notes.</summary>
     public DbSet<OwnerMaterial> OwnerMaterials => Set<OwnerMaterial>();
+
+    /// <summary>The embedded chunks of the CV and the owner's material (#137).</summary>
+    public DbSet<MaterialChunk> MaterialChunks => Set<MaterialChunk>();
 
     /// <summary>The tailored CV versions: at most one per offer and CV upload.</summary>
     public DbSet<CvVersion> CvVersions => Set<CvVersion>();
@@ -305,6 +308,19 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             material.Property(m => m.UpdatedAt).HasColumnType("timestamp with time zone");
         });
 
+        modelBuilder.Entity<MaterialChunk>(chunk =>
+        {
+            chunk.ToTable("material_chunks", table => table.HasCheckConstraint("CK_material_chunks_source_kind", "source_kind IN ('Cv', 'Material')"));
+            chunk.HasKey(c => c.Id);
+            chunk.Property(c => c.SourceKind).HasConversion<string>().HasMaxLength(10);
+            chunk.Property(c => c.Text).HasColumnType("text");
+            chunk.Property(c => c.TextHash).HasMaxLength(64).IsFixedLength();
+            chunk.Property(c => c.Model).HasColumnType("text");
+            chunk.PrimitiveCollection(c => c.Vector).HasColumnType("real[]");
+            chunk.Property(c => c.EmbeddedAt).HasColumnType("timestamp with time zone");
+            chunk.HasIndex(c => new { c.SourceKind, c.SourceId, c.Ordinal }).IsUnique();
+        });
+
         modelBuilder.Entity<OfferSource>(source =>
         {
             source.ToTable("offer_sources");
@@ -338,6 +354,9 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
                 property.SetColumnName(ToSnakeCase(property.Name));
             }
         }
+
+        // After the snake-case pass: the vector column is named like offer_embeddings' search column.
+        modelBuilder.Entity<MaterialChunk>().PrimitiveCollection(c => c.Vector).HasColumnName("embedding");
     }
 
     private void NumberSalaryRanges()
