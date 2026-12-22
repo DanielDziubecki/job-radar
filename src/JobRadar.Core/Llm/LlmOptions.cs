@@ -4,7 +4,7 @@ using Microsoft.Extensions.Configuration;
 namespace JobRadar.Core.Llm;
 
 /// <summary>
-/// Settings under <c>Llm</c>: <c>Llm:BaseUrl</c>, <c>Llm:Steps:{Extraction,Ranking,Screening,Tailoring,MarketClassify,MarketFilters,MarketRerank,MarketAnswer}:Model</c> and
+/// Settings under <c>Llm</c>: <c>Llm:BaseUrl</c>, <c>Llm:Steps:{Extraction,Ranking,Screening,Tailoring,MarketClassify,MarketFilters,MarketRerank,MarketAnswer,ApplicationHelper}:Model</c> and
 /// <c>Llm:Embeddings:Model</c>. The API key is not a setting here: it comes only from
 /// <see cref="ILlmApiKeyProvider"/>. Model settings may be blank; a step fails only when it is used.
 /// </summary>
@@ -66,6 +66,7 @@ public sealed class LlmOptions
             "MarketFilters" => Steps.MarketFilters.Model,
             "MarketRerank" => Steps.MarketRerank.Model,
             "MarketAnswer" => Steps.MarketAnswer.Model,
+            "ApplicationHelper" => Steps.ApplicationHelper.Model,
             _ => null,
         };
         return string.IsNullOrWhiteSpace(model) ? null : model.Trim();
@@ -90,6 +91,7 @@ public sealed class LlmOptions
             "MarketFilters" => (Limits.MarketFilters, LlmLimits.MarketFilters),
             "MarketRerank" => (Limits.MarketRerank, LlmLimits.MarketRerank),
             "MarketAnswer" => (Limits.MarketAnswer, LlmLimits.MarketAnswer),
+            "ApplicationHelper" => (Limits.ApplicationHelper, LlmLimits.ApplicationHelper),
             _ => (Limits.Ranking, LlmLimits.Ranking),
         };
         return new LlmChatLimits(
@@ -176,6 +178,7 @@ public sealed class LlmOptions
         LlmSteps.MarketFilters => "MarketFilters",
         LlmSteps.MarketRerank => "MarketRerank",
         LlmSteps.MarketAnswer => "MarketAnswer",
+        LlmSteps.ApplicationHelper => "ApplicationHelper",
         _ => throw new ArgumentOutOfRangeException(nameof(step), step, "Unknown LLM step."),
     };
 
@@ -219,6 +222,9 @@ public sealed class LlmLimitsOptions
 
     /// <summary>The market-question answer step's chat limits.</summary>
     public LlmChatLimitsOptions MarketAnswer { get; set; } = new();
+
+    /// <summary>The application helper step's chat limits.</summary>
+    public LlmChatLimitsOptions ApplicationHelper { get; set; } = new();
 
     /// <summary>The embedding limits.</summary>
     public LlmEmbeddingLimitsOptions Embeddings { get; set; } = new();
@@ -283,6 +289,9 @@ public static class LlmLimits
     /// <summary>The market answer defaults: JSON claims with citations.</summary>
     public static LlmChatLimits MarketAnswer { get; } = new(64000, 2048);
 
+    /// <summary>The application helper defaults: JSON claims with citations, like tailoring.</summary>
+    public static LlmChatLimits ApplicationHelper { get; } = new(64000, 4096);
+
     /// <summary>The embedding defaults.</summary>
     public static LlmEmbeddingLimits Embeddings { get; } = new(8000, 16);
 
@@ -313,6 +322,7 @@ public static class LlmLimits
         LlmSteps.MarketFilters => "MarketFilters",
         LlmSteps.MarketRerank => "MarketRerank",
         LlmSteps.MarketAnswer => "MarketAnswer",
+        LlmSteps.ApplicationHelper => "ApplicationHelper",
         _ => throw new ArgumentOutOfRangeException(nameof(step), step, "Unknown LLM step."),
     };
 }
@@ -343,6 +353,9 @@ public sealed class LlmStepsOptions
 
     /// <summary>The market-question answer step.</summary>
     public LlmModelOptions MarketAnswer { get; set; } = new();
+
+    /// <summary>The grounded application helper step (the strong model).</summary>
+    public LlmModelOptions ApplicationHelper { get; set; } = new();
 }
 
 /// <summary>One model setting.</summary>
@@ -378,6 +391,9 @@ public static class LlmSteps
 
     /// <summary>Market question: the cited answer claims.</summary>
     public const string MarketAnswer = "market-answer";
+
+    /// <summary>Application helper: grounded fit claims, talking points and an optional cover letter for one offer.</summary>
+    public const string ApplicationHelper = "application-helper";
 }
 
 /// <summary>Thrown when an LLM step runs but a setting it needs (key, base URL or model) is missing or invalid.</summary>
@@ -415,7 +431,7 @@ public sealed class LlmInputTooLargeException : Exception
         Setting = setting;
     }
 
-    /// <summary>The step: extraction, ranking, screening, tailoring or embeddings.</summary>
+    /// <summary>The step: a chat step name (<see cref="LlmSteps"/>) or embeddings.</summary>
     public string Step { get; }
 
     /// <summary>The limit setting.</summary>

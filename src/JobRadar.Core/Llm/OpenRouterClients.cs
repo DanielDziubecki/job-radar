@@ -161,7 +161,7 @@ internal sealed class OpenRouterChatClient(OpenRouterConnection connection, stri
         OpenRouterConnection.RejectOverrides(model, options?.ModelId, options?.AdditionalProperties, options?.RawRepresentationFactory is not null);
         // After configuration checks, require an explicit mark and use the same value for the wire policy.
         var profileData = options.CarriesProfileData();
-        if (step == LlmSteps.Tailoring && !profileData)
+        if (step is LlmSteps.Tailoring or LlmSteps.ApplicationHelper && !profileData)
         {
             throw new ArgumentException(
                 $"The {step} step requires WithProfileData() ({LlmProfileData.MarkerKey}).",

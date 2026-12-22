@@ -3,6 +3,7 @@ using System.Text.Json;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Cv;
 using JobRadar.Core.Extraction;
+using JobRadar.Core.Grounding;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Ranking;
 using JobRadar.Core.Telemetry;
@@ -241,11 +242,39 @@ public sealed class LangfusePromptProviderTests
     }
 
     [Fact]
-    public void TheEmbeddedPromptNamesListTheFourMarketPromptsAfterTheExistingOnes()
+    public void TheEmbeddedPromptNamesListTheMarketPromptsThenTheApplicationHelperAfterTheExistingOnes()
     {
         Assert.Equal(
-            ["extraction", "ranking", "screening", "tailoring", "market-classify", "market-filters", "market-rerank", "market-answer"],
+            ["extraction", "ranking", "screening", "tailoring", "market-classify", "market-filters", "market-rerank", "market-answer", "application-helper"],
             EmbeddedPrompts.Names);
+    }
+
+    // ---- #140 AC9: the application helper prompt is embedded and tells the model to stay grounded -----------
+
+    [Fact]
+    public void TheApplicationHelperPromptIsTheEmbeddedRepoCopyAndRequiresChunkCitations()
+    {
+        var text = EmbeddedPrompts.Text("application-helper");
+
+        Assert.Equal(ApplicationHelper.SystemPrompt, text);
+        Assert.Contains("Use only the supplied chunks", text, StringComparison.Ordinal);
+        Assert.Contains("Cite chunk ids on every claim", text, StringComparison.Ordinal);
+        Assert.Contains("exactly one sentence", text, StringComparison.Ordinal);
+        Assert.Contains("only when `include_cover_letter` is true", text, StringComparison.Ordinal);
+        Assert.Contains("""return `{"claims": []}` rather than guess""", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task WithoutLangfuseKeysTheApplicationHelperPromptResolvesToItsEmbeddedCopy()
+    {
+        var handler = new RecordingHttpHandler();
+        await using var services = Build(new Dictionary<string, string?>(), handler, new FakeTimeProvider(), new CollectingLoggerProvider());
+
+        var resolution = await services.GetRequiredService<IPromptProvider>().GetAsync("application-helper", CancellationToken.None);
+
+        Assert.Equal(("application-helper", ApplicationHelper.SystemPrompt, "embedded", "embedded"),
+            (resolution.Name, resolution.Text, resolution.Version, resolution.Source));
+        Assert.Empty(handler.Requests);
     }
 
     // ---- AC5: missing or incomplete keys send nothing ------------------------------------------------------
