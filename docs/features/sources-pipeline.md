@@ -3,7 +3,7 @@ area: sources-pipeline
 code: [src/JobRadar.Core/Ingestion, src/JobRadar.Core/Pipeline/DailyPipeline.cs, src/JobRadar.Worker/Pipeline, src/JobRadar.Worker/RunPipelineCommand.cs, src/JobRadar.Core/Storage/OfferSourceStore.cs, src/JobRadar.Api/Pages/Sources.cshtml.cs]
 tests: [tests/JobRadar.Worker.Tests/Pipeline/SourcesRoundTripTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunPipelineCommandTests.cs, tests/JobRadar.Worker.Tests/Pipeline/SchedulerGateTests.cs]
 docs: [docs/INGESTION.md, docs/DATABASE.md, docs/runbooks/railway.md]
-tickets: [72, 163, 168, 169, 170, 240, 243]
+tickets: [72, 163, 168, 169, 170, 240, 243, 247]
 verified: 2026-12-22
 ---
 # Sources and the daily pipeline
@@ -20,7 +20,7 @@ toggled (`?handler=Toggle`) or removed. A job board added by its address is comi
 - A plain-text board filter becomes `SourceCriteria` through `SourceFilterParser` (the `source-filter` LLM step, ZDR);
   it returns criteria plus the unusable parts, or a fixed failure code. Tests: `SourceFilterParserTests`.
 - `ExtractionJob` asks `ICriteriaJudge` (`src/JobRadar.Core/Criteria`, OpenRouter's Decisions API, `docs/CRITERIA_JUDGE.md`) once per content
-  hash; a `CriteriaDropRule` drop is Failed/`criteria_failed`, counted as `CriteriaDropped`, not `Failed`. Tests: `OpenRouterDecisionsJudgeTests`.
+  hash; a `CriteriaDropRule` drop is Failed/`criteria_failed`, counted as `CriteriaDropped`, not `Failed`; `eval criteria-judge` measures that rule. Tests: `OpenRouterDecisionsJudgeTests`.
 - A managed source's criteria reach its adapter as `OfferSourceSettings.Criteria`. The board adapters send only
   full-cover criteria for a field on their `SearchFields` list (which the parser also offers the model); the rest is judged after fetching.
 

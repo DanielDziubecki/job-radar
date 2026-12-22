@@ -44,6 +44,8 @@ job-radar-evals/
     *.jsonl          # {"id", "label": "up" | "down", "payload", "offer": {typed offer fields}}
     profile.md       # eval ranking --profile: the owner's profile in the profile.md format (docs/PROFILE.md)
   market/            # eval-market only (docs/MARKET_EVAL.md), not used by the workflows
+  criteria-judge/    # eval criteria-judge only (see below), run by hand, not used by the workflows
+    *.jsonl          # {"id", "board", "filter", "payload", "expected": [{"kind", "verdict"}], "extraction"?: {"salaryRanges"}}
 ```
 
 Blank lines are skipped; files are read in ordinal order; an invalid line refuses the whole run (exit 2) before any
@@ -79,6 +81,63 @@ still ends **failed** whenever either runner exits nonzero.
 2. Push a commit to that PR and dispatch with the old SHA: refused, `head_moved`, no comment.
 3. Dispatch with a fork PR's number and head SHA: refused, `fork_pr`.
 4. Dispatch for a PR whose `eval-config.json` has a bad model slug: refused, `config_invalid_model`.
+
+## The criteria-judge eval (run by hand)
+
+`eval criteria-judge --dataset <dir>` (`src/JobRadar.Worker/Evals/EvalCriteriaJudgeCommand.cs`) measures matching by
+meaning: per case it reads the filter sentence with `SourceFilterParser`, judges the payload with `ICriteriaJudge`
+(docs/CRITERIA_JUDGE.md) against every non-salary criterion, compares a salary floor in code with the case's expected
+extraction (`SourceCriteriaDecision.CompareFloor`, the ranking's source-floor rule), and decides drops with `CriteriaDropRule`, the same function the pipeline's
+judging step uses. Like `eval-market` it is never run by CI.
+
+### Case format
+
+One JSON object per line in `job-radar-evals/criteria-judge/*.jsonl`:
+
+- `id`: unique, non-blank; never printed.
+- `board`: `JustJoinIt` or `NoFluffJobs`.
+- `filter`: the owner's sentence, Polish or English.
+- `payload`: the offer text at its real length, synthetic or from a source whose terms allow copying it.
+- `expected`: a non-empty list of `{"kind", "verdict"}`. `kind` is a criterion kind (`Contract`, `WorkMode`,
+  `SalaryFloor`, `Skill`, `Location`, `Seniority`, `Other`); `verdict` is `meets`, `fails` or `unclear`. Entries pair
+  with the parsed criteria by kind, in order within each kind.
+- `extraction.salaryRanges`: required when any expected kind is `SalaryFloor`; the same range shape as the extraction
+  set (`contractType`, `min`, `max`, `currency`, `period` as `hour`/`day`/`month`/`year`). The floor fails when at least
+  one range has its currency and every such range, converted to the floor's period, is below it; it is unclear when no
+  range has its currency, and meets otherwise.
+
+A line that is not JSON, lacks a field, has an unknown board, kind or verdict, repeats an id, or expects a
+`SalaryFloor` without `extraction.salaryRanges` refuses the run with `refused=dataset_invalid` before any model call.
+
+### Cases the set must hold
+
+At least one case each for: a Polish sentence; an English sentence; the same wish repeated in both languages; a B2B
+contract; remote work; a salary floor (one below the ranges, one with no comparable range); a skill; a location; an
+offer silent on a criterion (expected `unclear`); and wordings that are not in the 2026-12-22 test, the prompts or the
+code. The cases live only in `job-radar-evals`, never in this repository; tests build temporary synthetic ones.
+
+### Manual run
+
+1. Check out `job-radar-evals` outside this repository's tree.
+2. Set `Llm__ApiKey`; the source-filter and judge models come from the worker's `appsettings.json`
+   (`Llm:Steps:<step>:Model`, see docs/CRITERIA_JUDGE.md). `Criteria__DropProbability` is the drop threshold; unset, the
+   production default of `CriteriaOptions` (0.9) applies; a value the pipeline would refuse (not above 0 and at most 1) refuses the run with `refused=config_invalid`.
+3. Run `dotnet run --project src/JobRadar.Worker -- eval criteria-judge --dataset <evals>/criteria-judge`.
+
+The gate is `criteriaJudge` in `src/JobRadar.Worker/Evals/eval-config.json`: `minAccuracy` (default 0.9) and
+`sweepDropProbabilities` (default 0.5 to 0.9), each from 0 to 1; a value outside that refuses with
+`refused=config_invalid`. Note: `scripts/eval-workflow.py` treats any change outside `models` as a non-model change,
+so a PR that only tunes these values gets a refused automatic eval comment, not a skip.
+
+Stdout holds only `key=value` counts: `cases`, `criteria` (expected), `correct`, `accuracy`, `min_accuracy`, `judged`,
+`unclear_rate` (unclear answers over judged criteria), `drop_probability`, `false_drops` (cases dropped on a criterion
+where `meets` or `unclear` was expected, or that had no expected partner), one `false_drops_at_<p>` per sweep value,
+`unmatched_expected`, `extra_criteria`, `parse_failures`, `judge_failures` (with a count per reason code) and `status`.
+A parser or judge failure counts the case's expected criteria as incorrect and drops nothing, as in production.
+
+Exit codes: 0 `status=passed`; 1 `status=below_threshold` (any false drop at `drop_probability`, or accuracy below
+`minAccuracy`); 2 `refused=dataset_missing`, `dataset_empty`, `dataset_invalid`, `config_invalid` or `bad_arguments`;
+3 `status=failed` (an operational failure; stderr names only the exception type).
 
 ## M2 exit checklist
 
