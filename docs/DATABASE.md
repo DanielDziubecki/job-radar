@@ -14,7 +14,7 @@ backup, `Down` and restore is in [runbooks/database-rollback.md](runbooks/databa
 | `offer_embeddings` | The deduplication embedding, one row per embedded offer. Used only while its `model` is the pinned `Llm:Embeddings:Model` and its `text_hash` matches the offer's current text; otherwise the offer is embedded again (at LLM cost). |
 | `offer_scores` | The ranking outcome per offer and profile version. `profile_version` is `owner_profile.version`, or the profile file's SHA-256 when there is no row. `Failed`: no score, reason or gaps. `Rejected` (the screening model): none of those and no failure reason, attempts 1 and the screening cost. `Cut` (the prefilter): the same, but attempts 0 and no cost. |
 | `digests` | One row per composed digest, empty ones included, with the profile version whose scores it used. |
-| `digest_items` | One row per offer a digest listed, with its publication snapshot and optional `criteria_marks` (jsonb: each criterion's description and 'uncertain' or 'not checked'; null when none). The 👍/👎 link tokens carry its `id`. An offer listed in a digest cannot be deleted. |
+| `digest_items` | One row per offer a digest listed, with its publication snapshot and optional `criteria_marks` (jsonb: an array of the marks shown, such as `uncertain: B2B` or `not checked`; `[]` when none; null for items recorded before the marks). The 👍/👎 link tokens carry its `id`. An offer listed in a digest cannot be deleted. |
 | `digest_feedback` | The current 👍/👎 vote of a digest item. Personal data: never logged. |
 | `cost_approvals` | One row per approval `cost-project` recorded, valid for 30 days. Nothing private. |
 | `owner_profile` | The owner's profile, at most one row. Personal data: never logged. |

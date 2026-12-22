@@ -134,6 +134,58 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
         }
     }
 
+    // ---- #245: criteria marks show next to the salary in both guard states; older items show none -------------
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [Trait("Category", "Integration")]
+    public async Task EachItemShowsItsRecordedCriteriaMarksAndAnItemWithoutMarksShowsNone(bool guardOpen)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var uncertain = await SeedOfferAsync(db, "uncertain");
+        var unchecked_ = await SeedOfferAsync(db, "not-checked");
+        var older = await SeedOfferAsync(db, "older");
+        var empty = await SeedOfferAsync(db, "empty");
+        var hourly = new DigestSalarySnapshot("B2B", 150m, 150m, "PLN", SalaryPeriod.Hour);
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            var digest = new Core.Storage.Digest(new DateTimeOffset(2026, 12, 18, 5, 0, 0, TimeSpan.Zero), Version);
+            digest.Add(uncertain.Id, 90, new DigestItemSnapshot(uncertain.Title, "A Company", uncertain.Url, [hourly], "Fits.", []), """["uncertain: B2B"]""");
+            digest.Add(unchecked_.Id, 80, new DigestItemSnapshot(unchecked_.Title, "B Company", unchecked_.Url, [], "Fits.", []), """["not checked"]""");
+            digest.Add(older.Id, 70, new DigestItemSnapshot(older.Title, "C Company", older.Url, [], "Fits.", []));
+            digest.Add(empty.Id, 60, new DigestItemSnapshot(empty.Title, "D Company", empty.Url, [hourly], "Fits.", []), "[]");
+            context.Digests.Add(digest);
+            await context.SaveChangesAsync();
+        }
+
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, railway: guardOpen ? null : FixedEnvironmentVariables.Production());
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var latest = await browser.GetAsync("/digests/latest");
+
+        Assert.Equal(HttpStatusCode.OK, latest.StatusCode);
+        var blocks = OfferBlocks().Matches(await latest.Content.ReadAsStringAsync()).Select(m => m.Groups["body"].Value).ToList();
+        Assert.Equal(4, blocks.Count);
+        Assert.Equal(["uncertain: B2B"], Marks(blocks[0]));
+        Assert.Equal(["not checked"], Marks(blocks[1]));
+        Assert.Contains("Salary not given", blocks[1], StringComparison.Ordinal);
+        Assert.Empty(Marks(blocks[2]));
+        Assert.DoesNotContain("class=\"marks\"", blocks[2], StringComparison.Ordinal);
+        Assert.Contains("Salary not given", blocks[2], StringComparison.Ordinal);
+        Assert.Empty(Marks(blocks[3]));
+        Assert.DoesNotContain("class=\"marks\"", blocks[3], StringComparison.Ordinal);
+    }
+
+    /// <summary>The visible text of each criteria mark in an offer block, in order.</summary>
+    private static List<string> Marks(string block) =>
+        MarkText().Matches(block).Select(m => WebUtility.HtmlDecode(Regex.Replace(m.Groups["text"].Value, "<[^>]+>", string.Empty)).Trim()).ToList();
+
+    [GeneratedRegex("""<span class="mark mark-[a-z]+"[^>]*>\s*<svg.*?</svg>\s*<span>(?<text>.*?)</span>\s*</span>""", RegexOptions.Singleline)]
+    private static partial Regex MarkText();
+
     // ---- The landing page keeps the owner's route to the profile editor ------------------------------------------
 
     [Fact]
