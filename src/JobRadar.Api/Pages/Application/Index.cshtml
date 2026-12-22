@@ -84,6 +84,58 @@
     </dl>
   </aside>
 }
+else if (Model.State == ApplicationPageState.AllowanceUnavailable)
+{
+  <div>
+    <a class="back" href="/digests/latest">@L["AllowanceBack"]</a>
+    <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>@L["AllowanceEyebrow"]</p>
+    <h1 class="offer-title">@Model.OfferTitle</h1>
+    <div class="offer-head">
+      <p class="offer-line">
+        <span class="company">@Model.Company</span>
+        <span class="salary">@Model.Salary</span>
+        <span class="url">@Model.OfferUrl</span>
+      </p>
+    </div>
+
+    <section class="panel allowance" aria-labelledby="allowance-title" role="status">
+      <div class="allowance-mark" aria-hidden="true">
+        <svg viewBox="0 0 48 48" focusable="false">
+          <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+          <circle class="gauge" cx="24" cy="24" r="15" fill="none" stroke-width="3"/>
+          <rect class="stop" x="19" y="19" width="10" height="10" rx="1.5"/>
+        </svg>
+      </div>
+      <span class="panel-label">@L["AllowancePanelLabel"]</span>
+      <h2 id="allowance-title">@L["AllowanceHeadline"]</h2>
+      <p>@L["AllowanceText"]</p>
+      <ul class="reasons">
+        <li><span>@L["AllowanceUsedUp"]</span></li>
+        <li><span>@L["AllowanceNotApproved"]</span></li>
+      </ul>
+      <div class="receipt"><span>@L["AllowanceReceiptNoCall"]</span><span>@L["AllowanceReceiptNotCounted"]</span><span>@L["AllowanceReceiptNotSent"]</span></div>
+      <div class="actions">
+        <a class="btn btn-quiet" href="/digests/latest">@L["AllowanceBackToDigest"]</a>
+      </div>
+    </section>
+  </div>
+
+  <aside class="usage" aria-labelledby="usage-title">
+    <div class="usage-head">
+      <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+        <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+        <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
+        <circle cx="24" cy="24" r="2.5" fill="currentColor"/>
+      </svg>
+      <span class="panel-label" id="usage-title">@L["AllowanceAside"]</span>
+    </div>
+    <dl class="facts">
+      <div><dt>@L["AllowanceApprovedTerm"]</dt><dd>@L["AllowanceApprovedText"]</dd></div>
+      <div><dt>@L["AllowanceCountedTerm"]</dt><dd>@L["AllowanceCountedText"]</dd></div>
+      <div><dt>@L["AllowanceReopenTerm"]</dt><dd>@L["AllowanceReopenText"]</dd></div>
+    </dl>
+  </aside>
+}
 else
 {
   var prepared = Model.State != ApplicationPageState.Form;
