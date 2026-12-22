@@ -3,7 +3,7 @@ area: migrations
 code: [src/JobRadar.Core/Storage/OfferDbContext.cs, src/JobRadar.Core/Storage/Migrations, src/JobRadar.Worker/MigrateCommand.cs]
 tests: [tests/JobRadar.Api.Tests/Storage/MigrationReversibilityTests.cs, tests/JobRadar.Api.Tests/Storage/DatabaseRollbackFixture.cs]
 docs: [docs/DATABASE.md, docs/runbooks/database-rollback.md]
-tickets: [13, 15, 18, 19, 20, 64, 65, 66, 69, 115, 126, 136, 163]
+tickets: [13, 15, 18, 19, 20, 64, 65, 66, 69, 115, 126, 136, 163, 181]
 verified: 2026-12-22
 ---
 # Migrations
@@ -18,7 +18,7 @@ before the new code. The API answers 503 on `/health` until every migration in i
   are named `.Designer.cs`), plus `OfferDbContextModelSnapshot.cs`.
 
 ## How to verify
-A new table needs these edits, all in `tests/JobRadar.Api.Tests/Storage`:
+A new table or column needs these edits, all in `tests/JobRadar.Api.Tests/Storage`:
 - `MigrationReversibilityTests`: add the table to `LatestTables`, and add a test that reverts and reapplies your
   migration.
 - In the same class, the test of the previously newest migration compares with `LatestTables` and

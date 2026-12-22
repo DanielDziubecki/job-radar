@@ -11,6 +11,7 @@ using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
 using JobRadar.Core.Ranking;
 using JobRadar.Core.Telemetry;
+using JobRadar.Worker.Cv;
 using JobRadar.Worker.Evals;
 using JobRadar.Worker.Ingestion;
 using JobRadar.Worker.Pipeline;
@@ -30,7 +31,8 @@ public static class WorkerHost
 {
     /// <summary>
     /// Creates a host builder with the worker's options and hosted services registered. The daily pipeline scheduler
-    /// (<see cref="PipelineHostedService"/>) is the only job scheduler.
+    /// (<see cref="PipelineHostedService"/>) is the only job scheduler; the CV tailoring queue consumer
+    /// (<see cref="CvTailoringHostedService"/>) runs beside it, independently of the daily schedule.
     /// </summary>
     public static HostApplicationBuilder CreateBuilder(string[] args)
     {
@@ -38,6 +40,7 @@ public static class WorkerHost
         AddPipelineServices(builder);
         builder.Services.AddHostedService<HeartbeatService>();
         builder.Services.AddHostedService<PipelineHostedService>();
+        builder.Services.AddHostedService<CvTailoringHostedService>();
         return builder;
     }
 
