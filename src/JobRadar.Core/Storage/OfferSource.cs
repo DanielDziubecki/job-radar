@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace JobRadar.Core.Storage;
 
@@ -20,9 +21,10 @@ public sealed record OfferSourceFetchResult(DateTimeOffset RunAt, OfferSourceFet
 
 /// <summary>
 /// A managed offer source the owner edits in the app (<c>offer_sources</c>): a display name, the generated archive
-/// key offers are stored under, its kind, URL, optional filter and enabled state, plus the last fetch outcome.
-/// The display name is not the archive key: renaming keeps the key, replacing the kind, URL or filter gets a fresh
-/// one, and archived offers are never deleted or rekeyed.
+/// key offers are stored under, its kind, URL, optional filter, optional confirmed criteria (opaque JSON) and enabled
+/// state, the last fetch outcome and an optional run-now request. The display name is not the archive key: renaming
+/// keeps the key, replacing the kind, URL, filter or criteria gets a fresh one, and archived offers are never deleted
+/// or rekeyed.
 /// </summary>
 public sealed class OfferSource
 {
@@ -57,10 +59,14 @@ public sealed class OfferSource
         Url = string.Empty;
     }
 
-    /// <summary>Creates a managed source with validated settings and a generated archive key. <paramref name="createdAt"/> must be in UTC.</summary>
-    public OfferSource(string displayName, string archiveKey, string kind, string url, string? filter, bool enabled, DateTimeOffset createdAt)
+    /// <summary>
+    /// Creates a managed source with validated settings and a generated archive key. <paramref name="createdAt"/> must
+    /// be in UTC; <paramref name="criteria"/> is null or valid JSON text.
+    /// </summary>
+    public OfferSource(string displayName, string archiveKey, string kind, string url, string? filter, bool enabled, DateTimeOffset createdAt, string? criteria = null)
     {
         ValidateSettings(displayName, kind, url);
+        ValidateJson(criteria, nameof(criteria));
         ArgumentException.ThrowIfNullOrWhiteSpace(archiveKey);
         if (createdAt.Offset != TimeSpan.Zero)
         {
@@ -72,6 +78,7 @@ public sealed class OfferSource
         Kind = CanonicalKind(kind);
         Url = url;
         Filter = filter;
+        Criteria = criteria;
         Enabled = enabled;
         CreatedAt = Truncate(createdAt);
         UpdatedAt = Truncate(createdAt);
@@ -94,6 +101,12 @@ public sealed class OfferSource
 
     /// <summary>The optional filter, opaque text whose format belongs to the kind's adapter.</summary>
     public string? Filter { get; private set; }
+
+    /// <summary>The confirmed criteria as opaque JSON text, or null for a source without criteria.</summary>
+    public string? Criteria { get; private set; }
+
+    /// <summary>When the owner asked for this source to run now, in UTC; null when no request is pending.</summary>
+    public DateTimeOffset? RunRequestedAt { get; private set; }
 
     /// <summary>Whether the daily worker fetches this source.</summary>
     public bool Enabled { get; private set; }
@@ -140,11 +153,13 @@ public sealed class OfferSource
     }
 
     /// <summary>
-    /// Replaces the kind, URL or filter: the row gets the fresh archive key <paramref name="archiveKey"/> and all four
-    /// fetch-status fields reset to null. Archived offers under the old key are untouched. <paramref name="updatedAt"/> must be in UTC.
+    /// Replaces the kind, URL, filter or criteria: the row gets the fresh archive key <paramref name="archiveKey"/> and
+    /// all four fetch-status fields reset to null; a pending run request stays. Archived offers under the old key are
+    /// untouched. <paramref name="updatedAt"/> must be in UTC.
     /// </summary>
-    public void Replace(string kind, string url, string? filter, string archiveKey, DateTimeOffset updatedAt)
+    public void Replace(string kind, string url, string? filter, string? criteria, string archiveKey, DateTimeOffset updatedAt)
     {
+        ValidateJson(criteria, nameof(criteria));
         if (CanonicalKindOrNull(kind) is null)
         {
             throw new ArgumentException($"The kind must be one of {string.Join(", ", ManagedKinds)}.", nameof(kind));
@@ -161,6 +176,7 @@ public sealed class OfferSource
         Kind = CanonicalKind(kind);
         Url = url;
         Filter = filter;
+        Criteria = criteria;
         ArchiveKey = archiveKey;
         LastRunAt = null;
         LastStatus = null;
@@ -189,6 +205,37 @@ public sealed class OfferSource
         {
             throw new ArgumentException("The URL must be an absolute http or https URI.", nameof(url));
         }
+    }
+
+    /// <summary>Throws an <see cref="ArgumentException"/> when <paramref name="json"/> is neither null nor valid JSON text.</summary>
+    public static void ValidateJson(string? json, string paramName)
+    {
+        if (json is null)
+        {
+            return;
+        }
+
+        try
+        {
+            using var _ = JsonDocument.Parse(json);
+        }
+        catch (JsonException)
+        {
+            throw new ArgumentException("The value must be valid JSON.", paramName);
+        }
+    }
+
+    /// <summary>Whether two criteria values are the same JSON value (whitespace and key order don't count); null equals only null.</summary>
+    public static bool SameJson(string? left, string? right)
+    {
+        if (left is null || right is null)
+        {
+            return left is null && right is null;
+        }
+
+        using var a = JsonDocument.Parse(left);
+        using var b = JsonDocument.Parse(right);
+        return JsonElement.DeepEquals(a.RootElement, b.RootElement);
     }
 
     /// <summary>The allow-list constant <paramref name="kind"/> names, compared case-insensitively.</summary>
