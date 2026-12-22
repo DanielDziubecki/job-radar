@@ -1,0 +1,175 @@
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
+
+namespace JobRadar.Core.Ingestion;
+
+/// <summary>
+/// Reads a job board from its saved <see cref="ReadPlan"/>, with no model call: every listing page up to the plan's
+/// page limit, stopping at the first page without entries, all through one <see cref="IPublicSourceFetcher"/> per run.
+/// Each request carries the template's own query plus exactly the plan's search options. A <see cref="ReadMethod.Feed"/>
+/// page is parsed like <see cref="RssOfferSource"/> (same payload, same failures); a <see cref="ReadMethod.JsonApi"/>
+/// page yields an offer per item of the items array, with the payload <c>externalId</c>, <c>url</c> (absolute http(s),
+/// relative URLs resolved against the page URL), <c>title</c> and <c>content</c>. A bad item is yielded as failed with
+/// <c>entry N</c> and a fixed code; a fetch failure propagates as <see cref="SourceFetchFailedException"/>, and a page
+/// that breaks the contract throws <see cref="InvalidDataException"/> with a fixed message.
+/// </summary>
+public sealed class GenericBoardOfferSource : IOfferSource
+{
+    /// <summary>The item has no usable id at the plan's id path.</summary>
+    public const string MissingIdReason = "missing_id";
+
+    /// <summary>The item could not be decoded.</summary>
+    public const string InvalidEntryReason = "invalid_entry";
+
+    private readonly ReadPlan _plan;
+    private readonly Func<OfferSourceSettings, IPublicSourceFetcher> _createFetcher;
+
+    internal GenericBoardOfferSource(OfferSourceSettings settings, ReadPlan plan, Func<OfferSourceSettings, IPublicSourceFetcher> createFetcher)
+    {
+        Settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _plan = plan ?? throw new ArgumentNullException(nameof(plan));
+        _createFetcher = createFetcher ?? throw new ArgumentNullException(nameof(createFetcher));
+    }
+
+    /// <inheritdoc />
+    public OfferSourceSettings Settings { get; }
+
+    /// <inheritdoc />
+    public async IAsyncEnumerable<SourceItem> FetchAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        if (_plan.Method is not (ReadMethod.JsonApi or ReadMethod.Feed))
+        {
+            throw new NotSupportedException("This read method is not supported yet.");
+        }
+
+        using var fetcher = _createFetcher(Settings);
+        var state = new FeedEntries.State();
+        for (var page = 1; page <= _plan.Paging.MaxPages; page++)
+        {
+            var url = PageUrl(page);
+            var body = await fetcher.FetchAsync(url, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            var items = _plan.Method == ReadMethod.Feed
+                ? FeedEntries.Read(body, url, state, cancellationToken)
+                : ReadJsonPage(body, url, state, cancellationToken);
+            if (items.Count == 0)
+            {
+                yield break;
+            }
+
+            foreach (var item in items)
+            {
+                yield return item;
+            }
+        }
+    }
+
+    private Uri PageUrl(int page)
+    {
+        var url = _plan.ListingUrlTemplate.Replace(ReadPlan.PageToken, _plan.Paging.ValueOf(page).ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        if (_plan.SearchOptions.Count > 0)
+        {
+            var query = string.Join('&', _plan.SearchOptions.Select(o => $"{Uri.EscapeDataString(o.Parameter)}={Uri.EscapeDataString(o.Value)}"));
+            url += (url.Contains('?', StringComparison.Ordinal) ? "&" : "?") + query;
+        }
+
+        return new Uri(url);
+    }
+
+    private List<SourceItem> ReadJsonPage(string body, Uri pageUrl, FeedEntries.State state, CancellationToken cancellationToken)
+    {
+        using var document = Parse(body);
+        var locators = _plan.Items!;
+        if (Find(document.RootElement, locators.ItemsPath) is not { ValueKind: JsonValueKind.Array } array)
+        {
+            throw new InvalidDataException("The board's response has no items array at the plan's path.");
+        }
+
+        var items = new List<SourceItem>();
+        foreach (var entry in array.EnumerateArray())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var name = $"entry {(++state.Ordinal).ToString(CultureInfo.InvariantCulture)}";
+            try
+            {
+                items.Add(ReadItem(entry, name, locators, pageUrl, state.Seen));
+            }
+            catch (InvalidOperationException)
+            {
+                // A parsed JSON string may still be undecodable (e.g. a lone surrogate).
+                items.Add(SourceItem.Failed(name, InvalidEntryReason));
+            }
+        }
+
+        return items;
+    }
+
+    private static SourceItem ReadItem(JsonElement entry, string name, ItemLocators locators, Uri pageUrl, HashSet<string> seen)
+    {
+        var rawId = Find(entry, locators.IdPath) switch
+        {
+            { ValueKind: JsonValueKind.String } id => id.GetString(),
+            { ValueKind: JsonValueKind.Number } id => id.GetRawText(),
+            _ => null,
+        };
+        if (string.IsNullOrWhiteSpace(rawId))
+        {
+            return SourceItem.Failed(name, MissingIdReason);
+        }
+
+        var link = Find(entry, locators.UrlPath) is { ValueKind: JsonValueKind.String } u ? u.GetString()?.Trim() : null;
+        if (FeedEntries.ResolveOfferUrl(link, pageUrl) is not { } url)
+        {
+            return SourceItem.Failed(name, RssOfferSource.InvalidOfferUrlReason);
+        }
+
+        var externalId = FeedEntries.Bounded(rawId);
+        if (!seen.Add(externalId))
+        {
+            return SourceItem.Failed(name, RssOfferSource.DuplicateIdReason);
+        }
+
+        var title = Value(entry, locators.TitlePath);
+        var content = Value(entry, locators.ContentPath);
+        return SourceItem.Fetched(new SourceOffer(externalId, JsonSerializer.Serialize(new { externalId, url, title, content })));
+    }
+
+    private static JsonDocument Parse(string body)
+    {
+        try
+        {
+            return JsonDocument.Parse(body);
+        }
+        catch (JsonException)
+        {
+            throw new InvalidDataException("The board's response is not valid JSON.");
+        }
+    }
+
+    /// <summary>The element at a path in the <see cref="ReadPlan"/> subset, or null when a step is missing.</summary>
+    private static JsonElement? Find(JsonElement start, string path)
+    {
+        var current = start;
+        foreach (var segment in ReadPlan.PathSegments(path))
+        {
+            if (current.ValueKind != JsonValueKind.Object || !current.TryGetProperty(segment, out current))
+            {
+                return null;
+            }
+        }
+
+        return current;
+    }
+
+    /// <summary>A string field's value, any other present value's raw JSON text, or null.</summary>
+    private static string? Value(JsonElement entry, string? path) => path is null
+        ? null
+        : Find(entry, path) switch
+        {
+            null or { ValueKind: JsonValueKind.Null or JsonValueKind.Undefined } => null,
+            { ValueKind: JsonValueKind.String } value => value.GetString(),
+            { } value => value.GetRawText(),
+        };
+}
