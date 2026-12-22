@@ -288,6 +288,45 @@ public sealed partial class MigrationReversibilityTests
         return rows;
     }
 
+    // ---- #181 AC9: AddCvVersionRetrySchedule adds and drops only cv_versions.next_attempt_at ------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddCvVersionRetryScheduleDropsOnlyNextAttemptAtAndKeepsQueuedAndReadyRows()
+    {
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddSourceCriteria");
+        Assert.Equal(19, await HistoryCountAsync(connectionString));
+        await SeedEveryTableWithSearchEmbeddingsAsync(connectionString);
+        await SeedProfileEmbeddingAsync(connectionString);
+        await ExecuteAsync(connectionString,
+            "INSERT INTO cv_versions (offer_id, upload_id, status, source_text, queued_at) "
+            + "SELECT 1, upload_id, 'Generating', 'Fictional text.', now() FROM owner_cv;");
+        await ExecuteAsync(connectionString,
+            "INSERT INTO cv_versions (offer_id, upload_id, status, result_text, evidence, attempts, queued_at) "
+            + "VALUES (1, gen_random_uuid(), 'Ready', 'Fictional line.', '[\"Fictional line.\"]'::jsonb, 1, now());");
+        var versionsBefore = await RowsAsync(connectionString, "SELECT to_jsonb(v)::text FROM cv_versions v ORDER BY status");
+        var schemaBefore = await SchemaColumnsAsync(connectionString);
+
+        await MigrateToLatestAsync(connectionString);
+
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(["cv_versions.next_attempt_at timestamptz YES"],
+            (await SchemaColumnsAsync(connectionString)).Except(schemaBefore).Select(c => string.Join(' ', c.Split(' ').Take(3))).ToList());
+        Assert.Equal(["null", "null"], await RowsAsync(connectionString, "SELECT coalesce(next_attempt_at::text, 'null') FROM cv_versions"));
+        await ExecuteAsync(connectionString,
+            "INSERT INTO cv_versions (offer_id, upload_id, status, source_text, attempts, queued_at) VALUES (1, gen_random_uuid(), 'Generating', 'Legacy.', 0, now());");
+        await ExecuteAsync(connectionString,
+            "INSERT INTO cv_versions (offer_id, upload_id, status, result_text, evidence, attempts, queued_at) "
+            + "VALUES (1, gen_random_uuid(), 'Ready', 'Seeded.', '[\"Seeded.\"]'::jsonb, 1, now());");
+        await ExecuteAsync(connectionString, "DELETE FROM cv_versions WHERE source_text = 'Legacy.' OR result_text = 'Seeded.';");
+
+        await MigrateToAsync(connectionString, "AddSourceCriteria");
+
+        Assert.Equal(19, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(versionsBefore, await RowsAsync(connectionString, "SELECT to_jsonb(v)::text FROM cv_versions v ORDER BY status"));
+    }
+
     private static async Task<long> MaterialChunkCountAsync(string connectionString)
     {
         await using var connection = new NpgsqlConnection(connectionString);
