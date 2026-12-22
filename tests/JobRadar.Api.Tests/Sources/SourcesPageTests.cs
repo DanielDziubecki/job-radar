@@ -220,6 +220,11 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
             {
                 Assert.DoesNotContain(canary.Value, page, StringComparison.Ordinal);
             }
+
+            // The server span ends just after the response is sent: wait for it while the host still runs, since a
+            // span that ends after the host is disposed is never exported.
+            Assert.True(await otlp.WaitUntilAsync(r => Otlp.Spans(r.Where(x => x.Path == "/v1/traces")).Any(s =>
+                s.Kind == Otlp.SpanKindServer && s.Attributes.GetValueOrDefault("http.route") == "sources" && s.Attributes.GetValueOrDefault("http.request.method") == "POST")));
         }
 
         var after = Assert.Single(await RowsAsync(db));
@@ -230,8 +235,6 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
             [("FilterLength", (object?)filter.Length), ("KindLength", kind.Length), ("NameLength", name.Length), ("Reason", reason), ("UrlLength", url.Length)],
             rejection.State.Where(p => p.Key != "{OriginalFormat}").OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => (p.Key, p.Value)));
         Assert.DoesNotContain(logs.Entries, e => e.Message.Contains(canary.Value, StringComparison.Ordinal));
-        Assert.True(await otlp.WaitUntilAsync(r => Otlp.Spans(r.Where(x => x.Path == "/v1/traces")).Any(s =>
-            s.Kind == Otlp.SpanKindServer && s.Attributes.GetValueOrDefault("http.route") == "sources" && s.Attributes.GetValueOrDefault("http.request.method") == "POST")));
         static IEnumerable<Otlp.DetailedLog> Rejections(IEnumerable<OtlpRequest> requests) =>
             Otlp.DetailedLogs(requests.Where(r => r.Path == "/v1/logs")).Where(l => l.Body.StartsWith("source save rejected:", StringComparison.Ordinal));
         Assert.True(await otlp.WaitUntilAsync(r => Rejections(r).Any()));

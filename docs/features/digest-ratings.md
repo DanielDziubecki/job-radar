@@ -19,6 +19,7 @@ The digest lists the best offers not shown before. The owner reads it on `/diges
 | --- | --- | --- |
 | Title, company, URL, salary | shown | shown |
 | Reason, gaps, tailored CV versions | shown | hidden |
+| 'Prepare application' link to `/offers/{offerId}/application` | shown | shown (that page shows its own locked state) |
 | Rating an offer | stored | **stored** |
 | 👍 queues a tailored CV, when a CV is stored | yes | no |
 | Langfuse score for the vote, when keys are set | sent | not sent |
