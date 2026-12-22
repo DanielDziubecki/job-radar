@@ -314,6 +314,7 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             version.Property(v => v.Attempts).HasDefaultValue(0);
             version.Property(v => v.FailureReason).HasMaxLength(100);
             version.Property(v => v.QueuedAt).HasColumnType("timestamp with time zone");
+            version.Property(v => v.NextAttemptAt).HasColumnType("timestamp with time zone");
             version.HasOne<Offer>().WithMany().HasForeignKey(v => v.OfferId).OnDelete(DeleteBehavior.Cascade);
         });
 
