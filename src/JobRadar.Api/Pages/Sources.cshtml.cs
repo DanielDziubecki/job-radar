@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using JobRadar.Core.Database;
+using JobRadar.Core.Ingestion;
 using JobRadar.Core.Storage;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
@@ -7,8 +8,13 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 
 namespace JobRadar.Api.Pages;
 
-/// <summary>Owner-only settings and last fetch results for managed sources.</summary>
-public sealed partial class SourcesModel(SchemaReadinessHealthCheck schema, OfferDbContext context, ILogger<SourcesModel> logger) : PageModel
+/// <summary>
+/// Owner-only settings and last fetch results for managed sources. A board source is added or edited in two steps:
+/// 'Check filter' reads the plain-text filter into criteria (<see cref="SourceFilterParser"/>) and saves nothing; the
+/// confirm posts the checked text and criteria back and saves them. RSS rows are legacy: listed, toggled, removed.
+/// </summary>
+public sealed partial class SourcesModel(
+    SchemaReadinessHealthCheck schema, OfferDbContext context, SourceFilterParser parser, ILogger<SourcesModel> logger) : PageModel
 {
     private readonly OfferSourceStore _store = new(context);
 
@@ -16,16 +22,33 @@ public sealed partial class SourcesModel(SchemaReadinessHealthCheck schema, Offe
 
     public const int MaxSettingLength = 2000;
 
+    /// <summary>The websites a new source can read, in the order the form shows them.</summary>
+    public static IReadOnlyList<string> Websites { get; } = [OfferSource.JustJoinItKind, OfferSource.NoFluffJobsKind];
+
     public bool Saved { get; private set; }
     public bool SavedEnabled { get; private set; }
+    public bool SavedRunNow { get; private set; }
     public bool Removed { get; private set; }
+    public bool Toggled { get; private set; }
+
+    /// <summary>The criteria of a successful check (or of a still-valid check on a refused save); null otherwise.</summary>
+    public SourceCriteria? CheckedCriteria { get; private set; }
+
+    /// <summary>The parts of the filter the model could not use, from the last check.</summary>
+    public IReadOnlyList<string> Unusable { get; private set; } = [];
+
+    /// <summary>The check could not be done: no model configured, a failed call or an invalid answer.</summary>
+    public bool CheckFailed { get; private set; }
 
     public OfferSource? Editing { get; private set; }
     public SourceInputError? NameError { get; private set; }
-    public SourceInputError? KindError { get; private set; }
-    public SourceInputError? AddressError { get; private set; }
+    public SourceInputError? WebsiteError { get; private set; }
     public SourceInputError? FilterError { get; private set; }
-    public bool Rejected => (NameError ?? KindError ?? AddressError ?? FilterError) is not null;
+    public SourceInputError? RunNowError { get; private set; }
+    public bool Rejected => (NameError ?? WebsiteError ?? FilterError ?? RunNowError) is not null;
+
+    /// <summary>Whether some row waits for its requested run, so the page refreshes itself.</summary>
+    public bool RunPending => Sources.Any(s => s.RunRequestedAt is not null);
 
     public sealed record SourceInputError(string Reason, string Message, int Length);
 
@@ -38,18 +61,27 @@ public sealed partial class SourcesModel(SchemaReadinessHealthCheck schema, Offe
 
     [BindProperty]
     [DisplayFormat(ConvertEmptyStringToNull = false)]
-    public string? Kind { get; set; }
-
-    [BindProperty(Name = "Url")]
-    [DisplayFormat(ConvertEmptyStringToNull = false)]
-    public string? Address { get; set; }
+    public string? Website { get; set; }
 
     [BindProperty]
     [DisplayFormat(ConvertEmptyStringToNull = false)]
     public string? Filter { get; set; }
 
+    /// <summary>The filter text the posted criteria were checked for.</summary>
+    [BindProperty]
+    [DisplayFormat(ConvertEmptyStringToNull = false)]
+    public string? CheckedFilter { get; set; }
+
+    /// <summary>The checked criteria as JSON, carried by the form between the check and the confirm.</summary>
+    [BindProperty]
+    [DisplayFormat(ConvertEmptyStringToNull = false)]
+    public string? Criteria { get; set; }
+
     [BindProperty]
     public bool Enabled { get; set; }
+
+    [BindProperty]
+    public bool RunNow { get; set; }
 
     public async Task<IActionResult> OnGetAsync(long? edit, CancellationToken cancellationToken)
     {
@@ -66,19 +98,73 @@ public sealed partial class SourcesModel(SchemaReadinessHealthCheck schema, Offe
 
         if (edit is { } id)
         {
-            if (await _store.FindAsync(id, cancellationToken) is not { } source)
+            if (await _store.FindAsync(id, cancellationToken) is not { } source || !IsBoard(source.Kind))
             {
                 return NotFound();
             }
 
             Editing = source;
             Name = source.DisplayName;
-            Kind = source.Kind;
-            Address = source.Url;
+            Website = source.Kind;
             Filter = source.Filter;
             Enabled = source.Enabled;
         }
 
+        return await BoardAsync(cancellationToken);
+    }
+
+    public async Task<IActionResult> OnPostCheckAsync(CancellationToken cancellationToken)
+    {
+        if (!await IsReadyAsync(cancellationToken))
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+
+        if (!ModelState.IsValid)
+        {
+            return BadRequest();
+        }
+
+        if (!await FindEditingAsync(cancellationToken))
+        {
+            return NotFound();
+        }
+
+        var name = Name ?? string.Empty;
+        var filter = Filter ?? string.Empty;
+        var website = CanonicalWebsite(Website);
+        Validate(name, website, filter);
+        CheckedFilter = null;
+        Criteria = null;
+        if (RejectedError() is { } error)
+        {
+            LogCheckRejected(logger, error.Reason, name.Length, (Website ?? string.Empty).Length, filter.Length);
+            return await RefusedAsync(cancellationToken);
+        }
+
+        var board = website ?? throw new InvalidOperationException("The website has not been validated.");
+        if (filter.Length == 0)
+        {
+            // An empty filter reads the whole board: nothing to ask the model.
+            CheckedCriteria = new SourceCriteria([]);
+            CheckedFilter = string.Empty;
+            LogChecked(logger, name.Length, 0, 0, 0);
+            return await BoardAsync(cancellationToken);
+        }
+
+        var result = await parser.ParseAsync(filter, board, cancellationToken);
+        if (!result.Succeeded || result.Criteria is not { } criteria)
+        {
+            LogCheckFailed(logger, result.FailureReason ?? SourceFilterFailures.AnswerInvalid, name.Length, filter.Length);
+            CheckFailed = true;
+            return await BoardAsync(cancellationToken);
+        }
+
+        CheckedCriteria = criteria;
+        Unusable = result.Unusable;
+        CheckedFilter = filter;
+        Criteria = criteria.ToJson();
+        LogChecked(logger, name.Length, filter.Length, criteria.Criteria.Count, result.Unusable.Count);
         return await BoardAsync(cancellationToken);
     }
 
@@ -94,37 +180,38 @@ public sealed partial class SourcesModel(SchemaReadinessHealthCheck schema, Offe
             return BadRequest();
         }
 
-        if (Id is { } sourceId)
+        if (!await FindEditingAsync(cancellationToken))
         {
-            Editing = await _store.FindAsync(sourceId, cancellationToken);
-            if (Editing is null)
-            {
-                return NotFound();
-            }
+            return NotFound();
         }
 
         var name = Name ?? string.Empty;
-        var kind = Kind ?? string.Empty;
-        var url = Address ?? string.Empty;
         var filter = Filter ?? string.Empty;
-        var canonicalKind = CanonicalKind(kind);
-        Validate(name, kind, url, filter, canonicalKind);
-        if ((NameError ?? KindError ?? AddressError ?? FilterError) is { } error)
+        var website = CanonicalWebsite(Website);
+        Validate(name, website, filter);
+        var confirmed = FilterError is null ? ConfirmedCriteria(filter) : null;
+        RunNowError = RunNow && !Enabled ? new("run_now_disabled", "Run now needs Enabled on. Turn Enabled on, or Run now off.", 0) : null;
+        if (RejectedError() is { } error)
         {
-            LogRejected(logger, error.Reason, name.Length, kind.Length, url.Length, filter.Length);
-            Name = NameError is null ? Name : null;
-            Kind = canonicalKind;
-            Address = AddressError is null ? Address : null;
-            Filter = FilterError is null ? Filter : null;
-            return await BoardAsync(cancellationToken);
+            LogRejected(logger, error.Reason, name.Length, (Website ?? string.Empty).Length, filter.Length);
+            CheckedCriteria = filter.Length > 0 ? confirmed : null;
+            if (CheckedCriteria is null)
+            {
+                CheckedFilter = null;
+                Criteria = null;
+            }
+
+            return await RefusedAsync(cancellationToken);
         }
 
-        var savedKind = canonicalKind ?? throw new InvalidOperationException("The kind has not been validated.");
+        var kind = website ?? throw new InvalidOperationException("The website has not been validated.");
+        var url = kind == OfferSource.JustJoinItKind ? JustJoinItOfferSource.SearchEndpoint : NoFluffJobsOfferSource.ListingEndpoint;
         var savedFilter = filter.Length == 0 ? null : filter;
+        var savedCriteria = savedFilter is null ? null : confirmed?.ToJson();
         long savedId;
         if (Id is { } id)
         {
-            if (!await _store.EditAsync(id, name, savedKind, url, savedFilter, Enabled, cancellationToken))
+            if (!await _store.EditAsync(id, name, kind, url, savedFilter, savedCriteria, Enabled, cancellationToken))
             {
                 return NotFound();
             }
@@ -133,12 +220,41 @@ public sealed partial class SourcesModel(SchemaReadinessHealthCheck schema, Offe
         }
         else
         {
-            savedId = (await _store.AddAsync(name, savedKind, url, savedFilter, Enabled, cancellationToken)).Id;
+            savedId = (await _store.AddAsync(name, kind, url, savedFilter, savedCriteria, Enabled, cancellationToken)).Id;
         }
 
-        LogSaved(logger, savedId, savedKind, name.Length, url.Length, filter.Length);
+        if (RunNow)
+        {
+            await _store.RequestRunAsync(savedId, cancellationToken);
+        }
+
+        LogSaved(logger, savedId, kind, name.Length, filter.Length, confirmed?.Criteria.Count ?? 0, RunNow);
         Saved = true;
         SavedEnabled = Enabled;
+        SavedRunNow = RunNow;
+        ResetEditor();
+        return await BoardAsync(cancellationToken);
+    }
+
+    public async Task<IActionResult> OnPostToggleAsync(CancellationToken cancellationToken)
+    {
+        if (!await IsReadyAsync(cancellationToken))
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+
+        if (Id is not { } id || await _store.FindAsync(id, cancellationToken) is not { Kind: OfferSource.RssKind } source)
+        {
+            return NotFound();
+        }
+
+        if (!await _store.EditAsync(id, source.DisplayName, source.Kind, source.Url, source.Filter, !source.Enabled, cancellationToken))
+        {
+            return NotFound();
+        }
+
+        LogToggled(logger, id, !source.Enabled);
+        Toggled = true;
         ResetEditor();
         return await BoardAsync(cancellationToken);
     }
@@ -161,47 +277,111 @@ public sealed partial class SourcesModel(SchemaReadinessHealthCheck schema, Offe
         return await BoardAsync(cancellationToken);
     }
 
-    private static string? CanonicalKind(string kind)
+    /// <summary>The criteria posted from a check of exactly <paramref name="filter"/>, or null with <see cref="FilterError"/> set.</summary>
+    private SourceCriteria? ConfirmedCriteria(string filter)
     {
+        if (filter.Length == 0)
+        {
+            return null;
+        }
+
+        const string message = "Check this filter and confirm its criteria before saving.";
+        if (string.IsNullOrEmpty(Criteria))
+        {
+            FilterError = new("unchecked_filter", message, filter.Length);
+            return null;
+        }
+
+        if (!string.Equals(CheckedFilter, filter, StringComparison.Ordinal))
+        {
+            FilterError = new("filter_changed", "The filter changed after its check. Check it again and confirm.", filter.Length);
+            return null;
+        }
+
         try
         {
-            return OfferSource.CanonicalKind(kind);
+            return SourceCriteria.FromJson(Criteria);
         }
-        catch (ArgumentException)
+        catch (FormatException)
         {
+            FilterError = new("invalid_criteria", message, filter.Length);
             return null;
         }
     }
 
-    private void Validate(string name, string kind, string url, string filter, string? canonicalKind)
+    private async Task<bool> FindEditingAsync(CancellationToken cancellationToken)
+    {
+        if (Id is not { } sourceId)
+        {
+            return true;
+        }
+
+        Editing = await _store.FindAsync(sourceId, cancellationToken);
+        if (Editing is { Kind: OfferSource.RssKind })
+        {
+            // A legacy RSS row is never edited through the form.
+            WebsiteError = new("legacy_source", "An older RSS / Atom source can't be edited. Enable, disable or remove it in the list.", 0);
+        }
+
+        return Editing is not null;
+    }
+
+    private static bool IsBoard(string kind) => Websites.Contains(kind, StringComparer.Ordinal);
+
+    private static string? CanonicalWebsite(string? website) =>
+        Websites.FirstOrDefault(w => string.Equals(w, website, StringComparison.OrdinalIgnoreCase));
+
+    private void Validate(string name, string? website, string filter)
     {
         NameError = string.IsNullOrWhiteSpace(name) ? new("blank_name", "Write a name.", name.Length)
             : name.Length > OfferSource.MaxDisplayNameLength ? new("name_too_long", "The name is longer than 100 characters.", name.Length) : null;
-        KindError = canonicalKind is null ? new("unknown_kind", "Choose justjoin.it, No Fluff Jobs or RSS / Atom.", kind.Length) : null;
-        const string addressMessage = "Enter an absolute http or https address.";
-        AddressError = string.IsNullOrWhiteSpace(url) ? new("blank_address", addressMessage, url.Length)
-            : url.Length > MaxSettingLength ? new("address_too_long", "The address is longer than 2,000 characters.", url.Length)
-            : !Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
-                ? new("invalid_address", addressMessage, url.Length) : null;
+        WebsiteError ??= website is null ? new("unknown_website", "Choose justjoin.it or No Fluff Jobs.", (Website ?? string.Empty).Length) : null;
         FilterError = filter.Length > MaxSettingLength ? new("filter_too_long", "The filter is longer than 2,000 characters.", filter.Length)
-            : filter.Length > 0 && string.IsNullOrWhiteSpace(filter) ? new("blank_filter", "Enter a filter or leave it empty.", filter.Length) : null;
+            : filter.Length > 0 && string.IsNullOrWhiteSpace(filter) ? new("blank_filter", "Write what you want, or leave the filter empty.", filter.Length) : null;
+    }
+
+    private SourceInputError? RejectedError() => WebsiteError ?? NameError ?? FilterError ?? RunNowError;
+
+    /// <summary>A refused check or save: keeps what was typed, except a value that is itself the refused one.</summary>
+    private async Task<PageResult> RefusedAsync(CancellationToken cancellationToken)
+    {
+        Name = NameError is null ? Name : null;
+        Website = CanonicalWebsite(Website) ?? Editing?.Kind;
+        Filter = FilterError is { Reason: "filter_too_long" or "blank_filter" } ? null : Filter;
+        return await BoardAsync(cancellationToken);
     }
 
     private void ResetEditor()
     {
         Editing = null;
         Name = null;
-        Kind = OfferSource.JustJoinItKind;
-        Address = null;
+        Website = OfferSource.JustJoinItKind;
         Filter = null;
+        CheckedFilter = null;
+        Criteria = null;
+        CheckedCriteria = null;
+        Unusable = [];
         Enabled = true;
+        RunNow = false;
     }
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "source save rejected: {Reason}, name length {NameLength}, kind length {KindLength}, address length {UrlLength}, filter length {FilterLength}")]
-    private static partial void LogRejected(ILogger logger, string reason, int nameLength, int kindLength, int urlLength, int filterLength);
+    [LoggerMessage(Level = LogLevel.Information, Message = "source check rejected: {Reason}, name length {NameLength}, website length {WebsiteLength}, filter length {FilterLength}")]
+    private static partial void LogCheckRejected(ILogger logger, string reason, int nameLength, int websiteLength, int filterLength);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "source saved: id {Id}, kind {Kind}, name length {NameLength}, address length {UrlLength}, filter length {FilterLength}")]
-    private static partial void LogSaved(ILogger logger, long id, string kind, int nameLength, int urlLength, int filterLength);
+    [LoggerMessage(Level = LogLevel.Information, Message = "source filter checked: name length {NameLength}, filter length {FilterLength}, criteria {CriteriaCount}, unusable parts {UnusableCount}")]
+    private static partial void LogChecked(ILogger logger, int nameLength, int filterLength, int criteriaCount, int unusableCount);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "source filter check failed: {Reason}, name length {NameLength}, filter length {FilterLength}")]
+    private static partial void LogCheckFailed(ILogger logger, string reason, int nameLength, int filterLength);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "source save rejected: {Reason}, name length {NameLength}, website length {WebsiteLength}, filter length {FilterLength}")]
+    private static partial void LogRejected(ILogger logger, string reason, int nameLength, int websiteLength, int filterLength);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "source saved: id {Id}, kind {Kind}, name length {NameLength}, filter length {FilterLength}, criteria {CriteriaCount}, run now {RunNow}")]
+    private static partial void LogSaved(ILogger logger, long id, string kind, int nameLength, int filterLength, int criteriaCount, bool runNow);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "source toggled: id {Id}, enabled {Enabled}")]
+    private static partial void LogToggled(ILogger logger, long id, bool enabled);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "source removed: id {Id}")]
     private static partial void LogRemoved(ILogger logger, long id);

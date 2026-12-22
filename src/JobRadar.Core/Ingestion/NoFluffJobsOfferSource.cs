@@ -12,6 +12,9 @@ public sealed class NoFluffJobsOfferSource : IOfferSource
     /// <summary>The configuration kind for No Fluff Jobs.</summary>
     public const string KindName = "NoFluffJobs";
 
+    /// <summary>The board's listing endpoint; a managed source of this kind stores it as its URL.</summary>
+    public const string ListingEndpoint = "https://nofluffjobs.com/api/posting";
+
     private const int MaxPages = 20;
     private const string InvalidResponse = "Invalid No Fluff Jobs search response.";
 
@@ -104,7 +107,7 @@ public sealed class NoFluffJobsOfferSource : IOfferSource
             criteria.Add($"city={city}");
         }
 
-        var url = FormattableString.Invariant($"https://nofluffjobs.com/api/posting?page={page}");
+        var url = FormattableString.Invariant($"{ListingEndpoint}?page={page}");
         return new Uri(criteria.Count == 0 ? url : url + "&criteria=" + Uri.EscapeDataString(string.Join(' ', criteria)));
     }
 
