@@ -10,7 +10,7 @@ backup, `Down` and restore is in [runbooks/database-rollback.md](runbooks/databa
 | `raw_offers` | Each offer as fetched, payload verbatim. Unique on `(source, external_id)`. |
 | `offers` | The normalized record, one per raw offer, with a nullable `dedup_group_id` and the generated `search_vector`. |
 | `offer_salary_ranges` | An offer's salary ranges, in order. |
-| `offer_extractions` | The extraction state, one row per extracted raw offer. A raw offer with no row, or a row for another content hash, is extracted (at LLM cost) on the next run. `cost_usd` is null when no cost was reported. |
+| `offer_extractions` | The extraction state, one row per extracted raw offer. A raw offer with no row, or a row for another content hash, is extracted (at LLM cost) on the next run. `cost_usd` is null when no cost was reported. A `Failed` row with reason `criteria_failed` and 0 attempts is an offer its source's criteria dropped before extraction, not an extraction failure. |
 | `offer_embeddings` | The deduplication embedding, one row per embedded offer. Used only while its `model` is the pinned `Llm:Embeddings:Model` and its `text_hash` matches the offer's current text; otherwise the offer is embedded again (at LLM cost). |
 | `offer_scores` | The ranking outcome per offer and profile version. `profile_version` is `owner_profile.version`, or the profile file's SHA-256 when there is no row. `Failed`: no score, reason or gaps. `Rejected` (the screening model): none of those and no failure reason, attempts 1 and the screening cost. `Cut` (the prefilter): the same, but attempts 0 and no cost. |
 | `digests` | One row per composed digest, empty ones included, with the profile version whose scores it used. |

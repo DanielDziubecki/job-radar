@@ -1,5 +1,8 @@
 using System.Data;
 using System.Diagnostics;
+using System.Text.Json;
+using JobRadar.Core.Criteria;
+using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Storage;
 using JobRadar.Core.Telemetry;
@@ -23,7 +26,10 @@ public interface IExtractionJob
 }
 
 /// <summary>
-/// The outcome of one run. <see cref="Processed"/> = <see cref="Succeeded"/> + <see cref="Failed"/>.
+/// The outcome of one run. <see cref="Processed"/> = <see cref="Succeeded"/> + <see cref="Failed"/> + <see cref="CriteriaDropped"/>.
+/// <see cref="CriteriaDropped"/> offers were dropped by their source's criteria before extraction and are not counted in
+/// <see cref="Failed"/>; <see cref="CriteriaNotChecked"/> offers could not be judged this run and were extracted anyway.
+/// <see cref="CriteriaJudgeCostUsd"/> is the criteria judge's part of <see cref="TotalCostUsd"/>.
 /// <see cref="Deferred"/> offers hit an LLM request failure and are tried again next run; <see cref="Skipped"/>
 /// offers were already extracted for their current content. <see cref="TotalCostUsd"/> sums every cost the model
 /// reported (deferred offers included); <see cref="CallsWithoutReportedCost"/> counts responses without one.
@@ -37,7 +43,10 @@ public sealed record ExtractionRunSummary(
     int Skipped,
     decimal TotalCostUsd,
     int CallsWithoutReportedCost,
-    decimal? CostPerThousandOffersUsd);
+    decimal? CostPerThousandOffersUsd,
+    int CriteriaDropped = 0,
+    int CriteriaNotChecked = 0,
+    decimal CriteriaJudgeCostUsd = 0m);
 
 /// <summary>
 /// Sends each due raw offer (no <see cref="OfferExtraction"/> row, or one for another content hash) to the
@@ -54,6 +63,7 @@ public sealed record ExtractionRunSummary(
 public sealed partial class ExtractionJob(
     IServiceScopeFactory scopes,
     IOptions<ExtractionOptions> options,
+    IOptions<CriteriaOptions> criteriaOptions,
     IPromptProvider promptProvider,
     TimeProvider timeProvider,
     ILogger<ExtractionJob> logger) : IExtractionJob
@@ -70,6 +80,18 @@ public sealed partial class ExtractionJob(
     /// <summary>The span tag holding the failure reason code.</summary>
     public const string FailureReasonTag = "jobradar.extraction.failure_reason";
 
+    /// <summary>The span tag holding the criteria check outcome of the offer.</summary>
+    public const string CriteriaOutcomeTag = "jobradar.criteria.outcome";
+
+    /// <summary>The span tag holding the criteria check's reason code.</summary>
+    public const string CriteriaReasonTag = "jobradar.criteria.reason";
+
+    /// <summary>The check reason code of an offer dropped by a high-probability 'fails'.</summary>
+    public const string FailsHighProbabilityReason = "fails_high_probability";
+
+    /// <summary>The check reason code of a source whose stored criteria can't be read.</summary>
+    public const string CriteriaInvalidReason = "criteria_invalid";
+
     /// <summary>The extraction system prompt, embedded from <c>Extraction/Prompts/extraction.md</c>.</summary>
     public static string SystemPrompt { get; } = LoadPrompt();
 
@@ -79,6 +101,8 @@ public sealed partial class ExtractionJob(
         var maxAttempts = options.Value.MaxAttempts;
         var tally = new Tally();
         List<DueOffer> due;
+        Dictionary<string, string> criteriaBySource;
+        Dictionary<long, OfferCriteriaCheck> checks;
         int total;
         var scope = scopes.CreateAsyncScope();
         await using (scope.ConfigureAwait(false))
@@ -98,6 +122,20 @@ public sealed partial class ExtractionJob(
                 orderby raw.Id
                 select new DueOffer(raw.Id, raw.Source, raw.ExternalId, raw.Payload, raw.ContentHash))
                 .ToListAsync(cancellationToken).ConfigureAwait(false);
+
+            // Only managed sources (src-… keys) carry criteria; an RSS row never does.
+            var keys = due.Select(o => o.Source).Where(s => s.StartsWith(OfferSource.ArchiveKeyPrefix, StringComparison.Ordinal)).Distinct().ToList();
+            criteriaBySource = keys.Count == 0
+                ? []
+                : await context.OfferSources.AsNoTracking()
+                    .Where(s => keys.Contains(s.ArchiveKey) && s.Kind != OfferSource.RssKind && s.Criteria != null)
+                    .ToDictionaryAsync(s => s.ArchiveKey, s => s.Criteria!, StringComparer.Ordinal, cancellationToken).ConfigureAwait(false);
+            var judgedIds = due.Where(o => criteriaBySource.ContainsKey(o.Source)).Select(o => o.Id).ToList();
+            checks = judgedIds.Count == 0
+                ? []
+                : await context.OfferCriteriaChecks.AsNoTracking()
+                    .Where(c => judgedIds.Contains(c.RawOfferId))
+                    .ToDictionaryAsync(c => c.RawOfferId, cancellationToken).ConfigureAwait(false);
             await snapshot.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
 
@@ -110,23 +148,190 @@ public sealed partial class ExtractionJob(
             var client = clientScope.ServiceProvider.GetRequiredKeyedService<IChatClient>(LlmSteps.Extraction);
             foreach (var offer in due)
             {
-                await ExtractAsync(client, prompt, offer, maxAttempts, tally, cancellationToken).ConfigureAwait(false);
+                using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
+                activity?.SetTag("jobradar.raw_offer.id", offer.Id);
+                if (criteriaBySource.TryGetValue(offer.Source, out var criteriaJson)
+                    && await CheckCriteriaAsync(clientScope.ServiceProvider, offer, criteriaJson, checks.GetValueOrDefault(offer.Id), tally, activity, cancellationToken).ConfigureAwait(false))
+                {
+                    continue;
+                }
+
+                await ExtractAsync(client, prompt, offer, maxAttempts, tally, activity, cancellationToken).ConfigureAwait(false);
             }
         }
 
-        var processed = tally.Succeeded + tally.Failed;
+        var processed = tally.Succeeded + tally.Failed + tally.CriteriaDropped;
         decimal? perThousand = processed == 0 ? null : tally.TotalCost / processed * 1000m;
         var summary = new ExtractionRunSummary(
-            processed, tally.Succeeded, tally.Failed, tally.Deferred, tally.Skipped, tally.TotalCost, tally.CallsWithoutCost, perThousand);
+            processed, tally.Succeeded, tally.Failed, tally.Deferred, tally.Skipped, tally.TotalCost, tally.CallsWithoutCost, perThousand,
+            tally.CriteriaDropped, tally.CriteriaNotChecked, tally.CriteriaJudgeCost);
         LogRunSummary(logger, summary.Processed, summary.Succeeded, summary.Failed, summary.Deferred, summary.Skipped,
-            summary.TotalCostUsd, summary.CostPerThousandOffersUsd, summary.CallsWithoutReportedCost);
+            summary.TotalCostUsd, summary.CostPerThousandOffersUsd, summary.CallsWithoutReportedCost,
+            summary.CriteriaDropped, summary.CriteriaNotChecked, summary.CriteriaJudgeCostUsd);
         return summary;
     }
 
-    private async Task ExtractAsync(IChatClient client, PromptResolution prompt, DueOffer offer, int maxAttempts, Tally tally, CancellationToken cancellationToken)
+    /// <summary>
+    /// Judges <paramref name="offer"/> against its source's non-salary criteria, or reuses the check stored for its
+    /// current content hash. Saves the check, and for a drop also the Failed/<see cref="OfferExtraction.CriteriaFailedReason"/>
+    /// outcome. Returns true when the offer was dropped and must not be extracted.
+    /// </summary>
+    private async Task<bool> CheckCriteriaAsync(
+        IServiceProvider provider, DueOffer offer, string criteriaJson, OfferCriteriaCheck? existing, Tally tally, Activity? activity, CancellationToken cancellationToken)
     {
-        using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
-        activity?.SetTag("jobradar.raw_offer.id", offer.Id);
+        if (existing is not null && existing.ContentHash == offer.ContentHash)
+        {
+            // Judged once per content hash: a deferred extraction reuses last run's check.
+            activity?.SetTag(CriteriaOutcomeTag, existing.Outcome.ToString());
+            activity?.SetTag(CriteriaReasonTag, existing.ReasonCode);
+            return existing.Outcome == CriteriaCheckOutcome.Dropped && await DropAsync(offer, tally, activity, cancellationToken).ConfigureAwait(false);
+        }
+
+        SourceCriteria criteria;
+        try
+        {
+            criteria = SourceCriteria.FromJson(criteriaJson);
+        }
+        catch (FormatException)
+        {
+            await SaveCheckAsync(offer, CriteriaCheckOutcome.NotChecked, null, CriteriaInvalidReason, null, cancellationToken).ConfigureAwait(false);
+            NotChecked(offer, CriteriaInvalidReason, tally, activity);
+            return false;
+        }
+
+        if (!criteria.Criteria.Any(c => c.Kind != SourceCriterionKind.SalaryFloor))
+        {
+            // A salary floor is compared in code after extraction; nothing to judge.
+            return false;
+        }
+
+        CriteriaJudgment judgment;
+        try
+        {
+            judgment = await provider.GetRequiredService<ICriteriaJudge>().JudgeAsync(offer.Payload, criteria, cancellationToken).ConfigureAwait(false);
+        }
+        catch (LlmRequestFailedException)
+        {
+            judgment = new CriteriaJudgment([], 0m, CriteriaJudgeFailure.Unreachable);
+        }
+        catch (LlmNotConfiguredException)
+        {
+            judgment = new CriteriaJudgment([], 0m, CriteriaJudgeFailure.NotConfigured);
+        }
+
+        if (judgment.Failure is { } failure)
+        {
+            var reason = FailureCode(failure);
+            await SaveCheckAsync(offer, CriteriaCheckOutcome.NotChecked, null, reason, null, cancellationToken).ConfigureAwait(false);
+            NotChecked(offer, reason, tally, activity);
+            return false;
+        }
+
+        tally.TotalCost += judgment.Cost;
+        tally.CriteriaJudgeCost += judgment.Cost;
+        var verdicts = VerdictsJson(judgment.Verdicts);
+        if (CriteriaDropRule.IsDrop(judgment.Verdicts, criteriaOptions.Value.DropProbability))
+        {
+            await SaveCheckAsync(offer, CriteriaCheckOutcome.Dropped, verdicts, FailsHighProbabilityReason, judgment.Cost, cancellationToken).ConfigureAwait(false);
+            activity?.SetTag(CriteriaOutcomeTag, nameof(CriteriaCheckOutcome.Dropped));
+            activity?.SetTag(CriteriaReasonTag, FailsHighProbabilityReason);
+            return await DropAsync(offer, tally, activity, cancellationToken).ConfigureAwait(false);
+        }
+
+        await SaveCheckAsync(offer, CriteriaCheckOutcome.Checked, verdicts, null, judgment.Cost, cancellationToken).ConfigureAwait(false);
+        activity?.SetTag(CriteriaOutcomeTag, nameof(CriteriaCheckOutcome.Checked));
+        return false;
+    }
+
+    private void NotChecked(DueOffer offer, string reason, Tally tally, Activity? activity)
+    {
+        tally.CriteriaNotChecked++;
+        activity?.SetTag(CriteriaOutcomeTag, nameof(CriteriaCheckOutcome.NotChecked));
+        activity?.SetTag(CriteriaReasonTag, reason);
+        LogCriteriaNotChecked(logger, offer.Id, offer.Source, reason);
+    }
+
+    private async Task<bool> DropAsync(DueOffer offer, Tally tally, Activity? activity, CancellationToken cancellationToken)
+    {
+        var extractedAt = timeProvider.GetUtcNow().ToUniversalTime();
+        await SaveFailedAsync(offer, 0, OfferExtraction.CriteriaFailedReason, null, extractedAt, cancellationToken).ConfigureAwait(false);
+        tally.CriteriaDropped++;
+        activity?.SetTag("jobradar.extraction.attempts", 0);
+        activity?.SetTag("jobradar.extraction.status", nameof(ExtractionStatus.Failed));
+        activity?.SetTag(FailureReasonTag, OfferExtraction.CriteriaFailedReason);
+        LogCriteriaDropped(logger, offer.Id, offer.Source, FailsHighProbabilityReason);
+        return true;
+    }
+
+    private async Task SaveCheckAsync(DueOffer offer, CriteriaCheckOutcome outcome, string? verdicts, string? reason, decimal? cost, CancellationToken cancellationToken)
+    {
+        var checkedAt = timeProvider.GetUtcNow().ToUniversalTime();
+        var scope = scopes.CreateAsyncScope();
+        await using (scope.ConfigureAwait(false))
+        {
+            var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
+            var row = await context.OfferCriteriaChecks.SingleOrDefaultAsync(c => c.RawOfferId == offer.Id, cancellationToken).ConfigureAwait(false);
+            if (row is null)
+            {
+                context.OfferCriteriaChecks.Add(new OfferCriteriaCheck(offer.Id, offer.ContentHash, outcome, verdicts, reason, cost, checkedAt));
+            }
+            else
+            {
+                row.Record(offer.ContentHash, outcome, verdicts, reason, cost, checkedAt);
+            }
+
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>The stored verdicts: criterion id, answer (lower case, or "refused") and the answer's probability; no text.</summary>
+    private static string VerdictsJson(IReadOnlyList<CriterionVerdict> verdicts)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartArray();
+            foreach (var verdict in verdicts)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("criterion", verdict.CriterionId);
+                if (verdict.Status == CriterionVerdictStatus.Answered && verdict.Answer is { } answer && verdict.Probabilities is { } p)
+                {
+                    writer.WriteString("verdict", answer.ToString().ToLowerInvariant());
+                    writer.WriteNumber("probability", answer switch
+                    {
+                        CriterionAnswer.Meets => p.Meets,
+                        CriterionAnswer.Fails => p.Fails,
+                        _ => p.Unclear,
+                    });
+                }
+                else
+                {
+                    writer.WriteString("verdict", "refused");
+                    writer.WriteNull("probability");
+                }
+
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndArray();
+        }
+
+        return System.Text.Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    private static string FailureCode(CriteriaJudgeFailure failure) => failure switch
+    {
+        CriteriaJudgeFailure.NotConfigured => "not_configured",
+        CriteriaJudgeFailure.Unreachable => "unreachable",
+        CriteriaJudgeFailure.ErrorStatus => "error_status",
+        CriteriaJudgeFailure.UnknownAnswerShape => "unknown_answer_shape",
+        CriteriaJudgeFailure.InputTooLarge => "input_too_large",
+        _ => "judge_failed",
+    };
+
+    private async Task ExtractAsync(IChatClient client, PromptResolution prompt, DueOffer offer, int maxAttempts, Tally tally, Activity? activity, CancellationToken cancellationToken)
+    {
         prompt.SetTags(activity);
         decimal? offerCost = null;
         var attempts = 0;
@@ -311,7 +516,19 @@ public sealed partial class ExtractionJob(
         public decimal TotalCost { get; set; }
 
         public int CallsWithoutCost { get; set; }
+
+        public int CriteriaDropped { get; set; }
+
+        public int CriteriaNotChecked { get; set; }
+
+        public decimal CriteriaJudgeCost { get; set; }
     }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Raw offer {RawOfferId} ({Source}) dropped by its source's criteria before extraction: {ReasonCode}")]
+    private static partial void LogCriteriaDropped(ILogger logger, long rawOfferId, string source, string reasonCode);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Raw offer {RawOfferId} ({Source}) not checked against its source's criteria: {ReasonCode}; extracting it anyway")]
+    private static partial void LogCriteriaNotChecked(ILogger logger, long rawOfferId, string source, string reasonCode);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Extraction of raw offer {RawOfferId}: attempt {Attempt} of {MaxAttempts} rejected ({FailureReason})")]
     private static partial void LogAttemptRejected(ILogger logger, long rawOfferId, int attempt, int maxAttempts, string failureReason);
@@ -322,6 +539,8 @@ public sealed partial class ExtractionJob(
     [LoggerMessage(Level = LogLevel.Warning, Message = "Extraction of raw offer {RawOfferId} ({Source}/{ExternalId}) deferred: the LLM request failed on attempt {Attempt} (HTTP status {Status})")]
     private static partial void LogDeferred(ILogger logger, long rawOfferId, string source, string externalId, int attempt, int? status);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Extraction run: {Processed} processed ({Succeeded} succeeded, {Failed} failed), {Deferred} deferred, {Skipped} skipped; total cost {TotalCostUsd} USD, {CostPerThousandOffersUsd} USD per 1,000 offers, {CallsWithoutReportedCost} calls without reported cost")]
-    private static partial void LogRunSummary(ILogger logger, int processed, int succeeded, int failed, int deferred, int skipped, decimal totalCostUsd, decimal? costPerThousandOffersUsd, int callsWithoutReportedCost);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Extraction run: {Processed} processed ({Succeeded} succeeded, {Failed} failed), {Deferred} deferred, {Skipped} skipped; total cost {TotalCostUsd} USD, {CostPerThousandOffersUsd} USD per 1,000 offers, {CallsWithoutReportedCost} calls without reported cost; criteria: {CriteriaDropped} dropped, {CriteriaNotChecked} not checked, judge cost {CriteriaJudgeCostUsd} USD")]
+    private static partial void LogRunSummary(
+        ILogger logger, int processed, int succeeded, int failed, int deferred, int skipped, decimal totalCostUsd, decimal? costPerThousandOffersUsd, int callsWithoutReportedCost,
+        int criteriaDropped, int criteriaNotChecked, decimal criteriaJudgeCostUsd);
 }
