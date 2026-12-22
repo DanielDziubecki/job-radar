@@ -1,9 +1,9 @@
 ---
 area: sources-pipeline
 code: [src/JobRadar.Core/Ingestion, src/JobRadar.Core/Pipeline/DailyPipeline.cs, src/JobRadar.Worker/Pipeline, src/JobRadar.Worker/RunPipelineCommand.cs, src/JobRadar.Core/Storage/OfferSourceStore.cs, src/JobRadar.Api/Pages/Sources.cshtml.cs]
-tests: [tests/JobRadar.Worker.Tests/Pipeline/SourcesRoundTripTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunPipelineCommandTests.cs, tests/JobRadar.Worker.Tests/Pipeline/SchedulerGateTests.cs]
+tests: [tests/JobRadar.Worker.Tests/Pipeline/SourcesRoundTripTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunPipelineCommandTests.cs, tests/JobRadar.Worker.Tests/Pipeline/SchedulerGateTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunNowServiceTests.cs]
 docs: [docs/INGESTION.md, docs/DATABASE.md, docs/runbooks/railway.md]
-tickets: [72, 163, 168, 169, 170, 234, 240, 243, 247, 261]
+tickets: [72, 163, 168, 169, 170, 234, 240, 243, 246, 247, 261]
 verified: 2026-12-22
 ---
 # Sources and the daily pipeline
@@ -11,11 +11,10 @@ verified: 2026-12-22
 ## Role
 Once a day the worker fetches offers, extracts them, removes duplicates, ranks them and publishes a digest. The owner
 manages the sources on `/sources`: a website (justjoin.it or No Fluff Jobs), a name and a plain-text filter that
-'Check filter' reads into criteria and the owner confirms before it is saved. Older RSS / Atom rows can only be listed,
-toggled (`?handler=Toggle`) or removed. A job board added by its address is coming in milestone M1 (docs/INGESTION.md).
+'Check filter' reads into criteria and the owner confirms before it is saved. Older RSS / Atom rows can only be listed, toggled (`?handler=Toggle`) or removed. A job board added by its address is coming in milestone M1 (docs/INGESTION.md).
 
 ## How to get there
-- Stages in order: `DailyPipeline.cs`. The schedule: `PipelineHostedService.cs`. A manual run: `RunPipelineCommand.cs`.
+- Stages in order: `DailyPipeline.cs`. The schedule: `PipelineHostedService.cs`. 'Run now': `RunNowService.cs` (`ManagedSourceKey`). A manual run: `RunPipelineCommand.cs`.
 - One adapter per kind in `src/JobRadar.Core/Ingestion`. Every HTTP adapter fetches through `PublicSourceFetcher`. A board added by address runs a saved `ReadPlan`
   (host-bound URLs) in `GenericBoardOfferSource`, sharing `FeedEntries` (`RssOfferSource.cs`). Tests: `ReadPlanJsonTests`, `GenericBoardOfferSourceTests`.
 - A filter becomes `SourceCriteria` through `SourceFilterParser` (`source-filter` step, ZDR; `ParseWithoutBoardFieldsAsync` offers no board fields); `BoardFieldsStep` (`board-fields` prompt) adds a board's fields by id, never changes criteria, falls back with a fixed code. Tests: `SourceFilterParserTests`, `BoardFieldsStepTests`.
@@ -24,12 +23,13 @@ toggled (`?handler=Toggle`) or removed. A job board added by its address is comi
 - A managed source's criteria reach its adapter as `OfferSourceSettings.Criteria`. The board adapters send only
   full-cover criteria for a field on their `SearchFields` list (which the parser and `BoardFieldsStep` offer the model); the rest is judged after fetching.
 
-| | Scheduled run | `run-pipeline` |
-| --- | --- | --- |
-| Managed sources (`/sources`) | read, and the result is recorded | **not read** |
-| Configured sources (`Ingestion:Sources`) | read | read; only `Fixture` is accepted |
-| Scheduler paused | skipped | runs anyway |
-| Another run in progress | waits for the lock, no time limit | the same |
+| | Scheduled run | Run now | `run-pipeline` |
+| --- | --- | --- | --- |
+| Managed sources (`/sources`) | read, and the result is recorded | only the requested one, result recorded | **not read** |
+| Configured sources (`Ingestion:Sources`) | read | **not read** | read; only `Fixture` is accepted |
+| Offers judged, extracted, ranked; digest | every due one; published | only the source's own; none (preview) | every due one; per flags |
+| Scheduler paused | skipped | request ends Failed, `scheduler_paused` | runs anyway |
+| Another run in progress | waits for the lock, no time limit | the same | the same |
 
 ## How to verify
 - `SourcesRoundTripTests` goes from an RSS source seeded through `OfferSourceStore` to an archived offer and the result
@@ -37,7 +37,7 @@ toggled (`?handler=Toggle`) or removed. A job board added by its address is comi
 - Tests never call a job board: use synthetic responses. The boards are not reachable from the sandbox either.
 
 ## Keep in mind
-- Saving a source fetches nothing by itself. The next scheduled run does; 'Run now' only sets `run_requested_at`.
+- Saving a source fetches nothing by itself. The next scheduled run does, or 'Run now' (`run_requested_at`, picked up within a minute).
 - The confirm is stateless: the check's text and criteria JSON travel in hidden fields and are re-validated on save.
 - Offers of a managed source are stored under its generated `src-…` key, never its display name. The name is private:
   logs use an alias.
