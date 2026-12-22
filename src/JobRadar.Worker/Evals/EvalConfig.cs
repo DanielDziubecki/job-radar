@@ -44,27 +44,49 @@ public static partial class ModelSlug
 /// <summary>The four concrete model pins of the tracked eval config.</summary>
 public sealed record EvalModels(string Extraction, string Screening, string Ranking, string Embeddings);
 
-/// <summary>The pipeline settings the evals run with, inside the existing validators' ranges.</summary>
-public sealed record EvalPipeline(int ExtractionMaxAttempts, int RankingMaxAttempts, int DigestMaxOffers);
+/// <summary>
+/// The pipeline settings the evals run with, inside the existing validators' ranges. The ranking eval always runs
+/// the vector prefilter at <see cref="PrefilterTopN"/> and the screening cascade (<see cref="CascadeEnabled"/> is
+/// always true), whatever appsettings says.
+/// </summary>
+public sealed record EvalPipeline(int ExtractionMaxAttempts, int RankingMaxAttempts, int DigestMaxOffers, int PrefilterTopN, bool CascadeEnabled);
 
-/// <summary>The repo-relative prompt file pins; screening's slot stays null until its eval, embeddings has no prompt.</summary>
-public sealed record EvalPrompts(string Extraction, string? Screening, string Ranking);
+/// <summary>The repo-relative prompt file pins; embeddings has no prompt.</summary>
+public sealed record EvalPrompts(string Extraction, string Screening, string Ranking);
+
+/// <summary>The eval gates; the ranking eval fails below <see cref="RankingPrecisionAt5"/> (0 to 1, default 0.6).</summary>
+public sealed record EvalThresholds(decimal RankingPrecisionAt5);
 
 /// <summary>
 /// Reads and validates the tracked, non-secret <c>Evals/eval-config.json</c>: every model a non-blank concrete slug,
-/// the pipeline values inside the options validators' ranges, the extraction and ranking prompt paths present, and
-/// the screening prompt slot null. Used by the extraction eval and, later, by the ranking eval and the CI eval workflow.
+/// the pipeline values inside the options validators' ranges, the prefilter top N from <see cref="MinPrefilterTopN"/>
+/// to <see cref="MaxPrefilterTopN"/>, the cascade enabled, the extraction, screening and ranking prompt paths present,
+/// and an optional ranking precision@5 threshold from 0 to 1. Used by the extraction and ranking evals and the CI eval
+/// workflow. The threshold is tracked here and never a command-line flag, so a run cannot lower its own gate.
 /// </summary>
 public sealed class EvalConfig
 {
     /// <summary>The config's path relative to the application directory (copied to output and publish).</summary>
     public const string RelativePath = "Evals/eval-config.json";
 
-    private EvalConfig(EvalModels models, EvalPipeline pipeline, EvalPrompts prompts)
+    /// <summary>
+    /// The smallest prefilter top N: the ranking eval always runs the prefilter, and <c>Ranking:PrefilterTopN</c> 0
+    /// turns it off (#116).
+    /// </summary>
+    public const int MinPrefilterTopN = 1;
+
+    /// <summary>The largest prefilter top N the eval accepts.</summary>
+    public const int MaxPrefilterTopN = 1000;
+
+    /// <summary>The ranking precision@5 gate when the config sets none: the plan's quality bar.</summary>
+    public const decimal DefaultRankingPrecisionAt5 = 0.6m;
+
+    private EvalConfig(EvalModels models, EvalPipeline pipeline, EvalPrompts prompts, EvalThresholds thresholds)
     {
         Models = models;
         Pipeline = pipeline;
         Prompts = prompts;
+        Thresholds = thresholds;
     }
 
     /// <summary>The pinned models per stage.</summary>
@@ -75,6 +97,9 @@ public sealed class EvalConfig
 
     /// <summary>The pinned repo-relative prompt files.</summary>
     public EvalPrompts Prompts { get; }
+
+    /// <summary>The eval gates.</summary>
+    public EvalThresholds Thresholds { get; }
 
     /// <summary>Loads the config copied next to the application.</summary>
     public static EvalConfig Load() => Load(Path.Combine(AppContext.BaseDirectory, "Evals", "eval-config.json"));
@@ -102,22 +127,52 @@ public sealed class EvalConfig
             new EvalPipeline(
                 RangeInt(pipeline.GetProperty("extraction"), "maxAttempts", ExtractionOptions.MinMaxAttempts, ExtractionOptions.MaxMaxAttempts),
                 RangeInt(pipeline.GetProperty("ranking"), "maxAttempts", RankingOptions.MinMaxAttempts, RankingOptions.MaxMaxAttempts),
-                RangeInt(pipeline.GetProperty("digest"), "maxOffers", DigestOptions.MinMaxOffers, DigestOptions.MaxMaxOffers)),
+                RangeInt(pipeline.GetProperty("digest"), "maxOffers", DigestOptions.MinMaxOffers, DigestOptions.MaxMaxOffers),
+                RangeInt(pipeline.GetProperty("prefilter"), "topN", MinPrefilterTopN, MaxPrefilterTopN),
+                CascadeEnabled(pipeline)),
             new EvalPrompts(
                 RequiredString(prompts, "extraction"),
-                NullScreeningPrompt(prompts),
-                RequiredString(prompts, "ranking")));
+                RequiredString(prompts, "screening"),
+                RequiredString(prompts, "ranking")),
+            new EvalThresholds(RankingThreshold(root)));
     }
 
-    /// <summary>The screening prompt slot stays null until the screening eval; a pinned path is refused.</summary>
-    private static string? NullScreeningPrompt(JsonElement prompts)
+    /// <summary>The ranking eval always screens: pipeline.cascade.enabled must be the literal true.</summary>
+    private static bool CascadeEnabled(JsonElement pipeline)
     {
-        if (prompts.TryGetProperty("screening", out var property) && property.ValueKind != JsonValueKind.Null)
+        if (!pipeline.TryGetProperty("cascade", out var cascade) || cascade.ValueKind != JsonValueKind.Object
+            || !cascade.TryGetProperty("enabled", out var enabled) || enabled.ValueKind != JsonValueKind.True)
         {
-            throw new InvalidOperationException("The eval config prompts.screening must stay null until the screening eval.");
+            throw new InvalidOperationException("The eval config pipeline.cascade.enabled must be true.");
         }
 
-        return null;
+        return true;
+    }
+
+    /// <summary>The optional thresholds.rankingPrecisionAt5, from 0 to 1; absent means the default 0.6.</summary>
+    private static decimal RankingThreshold(JsonElement root)
+    {
+        if (!root.TryGetProperty("thresholds", out var thresholds) || thresholds.ValueKind == JsonValueKind.Null)
+        {
+            return DefaultRankingPrecisionAt5;
+        }
+
+        if (thresholds.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidOperationException("The eval config thresholds must be an object.");
+        }
+
+        if (!thresholds.TryGetProperty("rankingPrecisionAt5", out var property) || property.ValueKind == JsonValueKind.Null)
+        {
+            return DefaultRankingPrecisionAt5;
+        }
+
+        if (property.ValueKind != JsonValueKind.Number || !property.TryGetDecimal(out var value) || value < 0m || value > 1m)
+        {
+            throw new InvalidOperationException("The eval config thresholds.rankingPrecisionAt5 must be from 0 to 1.");
+        }
+
+        return value;
     }
 
     private static string ConcreteModel(JsonElement models, string name)

@@ -1,6 +1,6 @@
 namespace JobRadar.Core.Ingestion;
 
-/// <summary>A place offers come from, such as the fixture directory or (later) a job board.</summary>
+/// <summary>A place offers come from, such as the fixture directory or a job board.</summary>
 public interface IOfferSource
 {
     /// <summary>The settings this source was created with: its name, the user agent, its rate limit and cadence.</summary>
@@ -31,7 +31,7 @@ public interface IOfferSourceFactory
 
 /// <summary>
 /// What a source is given: its configured name and kind, the global user agent, and its own rate limit
-/// (requests per minute), cadence and directory, plus optional address, filter, feed URL, technology and city settings (passed
+/// (requests per minute), cadence and directory, plus optional reader-specific addresses and filters (passed
 /// through verbatim; null when not set). Sources apply these themselves (an HTTP source gets per-source pacing from its
 /// <see cref="PublicSourceFetcher"/>); the worker does not enforce them.
 /// </summary>
@@ -46,7 +46,9 @@ public sealed record OfferSourceSettings(
     string? Filter = null,
     string? Url = null,
     string? Technology = null,
-    string? City = null);
+    string? City = null,
+    string? Technologies = null,
+    string? Cities = null);
 
 /// <summary>One offer as read from a source: its id at the source and its raw content, verbatim.</summary>
 public sealed record SourceOffer(string ExternalId, string Payload);

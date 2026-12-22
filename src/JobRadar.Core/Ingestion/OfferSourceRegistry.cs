@@ -48,7 +48,7 @@ public sealed class OfferSourceRegistry(IOptions<IngestionOptions> options, IEnu
 {
     /// <summary>
     /// Every enabled source, in ordinal name order, each with the global user agent and its own rate limit,
-    /// cadence and directory. Nothing is constructed until <see cref="ConfiguredSource.Create"/> is called.
+    /// cadence and reader-specific settings. Nothing is constructed until <see cref="ConfiguredSource.Create"/> is called.
     /// </summary>
     public IReadOnlyList<ConfiguredSource> GetEnabledSources()
     {
@@ -78,7 +78,9 @@ public sealed class OfferSourceRegistry(IOptions<IngestionOptions> options, IEnu
                     source.Filter,
                     source.Url,
                     source.Technology,
-                    source.City)));
+                    source.City,
+                    source.Technologies,
+                    source.Cities)));
         }
 
         return sources;

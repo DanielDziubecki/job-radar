@@ -44,7 +44,8 @@ internal static partial class EvalExtractionCommand
 
     private const string Subcommand = "extraction";
 
-    private static readonly JsonSerializerOptions MetricsJson = new() { WriteIndented = true };
+    /// <summary>The metrics file format shared by the eval runners.</summary>
+    internal static readonly JsonSerializerOptions MetricsJson = new() { WriteIndented = true };
 
     /// <summary>The parsed invocation; an invalid one carries its refusal code and nothing else is read.</summary>
     internal sealed record Arguments(
@@ -110,39 +111,21 @@ internal static partial class EvalExtractionCommand
             return Invalid("prompt_missing");
         }
 
-        if (!Directory.Exists(dataset))
+        var refusal = EvalDataset.ReadLines(dataset, out var lines);
+        if (refusal is not null)
         {
-            return Invalid("dataset_missing");
-        }
-
-        var files = Directory.GetFiles(dataset, "*.jsonl").OrderBy(f => f, StringComparer.Ordinal).ToList();
-        if (files.Count == 0)
-        {
-            return Invalid("dataset_empty");
+            return Invalid(refusal);
         }
 
         var cases = new List<EvalCase>();
-        foreach (var file in files)
+        foreach (var line in lines)
         {
-            foreach (var line in File.ReadLines(file))
+            if (!TryReadCase(line, out var evalCase))
             {
-                if (string.IsNullOrWhiteSpace(line))
-                {
-                    continue;
-                }
-
-                if (!TryReadCase(line, out var evalCase))
-                {
-                    return Invalid("dataset_invalid");
-                }
-
-                cases.Add(evalCase);
+                return Invalid("dataset_invalid");
             }
-        }
 
-        if (cases.Count == 0)
-        {
-            return Invalid("dataset_empty");
+            cases.Add(evalCase);
         }
 
         EvalConfig config;
@@ -311,7 +294,7 @@ internal static partial class EvalExtractionCommand
     /// Takes the next argument as an option value only when it exists and is not another flag. A missing value or a
     /// flag in value position refuses the invocation, so a blank --out can never reach a paid call or the file write.
     /// </summary>
-    private static void TakeValue(string[] args, ref int index, ref bool valid, ref string? target)
+    internal static void TakeValue(string[] args, ref int index, ref bool valid, ref string? target)
     {
         if (target is not null || index + 1 >= args.Length || args[index + 1].StartsWith("--", StringComparison.Ordinal))
         {
@@ -419,7 +402,7 @@ internal static partial class EvalExtractionCommand
         return true;
     }
 
-    private static bool NonBlankString(JsonElement element, string name, out string value)
+    internal static bool NonBlankString(JsonElement element, string name, out string value)
     {
         value = string.Empty;
         if (!element.TryGetProperty(name, out var property) || property.ValueKind != JsonValueKind.String)
@@ -500,9 +483,12 @@ internal static partial class EvalExtractionCommand
     }
 
     /// <summary>The cost OpenRouter reported on a response, read the way <see cref="ExtractionJob"/> reads it.</summary>
-    private static decimal? ReportedCost(ChatResponse response)
+    internal static decimal? ReportedCost(ChatResponse response) => ReportedCost(response.AdditionalProperties);
+
+    /// <summary>The cost reported under <see cref="LlmUsage.CostKey"/> on a chat response or an embedding result.</summary>
+    internal static decimal? ReportedCost(AdditionalPropertiesDictionary? properties)
     {
-        if (response.AdditionalProperties is null || !response.AdditionalProperties.TryGetValue(LlmUsage.CostKey, out var value))
+        if (properties is null || !properties.TryGetValue(LlmUsage.CostKey, out var value))
         {
             return null;
         }
@@ -520,4 +506,34 @@ internal static partial class EvalExtractionCommand
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Eval extraction failed ({ExceptionType})")]
     private static partial void LogFailed(ILogger logger, string exceptionType);
+}
+
+/// <summary>The JSONL dataset directory reader shared by the eval runners.</summary>
+internal static class EvalDataset
+{
+    /// <summary>
+    /// Reads every non-blank line of the directory's <c>*.jsonl</c> files, files in ordinal order; returns a refusal code
+    /// (<c>dataset_missing</c>, <c>dataset_empty</c>) or null when there is at least one line.
+    /// </summary>
+    public static string? ReadLines(string directory, out List<string> lines)
+    {
+        lines = [];
+        if (!Directory.Exists(directory))
+        {
+            return "dataset_missing";
+        }
+
+        var files = Directory.GetFiles(directory, "*.jsonl").OrderBy(f => f, StringComparer.Ordinal).ToList();
+        if (files.Count == 0)
+        {
+            return "dataset_empty";
+        }
+
+        foreach (var file in files)
+        {
+            lines.AddRange(File.ReadLines(file).Where(line => !string.IsNullOrWhiteSpace(line)));
+        }
+
+        return lines.Count == 0 ? "dataset_empty" : null;
+    }
 }
