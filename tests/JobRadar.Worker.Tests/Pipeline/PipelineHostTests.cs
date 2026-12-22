@@ -75,7 +75,7 @@ public sealed class PipelineHostTests(PostgresContainerFixture postgres) : IClas
     }
 
     [Fact]
-    public void TheJobRadarHostedServicesAreExactlyHeartbeatPipelineSchedulerAndTheTwoStartupLoggers()
+    public void TheJobRadarHostedServicesAreExactlyHeartbeatPipelineSchedulerTailoringConsumerAndTheTwoStartupLoggers()
     {
         var time = new FakeTimeProvider(new DateTimeOffset(2027, 6, 1, 12, 0, 0, TimeSpan.Zero));
         using var host = BuildHost(time, new RecordingPipeline(time), ShippedSettings());
@@ -91,6 +91,7 @@ public sealed class PipelineHostTests(PostgresContainerFixture postgres) : IClas
             [
                 "JobRadar.Core.Llm.LlmServiceCollectionExtensions+LlmStatusLogger",
                 "JobRadar.Core.Telemetry.TelemetryServiceCollectionExtensions+TelemetryStatusLogger",
+                "JobRadar.Worker.Cv.CvTailoringHostedService",
                 "JobRadar.Worker.HeartbeatService",
                 "JobRadar.Worker.Pipeline.PipelineHostedService",
             ],
