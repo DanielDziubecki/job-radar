@@ -412,7 +412,8 @@ internal static partial class EvalRankingCommand
     private static async Task<int?> ScoreAsync(
         IChatClient client, string systemPrompt, ProfileSnapshot profile, RankingCase rankingCase, Arguments arguments, Tally tally, CancellationToken cancellationToken)
     {
-        var messages = RankingJob.Messages(profile, rankingCase.Offer, rankingCase.Payload, systemPrompt);
+        // Pinned to English, so eval runs stay comparable and need no owner setting.
+        var messages = RankingJob.Messages(profile, rankingCase.Offer, rankingCase.Payload, systemPrompt, AppLanguage.En);
         for (var attempt = 0; attempt < arguments.RankingMaxAttempts; attempt++)
         {
             var options = new ChatOptions { ResponseFormat = RankingAnswerParser.ResponseFormat, ModelId = arguments.RankingModel }.WithProfileData();

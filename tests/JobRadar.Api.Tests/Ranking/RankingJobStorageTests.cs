@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Deduplication;
+using JobRadar.Core.Digest;
 using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
 using JobRadar.Core.PrivateData;
@@ -368,6 +369,87 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         Assert.Contains(offer.Title, user, StringComparison.Ordinal);
         Assert.DoesNotContain(profile.CvSentinel, call.Messages[0].Text, StringComparison.Ordinal);
         Assert.DoesNotContain(offer.Marker, call.Messages[0].Text, StringComparison.Ordinal);
+    }
+
+    // ---- M1-T8 AC1-AC3: the reason language travels as the last part of the user message -------------
+
+    [Theory]
+    [InlineData("pl", "Polish")]
+    [InlineData("en", "English")]
+    [InlineData(null, "Polish")]
+    [Trait("Category", "Integration")]
+    public async Task TheRankingRequestEndsWithTheOwnersChosenReasonLanguageAndKeepsTheEmbeddedPromptAsTheSystemMessage(string? saved, string expected)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        if (AppSettingsStore.FromCode(saved) is { } language)
+        {
+            await SetLanguageAsync(db, language);
+        }
+
+        var profile = WriteProfile();
+        var offer = await SeedReadyAsync(db, "language");
+        var fake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(64, "Dobre dopasowanie.", "Python")));
+        await using var services = BuildServices(db, profile, fake);
+
+        var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Equal(1, summary.Scored);
+        var call = Assert.Single(fake.Calls);
+        Assert.Equal(EmbeddedPrompt(), call.Messages[0].Text);
+        Assert.EndsWith(
+            $"{RankingJob.PayloadEnd}\n{RankingJob.ReasonLanguageStart}\n{expected}\n{RankingJob.ReasonLanguageEnd}",
+            call.Messages[1].Text,
+            StringComparison.Ordinal);
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var row = Assert.Single(await context.OfferScores.AsNoTracking().ToListAsync());
+        AssertSucceeded(row, offer, profile.Version, 64, "Dobre dopasowanie.", ["Python"]);
+    }
+
+    // ---- M1-T8 AC4: switching the language rescores nothing and leaves digests alone ------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task SwitchingTheLanguageAfterARunCallsNoModelSkipsTheScoredOffersAndLeavesScoresAndDigestItemsUnchanged()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await SetLanguageAsync(db, AppLanguage.En);
+        var profile = WriteProfile();
+        var a = await SeedReadyAsync(db, "a");
+        var b = await SeedReadyAsync(db, "b");
+        var firstFake = new ScriptedChatClient()
+            .On(a.Marker, ScriptedAnswer.Reply(Answer(81, "Good fit.", "LangGraph")))
+            .On(b.Marker, ScriptedAnswer.Reply(Answer(55, "Partial fit.", "Go")));
+        await using (var first = BuildServices(db, profile, firstFake))
+        {
+            await first.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+        }
+
+        var scoresBefore = await ScoreRowsAsync(db);
+        await SetLanguageAsync(db, AppLanguage.Pl);
+        var fake = new ScriptedChatClient()
+            .On(a.Marker, ScriptedAnswer.Reply(Answer(10, "Inny powód.")))
+            .On(b.Marker, ScriptedAnswer.Reply(Answer(10, "Inny powód.")));
+        await using var services = BuildServices(db, profile, fake);
+        var job = services.GetRequiredService<IRankingJob>();
+
+        var summary = await job.RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Empty(fake.Calls);
+        Assert.Equal((0, 2), (summary.Processed, summary.Skipped));
+        Assert.Equal(scoresBefore, await ScoreRowsAsync(db));
+
+        // Once a digest is composed from those rows, a further switch leaves its items and the scores untouched.
+        await ComposeDigestAsync(db, profile);
+        var itemsBefore = await DigestItemRowsAsync(db);
+        Assert.Equal(2, itemsBefore.Count);
+        await SetLanguageAsync(db, AppLanguage.En);
+
+        var afterDigest = await job.RunAsync(profile.Snapshot, CancellationToken.None);
+
+        Assert.Empty(fake.Calls);
+        Assert.Equal(0, afterDigest.Processed);
+        Assert.Equal(scoresBefore, await ScoreRowsAsync(db));
+        Assert.Equal(itemsBefore, await DigestItemRowsAsync(db));
     }
 
     // ---- AC5: the real OpenRouter client sends the privacy policy -------------------------------------
@@ -1026,6 +1108,31 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         Assert.Equal(screeningCalls, screening.Calls.Count);
         Assert.Equal(rankingCalls, ranking.Calls.Count);
         Assert.Equal((0, 0, 0, 5), (summary.Processed, summary.Scored, summary.ScreenedOut, summary.Skipped));
+    }
+
+    // ---- M1-T8 AC6: screening requests carry no language part ------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithTheCascadeOnTheScreeningRequestHasNoLanguagePartAndTheRankingRequestAsksForPolish()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await SetLanguageAsync(db, AppLanguage.Pl);
+        var profile = WriteProfile();
+        var offer = await SeedReadyAsync(db, "cascade-language");
+        var screening = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply("""{"fit":"maybe"}"""));
+        var ranking = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Reply(Answer(70, "Pasuje.")));
+        await using var services = BuildServices(db, profile, ranking, screening: screening, cascade: true);
+
+        await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
+
+        var screened = Assert.Single(screening.Calls).Messages[1].Text;
+        Assert.EndsWith($"\n{RankingJob.PayloadEnd}", screened, StringComparison.Ordinal);
+        Assert.DoesNotContain(RankingJob.ReasonLanguageStart, screened, StringComparison.Ordinal);
+        Assert.EndsWith(
+            $"{RankingJob.PayloadEnd}\n{RankingJob.ReasonLanguageStart}\nPolish\n{RankingJob.ReasonLanguageEnd}",
+            Assert.Single(ranking.Calls).Messages[1].Text,
+            StringComparison.Ordinal);
     }
 
     // ---- M1-T4 AC3: an invalid screening answer falls through after one call ------------------------------
@@ -2572,6 +2679,47 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         Assert.NotNull(stream);
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
+    }
+
+    private static async Task SetLanguageAsync(string connectionString, AppLanguage language)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        await new AppSettingsStore(context).SetLanguageAsync(language, CancellationToken.None);
+    }
+
+    /// <summary>Composes a digest from the stored scores, as the daily pipeline does after ranking.</summary>
+    private static async Task ComposeDigestAsync(string connectionString, TestProfile profile)
+    {
+        var settings = PrivateDataTestSettings.Open();
+        settings["Digest:LinkSigningKey"] = string.Concat(Enumerable.Repeat("synthetic-digest-signing-", 2)) + Guid.NewGuid().ToString("N");
+        settings["Digest:FeedbackBaseUrl"] = "https://feedback.example.test/digest/feedback";
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+        var services = new ServiceCollection();
+        services.AddLogging(logging => logging.ClearProviders());
+        services.AddDbContext<OfferDbContext>(options => options.UseNpgsql(connectionString));
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddSingleton<IHostEnvironment>(new NamedHostEnvironment(Environments.Production));
+        services.AddSingleton<IEnvironmentVariableReader>(FixedEnvironmentVariables.Staging());
+        services.AddJobRadarDigest(configuration);
+        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        await provider.GetRequiredService<IDigestComposer>().ComposeAsync(profile.Snapshot, CancellationToken.None);
+    }
+
+    /// <summary>Every column of every digest_items row, with its row version (<c>xmin</c>) so a rewrite shows.</summary>
+    private static async Task<List<string>> DigestItemRowsAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT i.xmin::text || ' ' || to_jsonb(i)::text FROM digest_items i ORDER BY id", connection);
+        var rows = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            rows.Add(reader.GetString(0));
+        }
+
+        return rows;
     }
 
     /// <summary>Every column of every offer_scores row, with its row version (<c>xmin</c>) so a rewrite shows.</summary>
