@@ -4,6 +4,7 @@ using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Criteria;
 using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
+using JobRadar.Core.Storage;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -85,6 +86,26 @@ public sealed class EvalCriteriaJudgeCommandTests : IDisposable
         Assert.Equal("status=passed", run.Lines[^1]);
         var user = Assert.Single(Assert.Single(parser.Calls).Messages, m => m.Role == ChatRole.User).Text;
         Assert.Equal("Polish", JsonNode.Parse(user)!["language"]!.GetValue<string>());
+    }
+
+    // ---- #366: JustJoinIt and NoFluffJobs are legacy boards without search fields ----------------------------------
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData(OfferSource.JustJoinItKind)]
+    [InlineData(OfferSource.NoFluffJobsKind)]
+    public async Task ALegacyBoardLineIsAcceptedAndItsFilterIsParsedWithNoBoardFieldsOffered(string board)
+    {
+        var dataset = NewDataset(CaseWith("case-a", "filter-a", "payload-a", [Expect("Contract", "meets")], board: board));
+        var parser = Parser(("filter-a", [Criterion("Contract")]));
+        var judge = new FakeJudge().On("payload-a", (CriterionAnswer.Meets, 0.02));
+
+        var run = await RunAsync(dataset, parser, judge);
+
+        Assert.Equal(0, run.ExitCode);
+        Assert.Equal("status=passed", run.Lines[^1]);
+        var user = Assert.Single(Assert.Single(parser.Calls).Messages, m => m.Role == ChatRole.User).Text;
+        Assert.Empty(JsonNode.Parse(user)!["board_fields"]!.AsArray());
     }
 
     // ---- #306: each case's language is the owner's language the parser is asked for --------------------------------
@@ -496,7 +517,7 @@ public sealed class EvalCriteriaJudgeCommandTests : IDisposable
     private static JsonObject Case(string id, string filter, string payload, params JsonObject[] expected) =>
         CaseWith(id, filter, payload, expected);
 
-    private static JsonObject CaseWith(string id, string filter, string payload, JsonObject[] expected, JsonArray? ranges = null, string board = JustJoinItOfferSource.KindName, string? language = null)
+    private static JsonObject CaseWith(string id, string filter, string payload, JsonObject[] expected, JsonArray? ranges = null, string board = OfferSource.JustJoinItKind, string? language = null)
     {
         var node = new JsonObject
         {
