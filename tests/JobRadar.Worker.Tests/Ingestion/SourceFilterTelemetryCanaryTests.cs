@@ -2,6 +2,7 @@ using System.Net;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
+using JobRadar.Core.Storage;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -45,8 +46,8 @@ public sealed class SourceFilterTelemetryCanaryTests
             await host.StartAsync();
             var parser = host.Services.GetRequiredService<SourceFilterParser>();
 
-            var succeeded = await parser.ParseAsync(filter, JustJoinItOfferSource.KindName, CancellationToken.None);
-            var failed = await parser.ParseAsync(filter, JustJoinItOfferSource.KindName, CancellationToken.None);
+            var succeeded = await parser.ParseAsync(filter, JustJoinItOfferSource.KindName, AppLanguage.Pl, CancellationToken.None);
+            var failed = await parser.ParseAsync(filter, JustJoinItOfferSource.KindName, AppLanguage.Pl, CancellationToken.None);
 
             // Positive proof first: both calls were sent with the canary, and both outcomes came back.
             Assert.True(succeeded.Succeeded);

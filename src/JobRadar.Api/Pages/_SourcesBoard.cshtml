@@ -45,7 +45,9 @@
       {
         var editing = Model.Editing?.Id == source.Id;
         var legacy = source.Kind == OfferSource.RssKind;
-        <li class="source @(source.Enabled ? null : "source-off") @(editing ? "source-editing" : null)" aria-current="@(editing ? "true" : null)">
+        var unreadable = source.RunRequestedAt is null && source.LastRunAt is not null && source.LastStatus == OfferSourceFetchStatus.Failed
+            && source.FailureReason == OfferSource.BoardUnreadableReason;
+        <li class="source @(source.Enabled ? null : "source-off") @(editing ? "source-editing" : null) @(unreadable ? "source-unreadable" : null)" aria-current="@(editing ? "true" : null)">
           <div class="source-top">
             <span class="kind-tag"><partial name="_SourceKind" model="source.Kind" /></span>
             <span class="state @(source.Enabled ? "state-on" : null)"><span class="dot @(source.Enabled ? "dot-on" : null)" aria-hidden="true"></span>@L[source.Enabled ? "Enabled" : "Disabled"]</span>
@@ -90,6 +92,14 @@
             <p class="fetch fetch-running" role="status">
               <span class="fetch-label"><span class="sweep" aria-hidden="true"></span>@L["Running"]</span>
               <span>@L["Requested"] <time datetime="@Iso(requested)">@Stamp(requested)</time></span>
+            </p>
+          }
+          else if (unreadable && source.LastRunAt is { } brokenAt)
+          {
+            <p class="fetch fetch-unreadable">
+              <span class="fetch-label"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5M2.5 8A5.5 5.5 0 0 0 8 13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M4.5 4.5l7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>@L["CantBeRead"]</span>
+              <time datetime="@Iso(brokenAt)">@Stamp(brokenAt)</time>
+              <span>@L["Reason"] <code class="fetch-code">@OfferSource.BoardUnreadableReason</code></span>
             </p>
           }
           else if (source.LastRunAt is { } run)

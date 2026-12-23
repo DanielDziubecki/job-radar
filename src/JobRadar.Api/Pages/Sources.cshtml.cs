@@ -173,7 +173,8 @@ public sealed partial class SourcesModel(
             return await BoardAsync(cancellationToken);
         }
 
-        var result = await parser.ParseAsync(filter, board, cancellationToken);
+        var language = await new AppSettingsStore(context).GetLanguageAsync(cancellationToken) ?? AppLanguage.Pl;
+        var result = await parser.ParseAsync(filter, board, language, cancellationToken);
         if (!result.Succeeded || result.Criteria is not { } criteria)
         {
             LogCheckFailed(logger, result.FailureReason ?? SourceFilterFailures.AnswerInvalid, name.Length, filter.Length);

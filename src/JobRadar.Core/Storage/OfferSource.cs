@@ -46,6 +46,12 @@ public sealed class OfferSource
     /// <summary>A job board added by its address, read from its saved <see cref="Ingestion.ReadPlan"/> (#263).</summary>
     public const string BoardKind = "Board";
 
+    /// <summary>
+    /// The fixed failure reason of a <see cref="BoardKind"/> source that can't be read any more (#267): its fetch failed,
+    /// every entry failed to parse, or a board that read offers before read nothing. It doesn't fail the run.
+    /// </summary>
+    public const string BoardUnreadableReason = "board_unreadable";
+
     /// <summary>The longest display name, in .NET characters.</summary>
     public const int MaxDisplayNameLength = 100;
 
