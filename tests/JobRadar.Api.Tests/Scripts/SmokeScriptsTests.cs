@@ -64,9 +64,11 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
         var migrate = IndexOf(calls, "JobRadar.Worker.dll migrate");
         var api = IndexOf(calls, "JobRadar.Api.dll");
         var npm = IndexOf(calls, "npm ci");
+        var install = IndexOf(calls, "npx --no-install playwright install --with-deps chromium");
         var npx = IndexOf(calls, "npx --no-install playwright test");
-        Assert.True(up >= 0 && up < migrate && migrate < api && api < npm && npm < npx, Describe(run));
+        Assert.True(up >= 0 && up < migrate && migrate < api && api < npm && npm < install && install < npx, Describe(run));
         Assert.EndsWith($"cwd={layout.Root}/e2e", calls[npm], StringComparison.Ordinal);
+        Assert.EndsWith($"cwd={layout.Root}/e2e", calls[install], StringComparison.Ordinal);
         Assert.EndsWith($"cwd={layout.Root}/e2e", calls[npx], StringComparison.Ordinal);
     }
 
@@ -277,6 +279,7 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
         Assert.True(IndexOf(calls, "docker") < 0, Describe(run));
         Assert.True(IndexOf(calls, "migrate") < 0, Describe(run));
         Assert.True(IndexOf(calls, "JobRadar.Api.dll") < 0, Describe(run));
+        Assert.True(IndexOf(calls, "playwright install") < 0, Describe(run));
     }
 
     [BashTheory]

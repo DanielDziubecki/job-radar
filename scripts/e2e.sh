@@ -4,7 +4,9 @@
 # docker-compose.yml, migrated by the worker's migrate, and the built API, torn down afterwards, like
 # scripts/compose-smoke.sh. A failed migrate stops the run before the API starts.
 # Needs Node 20+; locally also Docker, a .env (cp .env.example .env) and a built solution (make build).
-# No browser is installed: the suite uses Playwright's request fixture only.
+# Against staging no browser is installed: the smoke tests use Playwright's request fixture only. Against the local
+# stack Chromium is installed too (after npm ci, so it matches the pinned @playwright/test) for the browser test of
+# the /sources list script (e2e/tests/sources-board.spec.ts), which skips itself against staging.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,8 +17,16 @@ source scripts/compose-target.sh
 # requests /signin), so no real Google client is needed.
 local_auth=(env Auth__OwnerEmail=owner@example.test Auth__Google__ClientId=local-smoke Auth__Google__ClientSecret=local-smoke)
 
+# run_suite [--with-browser]
 run_suite() {
-  (cd e2e && npm ci --no-audit --no-fund --loglevel=error && npx --no-install playwright test)
+  (
+    cd e2e
+    npm ci --no-audit --no-fund --loglevel=error
+    if [[ "${1:-}" == "--with-browser" ]]; then
+      npx --no-install playwright install --with-deps chromium
+    fi
+    npx --no-install playwright test
+  )
 }
 
 if [[ -n "${E2E_BASE_URL:-}" ]]; then
@@ -54,4 +64,4 @@ done
 
 export E2E_BASE_URL=http://127.0.0.1:5080
 echo "e2e: against the local stack ($E2E_BASE_URL)"
-run_suite
+run_suite --with-browser
