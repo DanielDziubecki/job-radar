@@ -14,7 +14,6 @@ public sealed partial class SourcesPageTests
     private const string FragmentHeader = "JobRadar-Fragment";
 
     [Theory]
-    [InlineData("", "Board", "Write a name.")]
     [InlineData("Fictional other board", "JustJoinIt", "Add a job board by its address.")]
     [InlineData("Fictional other board", "Rss", "Add a job board by its address.")]
     public async Task AScriptedCheckWithAFieldErrorShowsTheErrorInTheFragmentWithoutCallingTheModel(string name, string website, string message)

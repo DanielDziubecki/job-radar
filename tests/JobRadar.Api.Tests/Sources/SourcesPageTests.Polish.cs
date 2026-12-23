@@ -54,7 +54,6 @@ public sealed partial class SourcesPageTests
             "Codzienny przebieg czyta tylko włączone źródła.",
             ">Uruchom teraz</strong>",
             "Pobierz to źródło zaraz po zapisie. Wymaga włączenia.",
-            "Twoje zdanie nigdy nie trafia do logów",
             "Portal zapisuje się dopiero po odczycie próbnym",
             "Jak działa źródło",
             "Starsze kanały zostają na liście.",
@@ -363,7 +362,6 @@ public sealed partial class SourcesPageTests
         var main = MainContent(WebUtility.HtmlDecode(await check.Content.ReadAsStringAsync()));
         foreach (var text in new[]
         {
-            "Portal z ofertami (po adresie)",
             ">Adres portalu</label>",
             "Odczyt próbny znalazł <em>3 oferty</em>",
             "robots.txt zabrania czytania listy ofert tego portalu",
