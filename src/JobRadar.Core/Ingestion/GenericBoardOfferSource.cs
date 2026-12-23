@@ -217,7 +217,7 @@ public sealed class GenericBoardOfferSource : IOfferSource
     }
 
     /// <summary>The element at a path in the <see cref="ReadPlan"/> subset, or null when a step is missing.</summary>
-    private static JsonElement? Find(JsonElement start, string path)
+    internal static JsonElement? Find(JsonElement start, string path)
     {
         var current = start;
         foreach (var segment in ReadPlan.PathSegments(path))
@@ -232,7 +232,7 @@ public sealed class GenericBoardOfferSource : IOfferSource
     }
 
     /// <summary>A string field's value, any other present value's raw JSON text, or null.</summary>
-    private static string? Value(JsonElement entry, string? path) => path is null
+    internal static string? Value(JsonElement entry, string? path) => path is null
         ? null
         : Find(entry, path) switch
         {
