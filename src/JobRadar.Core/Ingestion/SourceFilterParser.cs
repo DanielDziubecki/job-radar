@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using JobRadar.Core.Llm;
+using JobRadar.Core.Ranking;
 using JobRadar.Core.Storage;
 using JobRadar.Core.Telemetry;
 using Microsoft.Extensions.AI;
@@ -120,21 +121,25 @@ public sealed class SourceFilterParser(IChatClient client, IPromptProvider promp
     public static IReadOnlyList<string> FieldsOf(string boardKind) =>
         BoardFields.TryGetValue(boardKind ?? string.Empty, out var fields) ? fields : [];
 
-    /// <summary>Reads <paramref name="filterText"/> for a board of <paramref name="boardKind"/> (a <c>KindName</c>).</summary>
-    public Task<SourceFilterResult> ParseAsync(string filterText, string boardKind, CancellationToken cancellationToken) =>
-        TracedAsync(filterText, boardKind, FieldsOf(boardKind), cancellationToken);
+    /// <summary>
+    /// Reads <paramref name="filterText"/> for a board of <paramref name="boardKind"/> (a <c>KindName</c>), asking for
+    /// the descriptions in the owner's <paramref name="language"/> (#305).
+    /// </summary>
+    public Task<SourceFilterResult> ParseAsync(string filterText, string boardKind, AppLanguage language, CancellationToken cancellationToken) =>
+        TracedAsync(filterText, boardKind, FieldsOf(boardKind), language, cancellationToken);
 
     /// <summary>
     /// Reads <paramref name="filterText"/> with no board fields offered (#291), to confirm a new filter: no criterion of
     /// a successful result carries a <see cref="BoardField"/>; one the model returns anyway is dropped.
     /// </summary>
-    public Task<SourceFilterResult> ParseWithoutBoardFieldsAsync(string filterText, CancellationToken cancellationToken) =>
-        TracedAsync(filterText, string.Empty, null, cancellationToken);
+    public Task<SourceFilterResult> ParseWithoutBoardFieldsAsync(string filterText, AppLanguage language, CancellationToken cancellationToken) =>
+        TracedAsync(filterText, string.Empty, null, language, cancellationToken);
 
-    private async Task<SourceFilterResult> TracedAsync(string filterText, string boardKind, IReadOnlyList<string>? fields, CancellationToken cancellationToken)
+    private async Task<SourceFilterResult> TracedAsync(
+        string filterText, string boardKind, IReadOnlyList<string>? fields, AppLanguage language, CancellationToken cancellationToken)
     {
         using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
-        var result = await RunAsync(filterText, boardKind, fields, activity, cancellationToken).ConfigureAwait(false);
+        var result = await RunAsync(filterText, boardKind, fields, language, activity, cancellationToken).ConfigureAwait(false);
         activity?.SetTag(OutcomeTag, result.FailureReason ?? "success");
         activity?.SetTag("jobradar.source_filter.criteria", result.Criteria?.Criteria.Count ?? 0);
         activity?.SetTag("jobradar.source_filter.unusable", result.Unusable.Count);
@@ -188,7 +193,8 @@ public sealed class SourceFilterParser(IChatClient client, IPromptProvider promp
         }
     }
 
-    private async Task<SourceFilterResult> RunAsync(string filterText, string boardKind, IReadOnlyList<string>? fields, Activity? activity, CancellationToken cancellationToken)
+    private async Task<SourceFilterResult> RunAsync(
+        string filterText, string boardKind, IReadOnlyList<string>? fields, AppLanguage language, Activity? activity, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(filterText))
         {
@@ -199,7 +205,13 @@ public sealed class SourceFilterParser(IChatClient client, IPromptProvider promp
         {
             var prompt = await prompts.GetAsync(EmbeddedPrompts.SourceFilter, cancellationToken).ConfigureAwait(false);
             prompt.SetTags(activity);
-            var input = JsonSerializer.Serialize(new { filter_text = filterText, board = boardKind, board_fields = fields ?? [] });
+            var input = JsonSerializer.Serialize(new
+            {
+                filter_text = filterText,
+                board = boardKind,
+                board_fields = fields ?? [],
+                language = RankingJob.LanguageName(language),
+            });
             ChatMessage[] messages = [new(ChatRole.System, prompt.Text), new(ChatRole.User, input)];
             var options = new ChatOptions { ResponseFormat = ResponseFormat }.WithProfileData();
             var response = await client.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);

@@ -158,7 +158,7 @@ internal static partial class EvalCriteriaJudgeCommand
     private static async Task RunCaseAsync(SourceFilterParser parser, ICriteriaJudge judge, JudgeCase judgeCase, Tally tally, CancellationToken cancellationToken)
     {
         tally.Expected += judgeCase.Expected.Count;
-        var parsed = await parser.ParseAsync(judgeCase.Filter, judgeCase.Board, cancellationToken).ConfigureAwait(false);
+        var parsed = await parser.ParseAsync(judgeCase.Filter, judgeCase.Board, AppLanguage.Pl, cancellationToken).ConfigureAwait(false);
         if (parsed.Criteria is not { } criteria)
         {
             tally.ParseFailures++;
