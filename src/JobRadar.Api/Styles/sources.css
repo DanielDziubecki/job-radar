@@ -1,0 +1,961 @@
+/* /sources (#169, #240): the source board and editor, using the shared form and panel styles. */
+.sources-page .board, .source-form { margin-top: var(--space-xxl); }
+
+.source-list { list-style: none; margin: 0; padding: 0; }
+
+.source-list .source {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-sm) var(--space-md);
+  padding: var(--space-lg) 0;
+  border-bottom: var(--space-hair) solid var(--color-line);
+}
+
+.source-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
+
+.source .kind-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-hair) var(--space-sm);
+  border: var(--space-hair) solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-ink-soft);
+}
+
+.source .kind-tag svg { width: var(--space-md); height: var(--space-md); color: var(--color-muted); }
+
+.source .state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+
+.source .state-on { color: var(--color-accent); }
+
+.source-name {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-family: var(--font-serif);
+  font-weight: var(--font-weight-regular);
+  font-size: var(--font-size-lead);
+  line-height: var(--line-height-tight);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.source .settings { grid-column: 1 / -1; margin: 0; padding: 0; }
+
+.source .settings div { display: grid; grid-template-columns: var(--space-xxxl) minmax(0, 1fr); gap: var(--space-md); }
+
+.source .settings dt {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+  padding-top: var(--space-hair);
+}
+
+.source .settings dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  line-height: var(--line-height-body);
+  color: var(--color-ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.source .settings dd.none { color: var(--color-muted); }
+
+.legacy-tag { font-family: var(--font-mono); font-size: var(--font-size-meta); letter-spacing: 0.08em; color: var(--color-muted); }
+
+.filter-none { grid-column: 1 / -1; margin: 0; font-size: var(--font-size-small); color: var(--color-muted); }
+
+.chips-pending { grid-column: 1 / -1; margin: 0; font-family: var(--font-mono); font-size: var(--font-size-meta); color: var(--color-muted); }
+
+.source .fetch {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-md);
+  margin: var(--space-sm) 0 0;
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-sm);
+  border: var(--space-hair) solid var(--color-line);
+  background: var(--color-field);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  color: var(--color-ink-soft);
+}
+
+.fetch-label { display: inline-flex; align-items: center; gap: var(--space-sm); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-ink); }
+
+.fetch strong { color: var(--color-ink); font-weight: var(--font-weight-medium); }
+
+.fetch-ok .fetch-label { color: var(--color-accent-strong); }
+
+.source .fetch-failed { border-color: var(--color-stop-soft); background: var(--color-stop-soft); }
+
+.fetch-failed .fetch-label { color: var(--color-stop); }
+
+.fetch-code { padding: 0 var(--space-xs); border-radius: var(--radius-sm); background: var(--color-paper); color: var(--color-ink); overflow-wrap: anywhere; }
+
+.source .fetch-never { border-style: dashed; border-color: var(--color-line-strong); background: transparent; }
+
+.fetch-never .fetch-label { color: var(--color-muted); }
+
+/* Running…: the one moving thing on the page; a radar sweep drawn in CSS, still when motion is reduced */
+.source .fetch-running { border-color: var(--color-accent); background: var(--color-accent-soft); }
+
+.fetch-running .fetch-label { color: var(--color-accent-strong); }
+
+.fetch-label .sweep {
+  position: relative;
+  flex: none;
+  width: var(--space-md);
+  height: var(--space-md);
+  border-radius: var(--radius-pill);
+  border: var(--space-hair) solid var(--color-accent);
+  background: conic-gradient(from 0deg, var(--color-accent) 0deg, transparent 90deg);
+  animation: sweep 1.6s linear infinite;
+}
+
+@keyframes sweep { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .fetch-label .sweep { animation: none; }
+}
+
+.source-actions { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: var(--space-sm); }
+
+.source-actions form { margin: 0; }
+
+.source-off .source-name { color: var(--color-ink-soft); }
+
+.source-off .kind-tag { border-style: dashed; }
+
+.source-editing::before {
+  content: "";
+  position: absolute;
+  left: calc(-1 * var(--space-md));
+  top: var(--space-lg);
+  bottom: var(--space-lg);
+  width: var(--space-xs);
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+}
+
+/* #267: a board that can't be read any more. A solid stop edge and bar, no offer count; .fetch-redo is M1-T7's link. */
+.source-unreadable::before {
+  content: "";
+  position: absolute;
+  left: calc(-1 * var(--space-md));
+  top: var(--space-lg);
+  bottom: var(--space-lg);
+  width: var(--space-xs);
+  border-radius: var(--radius-pill);
+  background: var(--color-stop);
+}
+
+.source .fetch-unreadable {
+  border-color: var(--color-stop);
+  background: var(--color-stop-soft);
+  padding: var(--space-md);
+  gap: var(--space-sm) var(--space-md);
+}
+
+.fetch-unreadable .fetch-label { color: var(--color-stop); }
+
+.fetch-unreadable .fetch-label svg { flex: none; width: var(--space-md); height: var(--space-md); }
+
+.fetch-unreadable .fetch-redo { margin-left: auto; }
+
+.fetch-redo {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-md);
+  border: var(--space-hair) solid var(--color-line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--color-paper);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-small);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--line-height-tight);
+  color: var(--color-ink);
+  text-decoration: none;
+}
+
+.fetch-redo svg { width: var(--space-md); height: var(--space-md); color: var(--color-accent); }
+
+.fetch-redo:hover { border-color: var(--color-accent); color: var(--color-accent-strong); }
+
+.board-empty {
+  display: grid;
+  grid-template-columns: var(--space-xxl) minmax(0, 1fr);
+  gap: var(--space-md);
+  align-items: start;
+  padding: var(--space-xl) var(--space-lg);
+  border: var(--space-hair) dashed var(--color-line-strong);
+  border-radius: var(--radius-md);
+}
+
+.board-empty svg { width: var(--space-xxl); height: var(--space-xxl); color: var(--color-line-strong); }
+
+.board-empty h3 { margin: 0; font-family: var(--font-serif); font-weight: var(--font-weight-regular); font-size: var(--font-size-lead); line-height: var(--line-height-tight); }
+
+.board-empty p { margin: var(--space-sm) 0 0; color: var(--color-ink-soft); font-size: var(--font-size-small); }
+
+.source-form .panel { margin-top: 0; }
+
+.source-form .form-title { margin: 0; }
+
+.source-form .kind { margin: var(--space-lg) 0 0; padding: 0; border: 0; }
+
+.source-form .kind-options { flex-wrap: wrap; }
+
+.source-form .kind[aria-invalid="true"] .kind-options { border-color: var(--color-stop); }
+
+.source-form .kind-options span { white-space: nowrap; }
+
+.source-form .input-label .opt { letter-spacing: 0; text-transform: none; }
+
+.source-form .input-name { font-family: var(--font-serif); font-size: var(--font-size-lead); line-height: var(--line-height-tight); }
+
+/* The filter is a sentence, so it is set like prose: serif, roomy, never mono */
+.source-form .input-filter { min-height: calc(var(--space-xxxl) + var(--space-lg)); font-family: var(--font-serif); font-size: var(--font-size-lead); line-height: var(--line-height-body); }
+
+.source-form .hint { margin: var(--space-xs) 0 0; font-size: var(--font-size-small); color: var(--color-muted); }
+
+.source-form .field-error { margin: var(--space-sm) 0 0; color: var(--color-stop); }
+
+.source-form .check-row .hint { margin: 0; }
+
+.unusable {
+  margin-top: var(--space-md);
+  padding: var(--space-md);
+  border-radius: var(--radius-sm);
+  border: var(--space-hair) dashed var(--color-stop);
+  background: var(--color-stop-soft);
+}
+
+.unusable-label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-stop);
+}
+
+.unusable ul { margin: var(--space-sm) 0 0; padding: 0; list-style: none; }
+
+.unusable li { font-family: var(--font-serif); font-style: italic; color: var(--color-ink); overflow-wrap: anywhere; }
+
+.unusable li::before { content: "“"; color: var(--color-stop); }
+
+.unusable li::after { content: "”"; color: var(--color-stop); }
+
+:lang(pl) .unusable li::before { content: "„"; }
+
+/* #234: the longer Polish labels, dates and counts stay whole; the strip wraps between them instead */
+.source .fetch time, .source .fetch > span, .source-actions .link-btn, .source-form .editing-tag { white-space: nowrap; }
+
+.source-form .unusable .hint { margin-top: var(--space-sm); color: var(--color-ink-soft); }
+
+/* Enabled / Run now: real checkboxes drawn as switches */
+.switches { display: grid; gap: var(--space-sm); margin-top: var(--space-lg); }
+
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  padding: var(--space-md);
+  border: var(--space-hair) solid var(--color-line);
+  border-radius: var(--radius-sm);
+  background: var(--color-field);
+}
+
+.switch-row[aria-invalid="true"] { border-color: var(--color-stop); }
+
+.switch-text strong { display: block; font-weight: var(--font-weight-medium); color: var(--color-ink); }
+
+.switch-text span { display: block; font-size: var(--font-size-small); color: var(--color-muted); }
+
+.switch { position: relative; flex: none; display: inline-flex; }
+
+.switch input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+
+.switch-track {
+  display: inline-flex;
+  align-items: center;
+  width: var(--space-xxl);
+  height: var(--space-lg);
+  padding: var(--space-xs);
+  border-radius: var(--radius-pill);
+  background: var(--color-line-strong);
+}
+
+.switch-track::after { content: ""; width: var(--space-md); height: var(--space-md); border-radius: var(--radius-pill); background: var(--color-ink-soft); }
+
+.switch input:checked + .switch-track { background: var(--color-accent); justify-content: flex-end; }
+
+.switch input:checked + .switch-track::after { background: var(--color-on-accent); }
+
+.switch input:focus-visible + .switch-track { box-shadow: var(--shadow-focus); outline: var(--space-hair) solid var(--color-accent); outline-offset: var(--space-hair); }
+
+@media (max-width: 720px) {
+  .sources-page .board, .source-form { margin-top: var(--space-xl); }
+  .source-list .source { grid-template-columns: minmax(0, 1fr); }
+  .source-actions { grid-column: 1; grid-row: auto; margin-left: calc(-1 * var(--space-sm)); }
+  .source .settings div { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .source-editing::before { left: calc(-1 * var(--space-sm)); }
+  .source-unreadable::before { left: calc(-1 * var(--space-sm)); }
+  .fetch-unreadable .fetch-redo { margin-left: 0; width: 100%; justify-content: center; padding: var(--space-sm) var(--space-md); }
+  .board-empty { grid-template-columns: minmax(0, 1fr); padding: var(--space-lg) var(--space-md); }
+  .board-empty svg { width: var(--space-xl); height: var(--space-xl); }
+  .source-form .form-title { font-size: var(--font-size-lead); }
+  .source-form .kind-options { border-radius: var(--radius-md); }
+  .source-form .kind-options label { flex: 1 1 100%; }
+}
+
+/* ---------- /sources: the check region and its states (#307), from design/issue-307/mockup/sources.css ---------- */
+/* The region is always in the form, empty until a check; it takes no space when empty. */
+.check-region:empty { display: none; }
+
+/* #307: one strip for every non-result state: checking, failed, timed out, text changed. Same shape as the reading
+   box so the swap doesn't jump; the colour says which state it is. */
+.check-status {
+  display: grid;
+  grid-template-columns: var(--space-lg) minmax(0, 1fr);
+  gap: var(--space-xs) var(--space-md);
+  align-items: start;
+  margin-top: var(--space-lg);
+  padding: var(--space-md) var(--space-lg);
+  border-radius: var(--radius-md);
+  border: var(--space-hair) solid var(--color-line-strong);
+  background: var(--color-field);
+}
+
+.check-status-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: var(--font-size-lead);
+  line-height: var(--line-height-tight);
+  color: var(--color-ink);
+}
+
+.panel .check-status-detail { grid-column: 2; margin: 0; font-size: var(--font-size-small); color: var(--color-ink-soft); }
+
+.check-checking { border-color: var(--color-accent); background: var(--color-accent-soft); }
+
+.check-checking .check-status-title { font-style: italic; color: var(--color-accent-strong); }
+
+/* a thin scanning line under the text: the only motion on the page */
+.check-scan {
+  grid-column: 2;
+  position: relative;
+  height: var(--space-hair);
+  margin-top: var(--space-sm);
+  overflow: hidden;
+  background: var(--color-line-strong);
+}
+
+.check-scan::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 30%;
+  background: var(--color-accent);
+  animation: scan 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes scan { to { left: 70%; } }
+
+.check-failed { border-color: var(--color-stop); background: var(--color-stop-soft); }
+
+.check-failed .check-status-icon { color: var(--color-stop); }
+
+.check-timeout { border-color: var(--color-stop); border-style: dashed; background: var(--color-stop-soft); }
+
+.check-timeout .check-status-icon { color: var(--color-stop); }
+
+.check-stale { border-style: dashed; background: transparent; }
+
+.check-stale .check-status-icon { color: var(--color-muted); }
+
+/* #307: field errors of a scripted check sit in the region, under a mono label */
+.check-errors { margin-top: var(--space-lg); padding: var(--space-md) var(--space-lg); border-radius: var(--radius-md); border: var(--space-hair) solid var(--color-stop); background: var(--color-stop-soft); }
+
+.check-errors .field-error { margin-top: var(--space-xs); color: var(--color-ink); }
+
+.check-errors .field-error svg { color: var(--color-stop); }
+
+.check-errors .unusable-label { margin-bottom: var(--space-xs); }
+
+.check-status-icon .sweep {
+  position: relative;
+  flex: none;
+  width: var(--space-md);
+  height: var(--space-md);
+  border-radius: var(--radius-pill);
+  border: var(--space-hair) solid var(--color-accent);
+  background: conic-gradient(from 0deg, var(--color-accent) 0deg, transparent 90deg);
+  animation: sweep 1.6s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .check-status-icon .sweep, .btn[aria-busy="true"]::before, .check-scan::after { animation: none; }
+  .check-scan::after { width: 100%; opacity: 0.5; }
+}
+
+@media (max-width: 720px) {
+  .check-status, .check-errors { padding: var(--space-md); gap: var(--space-xs) var(--space-sm); }
+  .check-status-title { font-size: var(--font-size-body); }
+}
+
+/* /sources (#266): a job board added by its address, its test-read preview, refusal and "Work it out again". */
+/* The address is a URL, so it is set in mono: a setting, not prose */
+.input-address { font-family: var(--font-mono); font-size: var(--font-size-small); }
+
+/* No JavaScript needed: the Address row shows only while the Board radio is checked, and a new board has no
+   direct "Add source" (it is saved from its preview only). Server-rendered Board states may also render these directly. */
+.address-row, .count-board { display: none; }
+
+.source-form:has(input[name="Website"][value="Board"]:checked) .address-row { display: block; }
+
+.source-form:has(input[name="Website"][value="Board"]:checked) .count-board { display: inline; }
+
+.source-form:has(input[name="Website"][value="Board"]:checked) .btn-add,
+.source-form:has(input[name="Website"][value="Board"]:checked) .count-site { display: none; }
+
+/* The board's test read: the same accent-edged well as the filter reading, with a "listing" of real offers inside */
+.preview {
+  margin-top: var(--space-lg);
+  padding: var(--space-lg);
+  border-radius: var(--radius-md);
+  border: var(--space-hair) solid var(--color-accent);
+  background: var(--color-field);
+}
+
+.preview-sub { margin: var(--space-xs) 0 0; font-family: var(--font-mono); font-size: var(--font-size-meta); color: var(--color-muted); overflow-wrap: anywhere; }
+
+.preview-sub strong { color: var(--color-ink); font-weight: var(--font-weight-medium); }
+
+.part-label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin: var(--space-lg) 0 var(--space-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  font-weight: var(--font-weight-regular);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+
+.part-label svg { flex: none; width: var(--space-md); height: var(--space-md); }
+
+.part-label::after { content: ""; flex: 1; height: var(--space-hair); background: var(--color-line); }
+
+/* Sample offers: numbered like radar blips, the title as the board shows it, its address in mono below */
+.samples { margin: 0; padding: 0; list-style: none; counter-reset: blip; }
+
+.samples li {
+  display: grid;
+  grid-template-columns: var(--space-xl) minmax(0, 1fr);
+  gap: 0 var(--space-md);
+  padding: var(--space-sm) 0;
+  border-top: var(--space-hair) solid var(--color-line);
+  counter-increment: blip;
+}
+
+.samples li:first-child { border-top: 0; }
+
+.samples li::before {
+  content: counter(blip, decimal-leading-zero);
+  grid-row: 1 / span 2;
+  padding-top: var(--space-xs);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  color: var(--color-accent);
+}
+
+.sample-title { font-family: var(--font-serif); font-size: var(--font-size-body); line-height: var(--line-height-body); color: var(--color-ink); overflow-wrap: anywhere; }
+
+.sample-untitled { font-family: var(--font-sans); font-style: italic; color: var(--color-muted); }
+
+.sample-url { font-family: var(--font-mono); font-size: var(--font-size-meta); color: var(--color-ink-soft); text-decoration: none; overflow-wrap: anywhere; }
+
+.sample-url:hover { color: var(--color-accent-strong); text-decoration: underline; }
+
+/* The filter split in two: what the board narrows itself, and what the radar judges per offer after reading */
+.split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-md); margin-top: var(--space-lg); }
+
+.side { padding: var(--space-md); border-radius: var(--radius-sm); border: var(--space-hair) solid var(--color-line); background: var(--color-surface); }
+
+.side-title { display: flex; align-items: center; gap: var(--space-sm); margin: 0; font-family: var(--font-mono); font-size: var(--font-size-meta); font-weight: var(--font-weight-regular); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-ink); }
+
+.side-title svg { flex: none; width: var(--space-md); height: var(--space-md); }
+
+.side-title strong { margin-left: auto; font-weight: var(--font-weight-medium); }
+
+.side-applied { border-color: var(--color-accent-soft); }
+
+.side-applied .side-title svg { color: var(--color-accent); }
+
+.side-judged .side-title svg { color: var(--color-muted); }
+
+.side p.side-hint { margin: var(--space-xs) 0 0; font-size: var(--font-size-small); color: var(--color-muted); }
+
+.side ul { margin: var(--space-sm) 0 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-sm); }
+
+.side li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-hair) var(--space-sm);
+  border-radius: var(--radius-pill);
+  border: var(--space-hair) solid var(--color-line-strong);
+  font-size: var(--font-size-small);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.side-applied li { border-color: var(--color-accent); background: var(--color-accent-soft); }
+
+.side-applied li::before { content: ""; flex: none; width: var(--space-xs); height: var(--space-xs); border-radius: var(--radius-pill); background: var(--color-accent); }
+
+.side-judged li { border-style: dashed; }
+
+.side-none { margin: var(--space-sm) 0 0; font-size: var(--font-size-small); color: var(--color-muted); }
+
+/* robots.txt disallows the path: loud, but it does not block Confirm */
+.robots {
+  display: flex;
+  gap: var(--space-md);
+  align-items: flex-start;
+  margin-top: var(--space-lg);
+  padding: var(--space-md);
+  border-radius: var(--radius-sm);
+  border: var(--space-hair) solid var(--color-stop);
+  background: var(--color-stop-soft);
+}
+
+.robots svg { flex: none; width: var(--space-lg); height: var(--space-lg); color: var(--color-stop); }
+
+.robots-title { display: block; font-weight: var(--font-weight-medium); color: var(--color-ink); }
+
+.panel .robots p { margin: var(--space-xs) 0 0; font-size: var(--font-size-small); color: var(--color-ink-soft); }
+
+.robots code { padding: 0 var(--space-xs); border-radius: var(--radius-sm); background: var(--color-paper); font-family: var(--font-mono); font-size: var(--font-size-meta); color: var(--color-ink); }
+
+/* The owner's duty, always shown before Confirm: quiet, set off by a rule, never a modal */
+.terms {
+  display: flex;
+  gap: var(--space-sm);
+  align-items: flex-start;
+  margin-top: var(--space-lg);
+  padding-left: var(--space-md);
+  border-left: var(--space-xs) solid var(--color-accent);
+}
+
+.terms svg { flex: none; width: var(--space-md); height: var(--space-md); margin-top: var(--space-xs); color: var(--color-accent); }
+
+.panel .terms p { font-size: var(--font-size-small); color: var(--color-ink-soft); }
+
+.terms strong { color: var(--color-ink); font-weight: var(--font-weight-medium); }
+
+/* A refusal: one plain sentence per code, the code itself small and secondary */
+.refusal {
+  margin-top: var(--space-lg);
+  padding: var(--space-lg);
+  border-radius: var(--radius-md);
+  border: var(--space-hair) dashed var(--color-stop);
+  background: var(--color-stop-soft);
+}
+
+.refusal-head { display: flex; align-items: center; gap: var(--space-sm); }
+
+.refusal-head svg { flex: none; width: var(--space-lg); height: var(--space-lg); color: var(--color-stop); }
+
+.refusal .reading-title { font-size: var(--font-size-lead); }
+
+.panel .refusal p { margin: var(--space-sm) 0 0; color: var(--color-ink); }
+
+.panel .refusal p.hint { color: var(--color-ink-soft); }
+
+.refusal code { padding: 0 var(--space-xs); border-radius: var(--radius-sm); background: var(--color-paper); font-family: var(--font-mono); font-size: var(--font-size-meta); color: var(--color-ink-soft); }
+
+/* Editing a board: the saved setup in one strip, and the way to redo it */
+.saved-setup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-md);
+  margin-top: var(--space-lg);
+  padding: var(--space-md);
+  border-radius: var(--radius-sm);
+  border: var(--space-hair) solid var(--color-line);
+  background: var(--color-field);
+}
+
+.saved-setup .fetch-label { font-family: var(--font-mono); font-size: var(--font-size-meta); color: var(--color-accent-strong); }
+
+.panel .saved-setup p { flex: 1 1 100%; font-size: var(--font-size-small); color: var(--color-ink-soft); }
+
+.btn-redo svg { color: var(--color-accent); }
+
+@media (max-width: 720px) {
+  .preview, .refusal { padding: var(--space-md); }
+  .samples li { grid-template-columns: var(--space-lg) minmax(0, 1fr); gap: 0 var(--space-sm); }
+  .split { grid-template-columns: minmax(0, 1fr); }
+  .saved-setup .btn { width: 100%; justify-content: center; }
+}
+
+/* /sources (#293): the filter choice, from design/issue-293/mockup/sources.css. Tokens only. */
+/* One radio group "Filter": the saved filters first (by id), then New filter and No filter side by side. */
+.filter-choice { min-width: 0; margin: var(--space-lg) 0 0; padding: 0; border: 0; }
+
+.choice-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin: 0 0 var(--space-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.08em;
+  color: var(--color-muted);
+}
+
+.choice-group::after { content: ""; flex: 1; height: var(--space-hair); background: var(--color-line); }
+
+.choice-list { display: grid; gap: var(--space-sm); }
+
+.choice-specials { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-sm); margin-top: var(--space-md); }
+
+.choice { position: relative; display: block; cursor: pointer; }
+
+.choice input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+
+.choice-card {
+  display: grid;
+  grid-template-columns: var(--space-md) minmax(0, 1fr);
+  gap: var(--space-xs) var(--space-md);
+  height: 100%;
+  padding: var(--space-md);
+  border: var(--space-hair) solid var(--color-line-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-field);
+}
+
+.choice-ring {
+  width: var(--space-md);
+  height: var(--space-md);
+  margin-top: var(--space-xs);
+  border-radius: var(--radius-pill);
+  border: var(--space-hair) solid var(--color-muted);
+}
+
+.choice-name {
+  min-width: 0;
+  font-family: var(--font-serif);
+  font-size: var(--font-size-lead);
+  line-height: var(--line-height-tight);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.choice-users {
+  grid-column: 2;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  line-height: var(--line-height-body);
+  color: var(--color-muted);
+  overflow-wrap: anywhere;
+}
+
+.choice-users strong { font-weight: var(--font-weight-regular); color: var(--color-ink-soft); }
+
+.choice-users .unused { font-style: italic; }
+
+.choice-icon { display: flex; align-items: center; gap: var(--space-sm); }
+
+.choice-icon svg { flex: none; width: var(--space-md); height: var(--space-md); color: var(--color-muted); }
+
+.choice-specials .choice-name { font-family: var(--font-sans); font-size: var(--font-size-body); font-weight: var(--font-weight-medium); }
+
+.choice-specials .choice-users { font-family: var(--font-sans); font-size: var(--font-size-small); }
+
+.choice:hover .choice-card { border-color: var(--color-muted); }
+
+.choice input:checked + .choice-card {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.choice input:checked + .choice-card .choice-ring {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  box-shadow: inset 0 0 0 var(--space-xs) var(--color-field);
+}
+
+.choice input:checked + .choice-card .choice-icon svg { color: var(--color-accent); }
+
+.choice input:checked + .choice-card .choice-users { color: var(--color-ink-soft); }
+
+.choice input:focus-visible + .choice-card { outline: var(--space-hair) solid var(--color-accent); box-shadow: var(--shadow-focus); }
+
+/* the picked saved filter shows its sentence and criteria, read-only, so the owner sees what the source gets */
+.choice-preview { display: none; grid-column: 2; margin-top: var(--space-sm); }
+
+.choice input:checked + .choice-card .choice-preview { display: grid; gap: var(--space-sm); }
+
+.choice-preview .filter-quote { font-size: var(--font-size-small); }
+
+/* #293: the New filter block. Rendered always, shown only while "New filter" is picked (no script needed). */
+.new-filter {
+  margin-top: var(--space-md);
+  padding: var(--space-xs) 0 0 var(--space-lg);
+  border-left: var(--space-hair) solid var(--color-accent);
+}
+
+.new-filter .input-row:first-child { margin-top: var(--space-sm); }
+
+.source-form:has(#choice-new:not(:checked)) .new-filter { display: none; }
+
+.source-form:has(#choice-new:checked) .picked-note,
+.source-form:has(input[name="FilterChoice"][value="none"]:checked) .picked-note { display: none; }
+
+.picked-note {
+  display: flex;
+  gap: var(--space-sm);
+  align-items: flex-start;
+  margin-top: var(--space-md);
+  font-size: var(--font-size-small);
+  color: var(--color-ink-soft);
+}
+
+.picked-note svg { flex: none; width: var(--space-md); height: var(--space-md); margin-top: var(--space-xs); color: var(--color-accent); }
+
+.panel .picked-note p { color: var(--color-ink-soft); }
+
+/* #293: the reading of a new filter says it carries no board fields yet */
+.reading-note { margin-top: var(--space-md); padding-top: var(--space-sm); border-top: var(--space-hair) dashed var(--color-line-strong); }
+
+.panel .reading-note { font-size: var(--font-size-small); color: var(--color-muted); }
+
+/* #293: saved, but this source's board step fell back: a split notice (as on /filters, #294) */
+.sources-page .notice-split { flex-direction: column; gap: 0; padding: 0; overflow: hidden; }
+
+.sources-page .notice-split .notice-row { display: flex; gap: var(--space-md); align-items: flex-start; padding: var(--space-md) var(--space-lg); }
+
+.sources-page .notice-split .notice-row + .notice-row { border-top: var(--space-hair) solid var(--color-stop-soft); background: var(--color-stop-soft); }
+
+.sources-page .notice-split .notice-row + .notice-row svg { color: var(--color-stop); }
+
+.sources-page .notice-split .detail { margin-top: var(--space-xs); font-size: var(--font-size-small); color: var(--color-ink-soft); }
+
+@media (max-width: 720px) {
+  .choice-specials { grid-template-columns: minmax(0, 1fr); }
+  .choice-card { gap: var(--space-xs) var(--space-sm); }
+  .choice-name { font-size: var(--font-size-body); }
+  .new-filter { padding-left: var(--space-md); }
+  .sources-page .notice-split .notice-row { padding: var(--space-md); }
+}
+
+/* #272: the test read's offer-pages status and per-sample field marks */
+/* Offer pages: one quiet strip under the preview's subtitle. Working = accent, not used = muted. */
+.pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-md);
+  margin-top: var(--space-md);
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-sm);
+  border: var(--space-hair) solid var(--color-line);
+  background: var(--color-surface);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  color: var(--color-ink-soft);
+}
+
+.pages-label { display: inline-flex; align-items: center; gap: var(--space-sm); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-muted); }
+
+.pages-label svg { flex: none; width: var(--space-md); height: var(--space-md); }
+
+.pages-state { display: inline-flex; align-items: center; gap: var(--space-sm); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-ink); }
+
+.panel .pages { margin-top: var(--space-md); color: var(--color-ink-soft); }
+
+.pages-working { border-color: var(--color-accent-soft); }
+
+.pages-working .pages-state { color: var(--color-accent-strong); }
+
+.pages strong { color: var(--color-ink); font-weight: var(--font-weight-medium); }
+
+.pages-note { flex: 1 1 auto; text-align: right; }
+
+/* Not working: loud like the robots note, and it never hides Confirm */
+.pages-broken {
+  display: flex;
+  gap: var(--space-md);
+  align-items: flex-start;
+  margin-top: var(--space-lg);
+  padding: var(--space-md);
+  border-radius: var(--radius-sm);
+  border: var(--space-hair) solid var(--color-stop);
+  background: var(--color-stop-soft);
+}
+
+.pages-broken svg { flex: none; width: var(--space-lg); height: var(--space-lg); color: var(--color-stop); }
+
+.pages-broken-title { display: block; font-weight: var(--font-weight-medium); color: var(--color-ink); }
+
+.panel .pages-broken p { margin: var(--space-xs) 0 0; font-size: var(--font-size-small); color: var(--color-ink-soft); }
+
+/* The field check under a checked sample: where the content came from, then three marks.
+   Scoped under .fieldcheck: the digest's #245 criteria chips use .marks / .mark too, so their pill look is reset here. */
+.fieldcheck { grid-column: 2; margin-top: var(--space-sm); }
+
+.fc-from {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+  margin: 0 0 var(--space-xs);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+
+.panel .fc-from { margin: 0 0 var(--space-xs); color: var(--color-muted); }
+
+.fc-from svg { flex: none; width: var(--space-md); height: var(--space-md); }
+
+.fc-from-page svg { color: var(--color-accent); }
+
+.fc-from-failed { color: var(--color-stop); }
+
+.panel .fc-from-failed { color: var(--color-ink-soft); }
+
+.fc-from-failed svg { color: var(--color-stop); }
+
+.fieldcheck .marks {
+  display: grid;
+  gap: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: var(--space-hair) solid var(--color-line);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.fieldcheck .mark {
+  border: 0;
+  border-left: var(--space-hair) solid var(--color-line);
+  border-radius: 0;
+  background: transparent;
+  font-family: inherit;
+  white-space: normal;
+  color: inherit;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: var(--space-sm) var(--space-md);
+}
+
+.fieldcheck .mark:first-child { border-left: 0; }
+
+.fieldcheck .mark-name { font-family: var(--font-mono); font-size: var(--font-size-meta); letter-spacing: 0.08em; text-transform: uppercase; color: var(--color-muted); }
+
+.fieldcheck .mark-state { display: inline-flex; align-items: center; gap: var(--space-sm); font-size: var(--font-size-small); font-weight: var(--font-weight-medium); line-height: var(--line-height-tight); }
+
+.fieldcheck .mark-state svg { flex: none; width: var(--space-md); height: var(--space-md); color: inherit; }
+
+.fieldcheck .mark-found .mark-state { color: var(--color-accent-strong); }
+
+.fieldcheck .mark-missing .mark-state { color: var(--color-stop); }
+
+.fieldcheck .mark-unchecked .mark-state { color: var(--color-muted); font-weight: var(--font-weight-regular); font-style: italic; }
+
+.fieldcheck .mark-missing { background: var(--color-stop-soft); }
+
+/* Why a sample's fields weren't checked: one plain sentence, the code small */
+.fc-reason { margin: var(--space-xs) 0 0; font-size: var(--font-size-small); }
+
+.panel .fc-reason { margin: var(--space-xs) 0 0; color: var(--color-muted); }
+
+.fc-reason code, .fc-from code {
+  padding: 0 var(--space-xs);
+  border-radius: var(--radius-sm);
+  background: var(--color-paper);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--color-ink-soft);
+}
+
+/* Samples after the cap: plain rows, and a footnote that says why */
+.cap-note { margin: var(--space-sm) 0 0; padding-left: calc(var(--space-xl) + var(--space-md)); font-size: var(--font-size-small); }
+
+.panel .cap-note { margin: var(--space-sm) 0 0; color: var(--color-muted); }
+
+.cap-note strong { color: var(--color-ink); font-weight: var(--font-weight-medium); }
+
+@media (max-width: 720px) {
+  .pages-note { text-align: left; flex-basis: 100%; }
+  .fieldcheck .marks { grid-template-columns: minmax(0, 1fr); }
+  .fieldcheck .mark { flex-direction: row; align-items: center; justify-content: space-between; border-left: 0; border-top: var(--space-hair) solid var(--color-line); }
+  .fieldcheck .mark:first-child { border-top: 0; }
+  .cap-note { padding-left: calc(var(--space-lg) + var(--space-sm)); }
+}
+
+.check-allowance {
+  border-color: var(--color-line-strong);
+  border-left: var(--space-xs) solid var(--color-stop);
+  background: var(--color-field);
+}
+
+.check-allowance .check-status-icon { height: auto; padding-top: var(--space-hair); }
+
+.check-allowance .check-status-icon svg { width: var(--space-lg); height: var(--space-lg); }
+
+.check-allowance-label {
+  grid-column: 2;
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-stop);
+}
+
+.check-allowance .check-status-title { grid-column: 2; }
+
+.panel .check-allowance .receipt { grid-column: 2; }

@@ -5,7 +5,7 @@
     <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" />
   </ItemGroup>
   <ItemGroup>
-    <!-- The design tokens and the shared stylesheet, inlined into the layout (no static-file route to allow anonymously). -->
+    <!-- The design tokens, the shared base.css and the per-feature stylesheets, inlined into the layout (no static-file route to allow anonymously). -->
     <EmbeddedResource Include="Styles/*.css" LogicalName="JobRadar.Api.Styles.%(Filename)%(Extension)" />
     <!-- Page scripts, inlined by their page for the same reason. -->
     <EmbeddedResource Include="Scripts/*.js" LogicalName="JobRadar.Api.Scripts.%(Filename)%(Extension)" />
