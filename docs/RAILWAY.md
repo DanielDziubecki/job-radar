@@ -305,7 +305,8 @@ What it needs, all as worker variables in Railway:
     default). The Decisions API takes no output cap, so the output limit is your declared upper bound on the output
     tokens one judged offer may be billed for.
   - `CostProjection__Volumes__JudgedOffersPerDay`: the most offers judged a day, run-now included, from 1 through
-    10,000,000 (`invalid_volume`).
+    10,000,000 (`invalid_volume`). Count each new offer of a Board source whose plan has a detail part twice: once
+    for the listing pre-check in ingestion and once more when extraction judges its full page.
   - The judge model's `CostProjection__Prices__<n>__*` entry, declared as a chat model with both token rates
     (`missing_price` without it).
 
