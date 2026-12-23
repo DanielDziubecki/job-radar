@@ -61,7 +61,7 @@ public sealed class BoardSetupAnalyzerTests
             .Page(new Uri($"https://{Host}/api/offers"), """{"data":[{"id":"1","title":"API-PAGE-TEXT"}]}""");
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(JsonApiPlan));
 
-        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, CancellationToken.None);
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         Assert.Null(result.RefusalCode);
         var plan = Assert.IsType<ReadPlan>(result.Plan);
@@ -80,7 +80,7 @@ public sealed class BoardSetupAnalyzerTests
         var fetcher = new FakeFetcher().Page(Address, "<html><body><a href=\"/offers/1\">Engineer</a></body></html>");
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(HtmlPlan));
 
-        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, CancellationToken.None);
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         Assert.Null(result.RefusalCode);
         Assert.Equal(ReadMethod.HtmlListing, Assert.IsType<ReadPlan>(result.Plan).Method);
@@ -120,7 +120,7 @@ public sealed class BoardSetupAnalyzerTests
             """;
         var client = new ScriptedChatClient().On("SAMPLE-OFFER-TEXT", ScriptedAnswer.Reply(second)).Respond(_ => ScriptedAnswer.Reply(first));
 
-        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, CancellationToken.None);
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         Assert.Null(result.RefusalCode);
         Assert.Equal(1, fetcher.Requests.Count(u => u == sample));
@@ -138,7 +138,7 @@ public sealed class BoardSetupAnalyzerTests
         var fetcher = new FakeFetcher().Page(Address, "<html>Offers</html>");
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(PlanWithOption("c1")));
 
-        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, CancellationToken.None);
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         Assert.Null(result.RefusalCode);
         var option = Assert.Single(result.Plan!.SearchOptions);
@@ -152,7 +152,7 @@ public sealed class BoardSetupAnalyzerTests
         var fetcher = new FakeFetcher().Page(Address, "<html>Offers</html>");
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(PlanWithOption("c9")));
 
-        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, CancellationToken.None);
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         AssertRefused(result, BoardSetupRefusals.SetupFailed);
     }
@@ -165,7 +165,7 @@ public sealed class BoardSetupAnalyzerTests
         var fetcher = new FakeFetcher().Page(Address, "<html><form action=\"/login\"><input type=\"password\"></form></html>");
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("""{"outcome":"sign_in_required","plan":null,"sample_offer_url":null}"""));
 
-        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, CancellationToken.None);
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         AssertRefused(result, BoardSetupRefusals.SignInRequired);
     }
@@ -176,7 +176,7 @@ public sealed class BoardSetupAnalyzerTests
         var fetcher = new FakeFetcher().Status(Address, 401);
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(HtmlPlan));
 
-        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, CancellationToken.None);
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         AssertRefused(result, BoardSetupRefusals.SignInRequired);
         Assert.Empty(client.Calls);
@@ -190,7 +190,7 @@ public sealed class BoardSetupAnalyzerTests
         var fetcher = new FakeFetcher().Status(Address, 403);
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(HtmlPlan));
 
-        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, CancellationToken.None);
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         AssertRefused(result, BoardSetupRefusals.Blocked);
         Assert.Empty(client.Calls);
@@ -204,7 +204,7 @@ public sealed class BoardSetupAnalyzerTests
         var fetcher = new FakeFetcher().Page(Address, "<html><body>About our bakery</body></html>");
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("""{"outcome":"no_offers","plan":null,"sample_offer_url":null}"""));
 
-        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, CancellationToken.None);
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         AssertRefused(result, BoardSetupRefusals.NoOffers);
     }
@@ -220,7 +220,7 @@ public sealed class BoardSetupAnalyzerTests
         var answer = HtmlPlan.Replace($"https://{Host}/offers?p={{page}}", listing, StringComparison.Ordinal);
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(answer));
 
-        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, CancellationToken.None);
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         AssertRefused(result, BoardSetupRefusals.SetupFailed);
         Assert.All(fetcher.Requests, u => Assert.Equal(Host, u.Host));
@@ -233,7 +233,7 @@ public sealed class BoardSetupAnalyzerTests
         var answer = HtmlPlan.Replace("\"sample_offer_url\": null", "\"sample_offer_url\": \"https://other.example.test/offer/1\"", StringComparison.Ordinal);
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(answer));
 
-        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, CancellationToken.None);
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         AssertRefused(result, BoardSetupRefusals.SetupFailed);
         Assert.All(fetcher.Requests, u => Assert.Equal(Host, u.Host));
@@ -260,7 +260,7 @@ public sealed class BoardSetupAnalyzerTests
         var fetcher = new FakeFetcher().Page(Address, "<html>Offers</html>");
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(answer));
 
-        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, CancellationToken.None);
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         AssertRefused(result, BoardSetupRefusals.SetupFailed);
     }
@@ -271,7 +271,7 @@ public sealed class BoardSetupAnalyzerTests
         var fetcher = new FakeFetcher().Page(Address, "<html>Offers</html>");
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Throw(new LlmRequestFailedException(500, "http")));
 
-        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, CancellationToken.None);
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         AssertRefused(result, BoardSetupRefusals.SetupFailed);
     }
@@ -287,7 +287,7 @@ public sealed class BoardSetupAnalyzerTests
         var fetcher = new FakeFetcher().Page(Address, "<html>Offers</html>").Page(new Uri($"https://{Host}/robots.txt"), robots);
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(PlanWithDetail()));
 
-        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, CancellationToken.None);
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         Assert.Null(result.RefusalCode);
         Assert.NotNull(result.Plan);
@@ -309,7 +309,7 @@ public sealed class BoardSetupAnalyzerTests
 
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(PlanWithDetail()));
 
-        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, CancellationToken.None);
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         Assert.Null(result.RefusalCode);
         Assert.NotNull(result.Plan);
@@ -327,7 +327,7 @@ public sealed class BoardSetupAnalyzerTests
         var answer = HtmlPlan.Replace("\"sample_offer_url\": null", $"\"sample_offer_url\": \"https://{Host}/offer/7\"", StringComparison.Ordinal);
         var client = new ScriptedChatClient().On("page=\"sample_offer\"", ScriptedAnswer.Reply(HtmlPlan)).Respond(_ => ScriptedAnswer.Reply(answer));
 
-        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, CancellationToken.None);
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         Assert.Null(result.RefusalCode);
         Assert.True(fetcher.Requests.Count <= BoardSetupAnalyzer.MaxPages, $"{fetcher.Requests.Count} fetches");
@@ -344,7 +344,7 @@ public sealed class BoardSetupAnalyzerTests
         var fetcher = new FakeFetcher().Page(Address, $"<html><body>{injection}</body></html>");
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(HtmlPlan));
 
-        await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, CancellationToken.None);
+        await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         var call = Assert.Single(client.Calls);
         var user = UserText(call);
@@ -364,7 +364,7 @@ public sealed class BoardSetupAnalyzerTests
         var fetcher = new FakeFetcher().Page(Address, "<html>Offers</html>");
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(HtmlPlan));
 
-        await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, CancellationToken.None);
+        await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         var call = Assert.Single(client.Calls);
         Assert.True(call.ProfileData);

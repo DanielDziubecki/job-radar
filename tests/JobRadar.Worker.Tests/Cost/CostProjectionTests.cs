@@ -33,6 +33,8 @@ public sealed class CostProjectionTests
         ["CostProjection:Volumes:EmbeddedInputsPerDay"] = "45",
         ["CostProjection:Volumes:CvReplacementsPerMonth"] = "2",
         ["CostProjection:Volumes:OffersRescoredPerCvReplacement"] = "5",
+        // No board setups, so the hand-computed totals below are the other steps' alone; the board-setup section sets it.
+        ["CostProjection:Volumes:BoardSetupsPerMonth"] = "0",
         ["CostProjection:Prices:0:Model"] = ExtractModel,
         ["CostProjection:Prices:0:InputUsdPerMillionTokens"] = "0.1",
         ["CostProjection:Prices:0:OutputUsdPerMillionTokens"] = "0.4",
@@ -1038,8 +1040,9 @@ public sealed class CostProjectionTests
     [InlineData(" ")]
     public void TailoringOffPreservesThePreChangeHashEvenWithStrayLimits(string? model)
     {
-        // Captured by running the code on main before the price Model check and the decimal-bound change (#88).
-        const string BaselineHashOnMain = "5f4ba194380abd04f8445c9828cf1d451191236fc8f14142b8aca71b6b509c57";
+        // Captured by running the code after the always-on board-setup step joined the hash (#268); before it the
+        // baseline hash was 5f4ba194… (#88).
+        const string BaselineHashOnMain = "da187a23d80588087bcad0ffb01ac16b87f8a3e5417f8de2f4104c574e2b2207";
 
         var baseline = Evaluate(Baseline());
         var result = Evaluate(With((TailoringModelSetting, model), (TailoringInputSetting, "not-needed")));
@@ -1204,7 +1207,7 @@ public sealed class CostProjectionTests
     public void WithoutAJudgeModelTheProjectionAndHashAreTheBaselineEvenWithStrayJudgeSettings(string? model)
     {
         // The same pinned constant as TailoringOffPreservesThePreChangeHashEvenWithStrayLimits.
-        const string BaselineHashOnMain = "5f4ba194380abd04f8445c9828cf1d451191236fc8f14142b8aca71b6b509c57";
+        const string BaselineHashOnMain = "da187a23d80588087bcad0ffb01ac16b87f8a3e5417f8de2f4104c574e2b2207";
 
         var baseline = Evaluate(Baseline());
         var result = Evaluate(With(
@@ -1302,7 +1305,7 @@ public sealed class CostProjectionTests
     public void ApplicationHelperOffPreservesThePreChangeHashEvenWithStrayLimits(string? model)
     {
         // The same pinned constant as TailoringOffPreservesThePreChangeHashEvenWithStrayLimits.
-        const string BaselineHashOnMain = "5f4ba194380abd04f8445c9828cf1d451191236fc8f14142b8aca71b6b509c57";
+        const string BaselineHashOnMain = "da187a23d80588087bcad0ffb01ac16b87f8a3e5417f8de2f4104c574e2b2207";
 
         var result = Evaluate(With((HelperModelSetting, model), (HelperInputSetting, "8000"), (HelperOutputSetting, "not-needed")));
 
@@ -1315,8 +1318,8 @@ public sealed class CostProjectionTests
     [Fact]
     public void ApplicationHelperOffPreservesThePreChangeTailoringHash()
     {
-        // Captured by running WithTailoring() on main before #297.
-        const string TailoringHashOnMain = "073c9eb250bb62b34f68b7569e05e00e0377214eeb6abdb2c43736153c0d719b";
+        // Captured by running WithTailoring() before #297, with the always-on board-setup step (#268) at volume 0.
+        const string TailoringHashOnMain = "6533f065a450387a1541839d41a7f902542c059cfbfffea310ed6b6689155635";
 
         var settings = WithTailoring();
         settings[HelperInputSetting] = "8000";
@@ -1443,7 +1446,7 @@ public sealed class CostProjectionTests
     public void WithNeitherVolumeTheBaselineKeepsItsStepsTotalAndHashEvenWithMarketAndSourceFilterModels(bool withModels)
     {
         // The same pinned constant as TailoringOffPreservesThePreChangeHashEvenWithStrayLimits.
-        const string BaselineHashOnMain = "5f4ba194380abd04f8445c9828cf1d451191236fc8f14142b8aca71b6b509c57";
+        const string BaselineHashOnMain = "da187a23d80588087bcad0ffb01ac16b87f8a3e5417f8de2f4104c574e2b2207";
         var baselineSteps = Evaluate(Baseline()).Steps;
         var settings = withModels ? With([.. MarketModelsAndLimits(), .. SourceFilterModelAndLimits()]) : Baseline();
         if (withModels)
@@ -1470,7 +1473,7 @@ public sealed class CostProjectionTests
     public void WithNeitherVolumeTheTailoringConfigurationKeepsItsHash()
     {
         // Captured by running WithTailoring() on main before #297 (see ApplicationHelperOffPreservesThePreChangeTailoringHash).
-        const string TailoringHashOnMain = "073c9eb250bb62b34f68b7569e05e00e0377214eeb6abdb2c43736153c0d719b";
+        const string TailoringHashOnMain = "6533f065a450387a1541839d41a7f902542c059cfbfffea310ed6b6689155635";
         var settings = WithTailoring();
         settings[ClassifyModelSetting] = MarketCheapModel;
         settings[SourceFilterModelSetting] = SourceFilterModel;
@@ -1665,5 +1668,91 @@ public sealed class CostProjectionTests
         Assert.True(result.MonthlyUsd > 30m);
         Assert.Null(result.MarketQuestionsPerMonth);
         Assert.Null(result.SourceFilterCallsPerMonth);
+    }
+
+    // ---- #268: the board-setup step -------------------------------------------------------------------------------
+
+    private const string BoardSetupsSetting = "CostProjection:Volumes:BoardSetupsPerMonth";
+    private const string BoardSetupMaxCallsSetting = "Llm:Limits:BoardSetup:MaxCalls";
+    private const string BoardSetupMaxUsdSetting = "Llm:Limits:BoardSetup:MaxUsd";
+
+    private static Dictionary<string, string?> WithBoardSetups() => With(
+        (BoardSetupsSetting, "4"), (BoardSetupMaxCallsSetting, "30"), (BoardSetupMaxUsdSetting, "0.25"));
+
+    [Fact]
+    public void TheBoardSetupStepPricesEverySetupAtItsFullCallAndUsdCaps()
+    {
+        var result = Evaluate(WithBoardSetups());
+
+        Assert.True(result.Approved, result.Reason);
+        // 4 setups × 30 calls = 120 requests; 4 × 0.25 USD = 1.00.
+        Assert.Equal(new CostStepProjection("board-setup", 120, 1.00m), Step(result, "board-setup"));
+        Assert.Equal(24.78973m, result.MonthlyUsd);
+    }
+
+    [Fact]
+    public void WithoutBoardSetupSettingsTheStepUsesTheDefaults()
+    {
+        var result = Evaluate(With((BoardSetupsSetting, null)));
+
+        Assert.True(result.Approved, result.Reason);
+        // 4 setups × 30 calls, 4 × 0.20 USD.
+        Assert.Equal(new CostStepProjection("board-setup", 120, 0.80m), Step(result, "board-setup"));
+        Assert.Equal(24.58973m, result.MonthlyUsd);
+    }
+
+    [Fact]
+    public void ZeroBoardSetupsAMonthListsTheStepAtZero()
+    {
+        var result = Evaluate(Baseline());
+
+        Assert.Equal(new CostStepProjection("board-setup", 0, 0m), Step(result, "board-setup"));
+    }
+
+    [Theory]
+    [InlineData(BoardSetupsSetting, "5")]
+    [InlineData(BoardSetupMaxCallsSetting, "31")]
+    [InlineData(BoardSetupMaxUsdSetting, "0.26")]
+    public void ChangingAnyBoardSetupAssumptionChangesTheHash(string key, string value)
+    {
+        var configured = Evaluate(WithBoardSetups());
+
+        var changed = Evaluate(Changed(WithBoardSetups(), key, value));
+
+        Assert.True(changed.Approved, changed.Reason);
+        Assert.NotNull(configured.AssumptionsHash);
+        Assert.NotEqual(configured.AssumptionsHash, changed.AssumptionsHash);
+    }
+
+    [Fact]
+    public void ABoardSetupStepThatTakesTheTotalAboveTheBudgetIsOverBudgetWithNoHash()
+    {
+        // The other steps total 23.78973; 7 setups × 1.00 USD = 7.00 takes it to 30.78973.
+        var result = Evaluate(With((BoardSetupsSetting, "7"), (BoardSetupMaxUsdSetting, "1")));
+
+        Assert.Equal(CostRejection.OverBudget, result.Reason);
+        Assert.Equal(new CostStepProjection("board-setup", 210, 7m), Step(result, "board-setup"));
+        Assert.Equal(30.78973m, result.MonthlyUsd);
+        Assert.Null(result.AssumptionsHash);
+    }
+
+    [Theory]
+    [InlineData(BoardSetupsSetting, "", CostRejection.InvalidVolume)]
+    [InlineData(BoardSetupsSetting, "x", CostRejection.InvalidVolume)]
+    [InlineData(BoardSetupsSetting, "-1", CostRejection.InvalidVolume)]
+    [InlineData(BoardSetupsSetting, "10000001", CostRejection.InvalidVolume)]
+    [InlineData(BoardSetupMaxUsdSetting, "", CostRejection.InvalidLimit)]
+    [InlineData(BoardSetupMaxUsdSetting, "0", CostRejection.InvalidLimit)]
+    [InlineData(BoardSetupMaxUsdSetting, "-0.1", CostRejection.InvalidLimit)]
+    [InlineData(BoardSetupMaxUsdSetting, "abc", CostRejection.InvalidLimit)]
+    [InlineData(BoardSetupMaxCallsSetting, "0", CostRejection.InvalidLimit)]
+    [InlineData(BoardSetupMaxCallsSetting, "ten", CostRejection.InvalidLimit)]
+    public void AnInvalidBoardSetupSettingIsRejectedAndNamed(string key, string value, string reason)
+    {
+        var result = Evaluate(Changed(WithBoardSetups(), key, value));
+
+        Assert.Equal(reason, result.Reason);
+        Assert.Equal(key, result.Setting);
+        Assert.Null(result.AssumptionsHash);
     }
 }

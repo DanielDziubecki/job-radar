@@ -396,12 +396,15 @@ public sealed partial class PublicSourceFetcher : IPublicSourceFetcher
     private static partial void LogFailed(ILogger logger, string source, string reason, int? status);
 }
 
-/// <summary>Creates the fetcher of each source; one fetcher per source keeps its pacing its own.</summary>
-public sealed class PublicSourceFetcherFactory(TelemetryHostResolver resolver, TimeProvider time, ILoggerFactory loggers)
+/// <summary>
+/// Creates the fetcher of each source; one fetcher per source keeps its pacing its own. <paramref name="connector"/>
+/// (default: a plain socket) lets a test route the vetted connections to a local board.
+/// </summary>
+public sealed class PublicSourceFetcherFactory(TelemetryHostResolver resolver, TimeProvider time, ILoggerFactory loggers, ISourceConnector? connector = null)
 {
     /// <summary>A new fetcher for the source with <paramref name="settings"/>.</summary>
     public PublicSourceFetcher Create(OfferSourceSettings settings) =>
-        new(settings, resolver, time, loggers.CreateLogger<PublicSourceFetcher>());
+        new(settings, resolver, time, loggers.CreateLogger<PublicSourceFetcher>(), connector);
 }
 
 /// <summary>Which addresses count as public: globally routable unicast, nothing local, private, reserved or for documentation.</summary>

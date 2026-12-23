@@ -949,7 +949,8 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
 
     private static WebApplicationFactory<Program> CreateFactory(
         string db, FakeGoogle google, CountingCommandInterceptor? sql = null, OtlpTestReceiver? otlp = null, CollectingLoggerProvider? logs = null,
-        ScriptedChatClient? model = null, FakeBoardSetup? boardSetup = null) =>
+        ScriptedChatClient? model = null, FakeBoardSetup? boardSetup = null,
+        IReadOnlyDictionary<string, string?>? extraSettings = null, Action<IServiceCollection>? extraServices = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Production");
@@ -957,6 +958,11 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
             var settings = PrivateDataTestSettings.Open();
             settings["ConnectionStrings:JobRadar"] = db;
             settings[TelemetryTestSettings.OtlpEndpoint] = otlp?.BaseUrl ?? string.Empty;
+            foreach (var (key, value) in extraSettings ?? new Dictionary<string, string?>())
+            {
+                settings[key] = value;
+            }
+
             builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings)));
             builder.ConfigureLogging(logging =>
             {
@@ -983,6 +989,8 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
                 {
                     services.AddSingleton<IBoardSetupService>(boardSetup);
                 }
+
+                extraServices?.Invoke(services);
             });
         });
 }
