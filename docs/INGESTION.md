@@ -134,9 +134,11 @@ Each source row shows one of:
 | **Last fetch** with a time (UTC) and **N offers read**, N > 0 | The run at that time read the source successfully. N counts the offers it stored as new, updated or unchanged (entries it could not parse are not counted). |
 | **Last fetch** with **0 offers read** | A successful fetch that returned no offers. Not an error, but no evidence that the source works either. |
 | **Last fetch failed**, time, count and **Reason** | The fetch failed at that time. The count is what it stored before failing. The reason is the fixed code `source_failed` (details are never shown or logged, by design), or `scheduler_paused` for a run-now refused while the scheduler was paused. The next daily run tries again. |
+| **Can't be read any more**, time and **Reason** `board_unreadable` | A board added by its address can't be read: its fetch failed (an HTTP error such as 403 included, first read too), every entry failed to parse, or it read nothing although it read offers before. Its layout probably changed. No offer count is shown, the run and the digest went on without it, and the next daily run tries again. |
 
 A failed source does not stop other sources from being read, but it fails that run's Ingestion stage, so the rest of
-that day's pipeline (extraction through digest) does not run.
+that day's pipeline (extraction through digest) does not run. A Board source that can't be read is the exception: it is recorded as
+`board_unreadable`, the Ingestion stage still succeeds, and the digest is published from the other sources.
 
 ## Post-deploy checklist (staging)
 

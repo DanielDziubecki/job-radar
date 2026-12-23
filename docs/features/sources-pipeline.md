@@ -3,8 +3,8 @@ area: sources-pipeline
 code: [src/JobRadar.Core/Ingestion, src/JobRadar.Core/Pipeline/DailyPipeline.cs, src/JobRadar.Worker/Pipeline, src/JobRadar.Worker/RunPipelineCommand.cs, src/JobRadar.Core/Storage/OfferSourceStore.cs, src/JobRadar.Api/Pages/Sources.cshtml.cs]
 tests: [tests/JobRadar.Worker.Tests/Pipeline/SourcesRoundTripTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunPipelineCommandTests.cs, tests/JobRadar.Worker.Tests/Pipeline/SchedulerGateTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunNowServiceTests.cs]
 docs: [docs/INGESTION.md, docs/DATABASE.md, docs/runbooks/railway.md]
-tickets: [72, 163, 168, 169, 170, 234, 240, 243, 246, 247, 261, 262, 263, 264, 270]
-verified: 2026-12-22
+tickets: [72, 163, 168, 169, 170, 234, 240, 243, 246, 247, 261, 262, 263, 264, 267, 270]
+verified: 2026-12-23
 ---
 # Sources and the daily pipeline
 
@@ -42,4 +42,7 @@ manages the sources on `/sources`: a website (justjoin.it or No Fluff Jobs), a n
 - Offers of a managed source are stored under its generated `src-…` key, never its display name. The name is private:
   logs use an alias.
 - Changing a source's kind, URL, filter, criteria or a Board's read plan (compared as JSON) gives it a new key and clears the last result. Archived offers stay.
-- A failed source fails the Ingestion stage and stops the run, so no digest that day. A skipped one doesn't.
+- A failed non-Board source fails the Ingestion stage and stops the run, so no digest that day. A skipped one doesn't.
+  A Board source that can't be read (any fetch failure, first read included; every entry unparsable; or nothing read
+  on a key with archived offers) is Failed/`board_unreadable` (`OfferSource.BoardUnreadableReason`), doesn't stop the
+  run and shows on `/sources` as 'Can't be read any more'. Only zero offers on a board that never had any stays a success.
