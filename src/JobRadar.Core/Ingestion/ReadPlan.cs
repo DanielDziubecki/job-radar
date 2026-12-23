@@ -14,7 +14,7 @@ public enum ReadMethod
     /// <summary>An RSS 2.0 or Atom feed, parsed like <see cref="RssOfferSource"/>.</summary>
     Feed,
 
-    /// <summary>HTML listing pages (read in M1-T3).</summary>
+    /// <summary>HTML listing pages; items and fields are found by the CSS selectors of <see cref="ListingSelectors"/>.</summary>
     HtmlListing,
 }
 
@@ -86,6 +86,50 @@ public sealed record ItemLocators
 
     /// <summary>The path of an offer's content, if any.</summary>
     public string? ContentPath { get; }
+}
+
+/// <summary>
+/// Where an HTML listing's offers and their fields are: CSS selectors, the item from the page root, the rest within one
+/// item. The link's <c>href</c> is read from the first match of <see cref="LinkSelector"/> in the item, or from the item
+/// itself when it is an <c>&lt;a&gt;</c> with no match. Paging is either <see cref="NextPageSelector"/> (the next page's
+/// link, followed from the page) or the listing URL template's <c>{page}</c> token (a page parameter), never both.
+/// </summary>
+public sealed record ListingSelectors
+{
+    /// <summary>Creates the selectors; throws <see cref="ArgumentException"/> when a required selector is missing or any selector is invalid CSS.</summary>
+    public ListingSelectors(string itemSelector, string linkSelector, string? titleSelector, string? contentSelector, string? nextPageSelector)
+    {
+        HtmlSelectors.Validate(itemSelector);
+        HtmlSelectors.Validate(linkSelector);
+        foreach (var optional in new[] { titleSelector, contentSelector, nextPageSelector })
+        {
+            if (optional is not null)
+            {
+                HtmlSelectors.Validate(optional);
+            }
+        }
+
+        ItemSelector = itemSelector;
+        LinkSelector = linkSelector;
+        TitleSelector = titleSelector;
+        ContentSelector = contentSelector;
+        NextPageSelector = nextPageSelector;
+    }
+
+    /// <summary>The selector of one offer item on a listing page.</summary>
+    public string ItemSelector { get; }
+
+    /// <summary>The selector, within an item, of the element whose <c>href</c> is the offer's link.</summary>
+    public string LinkSelector { get; }
+
+    /// <summary>The selector, within an item, of the offer's title, if any.</summary>
+    public string? TitleSelector { get; }
+
+    /// <summary>The selector, within an item, of the offer's content snippet, if any.</summary>
+    public string? ContentSelector { get; }
+
+    /// <summary>The selector of the next page's link on a listing page; null when the template's page token pages.</summary>
+    public string? NextPageSelector { get; }
 }
 
 /// <summary>One of the board's search options, sent as a query parameter, tied to the criterion it serves.</summary>
@@ -201,7 +245,8 @@ public sealed partial class ReadPlan : IEquatable<ReadPlan>
         ReadPaging paging,
         ItemLocators? items,
         IEnumerable<PlanSearchOption> searchOptions,
-        DetailPart? detail)
+        DetailPart? detail,
+        ListingSelectors? listing = null)
     {
         if (!Enum.IsDefined(method))
         {
@@ -220,7 +265,23 @@ public sealed partial class ReadPlan : IEquatable<ReadPlan>
             throw new ArgumentException("The listing URL template is not an http(s) URL on the board's host.", nameof(listingUrlTemplate));
         }
 
-        if (!listingUrlTemplate.Contains(PageToken, StringComparison.Ordinal) && paging.MaxPages != 1)
+        var hasPageToken = listingUrlTemplate.Contains(PageToken, StringComparison.Ordinal);
+        if (method == ReadMethod.HtmlListing && listing is null)
+        {
+            throw new ArgumentException("An HTML listing plan needs listing selectors.", nameof(listing));
+        }
+
+        if (method != ReadMethod.HtmlListing && listing is not null)
+        {
+            throw new ArgumentException("Only an HTML listing plan has listing selectors.", nameof(listing));
+        }
+
+        if (listing?.NextPageSelector is not null && hasPageToken)
+        {
+            throw new ArgumentException("An HTML listing pages either by its next-page link or by a page token, not both.", nameof(listing));
+        }
+
+        if (!hasPageToken && paging.MaxPages != 1 && listing?.NextPageSelector is null)
         {
             throw new ArgumentException("A listing URL template without a page token reads exactly one page.", nameof(paging));
         }
@@ -258,6 +319,7 @@ public sealed partial class ReadPlan : IEquatable<ReadPlan>
         Items = items;
         SearchOptions = options.AsReadOnly();
         Detail = detail;
+        Listing = listing;
     }
 
     /// <summary>How the listing is read.</summary>
@@ -281,6 +343,9 @@ public sealed partial class ReadPlan : IEquatable<ReadPlan>
     /// <summary>How to read an offer's own page, if the listing lacks the full content.</summary>
     public DetailPart? Detail { get; }
 
+    /// <summary>Where an HTML listing's items and fields are; null for other methods.</summary>
+    public ListingSelectors? Listing { get; }
+
     /// <summary>The JSON form (the canonical form).</summary>
     public string ToJson() => ToCanonicalJson();
 
@@ -297,7 +362,8 @@ public sealed partial class ReadPlan : IEquatable<ReadPlan>
             new PagingDto(Paging.Start, Paging.Step, Paging.MaxPages),
             Items is { } i ? new ItemsDto(i.ItemsPath, i.IdPath, i.UrlPath, i.TitlePath, i.ContentPath) : null,
             SearchOptions.Select(o => (OptionDto?)new OptionDto(o.Parameter, o.Value, o.CriterionId)).ToList(),
-            Detail is { } d ? new DetailDto(d.UrlPath, d.UrlTemplate, new ContentDto(d.Content.Kind, d.Content.Value)) : null);
+            Detail is { } d ? new DetailDto(d.UrlPath, d.UrlTemplate, new ContentDto(d.Content.Kind, d.Content.Value)) : null,
+            Listing is { } l ? new ListingDto(l.ItemSelector, l.LinkSelector, l.TitleSelector, l.ContentSelector, l.NextPageSelector) : null);
         var node = JsonSerializer.SerializeToNode(dto, JsonOptions);
         return Sorted(node)?.ToJsonString() ?? "null";
     }
@@ -331,7 +397,8 @@ public sealed partial class ReadPlan : IEquatable<ReadPlan>
                         d.Content is { } c
                             ? new ContentLocator(c.Kind ?? throw new FormatException("A content locator has no kind."), c.Value ?? string.Empty)
                             : throw new FormatException("A detail part has no content locator."))
-                    : null);
+                    : null,
+                dto.Listing is { } l ? new ListingSelectors(l.ItemSelector ?? string.Empty, l.LinkSelector ?? string.Empty, l.TitleSelector, l.ContentSelector, l.NextPageSelector) : null);
         }
         catch (JsonException)
         {
@@ -359,6 +426,9 @@ public sealed partial class ReadPlan : IEquatable<ReadPlan>
 
     /// <summary>The property names of a path in the subset, in order (none for '$').</summary>
     internal static string[] PathSegments(string path) => path.Length == 1 ? [] : path[2..].Split('.');
+
+    /// <summary>Whether <paramref name="uri"/> is an absolute http(s) URL without user info on the board host or a subdomain.</summary>
+    internal bool IsOnBoardHost(Uri uri) => IsOnBoard(uri.IsAbsoluteUri ? uri.AbsoluteUri : null, BoardHost);
 
     /// <summary>Whether a URL template, with its tokens filled, is an http(s) URL without user info on the board host or a subdomain.</summary>
     private static bool IsOnBoard(string? template, string boardHost)
@@ -400,7 +470,8 @@ public sealed partial class ReadPlan : IEquatable<ReadPlan>
         PagingDto? Paging,
         ItemsDto? Items,
         List<OptionDto?>? SearchOptions,
-        DetailDto? Detail);
+        DetailDto? Detail,
+        ListingDto? Listing);
 
     private sealed record PagingDto(int? Start, int? Step, int? MaxPages);
 
@@ -409,6 +480,8 @@ public sealed partial class ReadPlan : IEquatable<ReadPlan>
     private sealed record OptionDto(string? Parameter, string? Value, string? CriterionId);
 
     private sealed record DetailDto(string? UrlPath, string? UrlTemplate, ContentDto? Content);
+
+    private sealed record ListingDto(string? ItemSelector, string? LinkSelector, string? TitleSelector, string? ContentSelector, string? NextPageSelector);
 
     private sealed record ContentDto(ContentLocatorKind? Kind, string? Value);
 }
