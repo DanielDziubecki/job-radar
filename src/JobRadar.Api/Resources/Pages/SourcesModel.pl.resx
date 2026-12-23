@@ -21,6 +21,7 @@
   <data name="Refusal_no_offers" xml:space="preserve"><value>Radar nie znalazł na tym portalu ofert pracy. Sprawdź, czy adres prowadzi do listy ofert.</value></data>
   <data name="Refusal_setup_failed" xml:space="preserve"><value>Radar nie ustalił, jak czytać ten portal. Nic nie zostało zapisane; spróbuj za chwilę.</value></data>
   <data name="Refusal_test_read_failed" xml:space="preserve"><value>Odczyt próbny tego portalu się nie udał. Nic nie zostało zapisane; spróbuj za chwilę.</value></data>
+  <data name="Refusal_setup_cost_limit" xml:space="preserve"><value>Ustawianie tego portalu osiągnęło limit kosztów, zanim się skończyło. Nic nie zostało zapisane.</value></data>
   <data name="Refusal_not_configured" xml:space="preserve"><value>Radar nie mógł ustawić tego portalu: krok filtra nie jest skonfigurowany. Nic nie zostało zapisane.</value></data>
   <data name="RefusalUnknown" xml:space="preserve"><value>Radar nie mógł ustawić tego portalu. Nic nie zostało zapisane.</value></data>
   <data name="EmptySentence" xml:space="preserve"><value>Napisz, czego szukasz, albo wybierz Bez filtra.</value></data>

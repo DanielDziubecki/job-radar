@@ -20,6 +20,10 @@
     <None Include="../../src/JobRadar.Worker/Fixtures/*.json" LinkBase="Ingestion/Fixtures" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The loopback board, resolver and connector of the fetcher tests, for the /sources board setup through the real fetcher. -->
+    <Compile Include="../JobRadar.Worker.Tests/Ingestion/FetcherTestSupport.cs" Link="Support/FetcherTestSupport.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 </Project>
