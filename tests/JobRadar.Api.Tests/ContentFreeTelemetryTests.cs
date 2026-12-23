@@ -448,6 +448,9 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
                 [TelemetryTestSettings.LangfuseEndpoint] = langfuse.BaseUrl,
                 [TelemetryTestSettings.OtlpEndpoint] = otlp.BaseUrl,
                 ["Logging:LogLevel:Default"] = "Trace",
+                // The shipped settings cap these at Warning (#358); this host opts back in to see the executed-command lines.
+                ["Logging:LogLevel:Microsoft.EntityFrameworkCore"] = "Trace",
+                ["Logging:LogLevel:Npgsql"] = "Trace",
             }.Concat(extraSettings ?? new Dictionary<string, string?>()).ToDictionary())));
             builder.ConfigureLogging(logging =>
             {
