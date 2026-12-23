@@ -1,3 +1,4 @@
+using System.Text.Json;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
@@ -28,7 +29,7 @@ public sealed class SourceFilterParserTests
     {
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(ThreeCriteria));
 
-        var result = await Parser(client).ParseAsync(Filter, Board, CancellationToken.None);
+        var result = await Parser(client).ParseAsync(Filter, Board, AppLanguage.Pl, CancellationToken.None);
 
         Assert.True(result.Succeeded);
         var criteria = Assert.IsType<SourceCriteria>(result.Criteria).Criteria;
@@ -46,7 +47,7 @@ public sealed class SourceFilterParserTests
     {
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(ThreeCriteria));
 
-        await Parser(client).ParseAsync(Filter, Board, CancellationToken.None);
+        await Parser(client).ParseAsync(Filter, Board, AppLanguage.Pl, CancellationToken.None);
 
         var call = Assert.Single(client.Calls);
         Assert.True(call.ProfileData);
@@ -66,7 +67,7 @@ public sealed class SourceFilterParserTests
             }
             """));
 
-        var result = await Parser(client).ParseAsync(filter, Board, CancellationToken.None);
+        var result = await Parser(client).ParseAsync(filter, Board, AppLanguage.Pl, CancellationToken.None);
 
         Assert.True(result.Succeeded);
         Assert.Equal(["Z fajnym zespołem"], result.Unusable);
@@ -78,7 +79,7 @@ public sealed class SourceFilterParserTests
     {
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("""{ "criteria": [], "unusable": ["z fajnym zespołem"] }"""));
 
-        var result = await Parser(client).ParseAsync("z fajnym zespołem", Board, CancellationToken.None);
+        var result = await Parser(client).ParseAsync("z fajnym zespołem", Board, AppLanguage.Pl, CancellationToken.None);
 
         Assert.True(result.Succeeded);
         Assert.Empty(result.Criteria!.Criteria);
@@ -95,7 +96,7 @@ public sealed class SourceFilterParserTests
             }
             """));
 
-        var result = await Parser(client).ParseAsync("tylko .NET", Board, CancellationToken.None);
+        var result = await Parser(client).ParseAsync("tylko .NET", Board, AppLanguage.Pl, CancellationToken.None);
 
         Assert.Equal(new BoardField("categories", "net", true), Assert.Single(result.Criteria!.Criteria).BoardField);
     }
@@ -111,7 +112,7 @@ public sealed class SourceFilterParserTests
     {
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(answer));
 
-        var result = await Parser(client).ParseAsync(Filter, Board, CancellationToken.None);
+        var result = await Parser(client).ParseAsync(Filter, Board, AppLanguage.Pl, CancellationToken.None);
 
         AssertFailed(result, SourceFilterFailures.AnswerInvalid);
     }
@@ -153,7 +154,7 @@ public sealed class SourceFilterParserTests
     {
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(answer));
 
-        var result = await Parser(client).ParseAsync(Filter, Board, CancellationToken.None);
+        var result = await Parser(client).ParseAsync(Filter, Board, AppLanguage.Pl, CancellationToken.None);
 
         AssertFailed(result, SourceFilterFailures.AnswerOutOfSchema);
     }
@@ -179,7 +180,7 @@ public sealed class SourceFilterParserTests
         };
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Throw(exception));
 
-        var result = await Parser(client).ParseAsync(Filter, Board, CancellationToken.None);
+        var result = await Parser(client).ParseAsync(Filter, Board, AppLanguage.Pl, CancellationToken.None);
 
         AssertFailed(result, expected);
     }
@@ -191,7 +192,7 @@ public sealed class SourceFilterParserTests
         await cancellation.CancelAsync();
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Throw(new OperationCanceledException(cancellation.Token)));
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Parser(client).ParseAsync(Filter, Board, cancellation.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Parser(client).ParseAsync(Filter, Board, AppLanguage.Pl, cancellation.Token));
     }
 
     [Theory]
@@ -202,10 +203,114 @@ public sealed class SourceFilterParserTests
     {
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(ThreeCriteria));
 
-        var result = await Parser(client).ParseAsync(filter, Board, CancellationToken.None);
+        var result = await Parser(client).ParseAsync(filter, Board, AppLanguage.Pl, CancellationToken.None);
 
         AssertFailed(result, SourceFilterFailures.FilterBlank);
         Assert.Empty(client.Calls);
+    }
+
+    // ---- #305: descriptions in the owner's language; board values stay in the board's form ----------------
+
+    [Theory]
+    [InlineData("tylko zdalnie, b2b od 100zł/h", AppLanguage.Pl, "Polish")]
+    [InlineData("remote only, b2b from 100 PLN/h", AppLanguage.Pl, "Polish")]
+    [InlineData("tylko zdalnie, remote zarobki na b2b od 100zł/h", AppLanguage.Pl, "Polish")]
+    [InlineData("tylko zdalnie, b2b od 100zł/h", AppLanguage.En, "English")]
+    [InlineData("remote only, b2b from 100 PLN/h", AppLanguage.En, "English")]
+    [InlineData("tylko zdalnie, remote zarobki na b2b od 100zł/h", AppLanguage.En, "English")]
+    public async Task TheRequestAsksForDescriptionsInTheOwnersLanguageWhateverLanguageTheFilterIsIn(string filter, AppLanguage language, string expected)
+    {
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(ThreeCriteria));
+
+        await Parser(client).ParseAsync(filter, Board, language, CancellationToken.None);
+
+        var call = Assert.Single(client.Calls);
+        Assert.Contains(call.Messages, m => m.Role == ChatRole.System && m.Text == SourceFilterParser.SystemPrompt);
+        using var input = JsonDocument.Parse(Assert.Single(call.Messages, m => m.Role == ChatRole.User).Text);
+        var root = input.RootElement;
+        Assert.Equal(expected, root.GetProperty("language").GetString());
+        Assert.Equal(filter, root.GetProperty("filter_text").GetString());
+        Assert.Equal(Board, root.GetProperty("board").GetString());
+        Assert.Equal(JustJoinItOfferSource.SearchFields, root.GetProperty("board_fields").EnumerateArray().Select(f => f.GetString()!));
+    }
+
+    [Fact]
+    public void ThePromptAsksForDescriptionsInTheGivenLanguageInsteadOfEnglish()
+    {
+        var prompt = SourceFilterParser.SystemPrompt;
+
+        Assert.DoesNotContain("a short sentence in English", prompt, StringComparison.Ordinal);
+        Assert.Contains("`language`", prompt, StringComparison.Ordinal);
+        Assert.Contains("a short sentence in `language`", prompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ThePromptKeepsBoardValuesInTheBoardsOwnFormWhateverLanguageTheOwnerWroteIn()
+    {
+        Assert.Contains("always in the board's own form, whatever language the owner wrote in", SourceFilterParser.SystemPrompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ThePromptStillAsksForUnusablePartsCopiedExactly()
+    {
+        Assert.Contains("copied exactly as\nit appears in `filter_text`", SourceFilterParser.SystemPrompt.ReplaceLineEndings("\n"), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(AppLanguage.Pl, "Praca wyłącznie zdalna", "Umowa B2B", "Co najmniej 100 PLN za godzinę")]
+    [InlineData(AppLanguage.En, "Praca wyłącznie zdalna", "Umowa B2B", "Co najmniej 100 PLN za godzinę")]
+    [InlineData(AppLanguage.Pl, "Fully remote work", "A B2B contract", "At least 100 PLN per hour")]
+    [InlineData(AppLanguage.En, "Fully remote work", "A B2B contract", "At least 100 PLN per hour")]
+    public async Task DescriptionsInPolishOrEnglishPassValidationAndAreKeptAsGiven(AppLanguage language, string remote, string contract, string floor)
+    {
+        var answer = $$"""
+            {
+              "criteria": [
+                { "kind": "WorkMode", "description": "  {{remote}} ", "salary": null, "board_field": null },
+                { "kind": "Contract", "description": "{{contract}}", "salary": null, "board_field": null },
+                { "kind": "SalaryFloor", "description": "{{floor}}", "salary": { "amount": 100, "currency": "PLN", "period": "Hour" }, "board_field": null }
+              ],
+              "unusable": []
+            }
+            """;
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(answer));
+
+        var result = await Parser(client).ParseAsync(Filter, Board, language, CancellationToken.None);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal([remote, contract, floor], result.Criteria!.Criteria.Select(c => c.Description));
+    }
+
+    [Fact]
+    public async Task APolishAnswerWithAnUnusablePartMissingFromTheFilterFailsAsOutOfSchema()
+    {
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("""
+            {
+              "criteria": [ { "kind": "WorkMode", "description": "Praca wyłącznie zdalna", "salary": null, "board_field": null } ],
+              "unusable": ["ze świetnym zespołem"]
+            }
+            """));
+
+        var result = await Parser(client).ParseAsync("Tylko zdalnie, z fajnym zespołem", Board, AppLanguage.Pl, CancellationToken.None);
+
+        AssertFailed(result, SourceFilterFailures.AnswerOutOfSchema);
+    }
+
+    [Fact]
+    public async Task APolishAnswerWithAnUnusablePartInOtherCaseReturnsItAsInTheFilter()
+    {
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("""
+            {
+              "criteria": [ { "kind": "WorkMode", "description": "Praca wyłącznie zdalna", "salary": null, "board_field": null } ],
+              "unusable": ["z fajnym zespołem"]
+            }
+            """));
+
+        var result = await Parser(client).ParseAsync("Tylko zdalnie, Z Fajnym zespołem", Board, AppLanguage.Pl, CancellationToken.None);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(["Z Fajnym zespołem"], result.Unusable);
+        Assert.Equal("Praca wyłącznie zdalna", Assert.Single(result.Criteria!.Criteria).Description);
     }
 
     // ---- #291 AC7: the no-board parse never returns a board field -------------------------------------------
@@ -220,7 +325,7 @@ public sealed class SourceFilterParserTests
             }
             """));
 
-        var result = await Parser(client).ParseWithoutBoardFieldsAsync("tylko .NET", CancellationToken.None);
+        var result = await Parser(client).ParseWithoutBoardFieldsAsync("tylko .NET", AppLanguage.Pl, CancellationToken.None);
 
         Assert.True(result.Succeeded);
         var criterion = Assert.Single(result.Criteria!.Criteria);
@@ -235,7 +340,7 @@ public sealed class SourceFilterParserTests
     {
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(ThreeCriteria));
 
-        var result = await Parser(client).ParseWithoutBoardFieldsAsync("  ", CancellationToken.None);
+        var result = await Parser(client).ParseWithoutBoardFieldsAsync("  ", AppLanguage.Pl, CancellationToken.None);
 
         AssertFailed(result, SourceFilterFailures.FilterBlank);
         Assert.Empty(client.Calls);
@@ -254,7 +359,7 @@ public sealed class SourceFilterParserTests
         };
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Throw(exception));
 
-        var result = await Parser(client).ParseWithoutBoardFieldsAsync(Filter, CancellationToken.None);
+        var result = await Parser(client).ParseWithoutBoardFieldsAsync(Filter, AppLanguage.Pl, CancellationToken.None);
 
         AssertFailed(result, expected);
     }
