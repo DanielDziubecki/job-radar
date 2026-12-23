@@ -58,4 +58,52 @@ public sealed class SourceCriteriaJsonTests
     {
         Assert.Throws<FormatException>(() => SourceCriteria.FromJson(json));
     }
+
+    // ---- #295: the criteria a judge receives, compared without board fields -------------------------
+
+    [Fact]
+    public void CriteriaThatDifferOnlyInBoardFieldsAreEqualOnceBoardFieldsAreRemoved()
+    {
+        var justJoinIt = new SourceCriteria(
+        [
+            new SourceCriterion("c1", SourceCriterionKind.Contract, "B2B contract", boardField: new BoardField("employmentType", "b2b", coversFully: true)),
+            new SourceCriterion("c2", SourceCriterionKind.Skill, ".NET as the main stack", boardField: new BoardField("categories", "net", coversFully: false)),
+            new SourceCriterion("c3", SourceCriterionKind.SalaryFloor, "At least 150 PLN per hour", new SalaryFloor(150m, "PLN", SalaryPeriod.Hour)),
+        ]);
+        var noFluffJobs = new SourceCriteria(
+        [
+            new SourceCriterion("c1", SourceCriterionKind.Contract, "B2B contract"),
+            new SourceCriterion("c2", SourceCriterionKind.Skill, ".NET as the main stack", boardField: new BoardField("category", "backend", coversFully: true)),
+            new SourceCriterion("c3", SourceCriterionKind.SalaryFloor, "At least 150 PLN per hour", new SalaryFloor(150m, "PLN", SalaryPeriod.Hour)),
+        ]);
+
+        Assert.NotEqual(justJoinIt, noFluffJobs);
+        Assert.Equal(justJoinIt.WithoutBoardFields(), noFluffJobs.WithoutBoardFields());
+        Assert.True(OfferSource.SameJson(justJoinIt.WithoutBoardFields().ToJson(), noFluffJobs.WithoutBoardFields().ToJson()));
+        Assert.All(justJoinIt.WithoutBoardFields().Criteria, c => Assert.Null(c.BoardField));
+    }
+
+    private static SourceCriterion Contract(string id = "c1", SourceCriterionKind kind = SourceCriterionKind.Contract, string description = "B2B contract") =>
+        new(id, kind, description, boardField: new BoardField("employmentType", "b2b", true));
+
+    private static SourceCriterion Floor(decimal amount = 150m) =>
+        new("c2", SourceCriterionKind.SalaryFloor, "At least 150 PLN per hour", new SalaryFloor(amount, "PLN", SalaryPeriod.Hour));
+
+    public static TheoryData<string, SourceCriteria> ChangedCriteria => new()
+    {
+        { "description", new SourceCriteria([Contract(description: "B2B or contract of mandate"), Floor()]) },
+        { "kind", new SourceCriteria([Contract(kind: SourceCriterionKind.Other), Floor()]) },
+        { "id", new SourceCriteria([Contract(id: "c9"), Floor()]) },
+        { "salary", new SourceCriteria([Contract(), Floor(200m)]) },
+        { "extra criterion", new SourceCriteria([Contract(), Floor(), new SourceCriterion("c3", SourceCriterionKind.Skill, "Python")]) },
+    };
+
+    [Theory]
+    [MemberData(nameof(ChangedCriteria))]
+    public void CriteriaThatDifferInMoreThanBoardFieldsStayDifferentWithoutBoardFields(string changed, SourceCriteria other)
+    {
+        var original = new SourceCriteria([Contract(), Floor()]);
+
+        Assert.False(OfferSource.SameJson(original.WithoutBoardFields().ToJson(), other.WithoutBoardFields().ToJson()), changed);
+    }
 }
