@@ -200,7 +200,7 @@ public sealed partial class MigrationReversibilityTests
 
     /// <summary>
     /// Every column of every row of all thirteen tables, the search columns included and minus the scheduler's
-    /// last-run column and the digest items' criteria marks (added by later expand-only migrations), so applying and reverting AddPgvectorStorage
+    /// last-run column, the digest items' criteria marks and the raw offers' not-fully-read marker (added by later expand-only migrations), so applying and reverting AddPgvectorStorage
     /// can be shown to keep the complete AddOfferSearchIndexes state.
     /// </summary>
     private static async Task<List<string>> EveryRowIncludingSearchColumnsAsync(string connectionString)
@@ -208,7 +208,7 @@ public sealed partial class MigrationReversibilityTests
         var rows = await RowsAsync(
             connectionString,
             """
-            SELECT 'raw ' || to_jsonb(r)::text FROM raw_offers r
+            SELECT 'raw ' || (to_jsonb(r) - 'not_fully_read_since')::text FROM raw_offers r
             UNION ALL SELECT 'offer ' || to_jsonb(o)::text FROM offers o
             UNION ALL SELECT 'range ' || to_jsonb(s)::text FROM offer_salary_ranges s
             UNION ALL SELECT 'extraction ' || to_jsonb(e)::text FROM offer_extractions e
@@ -364,7 +364,7 @@ public sealed partial class MigrationReversibilityTests
         var rows = await RowsAsync(
             connectionString,
             """
-            SELECT 'raw ' || to_jsonb(r)::text FROM raw_offers r
+            SELECT 'raw ' || (to_jsonb(r) - 'not_fully_read_since')::text FROM raw_offers r
             UNION ALL SELECT 'offer ' || (to_jsonb(o) - 'search_vector')::text FROM offers o
             UNION ALL SELECT 'range ' || to_jsonb(s)::text FROM offer_salary_ranges s
             UNION ALL SELECT 'extraction ' || to_jsonb(e)::text FROM offer_extractions e
@@ -404,7 +404,7 @@ public sealed partial class MigrationReversibilityTests
         await connection.OpenAsync();
         await using var command = new NpgsqlCommand(
             """
-            SELECT 'raw ' || to_jsonb(r)::text FROM raw_offers r
+            SELECT 'raw ' || (to_jsonb(r) - 'not_fully_read_since')::text FROM raw_offers r
             UNION ALL SELECT 'offer ' || to_jsonb(o)::text FROM offers o
             UNION ALL SELECT 'range ' || to_jsonb(s)::text FROM offer_salary_ranges s
             UNION ALL SELECT 'extraction ' || to_jsonb(e)::text FROM offer_extractions e
@@ -430,7 +430,7 @@ public sealed partial class MigrationReversibilityTests
         await connection.OpenAsync();
         await using var command = new NpgsqlCommand(
             """
-            SELECT 'raw ' || to_jsonb(r)::text FROM raw_offers r
+            SELECT 'raw ' || (to_jsonb(r) - 'not_fully_read_since')::text FROM raw_offers r
             UNION ALL SELECT 'offer ' || to_jsonb(o)::text FROM offers o
             UNION ALL SELECT 'range ' || to_jsonb(s)::text FROM offer_salary_ranges s
             UNION ALL SELECT 'extraction ' || to_jsonb(e)::text FROM offer_extractions e
@@ -469,5 +469,40 @@ public sealed partial class MigrationReversibilityTests
 
         Assert.Equal(3, rows.Count);
         return rows;
+    }
+
+    // ---- #271 AC11: AddRawOfferNotFullyRead adds and drops only raw_offers.not_fully_read_since ----
+
+    private const string NotFullyReadColumn = "raw_offers.not_fully_read_since timestamptz YES ";
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddRawOfferNotFullyReadDropsOnlyItsColumnAndKeepsEveryRawOffer()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        await ExecuteAsync(connectionString, """
+            INSERT INTO raw_offers (source, external_id, fetched_at, payload, content_hash, not_fully_read_since) VALUES
+            ('src-board', 'marked', '2027-01-03T06:00:00Z', '{"externalId":"marked","content":"Listing snippet"}', repeat('a', 64), '2027-01-03T06:00:00Z'),
+            ('src-board', 'full', '2027-01-03T06:01:00Z', '{"externalId":"full","content":"Full page"}', repeat('b', 64), NULL);
+            """);
+        var schemaAfter = await SchemaColumnsAsync(connectionString);
+        Assert.Contains(NotFullyReadColumn, schemaAfter);
+        const string rawRows = "SELECT id || ' ' || source || ' ' || external_id || ' ' || fetched_at::text || ' ' || payload || ' ' || content_hash FROM raw_offers ORDER BY id";
+        var rowsBefore = await RowsAsync(connectionString, rawRows);
+
+        await MigrateToAsync(connectionString, "AddBoardReadPlan");
+
+        Assert.Equal(CompiledMigrationCount - 1, await HistoryCountAsync(connectionString));
+        var schemaReverted = await SchemaColumnsAsync(connectionString);
+        Assert.Equal(schemaAfter.Where(c => c != NotFullyReadColumn).ToList(), schemaReverted);
+        Assert.Equal(rowsBefore, await RowsAsync(connectionString, rawRows));
+
+        await MigrateToLatestAsync(connectionString);
+
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaAfter, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await RowsAsync(connectionString, rawRows));
+        Assert.Equal(["null", "null"], await RowsAsync(connectionString, "SELECT coalesce(not_fully_read_since::text, 'null') FROM raw_offers ORDER BY id"));
     }
 }

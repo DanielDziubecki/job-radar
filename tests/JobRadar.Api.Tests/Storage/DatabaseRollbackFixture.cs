@@ -149,8 +149,9 @@ public sealed class DatabaseRollbackFixture : IAsyncLifetime
     // Synthetic rows in every table, with text COPY must escape. The deleted digest leaves both digest sequences ahead
     // of max(id): a link to its item was already sent, so its id must never be handed out again.
     private const string Seed = """
-        INSERT INTO raw_offers (source, external_id, fetched_at, payload, content_hash)
-          SELECT 'fixture', 'offer-' || n, '2026-12-01T10:00:00Z', E'{"content":"tab\there \\ \\. \nZażółć ' || n || '"}', repeat('a', 64) FROM generate_series(1, 3) n;
+        INSERT INTO raw_offers (source, external_id, fetched_at, payload, content_hash, not_fully_read_since)
+          SELECT 'fixture', 'offer-' || n, '2026-12-01T10:00:00Z', E'{"content":"tab\there \\ \\. \nZażółć ' || n || '"}', repeat('a', 64),
+            CASE n WHEN 3 THEN timestamptz '2026-12-01T10:00:00Z' END FROM generate_series(1, 3) n;
         INSERT INTO offers (raw_offer_id, title, url, company, seniority, contract_types, work_mode, locations, required_skills, nice_to_have_skills, posted_date, dedup_group_id)
           SELECT id, 'Backend ' || id, 'https://example.com/' || id, CASE id WHEN 1 THEN 'Firma "A", Sp. z o.o.' END, 'Senior', '{B2B}', 'Remote',
             '{Kraków,"Nowy, Sącz"}', '{C#,PostgreSQL}', '{}', '2026-12-01', gen_random_uuid() FROM raw_offers;
