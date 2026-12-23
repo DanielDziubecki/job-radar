@@ -140,6 +140,19 @@ public sealed partial class SourcesPageTests
             Assert.DoesNotContain(english, VisibleText(main), StringComparison.Ordinal);
         }
 
+        using var boardResponse = await browser.GetAsync("/sources?handler=Board");
+
+        Assert.Equal(HttpStatusCode.OK, boardResponse.StatusCode);
+        var fragment = WebUtility.HtmlDecode(await boardResponse.Content.ReadAsStringAsync());
+        Assert.Contains("data-run-pending=\"true\"", fragment, StringComparison.Ordinal);
+        var fragmentRow = SourceRow(fragment, boardName);
+        Assert.Contains("W toku…", fragmentRow, StringComparison.Ordinal);
+        Assert.Contains("Zlecono", fragmentRow, StringComparison.Ordinal);
+        foreach (var english in new[] { "Running", "Requested", "Never fetched" })
+        {
+            Assert.DoesNotContain(english, VisibleText(fragment), StringComparison.Ordinal);
+        }
+
         using var edit = await browser.GetAsync($"/sources?edit={boardId}");
 
         Assert.Equal(HttpStatusCode.OK, edit.StatusCode);
