@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sources · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="sources.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, home">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Main">
+        <a href="/digests/latest">Latest</a>
+        <a href="/digests">Archive</a>
+        <a href="/profile">Profile</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Material</a>
+        <a href="/sources" aria-current="page">Sources</a>
+        <a href="/ask">Ask</a>
+      </nav>
+      <div class="session">
+        <span class="who" title="Signed in as">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Sign out</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Sources · 4 of 4 enabled</p>
+        <h1>Where the radar <em>looks each morning.</em></h1>
+        <p class="lead">Pick a job board and say in a sentence what you want. The radar reads it back as criteria before anything is saved.</p>
+
+        <section class="board" aria-labelledby="board-title">
+          <h2 class="board-head" id="board-title">Your sources · <strong>4</strong></h2>
+          <ul class="source-list">
+
+            <!-- New: run-now stopped by the time limit (run_now_timeout) -->
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M2.5 8h11M8 2.5c1.75 1.6 1.75 9.4 0 11M8 2.5c-1.75 1.6-1.75 9.4 0 11" fill="none" stroke="currentColor" stroke-width="1.25"/></svg>Job board</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Enabled</span>
+              </div>
+              <h3 class="source-name">Northwind Careers · platform and AI engineering roles, remote within the EU, from 22,000 PLN a month on B2B</h3>
+              <p class="filter-quote">Senior platform or AI engineering, fully remote from Poland, B2B at least 22k PLN monthly. No pure frontend.</p>
+              <ul class="chips" aria-label="Confirmed criteria">
+                <li class="chip">Senior level</li>
+                <li class="chip">Platform or AI engineering</li>
+                <li class="chip">Remote</li>
+                <li class="chip">At least 22,000 PLN per month</li>
+              </ul>
+              <p class="fetch fetch-failed">
+                <span class="fetch-label"><span class="dot dot-stop" aria-hidden="true"></span>Last fetch failed</span>
+                <time datetime="2026-12-23T09:24:00Z">23 Dec 2026, 09:24 UTC</time>
+                <span><strong>0</strong> offers read</span>
+                <span>Reason <code class="fetch-code">run_now_timeout</code></span>
+                <span class="fetch-note"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 5v3.25l2 1.25" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>The run took longer than the run-now time limit and was stopped. Ask for a new run to try again.</span>
+              </p>
+              <div class="source-actions">
+                <a class="link-btn" href="/sources?edit=11#editor" aria-label="Edit source: Northwind Careers"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="11">
+                  <button class="link-btn link-delete" type="submit" aria-label="Remove source: Northwind Careers"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Remove</button>
+                </form>
+              </div>
+            </li>
+
+            <!-- New: run-now ended by an unexpected error (run_now_failed) -->
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 4L2.5 8l3 4M10.5 4l3 4-3 4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>justjoin.it</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Enabled</span>
+              </div>
+              <h3 class="source-name">Remote B2B, from 100 PLN/h</h3>
+              <p class="filter-quote">tylko zdalnie, remote zarobki na b2b od 100zł/h</p>
+              <ul class="chips" aria-label="Confirmed criteria">
+                <li class="chip">Remote only</li>
+                <li class="chip">B2B contract</li>
+                <li class="chip">At least 100 PLN per hour</li>
+              </ul>
+              <p class="fetch fetch-failed">
+                <span class="fetch-label"><span class="dot dot-stop" aria-hidden="true"></span>Last fetch failed</span>
+                <time datetime="2026-12-23T09:31:00Z">23 Dec 2026, 09:31 UTC</time>
+                <span><strong>0</strong> offers read</span>
+                <span>Reason <code class="fetch-code">run_now_failed</code></span>
+                <span class="fetch-note"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2.5l5.5 10h-11z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M8 6.5v2.75" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><circle cx="8" cy="11" r="0.75" fill="currentColor"/></svg>The run stopped on an unexpected error before it finished. Ask for a new run to try again.</span>
+              </p>
+              <div class="source-actions">
+                <a class="link-btn" href="/sources?edit=6#editor" aria-label="Edit source: Remote B2B, from 100 PLN/h"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="6">
+                  <button class="link-btn link-delete" type="submit" aria-label="Remove source: Remote B2B, from 100 PLN/h"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Remove</button>
+                </form>
+              </div>
+            </li>
+
+            <!-- Unchanged: any other failure reason renders as today, no sentence -->
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 4L2.5 8l3 4M10.5 4l3 4-3 4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>No Fluff Jobs</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Enabled</span>
+              </div>
+              <h3 class="source-name">.NET and AI, Warsaw or remote</h3>
+              <p class="filter-none">No filter: the whole board is read.</p>
+              <p class="fetch fetch-failed">
+                <span class="fetch-label"><span class="dot dot-stop" aria-hidden="true"></span>Last fetch failed</span>
+                <time datetime="2026-12-23T05:01:00Z">23 Dec 2026, 05:01 UTC</time>
+                <span><strong>0</strong> offers read</span>
+                <span>Reason <code class="fetch-code">source_failed</code></span>
+              </p>
+              <div class="source-actions">
+                <a class="link-btn" href="/sources?edit=7#editor" aria-label="Edit source: .NET and AI, Warsaw or remote"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="7">
+                  <button class="link-btn link-delete" type="submit" aria-label="Remove source: .NET and AI, Warsaw or remote"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Remove</button>
+                </form>
+              </div>
+            </li>
+
+            <!-- Unchanged: a successful fetch -->
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M2.5 8h11M8 2.5c1.75 1.6 1.75 9.4 0 11M8 2.5c-1.75 1.6-1.75 9.4 0 11" fill="none" stroke="currentColor" stroke-width="1.25"/></svg>Job board</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Enabled</span>
+              </div>
+              <h3 class="source-name">Fabrikam Labs openings</h3>
+              <p class="filter-none">No filter: the whole board is read.</p>
+              <p class="fetch fetch-ok">
+                <span class="fetch-label"><span class="dot dot-on" aria-hidden="true"></span>Last fetch</span>
+                <time datetime="2026-12-23T05:02:00Z">23 Dec 2026, 05:02 UTC</time>
+                <span><strong>12</strong> offers read</span>
+              </p>
+              <div class="source-actions">
+                <a class="link-btn" href="/sources?edit=13#editor" aria-label="Edit source: Fabrikam Labs openings"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="13">
+                  <button class="link-btn link-delete" type="submit" aria-label="Remove source: Fabrikam Labs openings"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Remove</button>
+                </form>
+              </div>
+            </li>
+          </ul>
+        </section>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/><line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/><circle class="blip" cx="24" cy="24" r="2.5"/></svg>
+          <span class="panel-label" id="usage-title">How a source works</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Run now</dt><dd>Reads this one source straight away, on its own. The row shows <strong>Running…</strong> until it ends with offers read or a reason.</dd></div>
+          <div><dt>Last fetch failed</dt><dd>The other sources are still read and the digest still comes out. The code says what went wrong.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · private, single owner</div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Źródła · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="sources.css">
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, strona główna">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Główne">
+        <a href="/digests/latest">Najnowszy</a>
+        <a href="/digests">Archiwum</a>
+        <a href="/profile">Profil</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Materiały</a>
+        <a href="/sources" aria-current="page">Źródła</a>
+        <a href="/ask">Zapytaj</a>
+      </nav>
+      <div class="session">
+        <span class="who" title="Zalogowano jako">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Wyloguj</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Źródła · włączone 3 z 3</p>
+        <h1>Gdzie radar <em>zagląda każdego ranka.</em></h1>
+        <p class="lead">Wybierz portal z ofertami i opisz jednym zdaniem, czego szukasz. Radar odczyta to jako kryteria, zanim cokolwiek zapisze.</p>
+
+        <section class="board" aria-labelledby="board-title">
+          <h2 class="board-head" id="board-title">Twoje źródła · <strong>3</strong></h2>
+          <ul class="source-list">
+
+            <!-- Nowe: run_now_timeout -->
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M2.5 8h11M8 2.5c1.75 1.6 1.75 9.4 0 11M8 2.5c-1.75 1.6-1.75 9.4 0 11" fill="none" stroke="currentColor" stroke-width="1.25"/></svg>Portal z ofertami</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Włączone</span>
+              </div>
+              <h3 class="source-name">Northwind Careers · role platformowe i AI, zdalnie w UE, od 22 000 zł miesięcznie na B2B</h3>
+              <p class="filter-quote">Senior platform albo AI engineering, w pełni zdalnie z Polski, B2B od 22 tys. zł miesięcznie. Bez czystego frontendu.</p>
+              <ul class="chips" aria-label="Potwierdzone kryteria">
+                <li class="chip">Poziom senior</li>
+                <li class="chip">Platforma albo AI</li>
+                <li class="chip">Zdalnie</li>
+                <li class="chip">Co najmniej 22 000 zł miesięcznie</li>
+              </ul>
+              <p class="fetch fetch-failed">
+                <span class="fetch-label"><span class="dot dot-stop" aria-hidden="true"></span>Ostatnie pobranie nieudane</span>
+                <time datetime="2026-12-23T09:24:00Z">23 gru 2026, 09:24 UTC</time>
+                <span><strong>0</strong> przeczytanych ofert</span>
+                <span>Powód <code class="fetch-code">run_now_timeout</code></span>
+                <span class="fetch-note"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 5v3.25l2 1.25" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>Uruchomienie trwało dłużej niż limit czasu dla „Uruchom teraz” i zostało przerwane. Zleć nowe uruchomienie, by spróbować ponownie.</span>
+              </p>
+              <div class="source-actions">
+                <a class="link-btn" href="/sources?edit=11#editor" aria-label="Edytuj źródło: Northwind Careers"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edytuj</a>
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="11">
+                  <button class="link-btn link-delete" type="submit" aria-label="Usuń źródło: Northwind Careers"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Usuń</button>
+                </form>
+              </div>
+            </li>
+
+            <!-- Nowe: run_now_failed -->
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 4L2.5 8l3 4M10.5 4l3 4-3 4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>justjoin.it</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Włączone</span>
+              </div>
+              <h3 class="source-name">Zdalnie B2B, od 100 zł/h</h3>
+              <p class="filter-quote">tylko zdalnie, remote zarobki na b2b od 100zł/h</p>
+              <ul class="chips" aria-label="Potwierdzone kryteria">
+                <li class="chip">Tylko zdalnie</li>
+                <li class="chip">Umowa B2B</li>
+                <li class="chip">Co najmniej 100 zł za godzinę</li>
+              </ul>
+              <p class="fetch fetch-failed">
+                <span class="fetch-label"><span class="dot dot-stop" aria-hidden="true"></span>Ostatnie pobranie nieudane</span>
+                <time datetime="2026-12-23T09:31:00Z">23 gru 2026, 09:31 UTC</time>
+                <span><strong>0</strong> przeczytanych ofert</span>
+                <span>Powód <code class="fetch-code">run_now_failed</code></span>
+                <span class="fetch-note"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2.5l5.5 10h-11z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M8 6.5v2.75" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><circle cx="8" cy="11" r="0.75" fill="currentColor"/></svg>Uruchomienie przerwał nieoczekiwany błąd, zanim się zakończyło. Zleć nowe uruchomienie, by spróbować ponownie.</span>
+              </p>
+              <div class="source-actions">
+                <a class="link-btn" href="/sources?edit=6#editor" aria-label="Edytuj źródło: Zdalnie B2B, od 100 zł/h"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edytuj</a>
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="6">
+                  <button class="link-btn link-delete" type="submit" aria-label="Usuń źródło: Zdalnie B2B, od 100 zł/h"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Usuń</button>
+                </form>
+              </div>
+            </li>
+
+            <!-- Bez zmian: source_failed -->
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 4L2.5 8l3 4M10.5 4l3 4-3 4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>No Fluff Jobs</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Włączone</span>
+              </div>
+              <h3 class="source-name">.NET i AI, Warszawa albo zdalnie</h3>
+              <p class="filter-none">Bez filtra: czytany jest cały portal.</p>
+              <p class="fetch fetch-failed">
+                <span class="fetch-label"><span class="dot dot-stop" aria-hidden="true"></span>Ostatnie pobranie nieudane</span>
+                <time datetime="2026-12-23T05:01:00Z">23 gru 2026, 05:01 UTC</time>
+                <span><strong>0</strong> przeczytanych ofert</span>
+                <span>Powód <code class="fetch-code">source_failed</code></span>
+              </p>
+              <div class="source-actions">
+                <a class="link-btn" href="/sources?edit=7#editor" aria-label="Edytuj źródło: .NET i AI, Warszawa albo zdalnie"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edytuj</a>
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="7">
+                  <button class="link-btn link-delete" type="submit" aria-label="Usuń źródło: .NET i AI, Warszawa albo zdalnie"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Usuń</button>
+                </form>
+              </div>
+            </li>
+          </ul>
+        </section>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/><line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/><circle class="blip" cx="24" cy="24" r="2.5"/></svg>
+          <span class="panel-label" id="usage-title">Jak działa źródło</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Uruchom teraz</dt><dd>Czyta to jedno źródło od razu, osobno. Wiersz pokazuje <strong>W toku…</strong>, aż skończy się ofertami albo powodem.</dd></div>
+          <div><dt>Ostatnie pobranie nieudane</dt><dd>Pozostałe źródła są nadal czytane, a przegląd i tak się ukazuje. Kod mówi, co poszło nie tak.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · prywatnie, jeden właściciel</div>
+  </footer>
+</body>
+</html>

@@ -5,6 +5,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace JobRadar.Worker.Pipeline;
 
@@ -16,7 +17,10 @@ namespace JobRadar.Worker.Pipeline;
 /// a disabled source is only cleared; otherwise <see cref="IDailyPipeline"/> runs as a preview limited to that source
 /// (<see cref="PipelineRunOptions.ManagedSourceKey"/>), so no digest is recorded and Ingestion records the fetch result.
 /// The request is then cleared for the archive key that was handled, so a request for a source replaced meanwhile stays
-/// for the next poll. A run-now never records a scheduled run start. A worker with no database connection string has no
+/// for the next poll. Once the lock is taken the pipeline runs for at most <see cref="PipelineOptions.RunNowTimeout"/>
+/// (<c>Pipeline:RunNow:Timeout</c>; the wait for the lock is not limited): when that passes it is cancelled and the
+/// source ends Failed with <see cref="RunNowTimeoutReason"/>; when it throws, Failed with <see cref="RunNowFailedReason"/>.
+/// Worker shutdown keeps the request for the next start. A run-now never records a scheduled run start. A worker with no database connection string has no
 /// requests to read and does not poll. Logs carry ids, reason codes and exception types only.
 /// </summary>
 public sealed partial class RunNowService(
@@ -24,6 +28,7 @@ public sealed partial class RunNowService(
     IPipelineRunGate gate,
     IServiceScopeFactory scopes,
     IConfiguration configuration,
+    IOptions<PipelineOptions> options,
     TimeProvider timeProvider,
     ILogger<RunNowService> logger) : BackgroundService
 {
@@ -32,6 +37,12 @@ public sealed partial class RunNowService(
 
     /// <summary>The failure reason recorded on a source whose run-now was refused because the scheduler is paused.</summary>
     public const string SchedulerPausedReason = "scheduler_paused";
+
+    /// <summary>The failure reason recorded on a source whose run-now pipeline outlasted the run-now timeout.</summary>
+    public const string RunNowTimeoutReason = "run_now_timeout";
+
+    /// <summary>The failure reason recorded on a source whose run-now pipeline threw.</summary>
+    public const string RunNowFailedReason = "run_now_failed";
 
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -77,7 +88,8 @@ public sealed partial class RunNowService(
             }
             catch (Exception exception) when (exception is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
             {
-                // One failed request must not stop the others or the worker.
+                // A store or lock failure (a pipeline failure is recorded and logged in RunOnceAsync): one failed request
+                // must not stop the others or the worker.
                 LogRunFailed(logger, request.Id, exception.GetType().Name);
             }
         }
@@ -108,21 +120,46 @@ public sealed partial class RunNowService(
                 return;
             }
 
+            LogRunStarted(logger, request.Id);
+            var started = timeProvider.GetTimestamp();
+            using var limit = new CancellationTokenSource(options.Value.RunNowTimeout, timeProvider);
+            using var run = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, limit.Token);
             try
             {
                 var summary = await pipeline.RunAsync(
-                    timeProvider.GetUtcNow(), new PipelineRunOptions(Preview: true) { ManagedSourceKey = archiveKey }, stoppingToken).ConfigureAwait(false);
-                LogRunFinished(logger, request.Id, summary.TotalCostUsd);
+                    timeProvider.GetUtcNow(), new PipelineRunOptions(Preview: true) { ManagedSourceKey = archiveKey }, run.Token).ConfigureAwait(false);
+                var durationMs = DurationMs(started);
+                LogRunFinished(logger, request.Id, durationMs, summary.TotalCostUsd);
             }
-            finally
+            catch (Exception) when (stoppingToken.IsCancellationRequested)
             {
-                if (!stoppingToken.IsCancellationRequested)
+                // Shutdown: the request stays for the next start and no result is recorded.
+                throw;
+            }
+            catch (Exception exception)
+            {
+                var timedOut = limit.IsCancellationRequested;
+                var reason = timedOut ? RunNowTimeoutReason : RunNowFailedReason;
+                var durationMs = DurationMs(started);
+
+                // Not on the linked token, which a timeout has cancelled: the row must leave 'Running…' either way.
+                var result = new OfferSourceFetchResult(timeProvider.GetUtcNow().ToUniversalTime(), OfferSourceFetchStatus.Failed, 0, reason);
+                await WithStoreAsync(store => store.RecordFetchResultAsync(archiveKey, result, CancellationToken.None)).ConfigureAwait(false);
+                if (timedOut)
                 {
-                    await ClearAsync(request, CancellationToken.None).ConfigureAwait(false);
+                    LogRunTimedOut(logger, request.Id, durationMs, reason);
+                }
+                else
+                {
+                    LogRunThrew(logger, request.Id, durationMs, reason, exception.GetType().Name);
                 }
             }
+
+            await ClearAsync(request, CancellationToken.None).ConfigureAwait(false);
         }
     }
+
+    private long DurationMs(long started) => (long)timeProvider.GetElapsedTime(started).TotalMilliseconds;
 
     private Task<bool> ClearAsync(OfferSource request, CancellationToken cancellationToken) =>
         WithStoreAsync(store => store.ClearRunRequestAsync(request.Id, request.ArchiveKey, cancellationToken));
@@ -151,8 +188,17 @@ public sealed partial class RunNowService(
     [LoggerMessage(Level = LogLevel.Information, Message = "Run-now of source {SourceId} skipped: the source is disabled")]
     private static partial void LogSkippedDisabled(ILogger logger, long sourceId);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Run-now of source {SourceId} finished; cost {CostUsd} USD")]
-    private static partial void LogRunFinished(ILogger logger, long sourceId, decimal costUsd);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Run-now of source {SourceId} started")]
+    private static partial void LogRunStarted(ILogger logger, long sourceId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Run-now of source {SourceId} finished in {DurationMs} ms; cost {CostUsd} USD")]
+    private static partial void LogRunFinished(ILogger logger, long sourceId, long durationMs, decimal costUsd);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Run-now of source {SourceId} failed after {DurationMs} ms: {Reason}")]
+    private static partial void LogRunTimedOut(ILogger logger, long sourceId, long durationMs, string reason);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Run-now of source {SourceId} failed after {DurationMs} ms: {Reason} ({ExceptionType})")]
+    private static partial void LogRunThrew(ILogger logger, long sourceId, long durationMs, string reason, string exceptionType);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Run-now of source {SourceId} failed ({ExceptionType})")]
     private static partial void LogRunFailed(ILogger logger, long sourceId, string exceptionType);

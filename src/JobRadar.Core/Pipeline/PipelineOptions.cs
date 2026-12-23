@@ -19,6 +19,9 @@ public sealed class PipelineOptions
     /// <summary>The full name of the <see cref="TimeZone"/> setting.</summary>
     public const string TimeZoneSetting = SectionName + ":" + nameof(TimeZone);
 
+    /// <summary>The full name of the <see cref="RunNowTimeout"/> setting.</summary>
+    public const string RunNowTimeoutSetting = SectionName + ":RunNow:Timeout";
+
     /// <summary>
     /// The local time of day (in <see cref="TimeZone"/>) the run starts, from 00:00:00 to below 24:00:00. Defaults to
     /// 06:00. A time skipped by a clock change runs at the first valid instant after it; a repeated one runs once, at
@@ -35,6 +38,12 @@ public sealed class PipelineOptions
     /// <summary>The IANA time zone id both times are in. Defaults to <c>Europe/Warsaw</c>.</summary>
     public string TimeZone { get; set; } = "Europe/Warsaw";
 
+    /// <summary>
+    /// How long a run-now's pipeline may run, counted once the run lock is taken (the wait for the lock is not limited).
+    /// Must be positive. Defaults to 10 minutes. Read from <c>Pipeline:RunNow:Timeout</c>.
+    /// </summary>
+    public TimeSpan RunNowTimeout { get; set; } = TimeSpan.FromMinutes(10);
+
     /// <summary>The marker a time setting holds when its configured text is not a time span.</summary>
     internal static readonly TimeSpan Unparsable = TimeSpan.MinValue;
 
@@ -47,6 +56,7 @@ public sealed class PipelineOptions
         var section = configuration.GetSection(SectionName);
         options.RunAt = ReadTime(section[nameof(RunAt)], options.RunAt);
         options.Deadline = ReadTime(section[nameof(Deadline)], options.Deadline);
+        options.RunNowTimeout = ReadTime(section["RunNow:Timeout"], options.RunNowTimeout);
         if (section[nameof(TimeZone)] is { } zone)
         {
             options.TimeZone = zone;
@@ -83,6 +93,11 @@ public sealed class PipelineOptionsValidator : IValidateOptions<PipelineOptions>
         if (!IsTimeOfDay(options.Deadline))
         {
             failures.Add($"{PipelineOptions.DeadlineSetting} must be a time of day from 00:00:00 to below 24:00:00.");
+        }
+
+        if (options.RunNowTimeout <= TimeSpan.Zero)
+        {
+            failures.Add($"{PipelineOptions.RunNowTimeoutSetting} must be a positive time span, e.g. 00:10:00.");
         }
 
         if (string.IsNullOrWhiteSpace(options.TimeZone) || !TimeZoneInfo.TryFindSystemTimeZoneById(options.TimeZone, out _))

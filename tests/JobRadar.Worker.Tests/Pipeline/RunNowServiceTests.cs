@@ -323,7 +323,197 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         }
     }
 
+    // ---- #356 AC3 / AC4 / AC8: a run-now that outlasts its timeout ends Failed and releases the lock ---------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ARunNowPastItsTimeoutIsCancelledRecordedAsRunNowTimeoutClearedAndTheNextRequestRuns()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var timeout = TimeSpan.FromMinutes(5);
+        var time = new FakeTimeProvider(Start);
+        var logs = new CollectingLoggerProvider();
+        var firstToken = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pipeline = new DelegatePipeline(async (call, token) =>
+        {
+            if (call == 1)
+            {
+                firstToken.TrySetResult(token);
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            }
+        });
+        OfferSource a;
+        await using (var context = PostgresContainerFixture.NewContext(database))
+        {
+            a = await new OfferSourceStore(context).AddAsync("Board A display canary", OfferSource.JustJoinItKind, "https://a.example.test/", "filter-a-canary", true, CancellationToken.None);
+            Assert.True(await new OfferSourceStore(context).RequestRunAsync(a.Id, CancellationToken.None));
+        }
+
+        using var host = BuildHost(database, time, logs, [], pipeline: pipeline, settings: new() { ["Pipeline:RunNow:Timeout"] = "00:05:00" });
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        var token = await firstToken.Task.WaitAsync(WaitLimit);
+        Assert.False(token.IsCancellationRequested);
+        time.Advance(timeout);
+        await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the timed-out request was never cleared");
+
+        Assert.True(token.IsCancellationRequested);
+        var row = await FindAsync(database, a.Id);
+        Assert.Equal((OfferSourceFetchStatus.Failed, "run_now_timeout", 0), (row.LastStatus, row.FailureReason, row.OffersRead));
+        Assert.Equal(RunNowService.RunNowTimeoutReason, row.FailureReason);
+        Assert.Equal(Start + RunNowService.PollInterval + timeout, row.LastRunAt);
+
+        // AC4: the lock was released, so the next request runs its pipeline to the end.
+        await using (var context = PostgresContainerFixture.NewContext(database))
+        {
+            Assert.True(await new OfferSourceStore(context).RequestRunAsync(a.Id, CancellationToken.None));
+        }
+
+        // The next poll's delay starts once the last run-now has ended; keep moving the clock until it fires.
+        await WaitFor(() =>
+        {
+            time.Advance(RunNowService.PollInterval);
+            return Task.FromResult(pipeline.Finished == 1);
+        }, "the next run-now never finished");
+        await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the next request was never cleared");
+        await host.StopAsync();
+
+        // AC8: the failed line carries the id, the duration and the reason code only.
+        var failed = Assert.Single(logs.Entries, e => IsFromRunNow(e) && e.Message.Contains("failed", StringComparison.Ordinal));
+        Assert.Equal(LogLevel.Error, failed.Level);
+        Assert.Equal(a.Id, Convert.ToInt64(State(failed, "SourceId"), System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(300_000L, Convert.ToInt64(State(failed, "DurationMs"), System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal("run_now_timeout", State(failed, "Reason"));
+        foreach (var marker in new[] { "display canary", "a.example.test", "filter-a-canary" })
+        {
+            Assert.All(logs.Entries.SelectMany(e => e.AllText()), text => Assert.DoesNotContain(marker, text, StringComparison.Ordinal));
+        }
+    }
+
+    // ---- #356 AC5 / AC8: a pipeline that throws ends Failed with run_now_failed, logged once -----------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task APipelineThatThrowsRecordsRunNowFailedClearsTheRequestLogsOneFailedLineAndPollingGoesOn()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var time = new FakeTimeProvider(Start);
+        var logs = new CollectingLoggerProvider();
+        var pipeline = new DelegatePipeline((call, _) => call == 1
+            ? throw new InvalidOperationException("exception message canary")
+            : Task.CompletedTask);
+        OfferSource a;
+        await using (var context = PostgresContainerFixture.NewContext(database))
+        {
+            a = await new OfferSourceStore(context).AddAsync("Board A display canary", OfferSource.JustJoinItKind, "https://a.example.test/", "filter-a-canary", true, CancellationToken.None);
+            Assert.True(await new OfferSourceStore(context).RequestRunAsync(a.Id, CancellationToken.None));
+        }
+
+        using var host = BuildHost(database, time, logs, [], pipeline: pipeline);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the failed request was never cleared");
+        var row = await FindAsync(database, a.Id);
+        Assert.Equal((OfferSourceFetchStatus.Failed, "run_now_failed", 0), (row.LastStatus, row.FailureReason, row.OffersRead));
+        Assert.Equal(RunNowService.RunNowFailedReason, row.FailureReason);
+
+        // The service keeps polling: a later request runs.
+        await using (var context = PostgresContainerFixture.NewContext(database))
+        {
+            Assert.True(await new OfferSourceStore(context).RequestRunAsync(a.Id, CancellationToken.None));
+        }
+
+        // The next poll's delay starts once the last run-now has ended; keep moving the clock until it fires.
+        await WaitFor(() =>
+        {
+            time.Advance(RunNowService.PollInterval);
+            return Task.FromResult(pipeline.Finished == 1);
+        }, "the service stopped polling after the failure");
+        await host.StopAsync();
+
+        var failed = Assert.Single(logs.Entries, e => IsFromRunNow(e) && e.Level == LogLevel.Error);
+        Assert.Contains("failed", failed.Message, StringComparison.Ordinal);
+        Assert.Equal(a.Id, Convert.ToInt64(State(failed, "SourceId"), System.Globalization.CultureInfo.InvariantCulture));
+        Assert.NotNull(State(failed, "DurationMs"));
+        Assert.Equal("run_now_failed", State(failed, "Reason"));
+        Assert.Equal(nameof(InvalidOperationException), State(failed, "ExceptionType"));
+        foreach (var marker in new[] { "exception message canary", "display canary", "a.example.test", "filter-a-canary" })
+        {
+            Assert.All(logs.Entries.SelectMany(e => e.AllText()), text => Assert.DoesNotContain(marker, text, StringComparison.Ordinal));
+        }
+    }
+
+    // ---- #356 AC6: a run-now that succeeds logs started and finished with its duration -------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ASuccessfulRunNowLogsStartedThenFinishedWithItsDurationAndRecordsNoRunNowReason()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var time = new FakeTimeProvider(Start);
+        var logs = new CollectingLoggerProvider();
+        var pipeline = new DelegatePipeline((_, _) =>
+        {
+            time.Advance(TimeSpan.FromSeconds(3));
+            return Task.CompletedTask;
+        });
+        var a = await AddRequestedAsync(database);
+        using var host = BuildHost(database, time, logs, [], pipeline: pipeline);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the request was never cleared");
+        await host.StopAsync();
+
+        var entries = logs.Entries.Where(e => IsFromRunNow(e) && e.Level == LogLevel.Information).ToList();
+        var started = Assert.Single(entries, e => e.Message.Contains("started", StringComparison.Ordinal));
+        var finished = Assert.Single(entries, IsFinished);
+        Assert.True(entries.IndexOf(started) < entries.IndexOf(finished), "'started' was not logged before 'finished'");
+        Assert.Equal(a.Id, Convert.ToInt64(State(started, "SourceId"), System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(a.Id, Convert.ToInt64(State(finished, "SourceId"), System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(3_000L, Convert.ToInt64(State(finished, "DurationMs"), System.Globalization.CultureInfo.InvariantCulture));
+        Assert.NotNull(State(finished, "CostUsd"));
+        var row = await FindAsync(database, a.Id);
+        Assert.Null(row.LastStatus);
+        Assert.Null(row.FailureReason);
+    }
+
+    // ---- #356 AC7: stopping the worker during a run keeps the request ------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task StoppingTheHostDuringARunNowKeepsTheRequestAndRecordsNoRunNowResult()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var pipeline = new BlockingPipeline("runnow", new ConcurrentQueue<string>(), block: true);
+        var time = new FakeTimeProvider(Start);
+        var logs = new CollectingLoggerProvider();
+        var a = await AddRequestedAsync(database);
+        using var host = BuildHost(database, time, logs, [], pipeline: pipeline);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+        time.Advance(RunNowService.PollInterval);
+        await WaitFor(() => Task.FromResult(!pipeline.Calls.IsEmpty), "the run-now never started");
+
+        await host.StopAsync().WaitAsync(WaitLimit);
+
+        var row = await FindAsync(database, a.Id);
+        Assert.NotNull(row.RunRequestedAt);
+        Assert.Null(row.LastStatus);
+        Assert.Null(row.FailureReason);
+        Assert.DoesNotContain(logs.Entries, e => IsFromRunNow(e) && e.Level >= LogLevel.Error);
+    }
+
     // ---- helpers ----------------------------------------------------------------------------------------------------
+
+    private static bool IsFromRunNow(CapturedLogEntry entry) => entry.Category == typeof(RunNowService).FullName;
+
+    private static object? State(CapturedLogEntry entry, string key) => entry.State.FirstOrDefault(p => p.Key == key).Value;
 
     private static bool IsFinished(CapturedLogEntry entry) =>
         entry.Category == typeof(RunNowService).FullName && entry.Message.Contains("finished", StringComparison.Ordinal);
@@ -379,17 +569,23 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
     /// </summary>
     private static IHost BuildHost(
         string database, TimeProvider time, CollectingLoggerProvider logs, IReadOnlyList<IOfferSourceFactory> factories,
-        IChatClient? extraction = null, IDailyPipeline? pipeline = null)
+        IChatClient? extraction = null, IDailyPipeline? pipeline = null, Dictionary<string, string?>? settings = null)
     {
         var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory, "--environment", "Production"]);
-        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(new Dictionary<string, string?>
+        var values = new Dictionary<string, string?>
         {
             ["ConnectionStrings:JobRadar"] = database,
             ["Pipeline:RunAt"] = "06:00:00",
             ["Pipeline:TimeZone"] = "Europe/Warsaw",
             ["Ingestion:Sources:fixture:Enabled"] = "true",
             ["Ingestion:Sources:fixture:Directory"] = AppContext.BaseDirectory,
-        }));
+        };
+        foreach (var (key, value) in settings ?? [])
+        {
+            values[key] = value;
+        }
+
+        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(values));
         builder.Services.AddSingleton(time);
         builder.Services.RemoveAll<IOfferSourceFactory>();
         foreach (var factory in factories)
@@ -471,6 +667,25 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
             }
 
             events.Enqueue($"{name}:end");
+            return new PipelineRunSummary([], 0m, null, null, Delivered: false, OnTime: true, deadline);
+        }
+    }
+
+    /// <summary>A pipeline whose numbered calls (from 1) run <c>body</c>; counts the calls that returned a summary.</summary>
+    private sealed class DelegatePipeline(Func<int, CancellationToken, Task> body) : IDailyPipeline
+    {
+        private int _calls;
+        private int _finished;
+
+        public int Finished => Volatile.Read(ref _finished);
+
+        public Task<PipelineRunSummary> RunAsync(DateTimeOffset deadline, CancellationToken cancellationToken) =>
+            RunAsync(deadline, PipelineRunOptions.Default, cancellationToken);
+
+        public async Task<PipelineRunSummary> RunAsync(DateTimeOffset deadline, PipelineRunOptions options, CancellationToken cancellationToken)
+        {
+            await body(Interlocked.Increment(ref _calls), cancellationToken);
+            Interlocked.Increment(ref _finished);
             return new PipelineRunSummary([], 0m, null, null, Delivered: false, OnTime: true, deadline);
         }
     }
