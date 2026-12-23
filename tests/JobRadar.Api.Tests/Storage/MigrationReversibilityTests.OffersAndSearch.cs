@@ -200,7 +200,7 @@ public sealed partial class MigrationReversibilityTests
 
     /// <summary>
     /// Every column of every row of all thirteen tables, the search columns included and minus the scheduler's
-    /// last-run column, the digest items' criteria marks and the raw offers' not-fully-read marker (added by later expand-only migrations), so applying and reverting AddPgvectorStorage
+    /// last-run column, the digest items' criteria marks, the raw offers' not-fully-read marker and the approvals' allowances (added by later expand-only migrations), so applying and reverting AddPgvectorStorage
     /// can be shown to keep the complete AddOfferSearchIndexes state.
     /// </summary>
     private static async Task<List<string>> EveryRowIncludingSearchColumnsAsync(string connectionString)
@@ -217,7 +217,7 @@ public sealed partial class MigrationReversibilityTests
             UNION ALL SELECT 'digest ' || to_jsonb(d)::text FROM digests d
             UNION ALL SELECT 'item ' || (to_jsonb(i) - 'criteria_marks')::text FROM digest_items i
             UNION ALL SELECT 'feedback ' || to_jsonb(f)::text FROM digest_feedback f
-            UNION ALL SELECT 'approval ' || (to_jsonb(a) - 'application_helper_submits_per_month')::text FROM cost_approvals a
+            UNION ALL SELECT 'approval ' || (to_jsonb(a) - 'application_helper_submits_per_month' - 'market_questions_per_month' - 'source_filter_calls_per_month')::text FROM cost_approvals a
             UNION ALL SELECT 'profile ' || to_jsonb(p)::text FROM owner_profile p
             UNION ALL SELECT 'cv ' || (to_jsonb(v) - 'upload_id')::text FROM owner_cv v
             UNION ALL SELECT 'scheduler ' || (to_jsonb(ps) - 'last_run_started_at')::text FROM pipeline_scheduler ps

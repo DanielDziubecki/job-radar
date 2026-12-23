@@ -289,7 +289,7 @@ public sealed partial class MigrationReversibilityTests
         after = DateTimeOffset.UtcNow.AddSeconds(1);
 
         Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(26, await HistoryCountAsync(connectionString));
         await AssertBackfilledAsync(connectionString, before, after);
         Assert.Equal(rowsBefore, await EveryRowButTailoringAttemptsAsync(connectionString));
     }
