@@ -186,7 +186,9 @@ public sealed record PipelineRunSummary(
 /// before the first stage, and the Ranking stage passes it to ranking and composition (a failure to take it fails that
 /// stage); with no profile at all, Ranking, Digest and Delivery are Skipped with
 /// <see cref="NoProfileReason"/>, logged at Information, and the run is not a failure. Logs and spans carry stage
-/// names, counts, costs, ids, reason codes and exception types, never offer or profile text.
+/// names, counts, costs, ids, reason codes and exception types, never offer or profile text. A source that failed fails
+/// the Ingestion stage (<see cref="SourceFailedErrorType"/>) after every source was read; a Board source recorded as
+/// <see cref="Storage.OfferSource.BoardUnreadableReason"/> doesn't, so the later stages run without it (#267).
 /// </summary>
 public sealed partial class DailyPipeline(
     PrivateDataGuard guard,
@@ -301,6 +303,14 @@ public sealed partial class DailyPipeline(
                 ? await ingestion.RunManagedSourceAsync(key, cancellationToken).ConfigureAwait(false)
                 : await ingestion.RunAsync(options.IncludeManagedSources, cancellationToken).ConfigureAwait(false);
             fixture = summary.Fixture;
+            foreach (var source in summary.Sources)
+            {
+                if (source.FailureReason is { } reason)
+                {
+                    LogSourceUnreadable(logger, StageName(PipelineStage.Ingestion), source.Source, reason);
+                }
+            }
+
             var failed = summary.Sources.Where(s => s.SourceFailed).Select(s => s.Source).ToList();
             if (failed.Count > 0)
             {
@@ -561,6 +571,9 @@ public sealed partial class DailyPipeline(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Pipeline stage {Stage} failed ({ExceptionType})")]
     private static partial void LogStageFailed(ILogger logger, string stage, string exceptionType);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Pipeline stage {Stage} goes on without source {Source}: {Reason}")]
+    private static partial void LogSourceUnreadable(ILogger logger, string stage, string source, string reason);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Pipeline stage {Stage} failed: source {Source} failed")]
     private static partial void LogSourceFailed(ILogger logger, string stage, string source);

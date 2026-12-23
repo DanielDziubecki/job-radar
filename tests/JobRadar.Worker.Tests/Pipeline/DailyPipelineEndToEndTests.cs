@@ -235,6 +235,90 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         Assert.Empty(run.Extraction.Calls);
     }
 
+    private const string BoardPlan = """{"method":"JsonApi","boardHost":"board.example.test","listingUrlTemplate":"https://board.example.test/api?page={page}","paging":{"start":1,"step":1,"maxPages":2},"items":{"itemsPath":"$.data","idPath":"$.id","urlPath":"$.url"},"searchOptions":[]}""";
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData("changed_structure", true, OfferSourceFetchStatus.Failed, 0)]
+    [InlineData("http_403_first_read", false, OfferSourceFetchStatus.Failed, 0)]
+    [InlineData("no_items_array", false, OfferSourceFetchStatus.Failed, 0)]
+    [InlineData("all_entries_failed", true, OfferSourceFetchStatus.Failed, 0)]
+    [InlineData("empty_first_read", false, OfferSourceFetchStatus.Succeeded, 0)]
+    [InlineData("one_offer_and_failed_entries", true, OfferSourceFetchStatus.Succeeded, 1)]
+    public async Task AnUnreadableBoardIsRecordedBoardUnreadableWhileTheWorkingSourceIsArchivedAndTheDigestIsPublished(
+        string read, bool readOffersBefore, OfferSourceFetchStatus expectedStatus, int expectedOffersRead)
+    {
+        const string boardName = "Synthetic Board Name Canary";
+        const string boardUrl = "https://board.example.test/synthetic-board-url-canary";
+        const string error = "synthetic-board-exception-canary";
+        IEnumerable<SourceItem> ReadBoard(OfferSourceSettings _)
+        {
+            switch (read)
+            {
+                case "http_403_first_read":
+                    throw new SourceFetchFailedException("http_status", 403);
+                case "no_items_array":
+                    throw new InvalidDataException(error);
+                case "all_entries_failed":
+                    yield return SourceItem.Failed("entry-1", error);
+                    yield return SourceItem.Failed("entry-2", error);
+                    break;
+                case "one_offer_and_failed_entries":
+                    yield return SourceItem.Failed("entry-1", error);
+                    yield return ManagedItem("002");
+                    break;
+                default:
+                    yield break;
+            }
+        }
+
+        var board = new ManagedFactory(OfferSource.BoardKind, ReadBoard);
+        var rss = new ManagedFactory(OfferSource.RssKind, _ => [ManagedItem("001"), ManagedItem("003")]);
+        var run = await ArrangeAsync(sourceEnabled: false, sourceFactories: [board, rss],
+            lastSettings: new() { ["Ingestion:UserAgent"] = "JobRadarScheduledTest/1.0" });
+        await using var context = PostgresContainerFixture.NewContext(run.Database);
+        var store = new OfferSourceStore(context);
+        var boardRow = await store.AddAsync(boardName, OfferSource.BoardKind, boardUrl, null, null, BoardPlan, true, CancellationToken.None);
+        var working = await store.AddAsync("Working feed", OfferSource.RssKind, "https://working.example.test/feed", null, true, CancellationToken.None);
+        if (readOffersBefore)
+        {
+            // An earlier run archived and extracted this offer, so it is not due again in this run.
+            var earlier = await SeedManagedOfferAsync(context, boardRow.ArchiveKey, "b-old", "{\"content\":\"synthetic-b-old\"}", DateTimeOffset.UtcNow.AddDays(-1));
+            context.OfferExtractions.Add(new OfferExtraction(earlier.Id, earlier.ContentHash, ExtractionStatus.Failed, 2, "invalid_output", null, DateTimeOffset.UtcNow.AddDays(-1)));
+            await context.SaveChangesAsync();
+        }
+
+        var summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), new PipelineRunOptions { IncludeManagedSources = true }, CancellationToken.None);
+
+        Assert.Equal(PipelineStageStatus.Succeeded, summary[PipelineStage.Ingestion].Status);
+        Assert.All(summary.Stages.Take(5), stage => Assert.Equal(PipelineStageStatus.Succeeded, stage.Status));
+        Assert.IsType<long>(summary.DigestId);
+        var archived = await context.RawOffers.AsNoTracking().Where(r => r.Source == working.ArchiveKey).OrderBy(r => r.ExternalId).Select(r => r.ExternalId).ToListAsync();
+        Assert.Equal(["001", "003"], archived);
+        var workingResult = Assert.IsType<OfferSource>(await store.FindAsync(working.Id, CancellationToken.None));
+        Assert.Equal((OfferSourceFetchStatus.Succeeded, 2, (string?)null), (workingResult.LastStatus, workingResult.OffersRead, workingResult.FailureReason));
+        var boardResult = Assert.IsType<OfferSource>(await store.FindAsync(boardRow.Id, CancellationToken.None));
+        var expectedReason = expectedStatus == OfferSourceFetchStatus.Failed ? OfferSource.BoardUnreadableReason : null;
+        Assert.Equal((expectedStatus, expectedOffersRead, expectedReason), (boardResult.LastStatus, boardResult.OffersRead, boardResult.FailureReason));
+
+        // Only the working source's offers (and a board offer read in this run) reach the extraction model.
+        Assert.NotEmpty(run.Extraction.CallsFor("synthetic-001"));
+        Assert.Empty(run.Extraction.CallsFor("synthetic-b-old"));
+        Assert.DoesNotContain(run.Extraction.Calls, c => c.Messages.Any(m => m.Text.Contains(error, StringComparison.Ordinal)));
+        var logs = run.Logs.Entries.Where(entry => entry.Category == typeof(IngestionJob).FullName || entry.Category == typeof(DailyPipeline).FullName).ToList();
+        if (expectedStatus == OfferSourceFetchStatus.Failed)
+        {
+            Assert.Contains(logs, entry => entry.State.Any(p => p.Key == "Source" && Equals(p.Value, "managed-1"))
+                && entry.State.Any(p => p.Key == "Reason" && Equals(p.Value, OfferSource.BoardUnreadableReason)));
+        }
+
+        Assert.All(logs, entry => Assert.Null(entry.Exception));
+        foreach (var marker in new[] { boardName, "board.example.test", "synthetic-board-url-canary", error, boardRow.ArchiveKey, "http_status" })
+        {
+            Assert.All(logs.SelectMany(entry => entry.AllText()), text => Assert.DoesNotContain(marker, text, StringComparison.Ordinal));
+        }
+    }
+
     private static SourceItem ManagedItem(string id) => SourceItem.Fetched(new SourceOffer(id,
         $$"""{"externalId":"{{id}}","url":"https://example.test/offers/{{id}}","content":"Synthetic offer synthetic-{{id}}"}"""));
 
