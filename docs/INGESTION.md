@@ -118,6 +118,12 @@ The api's settings for the check (configuration keys; on Railway use `__` for `:
 | `Llm:Limits:SourceFilter:MaxOutputTokens` | 1024 | The answer's token cap. |
 | `Llm:Steps:BoardSetup:Model` | none | The chat model of board setup (`BoardSetupAnalyzer`, step 2 above; ZDR). Without it setup refuses with `setup_failed`. |
 | `Llm:Limits:BoardSetup:MaxInputTokens` / `MaxOutputTokens` | 400000 / 2048 | Its request size limit and answer cap. |
+| `Llm:Limits:BoardSetup:MaxCalls` | 30 | The most model calls one setup makes: the setup calls and the test read's criteria-judge calls together (one `BoardSetupBudget` per setup). A whole number of at least 1. |
+| `Llm:Limits:BoardSetup:MaxUsd` | 0.20 | The reported USD at which one setup makes no further call. A decimal above 0. A call's cost is known only after it returns, so one setup can go over it by at most one call's cost. |
+
+A setup that reaches either cap stops with the fixed code `setup_cost_limit`: it spends nothing more, shows no plan or
+preview to confirm, and nothing is saved. Set both caps on the api and the worker alike (the worker's `cost-project`
+prices them, see docs/RAILWAY.md).
 
 The check, save and refusal logs carry only lengths, counts and fixed reason codes, never the name or the sentence.
 

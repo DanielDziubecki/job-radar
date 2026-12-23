@@ -121,7 +121,10 @@ public sealed record CostProjectionResult(
 /// limits and the volume join the hash (the embedding model and limits are already in it). While
 /// <c>CostProjection:Volumes:SourceFilterCallsPerMonth</c> is set, a 'source-filter' step prices every allowed call on
 /// the source-filter step (a parse or one per-board call) at its full limits, never retried, and its model, limits and
-/// volume join the hash. A month is 31 days.
+/// volume join the hash. The always-on
+/// 'board-setup' step prices <c>BoardSetupsPerMonth</c> (default 4, 0 allowed) setups, each at its full caps:
+/// <c>Llm:Limits:BoardSetup:MaxCalls</c> requests (default 30) and <c>Llm:Limits:BoardSetup:MaxUsd</c> USD (default
+/// 0.20), with no price entry; the volume and both caps join the hash. A month is 31 days.
 /// </summary>
 public static partial class CostProjection
 {
@@ -166,6 +169,12 @@ public static partial class CostProjection
 
     /// <summary>The step name of the vector prefilter's embeddings in the breakdown.</summary>
     public const string PrefilterStep = "prefilter";
+
+    /// <summary>The step name of board setups (the setup calls and the test read's judge calls) in the breakdown.</summary>
+    public const string BoardSetupStep = LlmSteps.BoardSetup;
+
+    /// <summary>The setups priced a month when <see cref="Volumes.BoardSetupsPerMonth"/> is absent.</summary>
+    public const long DefaultBoardSetupsPerMonth = 4;
 
     /// <summary>The step name of the criteria judge in the breakdown.</summary>
     public const string CriteriaJudgeStep = LlmSteps.CriteriaJudge;
@@ -236,6 +245,9 @@ public static partial class CostProjection
         /// sentence check, and each per-board call (one per source a shared filter is applied to).
         /// </summary>
         public const string SourceFilterCallsPerMonth = "CostProjection:Volumes:SourceFilterCallsPerMonth";
+
+        /// <summary>Boards set up (or set up again) on /sources per month (0 or more, default 4).</summary>
+        public const string BoardSetupsPerMonth = "CostProjection:Volumes:BoardSetupsPerMonth";
     }
 
     private const string ExtractionAttemptsSetting = ExtractionOptions.SectionName + ":" + nameof(ExtractionOptions.MaxAttempts);
@@ -511,6 +523,13 @@ public static partial class CostProjection
             ]);
         }
 
+        // Every setup is priced at its full caps: MaxCalls requests and MaxUsd, whatever the models' prices.
+        var boardSetupsRaw = configuration[Volumes.BoardSetupsPerMonth];
+        var boardSetups = boardSetupsRaw is null ? DefaultBoardSetupsPerMonth : Volume(boardSetupsRaw, Volumes.BoardSetupsPerMonth, minimum: 0);
+        var boardSetupCalls = OptionalLimit(configuration, LlmLimits.BoardSetupMaxCallsSetting) ?? LlmLimits.BoardSetupMaxCalls;
+        var boardSetupUsd = OptionalUsd(configuration, LlmLimits.BoardSetupMaxUsdSetting) ?? LlmLimits.BoardSetupMaxUsd;
+        allSteps.Add((BoardSetupStep, boardSetups * boardSetupCalls, boardSetups * Exact(boardSetupUsd)));
+
         var totalUnits = allSteps.Aggregate(BigInteger.Zero, (sum, step) => sum + step.Units);
 
         List<CostStepProjection> steps;
@@ -548,6 +567,11 @@ public static partial class CostProjection
         optionLines.AddRange(judgeLines);
         optionLines.AddRange(marketLines);
         optionLines.AddRange(sourceFilterLines);
+        optionLines.AddRange([
+            $"volume.{Volumes.BoardSetupsPerMonth}={boardSetups.ToString(CultureInfo.InvariantCulture)}",
+            $"limit.{LlmLimits.BoardSetupMaxCallsSetting}={boardSetupCalls.ToString(CultureInfo.InvariantCulture)}",
+            $"limit.{LlmLimits.BoardSetupMaxUsdSetting}={Normalized(boardSetupUsd)}",
+        ]);
 
         var hash = Hash(
             LlmOptions.DefaultBaseUrl,
@@ -666,6 +690,30 @@ public static partial class CostProjection
         try
         {
             return LlmOptions.ParseLimit(configuration[setting], setting) ?? throw new Rejected(CostRejection.InvalidLimit, setting);
+        }
+        catch (LlmNotConfiguredException)
+        {
+            throw new Rejected(CostRejection.InvalidLimit, setting);
+        }
+    }
+
+    private static int? OptionalLimit(IConfiguration configuration, string setting)
+    {
+        try
+        {
+            return LlmOptions.ParseLimit(configuration[setting], setting);
+        }
+        catch (LlmNotConfiguredException)
+        {
+            throw new Rejected(CostRejection.InvalidLimit, setting);
+        }
+    }
+
+    private static decimal? OptionalUsd(IConfiguration configuration, string setting)
+    {
+        try
+        {
+            return LlmOptions.ParseUsd(configuration[setting], setting);
         }
         catch (LlmNotConfiguredException)
         {

@@ -51,6 +51,8 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         ["CostProjection:Volumes:EmbeddedInputsPerDay"] = "45",
         ["CostProjection:Volumes:CvReplacementsPerMonth"] = "2",
         ["CostProjection:Volumes:OffersRescoredPerCvReplacement"] = "5",
+        // No board setups, so the hand-computed totals are the other steps' alone; the board-setup tests set it.
+        ["CostProjection:Volumes:BoardSetupsPerMonth"] = "0",
         ["CostProjection:Prices:0:Model"] = ExtractModel,
         ["CostProjection:Prices:0:InputUsdPerMillionTokens"] = "0.1",
         ["CostProjection:Prices:0:OutputUsdPerMillionTokens"] = "0.4",
@@ -105,7 +107,7 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         Assert.Equal(27.08373m, row.ProjectedMonthlyUsd);
         Assert.True(row.Warning);
         using var breakdown = JsonDocument.Parse(row.Breakdown);
-        Assert.Equal(5, breakdown.RootElement.GetArrayLength());
+        Assert.Equal(6, breakdown.RootElement.GetArrayLength());
         var tailoring = Assert.Single(breakdown.RootElement.EnumerateArray(), e => e.GetProperty("step").GetString() == "tailoring");
         Assert.Equal(100L, tailoring.GetProperty("requests").GetInt64());
         Assert.Equal(3.17m, tailoring.GetProperty("usd").GetDecimal());
@@ -253,7 +255,7 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         Assert.Equal(T.AddDays(30), row.ExpiresAt);
         using var breakdown = JsonDocument.Parse(row.Breakdown);
         Assert.Equal(
-            [("extraction", 1240L, 1.8724m), ("ranking", 930L, 20.739m), ("rescoring", 30L, 0.669m), ("embeddings", 465L, 0.63333m)],
+            [("extraction", 1240L, 1.8724m), ("ranking", 930L, 20.739m), ("rescoring", 30L, 0.669m), ("embeddings", 465L, 0.63333m), ("board-setup", 0L, 0m)],
             breakdown.RootElement.EnumerateArray().Select(e =>
                 (e.GetProperty("step").GetString(), e.GetProperty("requests").GetInt64(), e.GetProperty("usd").GetDecimal())));
         Assert.Equal(row.Id, (await FindValidAsync(db, Approvable(), Environment, T))?.Id);
@@ -632,6 +634,48 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         Assert.Null(await FindValidAsync(db, on, Environment, T));
     }
 
+    // ---- #268: the board-setup step ----------------------------------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheBoardSetupStepIsLoggedAndStoredInTheApprovalBreakdown()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var settings = With(
+            ("CostProjection:Volumes:BoardSetupsPerMonth", "4"), ("Llm:Limits:BoardSetup:MaxCalls", "30"), ("Llm:Limits:BoardSetup:MaxUsd", "0.25"));
+
+        var run = await RunAsync(db, settings);
+
+        // 4 × 30 = 120 requests, 4 × 0.25 = 1.00 USD; 23.91373 + 1.00 = 24.91373.
+        Assert.Equal(0, run.ExitCode);
+        var row = Assert.Single(await ApprovalsAsync(db));
+        Assert.Equal(24.91373m, row.ProjectedMonthlyUsd);
+        using var breakdown = JsonDocument.Parse(row.Breakdown);
+        var setup = Assert.Single(breakdown.RootElement.EnumerateArray(), e => e.GetProperty("step").GetString() == "board-setup");
+        Assert.Equal(120L, setup.GetProperty("requests").GetInt64());
+        Assert.Equal(1.00m, setup.GetProperty("usd").GetDecimal());
+        var stepLog = Assert.Single(run.Logs, e => e.State.Any(p => p.Key == "Step" && Equals(p.Value, "board-setup")));
+        Assert.StartsWith("Cost projection step board-setup", stepLog.Message, StringComparison.Ordinal);
+        Assert.Contains(stepLog.State, p => p.Key == "Requests" && Equals(p.Value, 120L));
+        Assert.Contains(stepLog.State, p => p.Key == "Usd" && Equals(p.Value, 1.00m));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ABoardSetupStepThatTakesTheTotalOverTheBudgetExitsTwoAndRecordsNoApproval()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        // 23.91373 + 7 × 1.00 = 30.91373, above 30.
+        var settings = With(("CostProjection:Volumes:BoardSetupsPerMonth", "7"), ("Llm:Limits:BoardSetup:MaxUsd", "1"));
+
+        var run = await RunAsync(db, settings);
+
+        Assert.Equal(2, run.ExitCode);
+        Assert.Empty(await ApprovalsAsync(db));
+        Assert.Contains(Assert.Single(run.Logs, e => e.Level >= LogLevel.Warning).State,
+            p => p.Key == "Reason" && Equals(p.Value, "over_budget"));
+    }
+
     // ---- M1-T7: the criteria-judge step -------------------------------------------------------------------------
 
     private const string JudgeModelSetting = "Llm:Steps:CriteriaJudge:Model";
@@ -825,7 +869,7 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         Assert.Equal(23.91373m, row.ProjectedMonthlyUsd);
         using var breakdown = JsonDocument.Parse(row.Breakdown);
         Assert.Equal(
-            new List<string?> { "extraction", "ranking", "rescoring", "embeddings" },
+            new List<string?> { "extraction", "ranking", "rescoring", "embeddings", "board-setup" },
             breakdown.RootElement.EnumerateArray().Select(e => e.GetProperty("step").GetString()).ToList());
     }
 
@@ -907,7 +951,7 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
         Assert.Equal(23.91373m, row.ProjectedMonthlyUsd);
         using var breakdown = JsonDocument.Parse(row.Breakdown);
         Assert.Equal(
-            new List<string?> { "extraction", "ranking", "rescoring", "embeddings" },
+            new List<string?> { "extraction", "ranking", "rescoring", "embeddings", "board-setup" },
             breakdown.RootElement.EnumerateArray().Select(e => e.GetProperty("step").GetString()).ToList());
     }
 
