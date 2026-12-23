@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Przygotuj aplikację · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="application.css">
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, strona główna">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="12" cy="12" r="1.75" fill="currentColor"/>
+        </svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Główna">
+        <a href="/digests/latest">Najnowsze</a>
+        <a href="/digests">Archiwum</a>
+        <a href="/profile">Profil</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Materiały</a>
+        <a href="/sources">Źródła</a>
+        <a href="/ask">Zapytaj</a>
+      </nav>
+      <div class="tools">
+        <form class="lang" method="post" action="/language" aria-label="Język">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <input type="hidden" name="returnUrl" value="/offers/40871/application">
+          <button type="submit" name="language" value="pl" lang="pl" aria-pressed="true" title="Polski">PL<span class="visually-hidden"> Polski</span></button>
+          <button type="submit" name="language" value="en" lang="en" aria-pressed="false" title="English">EN<span class="visually-hidden"> English</span></button>
+        </form>
+        <div class="session">
+          <span class="who" title="Zalogowano jako">owner.demo@example.test</span>
+          <form method="post" action="/signout">
+            <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+            <button class="btn btn-quiet" type="submit">Wyloguj</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <a class="back" href="/digests/latest">← Najnowszy przegląd</a>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Aplikacja · Przygotowana</p>
+        <h1 class="offer-title">Senior .NET Engineer, AI Platform (LLM agents and retrieval)</h1>
+        <div class="offer-head">
+          <p class="offer-line">
+            <span class="company">Fictional Northwind</span>
+            <span class="salary">B2B 180–230 PLN/godz.</span>
+            <span class="url">jobs.example.test/offers/northwind-senior-dotnet-ai</span>
+          </p>
+        </div>
+
+        <form class="prepare" method="post" action="/offers/40871/application">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <div class="panel">
+            <div class="prepare-row">
+              <label class="tick" for="cover">
+                <input type="checkbox" id="cover" name="CoverLetter" value="true" checked>
+                <span>
+                  <span class="tick-text">Napisz też list motywacyjny</span>
+                  <span class="tick-hint">Krótki list, zdanie po zdaniu, każde ze swoimi źródłami.</span>
+                </span>
+              </label>
+              <button class="btn btn-primary" type="submit">Przygotuj ponownie</button>
+            </div>
+            <p class="prepare-foot">Każde przygotowanie daje nową odpowiedź · nic nie jest wysyłane ani zapisywane</p>
+          </div>
+        </form>
+
+        <section class="helper" aria-labelledby="helper-title">
+          <p class="helper-head" id="helper-title">Twoja aplikacja</p>
+          <p class="removed" role="note">
+            <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5 8h6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            <span><strong>Usunięto 2 twierdzenia:</strong> brak pasującego źródła</span>
+          </p>
+
+          <section class="part part-fit" aria-labelledby="fit-title">
+            <h2 class="part-title" id="fit-title"><span class="part-num" aria-hidden="true">01</span>Dopasowanie <span class="part-count">2 twierdzenia</span></h2>
+            <ol class="claims">
+              <li class="claim">
+                <p class="claim-text" lang="en">You have six years of production C# and ASP.NET Core, including the service layer of a retrieval system, which is the core of this role.</p>
+                <div class="cites">
+                  <span class="cites-label">Źródła</span>
+                  <details class="cite">
+                    <summary><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 1.75h6l3 3v9.5h-9z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M5.75 7h4.5M5.75 9.5h4.5M5.75 12h2.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg><span>CV §2</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4.5 6.5L8 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
+                    <blockquote class="chunk" lang="en">
+                      <cite>CV §2</cite>
+                      <p>Senior Software Engineer, Fabrikam Logistics (2019–2025). Built and ran the ASP.NET Core services behind the internal search product; led the move from keyword search to hybrid retrieval on Postgres with pgvector.</p>
+                    </blockquote>
+                  </details>
+                  <details class="cite" open>
+                    <summary><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2 4.5h4l1.5 1.5H14v7H2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg><span>Project: Fictional orca project</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4.5 6.5L8 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
+                    <blockquote class="chunk" lang="en">
+                      <cite>Project: Fictional orca project</cite>
+                      <p>A .NET worker that groups the same job offer posted on several boards: exact keys first, then embedding similarity over pgvector. I designed the two-stage match and the eval set that kept false merges under one percent.</p>
+                    </blockquote>
+                  </details>
+                </div>
+              </li>
+              <li class="claim">
+                <p class="claim-text" lang="en">Your evaluation work, a labelled set and a CI gate on prompt changes, matches their ask for someone who measures model quality before shipping.</p>
+                <div class="cites">
+                  <span class="cites-label">Źródła</span>
+                  <details class="cite">
+                    <summary><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 2.5h9v11h-9z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg><span>Note: Fictional lynx note</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4.5 6.5L8 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
+                    <blockquote class="chunk" lang="en">
+                      <cite>Note: Fictional lynx note</cite>
+                      <p>Every prompt change in my side project runs against a hand-labelled set in CI before it merges. I would rather ship a slower model I can measure than a faster one I can't.</p>
+                    </blockquote>
+                  </details>
+                </div>
+              </li>
+            </ol>
+          </section>
+
+          <section class="part part-points" aria-labelledby="points-title">
+            <h2 class="part-title" id="points-title"><span class="part-num" aria-hidden="true">02</span>Punkty do rozmowy <span class="part-count">3 punkty</span></h2>
+            <ol class="claims">
+              <li class="claim">
+                <div>
+                  <p class="claim-text" lang="en">Walk through the hybrid retrieval migration: why keyword search missed results, how you measured recall before and after, and what you would do differently with agents in the loop.</p>
+                  <div class="cites">
+                    <span class="cites-label">Źródła</span>
+                    <details class="cite">
+                      <summary><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 1.75h6l3 3v9.5h-9z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M5.75 7h4.5M5.75 9.5h4.5M5.75 12h2.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg><span>CV §2</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4.5 6.5L8 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
+                      <blockquote class="chunk" lang="en">
+                        <cite>CV §2</cite>
+                        <p>Senior Software Engineer, Fabrikam Logistics (2019–2025). Built and ran the ASP.NET Core services behind the internal search product; led the move from keyword search to hybrid retrieval on Postgres with pgvector.</p>
+                      </blockquote>
+                    </details>
+                  </div>
+                </div>
+              </li>
+              <li class="claim">
+                <div>
+                  <p class="claim-text" lang="en">Use the deduplication project to show judgement on thresholds: the cost of a false merge versus a missed duplicate.</p>
+                  <div class="cites">
+                    <span class="cites-label">Źródła</span>
+                    <details class="cite">
+                      <summary><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2 4.5h4l1.5 1.5H14v7H2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg><span>Project: Fictional orca project</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4.5 6.5L8 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
+                      <blockquote class="chunk" lang="en">
+                        <cite>Project: Fictional orca project</cite>
+                        <p>A .NET worker that groups the same job offer posted on several boards: exact keys first, then embedding similarity over pgvector.</p>
+                      </blockquote>
+                    </details>
+                  </div>
+                </div>
+              </li>
+              <li class="claim">
+                <div>
+                  <p class="claim-text" lang="en">Name the gap openly: you script in Python but haven't shipped it; you would pair on it in the first month.</p>
+                  <div class="cites">
+                    <span class="cites-label">Źródła</span>
+                    <details class="cite">
+                      <summary><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 1.75h6l3 3v9.5h-9z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M5.75 7h4.5M5.75 9.5h4.5M5.75 12h2.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg><span>CV §4</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4.5 6.5L8 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
+                      <blockquote class="chunk" lang="en">
+                        <cite>CV §4</cite>
+                        <p>Skills: C#, .NET 8–10, ASP.NET Core, EF Core, PostgreSQL, pgvector, OpenTelemetry, Docker. Working knowledge of Python for data scripts.</p>
+                      </blockquote>
+                    </details>
+                  </div>
+                </div>
+              </li>
+            </ol>
+          </section>
+
+          <section class="part part-letter" aria-labelledby="letter-title">
+            <h2 class="part-title" id="letter-title"><span class="part-num" aria-hidden="true">03</span>List motywacyjny <span class="part-count">2 zdania</span></h2>
+            <div class="letter" lang="en">
+              <ol class="claims">
+                <li class="claim">
+                  <p class="claim-text">I'm applying for the Senior .NET Engineer role on your AI Platform team because I have spent the last six years building exactly the kind of services it runs on.</p>
+                  <div class="cites">
+                    <span class="cites-label" lang="pl">Źródła</span>
+                    <details class="cite">
+                      <summary><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 1.75h6l3 3v9.5h-9z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M5.75 7h4.5M5.75 9.5h4.5M5.75 12h2.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg><span>CV §2</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4.5 6.5L8 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
+                      <blockquote class="chunk">
+                        <cite>CV §2</cite>
+                        <p>Senior Software Engineer, Fabrikam Logistics (2019–2025). Built and ran the ASP.NET Core services behind the internal search product.</p>
+                      </blockquote>
+                    </details>
+                  </div>
+                </li>
+                <li class="claim">
+                  <p class="claim-text">I measure before I ship: every prompt change I make runs against a labelled set in CI, and I'd bring that habit to your team.</p>
+                  <div class="cites">
+                    <span class="cites-label" lang="pl">Źródła</span>
+                    <details class="cite">
+                      <summary><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 2.5h9v11h-9z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg><span>Note: Fictional lynx note</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4.5 6.5L8 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
+                      <blockquote class="chunk">
+                        <cite>Note: Fictional lynx note</cite>
+                        <p>Every prompt change in my side project runs against a hand-labelled set in CI before it merges.</p>
+                      </blockquote>
+                    </details>
+                  </div>
+                </li>
+              </ol>
+            </div>
+            <p class="letter-note">Szkic do edycji i wysłania samodzielnie. Job Radar niczego nie wysyła.</p>
+          </section>
+        </section>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+            <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
+            <circle cx="24" cy="24" r="2.5" fill="currentColor"/>
+          </svg>
+          <span class="panel-label" id="usage-title">Jak to powstaje</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Źródła</dt><dd>Tylko <strong>twoje</strong> CV, projekty i notatki. Otwórz źródło, aby przeczytać cytowany fragment.</dd></div>
+          <div><dt>Sprawdzone</dt><dd>Twierdzenie bez pasującego źródła jest <strong>usuwane</strong>; strona podaje, ile ich było.</dd></div>
+          <div><dt>Nic nie wysyłamy</dt><dd>Żadnego e-maila ani kontaktu z rekruterem. Skopiuj to, czego chcesz użyć.</dd></div>
+          <div><dt>Prywatność</dt><dd>Nic nie jest zapisywane ani nie trafia do logów czy śladów telemetrii.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · prywatny, jeden właściciel</div>
+  </footer>
+</body>
+</html>

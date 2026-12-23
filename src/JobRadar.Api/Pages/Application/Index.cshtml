@@ -2,14 +2,16 @@
 @model JobRadar.Api.Pages.Application.IndexModel
 @using System.Globalization
 @using JobRadar.Api.Pages.Application
+@using JobRadar.Api.Pages.Digests
+@inject Microsoft.AspNetCore.Mvc.Localization.IViewLocalizer L
 @{
-    ViewData["Title"] = "Prepare application";
+    ViewData["Title"] = L["Title"].Value;
     var action = "/offers/" + Model.OfferId.ToString(CultureInfo.InvariantCulture) + "/application";
     var chevron = Html.Raw("<svg class=\"chev\" viewBox=\"0 0 16 16\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M4.5 6.5L8 10l3.5-3.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>");
     var cvIcon = Html.Raw("<svg viewBox=\"0 0 16 16\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3.5 1.75h6l3 3v9.5h-9z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.25\" stroke-linejoin=\"round\"/><path d=\"M5.75 7h4.5M5.75 9.5h4.5M5.75 12h2.5\" stroke=\"currentColor\" stroke-width=\"1.25\" stroke-linecap=\"round\"/></svg>");
     var projectIcon = Html.Raw("<svg viewBox=\"0 0 16 16\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M2 4.5h4l1.5 1.5H14v7H2z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.25\" stroke-linejoin=\"round\"/></svg>");
     var noteIcon = Html.Raw("<svg viewBox=\"0 0 16 16\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M3.5 2.5h9v11h-9z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.25\" stroke-linejoin=\"round\"/><path d=\"M5.5 6h5M5.5 8.5h5M5.5 11h3\" stroke=\"currentColor\" stroke-width=\"1.25\" stroke-linecap=\"round\"/></svg>");
-    string Count(int n, string one, string many) => n.ToString(CultureInfo.InvariantCulture) + " " + (n == 1 ? one : many);
+    string Count(string name, int n) => L.GetString(name + "_" + DigestCountFormat.Category(n, CultureInfo.CurrentCulture), n.ToString(CultureInfo.CurrentCulture)).Value;
 
     void Claims(IReadOnlyList<ApplicationClaim> claims, bool wrap)
     {
@@ -23,7 +25,7 @@
               }
               <p class="claim-text">@claim.Text</p>
               <div class="cites">
-                <span class="cites-label">Sources</span>
+                <span class="cites-label">@L["Sources"]</span>
                 @foreach (var source in claim.Sources)
                 {
                   <details class="cite">
@@ -47,23 +49,23 @@
 @if (Model.State == ApplicationPageState.Locked)
 {
   <div>
-    <a class="back" href="/digests/latest">← Latest digest</a>
-    <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Application · Not available</p>
-    <h1>@IndexModel.LockedHeadline</h1>
-    <p class="lead">It reads your CV, projects and notes, and private data is read only in local Development or in opted-in staging.</p>
+    <a class="back" href="/digests/latest">@L["BackToDigest"]</a>
+    <p class="eyebrow"><span class="dot" aria-hidden="true"></span>@L["EyebrowLocked"]</p>
+    <h1>@L["LockedHeadline"]</h1>
+    <p class="lead">@L["LockedLead"]</p>
 
     <section class="panel" aria-labelledby="locked-title">
       <div class="lock-mark" aria-hidden="true">
         <svg viewBox="0 0 24 24" focusable="false"><rect x="5" y="10.5" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="15.5" r="1.25" fill="currentColor"/></svg>
       </div>
-      <span class="panel-label">Fit summary, talking points, cover letter</span>
-      <h2 id="locked-title">Nothing prepared here.</h2>
-      <p>The page did not read your material and called no model, so it shows no claims and no sources, and a submit from here is refused. Open this offer where private data is enabled.</p>
-      <div class="locked-box">Material not read · nothing generated</div>
+      <span class="panel-label">@L["LockedPanelLabel"]</span>
+      <h2 id="locked-title">@L["LockedTitle"]</h2>
+      <p>@L["LockedText"]</p>
+      <div class="locked-box">@L["LockedBox"]</div>
     </section>
 
     <div class="actions">
-      <a class="btn btn-quiet" href="/digests/latest">Back to the digest</a>
+      <a class="btn btn-quiet" href="/digests/latest">@L["BackButton"]</a>
     </div>
   </div>
 
@@ -74,11 +76,11 @@
         <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
         <circle cx="24" cy="24" r="2.5" fill="currentColor"/>
       </svg>
-      <span class="panel-label" id="usage-title">Why it's locked</span>
+      <span class="panel-label" id="usage-title">@L["WhyLocked"]</span>
     </div>
     <dl class="facts">
-      <div><dt>Where it opens</dt><dd>Local Development, and staging when it is opted in.</dd></div>
-      <div><dt>Production</dt><dd>Stays locked until private data is encrypted at rest.</dd></div>
+      <div><dt>@L["FactWhereTerm"]</dt><dd>@L["FactWhere"]</dd></div>
+      <div><dt>@L["FactProductionTerm"]</dt><dd>@L["FactProduction"]</dd></div>
     </dl>
   </aside>
 }
@@ -86,30 +88,30 @@ else
 {
   var prepared = Model.State != ApplicationPageState.Form;
   <div>
-    <a class="back" href="/digests/latest">← Latest digest</a>
+    <a class="back" href="/digests/latest">@L["BackToDigest"]</a>
     @switch (Model.State)
     {
       case ApplicationPageState.Answered:
-        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Application · Prepared</p>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>@L["EyebrowPrepared"]</p>
         break;
       case ApplicationPageState.NotEnoughMaterial:
-        <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Application · Not enough material</p>
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span>@L["EyebrowNotEnough"]</p>
         break;
       default:
-        <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Application · Not prepared yet</p>
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span>@L["EyebrowForm"]</p>
         break;
     }
     <h1 class="offer-title">@Model.OfferTitle</h1>
     <div class="offer-head">
       <p class="offer-line">
-        <span class="company">@Model.Company</span>
+        <span class="company@(Model.CompanyMissing ? " company-none" : "")">@Model.Company</span>
         <span class="salary">@Model.Salary</span>
         <span class="url">@Model.OfferUrl</span>
       </p>
     </div>
     @if (!prepared)
     {
-      <p class="lead">A fit summary and talking points for this offer, built only from your CV, projects and notes. Every claim shows the passage it rests on.</p>
+      <p class="lead">@L["Lead"]</p>
     }
 
     <form class="prepare" method="post" action="@action" asp-antiforgery="true">
@@ -118,13 +120,13 @@ else
           <label class="tick" for="cover">
             <input type="checkbox" id="cover" name="CoverLetter" value="true"@(Model.CoverLetter ? " checked" : "")>
             <span>
-              <span class="tick-text">Also write a cover letter</span>
-              <span class="tick-hint">A short letter, sentence by sentence, each with its sources.</span>
+              <span class="tick-text">@L["CoverLetterTick"]</span>
+              <span class="tick-hint">@L["CoverLetterHint"]</span>
             </span>
           </label>
-          <button class="btn btn-primary" type="submit">@(prepared ? "Prepare again" : "Prepare application")</button>
+          <button class="btn btn-primary" type="submit">@(prepared ? L["PrepareAgainButton"] : L["PrepareButton"])</button>
         </div>
-        <p class="prepare-foot">@(prepared ? "Each submit writes a fresh answer" : "Takes a few seconds") · nothing is sent or stored</p>
+        <p class="prepare-foot">@(prepared ? L["FootAgain"] : L["FootFirst"]) · @L["FootNothingSent"]</p>
       </div>
     </form>
 
@@ -138,45 +140,45 @@ else
             <circle class="blip" cx="24" cy="24" r="2.5"/>
           </svg>
         </div>
-        <span class="panel-label">Nothing to cite</span>
-        <h2 id="empty-title">@IndexModel.NotEnoughMaterialHeadline</h2>
-        <p>The helper found nothing in your CV, projects or notes it could cite for this role, so it wrote nothing rather than guess. Add a project or a note about the work this offer asks for, then prepare again.</p>
+        <span class="panel-label">@L["NothingToCite"]</span>
+        <h2 id="empty-title">@L["NotEnoughMaterialHeadline"]</h2>
+        <p>@L["NotEnoughText"]</p>
         <div class="actions">
-          <a class="btn btn-primary" href="/material">Add material</a>
-          <a class="btn btn-quiet" href="/cv">Check your CV</a>
+          <a class="btn btn-primary" href="/material">@L["AddMaterial"]</a>
+          <a class="btn btn-quiet" href="/cv">@L["CheckCv"]</a>
         </div>
       </section>
     }
     else if (Model.State == ApplicationPageState.Answered)
     {
       <section class="helper" aria-labelledby="helper-title">
-        <p class="helper-head" id="helper-title">Your application</p>
+        <p class="helper-head" id="helper-title">@L["YourApplication"]</p>
         @if (Model.RemovedCount > 0)
         {
           <p class="removed" role="note">
             <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5 8h6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-            <span><strong>@Count(Model.RemovedCount, "claim", "claims") removed:</strong> no matching source</span>
+            <span><strong>@Count("Removed", Model.RemovedCount)</strong> @L["RemovedReason"]</span>
           </p>
         }
 
         <section class="part part-fit" aria-labelledby="fit-title">
-          <h2 class="part-title" id="fit-title"><span class="part-num" aria-hidden="true">01</span>Fit summary <span class="part-count">@Count(Model.FitClaims.Count, "claim", "claims")</span></h2>
+          <h2 class="part-title" id="fit-title"><span class="part-num" aria-hidden="true">01</span>@L["FitSummary"] <span class="part-count">@Count("Claims", Model.FitClaims.Count)</span></h2>
           @{ Claims(Model.FitClaims, false); }
         </section>
 
         <section class="part part-points" aria-labelledby="points-title">
-          <h2 class="part-title" id="points-title"><span class="part-num" aria-hidden="true">02</span>Talking points <span class="part-count">@Count(Model.TalkingPoints.Count, "point", "points")</span></h2>
+          <h2 class="part-title" id="points-title"><span class="part-num" aria-hidden="true">02</span>@L["TalkingPoints"] <span class="part-count">@Count("Points", Model.TalkingPoints.Count)</span></h2>
           @{ Claims(Model.TalkingPoints, true); }
         </section>
 
         @if (Model.CoverLetterClaims.Count > 0)
         {
           <section class="part part-letter" aria-labelledby="letter-title">
-            <h2 class="part-title" id="letter-title"><span class="part-num" aria-hidden="true">03</span>Cover letter <span class="part-count">@Count(Model.CoverLetterClaims.Count, "sentence", "sentences")</span></h2>
+            <h2 class="part-title" id="letter-title"><span class="part-num" aria-hidden="true">03</span>@L["CoverLetter"] <span class="part-count">@Count("Sentences", Model.CoverLetterClaims.Count)</span></h2>
             <div class="letter">
               @{ Claims(Model.CoverLetterClaims, false); }
             </div>
-            <p class="letter-note">A draft for you to edit and send yourself. Job Radar sends nothing.</p>
+            <p class="letter-note">@L["LetterNote"]</p>
           </section>
         }
       </section>
@@ -190,22 +192,22 @@ else
         <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
         <circle cx="24" cy="24" r="2.5" fill="currentColor"/>
       </svg>
-      <span class="panel-label" id="usage-title">@(Model.State == ApplicationPageState.NotEnoughMaterial ? "Why it's empty" : "How it's built")</span>
+      <span class="panel-label" id="usage-title">@(Model.State == ApplicationPageState.NotEnoughMaterial ? L["WhyEmpty"] : L["HowBuilt"])</span>
     </div>
     @if (Model.State == ApplicationPageState.NotEnoughMaterial)
     {
       <dl class="facts">
-        <div><dt>No guess</dt><dd>Every claim must cite your own material. With nothing to cite, the page shows <strong>no claims</strong>.</dd></div>
-        <div><dt>Good material</dt><dd>The problem, <strong>your</strong> part, the stack, and a result you can stand behind.</dd></div>
+        <div><dt>@L["FactNoGuessTerm"]</dt><dd>@L["FactNoGuess"]</dd></div>
+        <div><dt>@L["FactGoodMaterialTerm"]</dt><dd>@L["FactGoodMaterial"]</dd></div>
       </dl>
     }
     else
     {
       <dl class="facts">
-        <div><dt>Sources</dt><dd>Only <strong>your</strong> CV, projects and notes. Open a source to read the passage it cites.</dd></div>
-        <div><dt>Checked</dt><dd>A claim without a matching source is <strong>removed</strong>; the page says how many.</dd></div>
-        <div><dt>Nothing sent</dt><dd>No email, no recruiter contact. Copy what you want to use.</dd></div>
-        <div><dt>Privacy</dt><dd>Not stored, and never written to logs or traces.</dd></div>
+        <div><dt>@L["FactSourcesTerm"]</dt><dd>@L["FactSources"]</dd></div>
+        <div><dt>@L["FactCheckedTerm"]</dt><dd>@L["FactChecked"]</dd></div>
+        <div><dt>@L["FactNothingSentTerm"]</dt><dd>@L["FactNothingSent"]</dd></div>
+        <div><dt>@L["FactPrivacyTerm"]</dt><dd>@L["FactPrivacy"]</dd></div>
       </dl>
     }
   </aside>

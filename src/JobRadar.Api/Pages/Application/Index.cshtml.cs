@@ -6,6 +6,7 @@ using JobRadar.Core.Storage;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Localization;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 
 namespace JobRadar.Api.Pages.Application;
@@ -45,14 +46,9 @@ public sealed partial class IndexModel(
     SchemaReadinessHealthCheck schema,
     OfferDbContext context,
     ApplicationHelper helper,
+    IStringLocalizer<IndexModel> localizer,
     ILogger<IndexModel> logger) : PageModel
 {
-    /// <summary>The headline of the locked page.</summary>
-    public const string LockedHeadline = "The application helper is not available in this environment.";
-
-    /// <summary>The headline of the not-enough-material state.</summary>
-    public const string NotEnoughMaterialHeadline = "Not enough material for this offer.";
-
     /// <summary>What the page shows.</summary>
     public ApplicationPageState State { get; private set; }
 
@@ -62,11 +58,14 @@ public sealed partial class IndexModel(
     /// <summary>The offer's title.</summary>
     public string OfferTitle { get; private set; } = string.Empty;
 
-    /// <summary>The offer's company, or the digest's "not given" text.</summary>
+    /// <summary>The offer's company, or the "not given" text in the request's language.</summary>
     public string Company { get; private set; } = string.Empty;
 
-    /// <summary>The offer's salary ranges as the digest shows them.</summary>
+    /// <summary>The offer's salary ranges as the digest shows them, with the period word in the request's language.</summary>
     public string Salary { get; private set; } = string.Empty;
+
+    /// <summary>True when the offer gives no company, so <see cref="Company"/> is the "not given" text.</summary>
+    public bool CompanyMissing { get; private set; }
 
     /// <summary>The offer's URL.</summary>
     public string OfferUrl { get; private set; } = string.Empty;
@@ -178,8 +177,12 @@ public sealed partial class IndexModel(
 
         OfferId = offer.Id;
         OfferTitle = offer.Title;
-        Company = DigestRenderer.Company(offer.Company);
-        Salary = DigestRenderer.Salary(offer.SalaryRanges.OrderBy(r => r.Position).Select(DigestSalarySnapshot.Of).ToList());
+        CompanyMissing = string.IsNullOrWhiteSpace(offer.Company);
+        Company = string.IsNullOrWhiteSpace(offer.Company) ? localizer["CompanyNotGiven"] : offer.Company;
+        var ranges = offer.SalaryRanges.OrderBy(r => r.Position).Select(DigestSalarySnapshot.Of).ToList();
+        Salary = ranges.Count == 0
+            ? localizer["SalaryNotGiven"]
+            : string.Join("; ", ranges.Select(r => DigestRenderer.SalaryRange(r, localizer["Period_" + r.Period.ToString()])));
         OfferUrl = offer.Url;
         return true;
     }

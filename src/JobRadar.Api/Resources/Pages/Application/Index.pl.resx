@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Title" xml:space="preserve"><value>Przygotuj aplikację</value></data>
+  <data name="BackToDigest" xml:space="preserve"><value>← Najnowszy przegląd</value></data>
+  <data name="EyebrowLocked" xml:space="preserve"><value>Aplikacja · Niedostępna</value></data>
+  <data name="EyebrowPrepared" xml:space="preserve"><value>Aplikacja · Przygotowana</value></data>
+  <data name="EyebrowNotEnough" xml:space="preserve"><value>Aplikacja · Za mało materiałów</value></data>
+  <data name="EyebrowForm" xml:space="preserve"><value>Aplikacja · Jeszcze nie przygotowana</value></data>
+  <data name="LockedHeadline" xml:space="preserve"><value>Asystent zgłoszeń nie jest dostępny w tym środowisku.</value></data>
+  <data name="LockedLead" xml:space="preserve"><value>Czyta twoje CV, projekty i notatki, a prywatne dane są czytane tylko lokalnie w Development albo w stagingu, który ma je włączone.</value></data>
+  <data name="LockedPanelLabel" xml:space="preserve"><value>Dopasowanie, punkty do rozmowy, list motywacyjny</value></data>
+  <data name="LockedTitle" xml:space="preserve"><value>Nic tu nie przygotowano.</value></data>
+  <data name="LockedText" xml:space="preserve"><value>Strona nie odczytała twoich materiałów i nie wywołała żadnego modelu, więc nie pokazuje twierdzeń ani źródeł, a wysłanie formularza stąd zostanie odrzucone. Otwórz tę ofertę tam, gdzie prywatne dane są włączone.</value></data>
+  <data name="LockedBox" xml:space="preserve"><value>Materiały nieodczytane · nic nie wygenerowano</value></data>
+  <data name="BackButton" xml:space="preserve"><value>Wróć do przeglądu</value></data>
+  <data name="WhyLocked" xml:space="preserve"><value>Dlaczego zablokowane</value></data>
+  <data name="FactWhereTerm" xml:space="preserve"><value>Gdzie działa</value></data>
+  <data name="FactWhere" xml:space="preserve"><value>Lokalnie w Development oraz w stagingu, gdy ma to włączone.</value></data>
+  <data name="FactProductionTerm" xml:space="preserve"><value>Produkcja</value></data>
+  <data name="FactProduction" xml:space="preserve"><value>Pozostaje zablokowana, dopóki prywatne dane nie będą szyfrowane w spoczynku.</value></data>
+  <data name="Lead" xml:space="preserve"><value>Podsumowanie dopasowania i punkty do rozmowy dla tej oferty, zbudowane wyłącznie z twojego CV, projektów i notatek. Każde twierdzenie pokazuje fragment, na którym się opiera.</value></data>
+  <data name="CoverLetterTick" xml:space="preserve"><value>Napisz też list motywacyjny</value></data>
+  <data name="CoverLetterHint" xml:space="preserve"><value>Krótki list, zdanie po zdaniu, każde ze swoimi źródłami.</value></data>
+  <data name="PrepareButton" xml:space="preserve"><value>Przygotuj aplikację</value></data>
+  <data name="PrepareAgainButton" xml:space="preserve"><value>Przygotuj ponownie</value></data>
+  <data name="FootFirst" xml:space="preserve"><value>To potrwa kilka sekund</value></data>
+  <data name="FootAgain" xml:space="preserve"><value>Każde przygotowanie daje nową odpowiedź</value></data>
+  <data name="FootNothingSent" xml:space="preserve"><value>nic nie jest wysyłane ani zapisywane</value></data>
+  <data name="NothingToCite" xml:space="preserve"><value>Nie ma czego cytować</value></data>
+  <data name="NotEnoughMaterialHeadline" xml:space="preserve"><value>Za mało materiałów do tej oferty.</value></data>
+  <data name="NotEnoughText" xml:space="preserve"><value>Asystent nie znalazł w twoim CV, projektach ani notatkach niczego, na co mógłby się powołać przy tej roli, więc niczego nie napisał, zamiast zgadywać. Dodaj projekt lub notatkę o pracy, której wymaga ta oferta, i przygotuj ponownie.</value></data>
+  <data name="AddMaterial" xml:space="preserve"><value>Dodaj materiał</value></data>
+  <data name="CheckCv" xml:space="preserve"><value>Sprawdź swoje CV</value></data>
+  <data name="YourApplication" xml:space="preserve"><value>Twoja aplikacja</value></data>
+  <data name="Removed_Zero" xml:space="preserve"><value>Usunięto {0} twierdzeń:</value></data>
+  <data name="Removed_One" xml:space="preserve"><value>Usunięto {0} twierdzenie:</value></data>
+  <data name="Removed_Few" xml:space="preserve"><value>Usunięto {0} twierdzenia:</value></data>
+  <data name="Removed_Many" xml:space="preserve"><value>Usunięto {0} twierdzeń:</value></data>
+  <data name="RemovedReason" xml:space="preserve"><value>brak pasującego źródła</value></data>
+  <data name="FitSummary" xml:space="preserve"><value>Dopasowanie</value></data>
+  <data name="TalkingPoints" xml:space="preserve"><value>Punkty do rozmowy</value></data>
+  <data name="CoverLetter" xml:space="preserve"><value>List motywacyjny</value></data>
+  <data name="Claims_Zero" xml:space="preserve"><value>{0} twierdzeń</value></data>
+  <data name="Claims_One" xml:space="preserve"><value>{0} twierdzenie</value></data>
+  <data name="Claims_Few" xml:space="preserve"><value>{0} twierdzenia</value></data>
+  <data name="Claims_Many" xml:space="preserve"><value>{0} twierdzeń</value></data>
+  <data name="Points_Zero" xml:space="preserve"><value>{0} punktów</value></data>
+  <data name="Points_One" xml:space="preserve"><value>{0} punkt</value></data>
+  <data name="Points_Few" xml:space="preserve"><value>{0} punkty</value></data>
+  <data name="Points_Many" xml:space="preserve"><value>{0} punktów</value></data>
+  <data name="Sentences_Zero" xml:space="preserve"><value>{0} zdań</value></data>
+  <data name="Sentences_One" xml:space="preserve"><value>{0} zdanie</value></data>
+  <data name="Sentences_Few" xml:space="preserve"><value>{0} zdania</value></data>
+  <data name="Sentences_Many" xml:space="preserve"><value>{0} zdań</value></data>
+  <data name="LetterNote" xml:space="preserve"><value>Szkic do edycji i wysłania samodzielnie. Job Radar niczego nie wysyła.</value></data>
+  <data name="Sources" xml:space="preserve"><value>Źródła</value></data>
+  <data name="WhyEmpty" xml:space="preserve"><value>Dlaczego jest pusto</value></data>
+  <data name="HowBuilt" xml:space="preserve"><value>Jak to powstaje</value></data>
+  <data name="FactNoGuessTerm" xml:space="preserve"><value>Bez zgadywania</value></data>
+  <data name="FactNoGuess" xml:space="preserve"><value>Każde twierdzenie musi cytować twoje materiały. Gdy nie ma czego cytować, strona nie pokazuje &lt;strong&gt;żadnych twierdzeń&lt;/strong&gt;.</value></data>
+  <data name="FactGoodMaterialTerm" xml:space="preserve"><value>Dobry materiał</value></data>
+  <data name="FactGoodMaterial" xml:space="preserve"><value>Problem, &lt;strong&gt;twoja&lt;/strong&gt; rola, stos i efekt, za którym możesz się podpisać.</value></data>
+  <data name="FactSourcesTerm" xml:space="preserve"><value>Źródła</value></data>
+  <data name="FactSources" xml:space="preserve"><value>Tylko &lt;strong&gt;twoje&lt;/strong&gt; CV, projekty i notatki. Otwórz źródło, aby przeczytać cytowany fragment.</value></data>
+  <data name="FactCheckedTerm" xml:space="preserve"><value>Sprawdzone</value></data>
+  <data name="FactChecked" xml:space="preserve"><value>Twierdzenie bez pasującego źródła jest &lt;strong&gt;usuwane&lt;/strong&gt;; strona podaje, ile ich było.</value></data>
+  <data name="FactNothingSentTerm" xml:space="preserve"><value>Nic nie wysyłamy</value></data>
+  <data name="FactNothingSent" xml:space="preserve"><value>Żadnego e-maila ani kontaktu z rekruterem. Skopiuj to, czego chcesz użyć.</value></data>
+  <data name="FactPrivacyTerm" xml:space="preserve"><value>Prywatność</value></data>
+  <data name="FactPrivacy" xml:space="preserve"><value>Nic nie jest zapisywane ani nie trafia do logów czy śladów telemetrii.</value></data>
+</root>
