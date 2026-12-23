@@ -590,6 +590,9 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
         settings[TelemetryTestSettings.OtlpEndpoint] = otlp.BaseUrl;
         settings[TelemetryTestSettings.LlmEmbeddingModel] = "synthetic/embed-pinned";
         settings["Logging:LogLevel:Default"] = "Trace";
+        // The shipped settings cap these at Warning (#358); this host opts back in to see the executed-command lines.
+        settings["Logging:LogLevel:Microsoft.EntityFrameworkCore"] = "Trace";
+        settings["Logging:LogLevel:Npgsql"] = "Trace";
         settings["ConnectionStrings:JobRadar"] = database;
         settings["Ingestion:Sources:fixture:Enabled"] = "true";
         settings["Ingestion:Sources:fixture:Directory"] = fixtures;
@@ -652,6 +655,9 @@ public sealed class ContentFreeTelemetryTests(PostgresContainerFixture postgres)
             [TelemetryTestSettings.LangfuseEndpoint] = langfuse.BaseUrl,
             [TelemetryTestSettings.OtlpEndpoint] = otlp.BaseUrl,
             ["Logging:LogLevel:Default"] = "Trace",
+            // The shipped settings cap these at Warning (#358); this host opts back in to see the executed-command lines.
+            ["Logging:LogLevel:Microsoft.EntityFrameworkCore"] = "Trace",
+            ["Logging:LogLevel:Npgsql"] = "Trace",
             ["ConnectionStrings:JobRadar"] = connectionString,
         }));
         builder.Services.AddSingleton(time);

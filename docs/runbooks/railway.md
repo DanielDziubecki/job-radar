@@ -431,6 +431,17 @@ restore. The restore is one transaction: on any error it rolls back whole, the o
 as they were, and `finish` prints the retry command. After a verified restore, confirm the scheduler is running
 (above) and re-check `/profile` and `/cv` in the app.
 
+## Worker logs on Railway
+
+During the staging run the `HeartbeatService` lines seemed to stop while EF Core `Executed DbCommand` lines kept
+coming. The heartbeat was not blocked: `HeartbeatTests.HeartbeatsKeepComingAtEachIntervalWhileALongPipelineRunIsInProgress`
+shows a heartbeat at every interval while a pipeline run is still going. The likely cause is that Railway drops log
+lines under that volume (not measured). So the shipped `appsettings.json` of both the worker and the api caps the
+categories `Microsoft.EntityFrameworkCore` and `Npgsql` at Warning: their warnings and errors still log, the command
+lines don't. To see them again for a while, set a Railway variable on the service, for example
+`Logging__LogLevel__Microsoft.EntityFrameworkCore=Information` (or `Logging__LogLevel__Npgsql=Information`), and
+delete it afterwards.
+
 ## Postgres image cutover
 
 The `postgres` resource runs `pgvector/pgvector:0.8.1-pg17` so #126's `AddOfferSearchIndexes` migration can run
