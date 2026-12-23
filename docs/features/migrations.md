@@ -3,7 +3,7 @@ area: migrations
 code: [src/JobRadar.Core/Storage/OfferDbContext.cs, src/JobRadar.Core/Storage/Migrations, src/JobRadar.Worker/MigrateCommand.cs]
 tests: [tests/JobRadar.Api.Tests/Storage/MigrationReversibilityTests.cs, tests/JobRadar.Api.Tests/Storage/DatabaseRollbackFixture.cs]
 docs: [docs/DATABASE.md, docs/runbooks/database-rollback.md]
-tickets: [13, 15, 18, 19, 20, 64, 65, 66, 69, 115, 126, 136, 163, 181, 263, 271, 290]
+tickets: [13, 15, 18, 19, 20, 64, 65, 66, 69, 115, 126, 136, 163, 181, 263, 271, 290, 298]
 verified: 2026-12-22
 ---
 # Migrations
@@ -25,6 +25,8 @@ A new table or column needs these edits, all in `tests/JobRadar.Api.Tests/Storag
   `CompiledMigrationCount`. Give it its own table list and a fixed count, or it fails.
 - `DatabaseRollbackFixture.cs`: seed a row that fills every column, or `TheSeedFillsEveryColumn` in
   `DatabaseRollbackScriptTests` fails.
+- A table your migration fills on Up (a starting row or a backfill) goes into `SEEDED_TABLES` in
+  `scripts/db-rollback.sh`, or `DatabaseRollbackScriptTests` fails with "already has N rows".
 
 `MigrateCommandTests` and `HealthEndpointTests` read the build's own migrations and need no edit. All of these need
 Docker. Add a row to the table list in [DATABASE.md](../DATABASE.md).
