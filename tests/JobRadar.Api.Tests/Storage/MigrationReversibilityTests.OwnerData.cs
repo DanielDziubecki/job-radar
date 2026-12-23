@@ -244,6 +244,88 @@ public sealed partial class MigrationReversibilityTests
         Assert.Equal(rowsBefore, await EveryTableRowSnapshotWithSourcesAsync(connectionString));
     }
 
+    // ---- #298 AC3, AC4: AddCvTailoringAttempts backfills committed attempts and drops only its table ----------
+
+    private static readonly string[] CvTailoringAttemptColumns = ["offer_id int8 NO", "upload_id uuid NO", "attempt int4 NO", "reserved_at timestamptz NO"];
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AddCvTailoringAttemptsBackfillsOneRowPerCommittedAttemptAtTheMigrationTimeAndRevertsWithNoDataLost()
+    {
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddApplicationHelperSubmits");
+        Assert.Equal(HelperSubmitsTables, await AllAppTablesAsync(connectionString));
+        await SeedEveryTableBeforeSourceFiltersAsync(connectionString);
+        await ExecuteAsync(connectionString,
+            """INSERT INTO source_filters (name, sentence, criteria, created_at, updated_at) VALUES ('Filter 1', 'Remote', '{"criteria": []}', now(), now());""");
+        await ExecuteAsync(connectionString, "INSERT INTO application_helper_submits (submitted_at) VALUES (now());");
+        // The seed already queued one version with attempts 0; add one counted once and one queued 40 days ago with all 3.
+        await ExecuteAsync(connectionString,
+            "INSERT INTO cv_versions (offer_id, upload_id, status, result_text, evidence, attempts, queued_at) VALUES "
+            + "(1, '00000000-0000-0000-0000-000000000001', 'Ready', 'Fictional result.', '[\"Fictional\"]', 1, now() - interval '2 days'), "
+            + "(1, '00000000-0000-0000-0000-000000000003', 'Failed', NULL, NULL, 3, now() - interval '40 days');");
+        var rowsBefore = await EveryRowButTailoringAttemptsAsync(connectionString);
+        var schemaBefore = await SchemaColumnsAsync(connectionString);
+
+        var before = DateTimeOffset.UtcNow.AddSeconds(-1);
+        await MigrateToAsync(connectionString, "AddCvTailoringAttempts");
+        var after = DateTimeOffset.UtcNow.AddSeconds(1);
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(CvTailoringAttemptColumns, await RowsAsync(connectionString,
+            "SELECT column_name || ' ' || udt_name || ' ' || is_nullable FROM information_schema.columns "
+            + "WHERE table_schema = 'public' AND table_name = 'cv_tailoring_attempts' ORDER BY ordinal_position"));
+        await AssertBackfilledAsync(connectionString, before, after);
+        Assert.Equal(rowsBefore, await EveryRowButTailoringAttemptsAsync(connectionString));
+
+        await MigrateToAsync(connectionString, "AddApplicationHelperSubmits");
+
+        Assert.Equal(HelperSubmitsTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(25, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowButTailoringAttemptsAsync(connectionString));
+
+        before = DateTimeOffset.UtcNow.AddSeconds(-1);
+        await MigrateToAsync(connectionString, "AddCvTailoringAttempts");
+        after = DateTimeOffset.UtcNow.AddSeconds(1);
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        await AssertBackfilledAsync(connectionString, before, after);
+        Assert.Equal(rowsBefore, await EveryRowButTailoringAttemptsAsync(connectionString));
+    }
+
+    /// <summary>One row per committed attempt (1 of the first counted version, 1..3 of the other), all at one migration time.</summary>
+    private static async Task AssertBackfilledAsync(string connectionString, DateTimeOffset before, DateTimeOffset after)
+    {
+        Assert.Equal(
+            ["00000000-0000-0000-0000-000000000001 1", "00000000-0000-0000-0000-000000000003 1", "00000000-0000-0000-0000-000000000003 2", "00000000-0000-0000-0000-000000000003 3"],
+            await RowsAsync(connectionString, "SELECT upload_id::text || ' ' || attempt FROM cv_tailoring_attempts ORDER BY upload_id, attempt"));
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "SELECT min(reserved_at), max(reserved_at), count(*) FILTER (WHERE reserved_at >= @since) FROM cv_tailoring_attempts", connection);
+        command.Parameters.AddWithValue("since", DateTimeOffset.UtcNow.AddDays(-31));
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        var first = new DateTimeOffset(reader.GetDateTime(0), TimeSpan.Zero);
+        Assert.Equal(first, new DateTimeOffset(reader.GetDateTime(1), TimeSpan.Zero));
+        Assert.InRange(first, before, after);
+        Assert.Equal(4L, reader.GetInt64(2));
+    }
+
+    /// <summary>Every column of every row of every table but cv_tailoring_attempts, read from the catalog.</summary>
+    private static async Task<List<string>> EveryRowButTailoringAttemptsAsync(string connectionString)
+    {
+        var tables = await RowsAsync(
+            connectionString,
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' "
+            + "AND table_name NOT IN ('__EFMigrationsHistory', 'cv_tailoring_attempts') ORDER BY table_name");
+        Assert.Equal(HelperSubmitsTables, tables);
+        var rows = await RowsAsync(connectionString, string.Join(" UNION ALL ", tables.Select(t => $"SELECT '{t} ' || to_jsonb(x)::text FROM {t} x")) + " ORDER BY 1");
+        Assert.True(rows.Count > tables.Count, "every table has a seeded row");
+        return rows;
+    }
+
     // ---- #229 AC9, AC10: AddAppSettings adds and drops only app_settings ---------------------------------------
 
     private static readonly string[] AppSettingsColumns = ["id int4 NO", "language varchar NO", "updated_at timestamptz NO"];

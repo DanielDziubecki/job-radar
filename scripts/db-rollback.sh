@@ -11,9 +11,9 @@
 # comparing it with the restored backup. Every write is one transaction, so a failed step changes nothing.
 set -euo pipefail
 
-# Tables a migration fills with a starting row. Only their rows are replaced on restore; any other dropped table
-# must still be empty, or new data would be mixed with the old.
-SEEDED_TABLES=" pipeline_scheduler "
+# Tables a migration fills when it is applied (a starting row, or a backfill from other tables). Only their rows are
+# replaced on restore; any other dropped table must still be empty, or new data would be mixed with the old.
+SEEDED_TABLES=" pipeline_scheduler cv_tailoring_attempts "
 
 # One sort order, encoding and time zone everywhere: files are compared and rows hashed as text.
 export LC_ALL=C PGCLIENTENCODING=UTF8 PGTZ=UTC
