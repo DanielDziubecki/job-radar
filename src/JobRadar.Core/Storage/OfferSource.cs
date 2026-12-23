@@ -353,6 +353,12 @@ public sealed class OfferSource
     public static string CanonicalKind(string kind) =>
         CanonicalKindOrNull(kind) ?? throw new ArgumentException($"The kind must be one of {string.Join(", ", ManagedKinds)}.", nameof(kind));
 
+    /// <summary>
+    /// Whether <paramref name="kind"/> is an older kind (#364): RSS / Atom, justjoin.it or No Fluff Jobs, compared
+    /// case-insensitively. /sources lists and removes such a row but never edits it; a new source is always a board.
+    /// </summary>
+    public static bool IsLegacyKind(string? kind) => CanonicalKindOrNull(kind) is RssKind or JustJoinItKind or NoFluffJobsKind;
+
     private static string? CanonicalKindOrNull(string? kind) =>
         ManagedKinds.FirstOrDefault(k => string.Equals(k, kind, StringComparison.OrdinalIgnoreCase));
 

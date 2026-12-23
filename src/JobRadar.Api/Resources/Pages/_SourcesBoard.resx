@@ -6,7 +6,7 @@
   <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
   <data name="BoardHead" xml:space="preserve"><value>Your sources · &lt;strong&gt;{0}&lt;/strong&gt;</value></data>
   <data name="EmptyTitle" xml:space="preserve"><value>No sources yet.</value></data>
-  <data name="EmptyText" xml:space="preserve"><value>Add a justjoin.it or No Fluff Jobs search below. The daily run reads each enabled source and its status appears here.</value></data>
+  <data name="EmptyText" xml:space="preserve"><value>Add a job board by its address below. The daily run reads each enabled source and its status appears here.</value></data>
   <data name="Enabled" xml:space="preserve"><value>Enabled</value></data>
   <data name="Disabled" xml:space="preserve"><value>Disabled</value></data>
   <data name="LegacyTag" xml:space="preserve"><value>· older source, can't be edited</value></data>

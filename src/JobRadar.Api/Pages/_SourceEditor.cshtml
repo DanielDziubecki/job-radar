@@ -50,6 +50,7 @@
   {
     <input type="hidden" name="Id" value="@source.Id">
   }
+  <input type="hidden" name="Website" value="@OfferSource.BoardKind">
   @if (preview is not null)
   {
     <input type="hidden" name="PendingSetup" value="@Model.PendingSetup">
@@ -75,19 +76,13 @@
       </div>
     }
 
-    <fieldset class="kind" aria-invalid="@(Model.WebsiteError is null ? null : "true")" aria-describedby="@(Model.WebsiteError is null ? null : "website-error")">
-      <legend>@L["Website"]</legend>
-      <div class="kind-options">
-        @foreach (var website in SourcesModel.Websites)
-        {
-          <label><input type="radio" name="Website" value="@website" checked="@(Model.Website == website)" required><span><partial name="_SourceKind" model="website" /></span></label>
-        }
-      </div>
-      @if (Model.WebsiteError is { } websiteError)
-      {
-        <partial name="_SourceFieldError" model='("website", websiteError, (int?)null)' />
-      }
-    </fieldset>
+    @if (Model.WebsiteError is { } websiteError)
+    {
+      <p class="form-error" id="website-error" role="alert">
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 4.5V9M8 11.4v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        <span>@websiteError.Message</span>
+      </p>
+    }
 
     <div class="input-row">
       <label class="input-label" for="name">@L["Name"]</label>
@@ -102,9 +97,12 @@
       }
     </div>
 
-    <div class="input-row address-row">
+    <div class="input-row">
       <label class="input-label" for="address">@L["AddressLabel"]</label>
-      <input class="field input-address" id="address" name="Address" type="url" inputmode="url" maxlength="@SourcesModel.MaxSettingLength" value="@Model.Address" placeholder="@(Model.Address is null ? L["AddressPlaceholder"].Value : null)" aria-invalid="@(Model.AddressError is null ? null : "true")" aria-describedby="@(Model.AddressError is null ? "address-hint" : "address-error")">
+      <div class="address-field">
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M2.5 8h11M8 2.5c1.75 1.6 1.75 9.4 0 11M8 2.5c-1.75 1.6-1.75 9.4 0 11" fill="none" stroke="currentColor" stroke-width="1.25"/></svg>
+        <input class="field input-address" id="address" name="Address" type="url" inputmode="url" maxlength="@SourcesModel.MaxSettingLength" value="@Model.Address" placeholder="@(Model.Address is null ? L["AddressPlaceholder"].Value : null)" aria-invalid="@(Model.AddressError is null ? null : "true")" aria-describedby="@((Model.AddressError is null ? "address-hint" : "address-error") + (Model.WebsiteError is null ? null : " website-error"))">
+      </div>
       @if (Model.AddressError is { } addressError)
       {
         <partial name="_SourceFieldError" model='("address", addressError, (int?)(addressError.Reason == "address_too_long" ? SourcesModel.MaxSettingLength : null))' />
@@ -451,8 +449,7 @@
           <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 7.25v3.5M8 5.25v.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           <p>@L[refusal is not null ? "SetUpAgainHint" : "SetUpHint"]</p>
         </div>
-        <span class="count count-site">@if (reading is not null) { @L["FootCriteria", Count(criteriaCount)] } else if (Model.Editing is not null) { @L["FootEditing"] } else { @L["FootNew"] }</span>
-        <span class="count count-board">@L[refusal is not null || Model.SetupExpired ? "FootNothingSaved" : editingBoard ? "FootBoardEditing" : "FootBoardNew"]</span>
+        <span class="count">@L[refusal is not null || Model.SetupExpired || Model.WebsiteError is not null ? "FootNothingSaved" : editingBoard ? "FootBoardEditing" : "FootBoardNew"]</span>
       }
       <div class="form-actions">
         @if (Model.Editing is not null || reading is not null || preview is not null || refusal is not null)
@@ -461,9 +458,7 @@
         }
         @if (!boardOnly)
         {
-          @* The setup button comes first, so Enter on a Board form starts the setup. *@
           <button class="btn btn-primary btn-setup" type="submit" formaction="/sources?handler=Check" aria-describedby="setup-hint">@if (refusal is not null) {<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13 8a5 5 0 1 1-1.5-3.55M13 2.5v2.5h-2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>} else {<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 8l3.5-2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="8" r="1.25" fill="currentColor"/></svg>}@L[refusal is not null ? "SetUpAgain" : "SetUpBoard"]</button>
-          <button class="btn btn-primary btn-add" type="submit">@L[reading is not null ? "ConfirmSave" : Model.Editing is not null ? "SaveChanges" : "AddSource"]</button>
         }
         else if (preview is not null)
         {
