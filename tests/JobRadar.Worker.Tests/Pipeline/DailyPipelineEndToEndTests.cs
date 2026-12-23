@@ -319,6 +319,62 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         }
     }
 
+    // ---- #271 AC8: an offer already in a digest is re-extracted once its page is read, and not listed again ----
+
+    private const string DetailBoardPlan = """{"method":"JsonApi","boardHost":"board.example.test","listingUrlTemplate":"https://board.example.test/api?page={page}","paging":{"start":1,"step":1,"maxPages":1},"items":{"itemsPath":"$.data","idPath":"$.id","urlPath":"$.url","titlePath":"$.title","contentPath":"$.body"},"searchOptions":[],"detail":{"urlTemplate":"https://board.example.test/offers/{id}","content":{"kind":"JsonPath","value":"$.description"}}}""";
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ABoardOfferListedWithItsListingContentIsReExtractedAfterItsPageIsReadAndNotListedInADigestAgain()
+    {
+        var pageAnswers = false;
+        var pageRequests = 0;
+        Task<string> Fetch(OfferSourceSettings settings, Uri uri, CancellationToken cancellationToken)
+        {
+            if (uri.AbsoluteUri == "https://board.example.test/api?page=1")
+            {
+                return Task.FromResult("""{"data":[{"id":"b1","url":"https://example.test/offers/synthetic-001","title":"Synthetic Engineer 001","body":"Listing snippet synthetic-001"}]}""");
+            }
+
+            Assert.Equal("https://board.example.test/offers/b1", uri.AbsoluteUri);
+            pageRequests++;
+            return pageAnswers
+                ? Task.FromResult("""{"description":"Full page synthetic-001: B2B 200 PLN/h, C#, Azure"}""")
+                : Task.FromException<string>(new SourceFetchFailedException("http_status", 503));
+        }
+
+        var run = await ArrangeAsync(sourceEnabled: false, sourceFactories: [new GenericBoardOfferSourceFactory(Fetch)],
+            lastSettings: new() { ["Ingestion:UserAgent"] = "JobRadarScheduledTest/1.0" });
+        await using var context = PostgresContainerFixture.NewContext(run.Database);
+        var board = await new OfferSourceStore(context).AddAsync("Synthetic detail board", OfferSource.BoardKind, "https://board.example.test/", null, null, DetailBoardPlan, true, CancellationToken.None);
+        var managed = new PipelineRunOptions { IncludeManagedSources = true };
+
+        // Day 1: the page fails; the offer is extracted, ranked and listed with its listing content.
+        var day1 = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), managed, CancellationToken.None);
+        var raw1 = await context.RawOffers.AsNoTracking().SingleAsync(r => r.Source == board.ArchiveKey);
+        Assert.NotNull(raw1.NotFullyReadSince);
+        var offer = await context.Offers.AsNoTracking().SingleAsync(o => o.RawOfferId == raw1.Id);
+        Assert.Equal([offer.Id], await DigestOfferIdsAsync(run.Database, Assert.IsType<long>(day1.DigestId)));
+
+        // Day 2: the page answers; the row is upgraded, re-extracted, and not listed again.
+        pageAnswers = true;
+        var day2 = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), managed, CancellationToken.None);
+
+        Assert.Equal(2, pageRequests);
+        var raw2 = await context.RawOffers.AsNoTracking().SingleAsync(r => r.Source == board.ArchiveKey);
+        Assert.Equal(raw1.Id, raw2.Id);
+        Assert.Null(raw2.NotFullyReadSince);
+        Assert.NotEqual(raw1.ContentHash, raw2.ContentHash);
+        var extraction = await context.OfferExtractions.AsNoTracking().SingleAsync(e => e.RawOfferId == raw2.Id);
+        Assert.Equal(raw2.ContentHash, extraction.ContentHash);
+        Assert.NotEmpty(run.Extraction.CallsFor("Full page synthetic-001"));
+        Assert.Equal(1, await context.DigestItems.AsNoTracking().CountAsync(i => i.OfferId == offer.Id));
+        if (day2.DigestId is long digest2)
+        {
+            Assert.DoesNotContain(offer.Id, await DigestOfferIdsAsync(run.Database, digest2));
+        }
+    }
+
     private static SourceItem ManagedItem(string id) => SourceItem.Fetched(new SourceOffer(id,
         $$"""{"externalId":"{{id}}","url":"https://example.test/offers/{{id}}","content":"Synthetic offer synthetic-{{id}}"}"""));
 

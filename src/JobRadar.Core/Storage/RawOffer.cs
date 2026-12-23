@@ -39,4 +39,10 @@ public sealed class RawOffer
 
     /// <summary>The lowercase SHA-256 hex of the payload, supplied by the caller.</summary>
     public string ContentHash { get; private set; }
+
+    /// <summary>
+    /// When the offer was first stored with its listing content only because its own page wasn't read (UTC), or null
+    /// when it is fully read or its source has no detail part (#271).
+    /// </summary>
+    public DateTimeOffset? NotFullyReadSince { get; internal set; }
 }

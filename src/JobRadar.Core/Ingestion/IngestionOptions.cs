@@ -17,6 +17,25 @@ public sealed class IngestionOptions
 
     /// <summary>The configured sources, keyed by source name (stored as the raw offer's source).</summary>
     public Dictionary<string, OfferSourceOptions> Sources { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The offer pages the daily run opens (<c>Ingestion:OfferPages</c>).</summary>
+    public OfferPagesOptions OfferPages { get; } = new();
+}
+
+/// <summary>Settings under <c>Ingestion:OfferPages</c>.</summary>
+public sealed class OfferPagesOptions
+{
+    /// <summary>The full name of <see cref="MaxPerRun"/>.</summary>
+    public const string MaxPerRunSetting = IngestionOptions.SectionName + ":" + nameof(IngestionOptions.OfferPages) + ":" + nameof(MaxPerRun);
+
+    /// <summary>The largest allowed <see cref="MaxPerRun"/>.</summary>
+    public const int MaxPerRunLimit = 1000;
+
+    /// <summary>
+    /// The most offer pages one run opens over all Board sources with a detail part, 0 to 1000 (0 opens none).
+    /// Defaults to 100: about 10 minutes at the default pacing of 10 requests per minute.
+    /// </summary>
+    public int MaxPerRun { get; set; } = 100;
 }
 
 /// <summary>Settings under <c>Ingestion:Sources:&lt;name&gt;</c>.</summary>
@@ -74,6 +93,11 @@ public sealed class IngestionOptionsValidator(bool fixtureOnly = false) : IValid
         if (string.IsNullOrWhiteSpace(options.UserAgent))
         {
             failures.Add($"{section}:{nameof(IngestionOptions.UserAgent)} must be set to a non-empty user agent.");
+        }
+
+        if (options.OfferPages.MaxPerRun is < 0 or > OfferPagesOptions.MaxPerRunLimit)
+        {
+            failures.Add($"{OfferPagesOptions.MaxPerRunSetting} must be between 0 and {OfferPagesOptions.MaxPerRunLimit} offer pages per run.");
         }
 
         foreach (var (sourceName, source) in options.Sources)

@@ -132,6 +132,7 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             raw.Property(r => r.FetchedAt).HasColumnType("timestamp with time zone");
             raw.Property(r => r.Payload).HasColumnType("text");
             raw.Property(r => r.ContentHash).HasMaxLength(64).IsFixedLength();
+            raw.Property(r => r.NotFullyReadSince).HasColumnType("timestamp with time zone");
             raw.HasIndex(r => new { r.Source, r.ExternalId }).IsUnique();
         });
 

@@ -138,7 +138,17 @@ public sealed class OfferPageResult
     /// <inheritdoc />
     public override string ToString() => Reason ?? "found";
 
-    internal static OfferPageResult Found(string content) => new(content, null);
+    /// <summary>The page's content was read.</summary>
+    public static OfferPageResult Found(string content)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(content);
+        return new(content, null);
+    }
 
-    internal static OfferPageResult Failed(string reason) => new(null, reason);
+    /// <summary>The page couldn't be read, for a fixed reason code.</summary>
+    public static OfferPageResult Failed(string reason)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        return new(null, reason);
+    }
 }

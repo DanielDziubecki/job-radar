@@ -7,7 +7,8 @@ namespace JobRadar.Core.Ingestion;
 
 /// <summary>
 /// Reads a job board from its saved <see cref="ReadPlan"/>, with no model call: every listing page up to the plan's
-/// page limit, stopping at the first page without entries, all through one <see cref="IPublicSourceFetcher"/> per run.
+/// page limit, stopping at the first page without entries, all through one <see cref="IPublicSourceFetcher"/> per source object, which <see cref="ReadPageAsync"/> shares
+/// and <see cref="Dispose"/> disposes.
 /// Each request carries the template's own query plus exactly the plan's search options. A <see cref="ReadMethod.Feed"/>
 /// page is parsed like <see cref="RssOfferSource"/> (same payload, same failures); a <see cref="ReadMethod.JsonApi"/>
 /// page yields an offer per item of the items array, with the payload <c>externalId</c>, <c>url</c> (absolute http(s),
@@ -15,7 +16,7 @@ namespace JobRadar.Core.Ingestion;
 /// <c>entry N</c> and a fixed code; a fetch failure propagates as <see cref="SourceFetchFailedException"/>, and a page
 /// that breaks the contract throws <see cref="InvalidDataException"/> with a fixed message.
 /// </summary>
-public sealed class GenericBoardOfferSource : IOfferSource
+public sealed class GenericBoardOfferSource : IOfferSource, IOfferPageSource, IDisposable
 {
     /// <summary>The item has no usable id at the plan's id path.</summary>
     public const string MissingIdReason = "missing_id";
@@ -25,6 +26,7 @@ public sealed class GenericBoardOfferSource : IOfferSource
 
     private readonly ReadPlan _plan;
     private readonly Func<OfferSourceSettings, IPublicSourceFetcher> _createFetcher;
+    private IPublicSourceFetcher? _fetcher;
 
     internal GenericBoardOfferSource(OfferSourceSettings settings, ReadPlan plan, Func<OfferSourceSettings, IPublicSourceFetcher> createFetcher)
     {
@@ -37,9 +39,23 @@ public sealed class GenericBoardOfferSource : IOfferSource
     public OfferSourceSettings Settings { get; }
 
     /// <inheritdoc />
+    public bool HasDetailPart => _plan.Detail is not null;
+
+    /// <inheritdoc />
+    public Task<OfferPageResult> ReadPageAsync(SourceOffer offer, CancellationToken cancellationToken) =>
+        new BoardOfferPageReader(Fetcher()).ReadAsync(_plan, offer, cancellationToken);
+
+    /// <summary>Disposes the run's fetcher, shared by the listing and the offer pages.</summary>
+    public void Dispose()
+    {
+        _fetcher?.Dispose();
+        _fetcher = null;
+    }
+
+    /// <inheritdoc />
     public async IAsyncEnumerable<SourceItem> FetchAsync([EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        using var fetcher = _createFetcher(Settings);
+        var fetcher = Fetcher();
         var state = new FeedEntries.State();
         if (_plan.Method == ReadMethod.HtmlListing)
         {
@@ -70,6 +86,9 @@ public sealed class GenericBoardOfferSource : IOfferSource
             }
         }
     }
+
+    // One fetcher per source object: the listing and its offer pages share its pacing (the source's RateLimit).
+    private IPublicSourceFetcher Fetcher() => _fetcher ??= _createFetcher(Settings);
 
     /// <summary>
     /// Reads HTML listing pages: by the page token (pages 1.. up to the limit) or by following the next-page link, which
