@@ -150,7 +150,8 @@ Managed sources are fetched by two worker steps, never by anything else:
   deduplication runs as usual, and only canonical offers whose own raw offer is under that key are ranked. Other
   waiting offers stay for the next daily run. **No digest is recorded or delivered.** The cost approval, the LLM limits
   and the polite fetcher apply as in the daily run. The row records the fetch result as a daily run does; a fetch
-  failure records `source_failed` and no later stage runs. While the scheduler is paused, the request ends as a failed
+  failure records the fetcher's reason code (for example `timeout` or `response_too_large`), or `source_failed` when
+  the failure is not the fetcher's, and no later stage runs. While the scheduler is paused, the request ends as a failed
   fetch with reason `scheduler_paused` and nothing is read. A request for a disabled source is cleared without a fetch.
   A run-now never moves `scheduler status`'s last scheduled run start. The row shows offers read, not how many the
   criteria judge dropped.
@@ -166,7 +167,7 @@ Each source row shows one of:
 | **Never fetched** ("Read on the next daily run" when enabled) | No result yet: no scheduled run has fetched it since it was added or its kind, address, filter or criteria changed. |
 | **Last fetch** with a time (UTC) and **N offers read**, N > 0 | The run at that time read the source successfully. N counts the offers it stored as new, updated or unchanged (entries it could not parse are not counted). |
 | **Last fetch** with **0 offers read** | A successful fetch that returned no offers. Not an error, but no evidence that the source works either. |
-| **Last fetch failed**, time, count and **Reason** | The fetch failed at that time. The count is what it stored before failing. The reason is the fixed code `source_failed` (details are never shown or logged, by design), or `scheduler_paused` for a run-now refused while the scheduler was paused. The next daily run tries again. |
+| **Last fetch failed**, time, count and **Reason** | The fetch failed at that time. The count is what it stored before failing. The reason is a fixed code: the fetcher's reason (`timeout`, `response_too_large`, `http_status`, `transport`, …) when the fetch itself failed, else `source_failed` (details are never shown or logged, by design), or `scheduler_paused` for a run-now refused while the scheduler was paused. The next daily run tries again. |
 | **Can't be read any more**, time and **Reason** `board_unreadable` | A board added by its address can't be read: its fetch failed (an HTTP error such as 403 included, first read too), every entry failed to parse, or it read nothing although it read offers before. Its layout probably changed. No offer count is shown, the run and the digest went on without it, and the next daily run tries again. |
 
 A failed source does not stop other sources from being read, but it fails that run's Ingestion stage, so the rest of
@@ -303,6 +304,7 @@ described below as adapter inputs, but configuration is not a supported way to s
 | `Ingestion:Sources:<name>:Technologies` | comma-separated category slugs | none | Optional for `JustJoinIt`, for example `net,python`. |
 | `Ingestion:Sources:<name>:Cities` | comma-separated city names | none | Optional for `JustJoinIt`, for example `Warszawa,Łódź`. |
 | `Ingestion:OfferPages:MaxPerRun` | offer pages per run | `100` | 0 to 1000. The most offer pages one run opens over all Board sources with a detail part; 0 opens none (every new offer is stored not fully read). |
+| `Ingestion:Fetch:MaxResponseBytes` | bytes | `33554432` (32 MiB) | Positive. The largest body one fetched response may have; a larger one fails with `response_too_large`. If No Fluff Jobs or justjoin.it pages fail that way on staging, raise it there (`Ingestion__Fetch__MaxResponseBytes`). |
 
 `<name>` is stored as `raw_offers.source`, so an enabled source's name may be at most 100 characters. No source
 name, enabled or not, may start with `src-` (in any case): that prefix is reserved for the generated archive keys of
@@ -320,9 +322,11 @@ one per source from `PublicSourceFetcherFactory.Create(settings)`. It gives each
 (each page and each redirect hop) starts at least 60/`RateLimit` seconds after that source's previous one. It sends
 `Ingestion:UserAgent`, reaches only http(s) URLs without credentials whose host resolves to public addresses only
 (resolved once per hop, connected only to the vetted address, never through a proxy), follows at most 5 redirects
-under the same rules and gives each hop 30 seconds, body included. A failure is a `SourceFetchFailedException` with
+under the same rules and gives each hop 30 seconds, body included. It reads each body (redirect bodies too) as a
+stream up to `Ingestion:Fetch:MaxResponseBytes`: an announced `Content-Length` above the cap is refused before
+reading, and reading stops as soon as the cap is passed. A failure is a `SourceFetchFailedException` with
 a fixed reason (`non_public`, `bad_scheme`, `credentials`, `timeout`, `redirect_limit`, `http_status` with the
-status number, `transport`), never the URL or the response. Its requests are left out of automatic HTTP tracing;
+status number, `response_too_large`, `transport`), never the URL or the response. Its requests are left out of automatic HTTP tracing;
 its own `ingestion.fetch` span and log carry the source name and outcome only, and `http.client.*` metrics keep no
 host, port or path tags.
 
