@@ -232,15 +232,17 @@ public sealed partial class SourcesModel(
         var filter = Filter ?? string.Empty;
         var website = CanonicalWebsite(Website);
         Validate(name, website, filter);
-        // Only a new filter is checked; its name is proposed from the source's name.
-        FilterChoice = NewFilterChoice;
-        FilterName = string.IsNullOrEmpty(FilterName) ? name : FilterName;
         CheckedFilter = null;
         Criteria = null;
         if (website == OfferSource.BoardKind)
         {
+            // A board is set up with the chosen filter: a saved one, a new one or none.
             return await CheckBoardAsync(name, filter, cancellationToken);
         }
+
+        // Only a new filter is checked; its name is proposed from the source's name.
+        FilterChoice = NewFilterChoice;
+        FilterName = string.IsNullOrEmpty(FilterName) ? name : FilterName;
 
         FilterError ??= filter.Length == 0 ? new("empty_sentence", localizer["EmptySentence"], 0) : null;
 
@@ -312,12 +314,7 @@ public sealed partial class SourcesModel(
         }
         else if (FilterChoice == NewFilterChoice)
         {
-            // An empty name field takes the proposed name, the source's name; only a typed blank name is refused.
-            filterName = string.IsNullOrEmpty(FilterName) ? name : FilterName;
-            FilterNameError = string.IsNullOrEmpty(FilterName) ? null
-                : string.IsNullOrWhiteSpace(FilterName) ? new("blank_filter_name", localizer["BlankFilterName"], FilterName.Length)
-                : FilterName.Length > SourceFilter.MaxNameLength ? new("filter_name_too_long", localizer["FilterNameTooLong", Number(SourceFilter.MaxNameLength)], FilterName.Length)
-                : null;
+            filterName = ValidateNewFilterName(name);
             FilterError ??= filter.Length == 0 ? new("empty_sentence", localizer["EmptySentence"], 0) : null;
             confirmed = FilterError is null ? ConfirmedCriteria(filter) : null;
         }
@@ -410,6 +407,26 @@ public sealed partial class SourcesModel(
             : address.Length > MaxSettingLength ? new("address_too_long", localizer["AddressTooLong", Number(MaxSettingLength)], address.Length)
             : !Uri.TryCreate(address, UriKind.Absolute, out var parsed) || (parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps)
                 ? new("address_not_http", localizer["AddressNotHttp"], address.Length) : null;
+        var choice = ResolveChoice(filter);
+        SourceFilterListing? picked = null;
+        string? newFilterName = null;
+        if (choice is { } savedFilterId)
+        {
+            // A saved filter: its own sentence and criteria; the textarea is not used and no model is called.
+            FilterError = null;
+            picked = await _filters.FindAsync(savedFilterId, cancellationToken);
+            FilterChoiceError = picked is null ? new("unknown_filter", localizer["UnknownFilter"], 0) : null;
+        }
+        else if (FilterChoice == NewFilterChoice)
+        {
+            newFilterName = ValidateNewFilterName(name);
+            FilterError ??= filter.Length == 0 ? new("empty_sentence", localizer["EmptySentence"], 0) : null;
+        }
+        else
+        {
+            FilterError = null;
+        }
+
         if ((AddressError ?? RejectedError()) is { } error)
         {
             LogCheckRejected(logger, error.Reason, name.Length, (Website ?? string.Empty).Length, filter.Length);
@@ -419,9 +436,15 @@ public sealed partial class SourcesModel(
 
         var uri = new Uri(address, UriKind.Absolute);
         SourceCriteria criteria;
-        if (filter.Length == 0)
+        if (picked is not null)
+        {
+            criteria = SourceCriteria.FromJson(picked.Filter.Criteria);
+            filter = picked.Filter.Sentence;
+        }
+        else if (newFilterName is null)
         {
             criteria = new SourceCriteria([]);
+            filter = string.Empty;
         }
         else
         {
@@ -456,6 +479,8 @@ public sealed partial class SourcesModel(
         {
             FieldChecks = testRead.FieldChecks,
             OfferPages = testRead.OfferPages,
+            FilterId = picked?.Filter.Id,
+            NewFilterName = newFilterName,
         };
         PendingSetup = pendingSetups.Add(Preview);
         Address = address;
@@ -476,6 +501,12 @@ public sealed partial class SourcesModel(
         }
 
         Validate(name, OfferSource.BoardKind, pending.Filter);
+        if (pending.FilterId is { } pickedId && await _filters.FindAsync(pickedId, cancellationToken) is null)
+        {
+            // The saved filter was removed after the check: nothing is saved.
+            FilterChoiceError = new("unknown_filter", localizer["UnknownFilter"], 0);
+        }
+
         RunNowError = RunNow && !Enabled ? new("run_now_disabled", localizer["RunNowDisabled"], 0) : null;
         if (RejectedError() is { } error)
         {
@@ -491,18 +522,29 @@ public sealed partial class SourcesModel(
         var savedCriteria = savedFilter is null ? null : pending.Criteria.ToJson();
         var plan = pending.Plan.ToJson();
         long savedId;
-        if (Id is { } id)
+        long? filterId = pending.FilterId;
+        await using (var transaction = await context.Database.BeginTransactionAsync(cancellationToken))
         {
-            if (!await _store.EditAsync(id, name, OfferSource.BoardKind, pending.Address, savedFilter, savedCriteria, plan, Enabled, cancellationToken))
+            if (pending.NewFilterName is { } newFilterName && savedCriteria is not null)
             {
-                return NotFound();
+                filterId = (await _filters.AddAsync(newFilterName, pending.Filter, savedCriteria, cancellationToken)).Id;
             }
 
-            savedId = id;
-        }
-        else
-        {
-            savedId = (await _store.AddAsync(name, OfferSource.BoardKind, pending.Address, savedFilter, savedCriteria, plan, Enabled, cancellationToken)).Id;
+            if (Id is { } id)
+            {
+                if (!await _store.EditAsync(id, name, OfferSource.BoardKind, pending.Address, savedFilter, savedCriteria, plan, filterId, Enabled, cancellationToken))
+                {
+                    return NotFound();
+                }
+
+                savedId = id;
+            }
+            else
+            {
+                savedId = (await _store.AddAsync(name, OfferSource.BoardKind, pending.Address, savedFilter, savedCriteria, plan, filterId, Enabled, cancellationToken)).Id;
+            }
+
+            await transaction.CommitAsync(cancellationToken);
         }
 
         pendingSetups.Remove(pendingId);
@@ -672,6 +714,19 @@ public sealed partial class SourcesModel(
         AllowanceRefusal = refusal;
         LogCheckRefused(logger, refusal, name.Length, filter.Length);
         return true;
+    }
+
+    /// <summary>
+    /// The name a new filter is saved under: an empty name field takes the proposed name, the source's name; only a typed
+    /// blank or too long name is refused (<see cref="FilterNameError"/>).
+    /// </summary>
+    private string ValidateNewFilterName(string name)
+    {
+        FilterNameError = string.IsNullOrEmpty(FilterName) ? null
+            : string.IsNullOrWhiteSpace(FilterName) ? new("blank_filter_name", localizer["BlankFilterName"], FilterName.Length)
+            : FilterName.Length > SourceFilter.MaxNameLength ? new("filter_name_too_long", localizer["FilterNameTooLong", Number(SourceFilter.MaxNameLength)], FilterName.Length)
+            : null;
+        return string.IsNullOrEmpty(FilterName) ? name : FilterName;
     }
 
     private static bool IsBoard(string kind) => Websites.Contains(kind, StringComparer.Ordinal);
