@@ -59,6 +59,7 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
     public async Task TheOwnerOpensTheApplicationPageAndSeesTheOfferAndAnUntickedCoverLetterForm()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
         await SeedMaterialAsync(db);
         using var chat = Answering();
@@ -79,6 +80,12 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
         Assert.Contains("<input type=\"checkbox\" id=\"cover\" name=\"CoverLetter\" value=\"true\">", form.Value, StringComparison.Ordinal);
         Assert.Contains("<button class=\"btn btn-primary\" type=\"submit\">Prepare application</button>", form.Value, StringComparison.Ordinal);
         Assert.DoesNotContain("class=\"helper\"", page, StringComparison.Ordinal);
+        foreach (var english in new[] { "</span>Application · Not prepared yet</p>", "<span class=\"tick-text\">Also write a cover letter</span>", "Takes a few seconds · nothing is sent or stored", "← Latest digest</a>" })
+        {
+            Assert.Contains(english, page, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("id=\"usage-title\">How it's built</span>", WebUtility.HtmlDecode(page), StringComparison.Ordinal);
         Assert.Empty(chat.Calls);
     }
 
@@ -89,6 +96,7 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
     public async Task ATickedSubmitShowsFitTalkingPointsAndCoverLetterEachClaimWithItsLabelledSources()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
         await SeedMaterialAsync(db);
         using var chat = Answering();
@@ -113,6 +121,11 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
         }
 
         Assert.Contains("name=\"CoverLetter\" value=\"true\" checked>", page, StringComparison.Ordinal);
+        foreach (var english in new[] { "</span>Fit summary <span class=\"part-count\">1 claim</span>", "</span>Talking points <span class=\"part-count\">1 point</span>", "</span>Cover letter <span class=\"part-count\">1 sentence</span>", "type=\"submit\">Prepare again</button>", "</span>Application · Prepared</p>" })
+        {
+            Assert.Contains(english, page, StringComparison.Ordinal);
+        }
+
         var call = Assert.Single(chat.Calls);
         Assert.True(JsonNode.Parse(UserMessage(call))!["include_cover_letter"]!.GetValue<bool>());
     }
@@ -124,6 +137,7 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
     public async Task AnUntickedSubmitAsksForNoLetterAndShowsOnlyTheFitSummaryAndTalkingPoints()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
         await SeedMaterialAsync(db);
         using var chat = Answering();
@@ -152,6 +166,7 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
     public async Task ClaimsTheValidatorRemovesAreNotShownAndThePageSaysHowManyWereRemoved()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
         await SeedMaterialAsync(db);
         using var chat = Answering(withUngrounded: true);
@@ -177,6 +192,7 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
     public async Task WithTheGuardClosedGetAndPostShowTheLockedStateWith503And403AndNoModelIsCalled()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
         await SeedMaterialAsync(db);
         using var chat = Answering();
@@ -194,6 +210,7 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
         Assert.Equal(HttpStatusCode.Forbidden, post.StatusCode);
         foreach (var page in new[] { await get.Content.ReadAsStringAsync(), await post.Content.ReadAsStringAsync() })
         {
+            Assert.Equal(LockedHeadline, En("LockedHeadline"));
             Assert.Contains(LockedHeadline, page, StringComparison.Ordinal);
             Assert.DoesNotContain("<form class=\"prepare\"", page, StringComparison.Ordinal);
             Assert.DoesNotContain("class=\"claim\"", page, StringComparison.Ordinal);
@@ -213,6 +230,7 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
     public async Task WithNoMaterialStoredASubmitSaysNotEnoughMaterialAndLinksToTheMaterialPage()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
         using var chat = Answering();
         await using var google = new FakeGoogle();
@@ -224,6 +242,7 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
         var page = await post.Content.ReadAsStringAsync();
 
         Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+        Assert.Equal(NotEnoughMaterial, En("NotEnoughMaterialHeadline"));
         Assert.Contains(NotEnoughMaterial, page, StringComparison.Ordinal);
         Assert.Contains("<a class=\"btn btn-primary\" href=\"/material\">Add material</a>", page, StringComparison.Ordinal);
         Assert.DoesNotContain("class=\"part ", page, StringComparison.Ordinal);
@@ -238,6 +257,7 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
     public async Task AnUnknownOfferIdAnswers404OnGetAndPostWithoutCallingTheModel()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
         await SeedMaterialAsync(db);
         using var chat = Answering();
@@ -263,6 +283,7 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
     public async Task AnAnonymousRequestIsSentToSignInAndANonOwnerIsDeniedWithoutCallingTheModel()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, "en");
         var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
         await SeedMaterialAsync(db);
         using var chat = Answering();
@@ -293,11 +314,14 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
 
     // ---- AC10: nothing can be sent from the page, and no claim or chunk text reaches logs or spans -----------------
 
-    [Fact]
+    [Theory]
+    [InlineData("en")]
+    [InlineData("pl")]
     [Trait("Category", "Integration")]
-    public async Task AnAnsweredPageHasNoSendActionAndItsLogsAndSpansCarryNoClaimOrChunkText()
+    public async Task AnAnsweredPageHasNoSendActionAndItsLogsAndSpansCarryNoClaimOrChunkText(string language)
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await ProfileTexts.StoreLanguageAsync(db, language);
         var chunkCanary = TelemetryCanary.Create();
         var claimCanary = TelemetryCanary.Create();
         var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
@@ -388,7 +412,7 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
     private static string UserMessage(FakeChatCall call) =>
         string.Join('\n', call.Messages.Where(m => m.Role == ChatRole.User).Select(m => m.Text));
 
-    private static async Task<long> SeedOfferAsync(string db, string title)
+    private static async Task<long> SeedOfferAsync(string db, string title, string? company = "Fictional Northwind", IReadOnlyList<SalaryRange>? salaries = null)
     {
         await using var context = PostgresContainerFixture.NewContext(db);
         var payload = new JsonObject { ["content"] = $"Fictional offer description for {title}." }.ToJsonString();
@@ -398,8 +422,9 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
         await context.SaveChangesAsync();
         var offer = new Offer(title, $"https://jobs.example.test/offers/{Guid.NewGuid():N}", raw.Id)
         {
-            Company = "Fictional Northwind",
+            Company = company,
             RequiredSkills = ["LangGraph"],
+            SalaryRanges = [.. salaries ?? []],
         };
         context.Offers.Add(offer);
         await context.SaveChangesAsync();

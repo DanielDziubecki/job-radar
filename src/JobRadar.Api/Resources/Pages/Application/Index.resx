@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Title" xml:space="preserve"><value>Prepare application</value></data>
+  <data name="BackToDigest" xml:space="preserve"><value>← Latest digest</value></data>
+  <data name="EyebrowLocked" xml:space="preserve"><value>Application · Not available</value></data>
+  <data name="EyebrowPrepared" xml:space="preserve"><value>Application · Prepared</value></data>
+  <data name="EyebrowNotEnough" xml:space="preserve"><value>Application · Not enough material</value></data>
+  <data name="EyebrowForm" xml:space="preserve"><value>Application · Not prepared yet</value></data>
+  <data name="LockedHeadline" xml:space="preserve"><value>The application helper is not available in this environment.</value></data>
+  <data name="LockedLead" xml:space="preserve"><value>It reads your CV, projects and notes, and private data is read only in local Development or in opted-in staging.</value></data>
+  <data name="LockedPanelLabel" xml:space="preserve"><value>Fit summary, talking points, cover letter</value></data>
+  <data name="LockedTitle" xml:space="preserve"><value>Nothing prepared here.</value></data>
+  <data name="LockedText" xml:space="preserve"><value>The page did not read your material and called no model, so it shows no claims and no sources, and a submit from here is refused. Open this offer where private data is enabled.</value></data>
+  <data name="LockedBox" xml:space="preserve"><value>Material not read · nothing generated</value></data>
+  <data name="BackButton" xml:space="preserve"><value>Back to the digest</value></data>
+  <data name="WhyLocked" xml:space="preserve"><value>Why it's locked</value></data>
+  <data name="FactWhereTerm" xml:space="preserve"><value>Where it opens</value></data>
+  <data name="FactWhere" xml:space="preserve"><value>Local Development, and staging when it is opted in.</value></data>
+  <data name="FactProductionTerm" xml:space="preserve"><value>Production</value></data>
+  <data name="FactProduction" xml:space="preserve"><value>Stays locked until private data is encrypted at rest.</value></data>
+  <data name="Lead" xml:space="preserve"><value>A fit summary and talking points for this offer, built only from your CV, projects and notes. Every claim shows the passage it rests on.</value></data>
+  <data name="CoverLetterTick" xml:space="preserve"><value>Also write a cover letter</value></data>
+  <data name="CoverLetterHint" xml:space="preserve"><value>A short letter, sentence by sentence, each with its sources.</value></data>
+  <data name="PrepareButton" xml:space="preserve"><value>Prepare application</value></data>
+  <data name="PrepareAgainButton" xml:space="preserve"><value>Prepare again</value></data>
+  <data name="FootFirst" xml:space="preserve"><value>Takes a few seconds</value></data>
+  <data name="FootAgain" xml:space="preserve"><value>Each submit writes a fresh answer</value></data>
+  <data name="FootNothingSent" xml:space="preserve"><value>nothing is sent or stored</value></data>
+  <data name="NothingToCite" xml:space="preserve"><value>Nothing to cite</value></data>
+  <data name="NotEnoughMaterialHeadline" xml:space="preserve"><value>Not enough material for this offer.</value></data>
+  <data name="NotEnoughText" xml:space="preserve"><value>The helper found nothing in your CV, projects or notes it could cite for this role, so it wrote nothing rather than guess. Add a project or a note about the work this offer asks for, then prepare again.</value></data>
+  <data name="AddMaterial" xml:space="preserve"><value>Add material</value></data>
+  <data name="CheckCv" xml:space="preserve"><value>Check your CV</value></data>
+  <data name="YourApplication" xml:space="preserve"><value>Your application</value></data>
+  <data name="Removed_Zero" xml:space="preserve"><value>{0} claims removed:</value></data>
+  <data name="Removed_One" xml:space="preserve"><value>{0} claim removed:</value></data>
+  <data name="Removed_Few" xml:space="preserve"><value>{0} claims removed:</value></data>
+  <data name="Removed_Many" xml:space="preserve"><value>{0} claims removed:</value></data>
+  <data name="RemovedReason" xml:space="preserve"><value>no matching source</value></data>
+  <data name="FitSummary" xml:space="preserve"><value>Fit summary</value></data>
+  <data name="TalkingPoints" xml:space="preserve"><value>Talking points</value></data>
+  <data name="CoverLetter" xml:space="preserve"><value>Cover letter</value></data>
+  <data name="Claims_Zero" xml:space="preserve"><value>{0} claims</value></data>
+  <data name="Claims_One" xml:space="preserve"><value>{0} claim</value></data>
+  <data name="Claims_Few" xml:space="preserve"><value>{0} claims</value></data>
+  <data name="Claims_Many" xml:space="preserve"><value>{0} claims</value></data>
+  <data name="Points_Zero" xml:space="preserve"><value>{0} points</value></data>
+  <data name="Points_One" xml:space="preserve"><value>{0} point</value></data>
+  <data name="Points_Few" xml:space="preserve"><value>{0} points</value></data>
+  <data name="Points_Many" xml:space="preserve"><value>{0} points</value></data>
+  <data name="Sentences_Zero" xml:space="preserve"><value>{0} sentences</value></data>
+  <data name="Sentences_One" xml:space="preserve"><value>{0} sentence</value></data>
+  <data name="Sentences_Few" xml:space="preserve"><value>{0} sentences</value></data>
+  <data name="Sentences_Many" xml:space="preserve"><value>{0} sentences</value></data>
+  <data name="LetterNote" xml:space="preserve"><value>A draft for you to edit and send yourself. Job Radar sends nothing.</value></data>
+  <data name="Sources" xml:space="preserve"><value>Sources</value></data>
+  <data name="WhyEmpty" xml:space="preserve"><value>Why it's empty</value></data>
+  <data name="HowBuilt" xml:space="preserve"><value>How it's built</value></data>
+  <data name="FactNoGuessTerm" xml:space="preserve"><value>No guess</value></data>
+  <data name="FactNoGuess" xml:space="preserve"><value>Every claim must cite your own material. With nothing to cite, the page shows &lt;strong&gt;no claims&lt;/strong&gt;.</value></data>
+  <data name="FactGoodMaterialTerm" xml:space="preserve"><value>Good material</value></data>
+  <data name="FactGoodMaterial" xml:space="preserve"><value>The problem, &lt;strong&gt;your&lt;/strong&gt; part, the stack, and a result you can stand behind.</value></data>
+  <data name="FactSourcesTerm" xml:space="preserve"><value>Sources</value></data>
+  <data name="FactSources" xml:space="preserve"><value>Only &lt;strong&gt;your&lt;/strong&gt; CV, projects and notes. Open a source to read the passage it cites.</value></data>
+  <data name="FactCheckedTerm" xml:space="preserve"><value>Checked</value></data>
+  <data name="FactChecked" xml:space="preserve"><value>A claim without a matching source is &lt;strong&gt;removed&lt;/strong&gt;; the page says how many.</value></data>
+  <data name="FactNothingSentTerm" xml:space="preserve"><value>Nothing sent</value></data>
+  <data name="FactNothingSent" xml:space="preserve"><value>No email, no recruiter contact. Copy what you want to use.</value></data>
+  <data name="FactPrivacyTerm" xml:space="preserve"><value>Privacy</value></data>
+  <data name="FactPrivacy" xml:space="preserve"><value>Not stored, and never written to logs or traces.</value></data>
+</root>
