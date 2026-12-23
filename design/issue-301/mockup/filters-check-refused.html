@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sentence check not approved · Filters · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="filters.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, home">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Main">
+        <a href="/digests/latest">Latest</a>
+        <a href="/digests">Archive</a>
+        <a href="/profile">Profile</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Material</a>
+        <a href="/sources">Sources</a>
+        <a href="/filters" aria-current="page">Filters</a>
+        <a href="/ask">Ask</a>
+      </nav>
+      <div class="tools">
+        <form class="lang" method="post" action="/language" aria-label="Language">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <input type="hidden" name="returnUrl" value="/filters">
+          <button type="submit" name="language" value="pl" lang="pl" aria-pressed="false" title="Polski">PL<span class="visually-hidden"> Polski</span></button>
+          <button type="submit" name="language" value="en" lang="en" aria-pressed="true" title="English">EN<span class="visually-hidden"> English</span></button>
+        </form>
+        <div class="session">
+          <span class="who" title="Signed in as">owner.demo@example.test</span>
+          <form method="post" action="/signout">
+            <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+            <button class="btn btn-quiet" type="submit">Sign out</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>Filters · not checked</p>
+        <h1>One sentence, <em>many sources.</em></h1>
+        <p class="lead">Every saved filter and the sources that use it. New filters are made on <a href="/sources">Sources</a>.</p>
+
+        <div class="notice notice-allowance" role="status">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle class="ring" cx="12" cy="12" r="10.5" fill="none" stroke-width="1.25"/><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2.5"/><rect x="9.5" y="9.5" width="5" height="5" fill="currentColor"/></svg>
+          <div>
+            <p class="notice-label">Monthly allowance · limit reached</p>
+            <p><strong>The monthly limit for filter checks is reached.</strong></p>
+            <p class="then">The radar didn’t read the new sentence, so there is nothing to confirm. The filter and its 2 sources are unchanged.</p>
+            <ul class="receipt" aria-label="What happened">
+              <li>No model call</li>
+              <li>Not counted</li>
+              <li>Nothing saved</li>
+            </ul>
+          </div>
+        </div>
+
+        <section class="board" aria-labelledby="board-title">
+          <h2 class="board-head" id="board-title">Your filters · <strong>2</strong></h2>
+          <ul class="filters">
+
+            <li class="filter filter-editing" id="edit">
+              <div class="filter-top"><span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>2 sources</span></div>
+              <h3 class="filter-name">Fictional remote B2B</h3>
+
+              <form class="sentence" method="post" action="/filters?handler=CheckSentence">
+                <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                <input type="hidden" name="Id" value="1">
+                <label class="input-label" for="Sentence">Filter sentence</label>
+                <p class="was">Now: <q>remote only, B2B from 100 PLN/h, no pure frontend</q></p>
+                <textarea class="field input-filter" id="Sentence" name="Sentence" rows="3" maxlength="2000" required aria-describedby="refused-note">remote or hybrid in Kraków, B2B from 120 PLN/h, .NET backend, ideally with some AI work and no weekend on-call duty</textarea>
+                <p class="refused-note" id="refused-note">Your sentence is kept here. Check it again when the allowance opens.</p>
+                <div class="check-row">
+                  <button class="btn btn-quiet" type="submit"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 3v2.5h-2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>Check again</button>
+                  <a class="btn btn-quiet" href="/filters">Cancel</a>
+                </div>
+              </form>
+
+              <div class="used-by">
+                <span class="used-label" id="used-1">Used by</span>
+                <ul class="used-list" aria-labelledby="used-1">
+                  <li>Fictional JJIT, backend remote and in Kraków</li>
+                  <li>Fictional NFJ</li>
+                </ul>
+              </div>
+            </li>
+
+            <li class="filter">
+              <div class="filter-top"><span class="state"><span class="dot" aria-hidden="true"></span>Unused</span></div>
+              <h3 class="filter-name">Fictional unused</h3>
+              <p class="filter-quote">Warsaw hybrid, employment contract, .NET and Azure</p>
+              <ul class="chips" aria-label="Confirmed criteria">
+                <li class="chip">Warsaw, hybrid</li>
+                <li class="chip">Employment contract</li>
+                <li class="chip">.NET and Azure</li>
+              </ul>
+              <div class="used-by used-none">
+                <span class="used-label">Used by</span>
+                <p>No source uses this filter.</p>
+              </div>
+              <div class="filter-actions">
+                <a class="link-btn" href="/filters?edit=3#edit" aria-label="Change sentence of filter: Fictional unused"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 4.5h11M2.5 8h7M2.5 11.5h5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>Change sentence</a>
+                <a class="link-btn" href="/filters?rename=3#rename" aria-label="Rename filter: Fictional unused"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Rename</a>
+              </div>
+            </li>
+          </ul>
+        </section>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/><line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/><circle class="blip" cx="24" cy="24" r="2.5"/></svg>
+          <span class="panel-label" id="usage-title">How a filter works</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Filter</dt><dd>Your sentence and the criteria confirmed from it, saved once and shared by many sources.</dd></div>
+          <div><dt>Changing it</dt><dd>First you <strong>check</strong> what the radar read, then you confirm. The new criteria go to <strong>every source</strong> that uses the filter.</dd></div>
+          <div><dt>Allowance</dt><dd>A check is one model call, and each source's board fields is one more. All of them count toward the <strong>monthly allowance</strong>, even a call that fails.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · private, one owner</div>
+  </footer>
+</body>
+</html>
