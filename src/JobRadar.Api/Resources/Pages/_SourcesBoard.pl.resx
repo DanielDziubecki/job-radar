@@ -38,4 +38,19 @@
   <data name="RemoveAria" xml:space="preserve"><value>Usuń źródło: {0}</value></data>
   <data name="RunNow" xml:space="preserve"><value>Ponów</value></data>
   <data name="RunNowAria" xml:space="preserve"><value>Ponów źródło: {0}</value></data>
+  <data name="StageIngestion" xml:space="preserve"><value>Pobieranie</value></data>
+  <data name="StageListing" xml:space="preserve"><value>Strony listy</value></data>
+  <data name="StageOfferPages" xml:space="preserve"><value>Strony ofert</value></data>
+  <data name="StageProcessing" xml:space="preserve"><value>Przetwarzanie</value></data>
+  <data name="PagesOfTotal" xml:space="preserve"><value>strony: &lt;strong&gt;{0} / {1}&lt;/strong&gt;</value></data>
+  <data name="Pages" xml:space="preserve"><value>strony: &lt;strong&gt;{0}&lt;/strong&gt;</value></data>
+  <data name="Offers" xml:space="preserve"><value>oferty: &lt;strong&gt;{0}&lt;/strong&gt;</value></data>
+  <data name="RunningFor" xml:space="preserve"><value>Trwa od &lt;strong&gt;{0}&lt;/strong&gt;</value></data>
+  <data name="ElapsedUnderMinute" xml:space="preserve"><value>&lt;1 min</value></data>
+  <data name="ElapsedMinutes" xml:space="preserve"><value>{0} min</value></data>
+  <data name="ElapsedHours" xml:space="preserve"><value>{0} godz. {1} min</value></data>
+  <data name="LastUpdate" xml:space="preserve"><value>Ostatnia aktualizacja</value></data>
+  <data name="NoProgressSince" xml:space="preserve"><value>Brak postępu od</value></data>
+  <data name="PagesScanned" xml:space="preserve"><value>zeskanowane strony: &lt;strong&gt;{0}&lt;/strong&gt;</value></data>
+  <data name="OffersSaved" xml:space="preserve"><value>zapisane oferty: &lt;strong&gt;{0}&lt;/strong&gt;</value></data>
 </root>
