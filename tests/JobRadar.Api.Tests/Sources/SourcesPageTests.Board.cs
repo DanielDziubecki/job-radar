@@ -70,7 +70,7 @@ public sealed partial class SourcesPageTests
     }
 
     [Fact]
-    public async Task ANewSourceDefaultsToTheJobBoardWithThePrimarySetupButtonInTheFormActionsOutsideTheNewFilter()
+    public async Task ANewSourceIsAJobBoardWithThePrimarySetupButtonInTheFormActionsOutsideTheNewFilter()
     {
         var db = await EnglishDatabaseAsync();
         await using var google = new FakeGoogle();
@@ -80,7 +80,8 @@ public sealed partial class SourcesPageTests
         using var response = await browser.GetAsync("/sources");
 
         var form = EditorForm(await response.Content.ReadAsStringAsync());
-        Assert.Equal(["Board"], CheckedWebsites().Matches(form).Select(m => m.Groups["value"].Value));
+        Assert.Contains("<input type=\"hidden\" name=\"Website\" value=\"Board\">", form, StringComparison.Ordinal);
+        Assert.Empty(WebsiteRadios().Matches(form));
         var setup = Assert.Single(PrimaryButtons().Matches(FormActions(form)), m => m.Value.Contains("btn-setup", StringComparison.Ordinal)).Value;
         Assert.Contains("type=\"submit\"", setup, StringComparison.Ordinal);
         Assert.Contains("formaction=\"/sources?handler=Check\"", setup, StringComparison.Ordinal);
@@ -757,7 +758,4 @@ public sealed partial class SourcesPageTests
 
     [GeneratedRegex("<button class=\"btn btn-primary[^\"]*\"[^>]*>.*?</button>", RegexOptions.Singleline)]
     private static partial Regex PrimaryButtons();
-
-    [GeneratedRegex("<input type=\"radio\" name=\"Website\" value=\"(?<value>[^\"]+)\" checked=\"checked\"")]
-    private static partial Regex CheckedWebsites();
 }
