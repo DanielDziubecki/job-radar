@@ -106,8 +106,21 @@ public sealed partial class SourcesModel(
     public SourceInputError? FilterNameError { get; private set; }
     public bool Rejected => (NameError ?? WebsiteError ?? FilterChoiceError ?? FilterNameError ?? FilterError ?? RunNowError ?? AddressError) is not null;
 
-    /// <summary>Whether some row waits for its requested run, so the page script refreshes the list (?handler=Board).</summary>
-    public bool RunPending => Sources.Any(s => s.RunRequestedAt is not null);
+    /// <summary>How long a run may go without a progress update before its row is flagged as stalled (#370).</summary>
+    public static TimeSpan StaleProgressAfter { get; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>Whether some row waits for its requested run or has a run in progress, so the page script refreshes the list (?handler=Board).</summary>
+    public bool RunPending => Sources.Any(s => s.RunRequestedAt is not null || s.RunStage is not null);
+
+    /// <summary>The current UTC time the board measures elapsed time and staleness against.</summary>
+    public DateTimeOffset Now => timeProvider.GetUtcNow();
+
+    /// <summary>Whether <paramref name="source"/> has a run in progress whose last progress update is older than <see cref="StaleProgressAfter"/>.</summary>
+    public bool IsStalled(OfferSource source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        return source.RunStage is not null && source.ProgressUpdatedAt is { } updated && Now - updated > StaleProgressAfter;
+    }
 
     public sealed record SourceInputError(string Reason, string Message, int Length);
 
