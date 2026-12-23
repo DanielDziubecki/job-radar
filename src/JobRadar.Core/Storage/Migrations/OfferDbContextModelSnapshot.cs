@@ -647,6 +647,10 @@ namespace JobRadar.Core.Storage.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("offers_read");
 
+                    b.Property<string>("ReadPlan")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("read_plan");
+
                     b.Property<DateTimeOffset?>("RunRequestedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("run_requested_at");

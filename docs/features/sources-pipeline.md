@@ -3,7 +3,7 @@ area: sources-pipeline
 code: [src/JobRadar.Core/Ingestion, src/JobRadar.Core/Pipeline/DailyPipeline.cs, src/JobRadar.Worker/Pipeline, src/JobRadar.Worker/RunPipelineCommand.cs, src/JobRadar.Core/Storage/OfferSourceStore.cs, src/JobRadar.Api/Pages/Sources.cshtml.cs]
 tests: [tests/JobRadar.Worker.Tests/Pipeline/SourcesRoundTripTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunPipelineCommandTests.cs, tests/JobRadar.Worker.Tests/Pipeline/SchedulerGateTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunNowServiceTests.cs]
 docs: [docs/INGESTION.md, docs/DATABASE.md, docs/runbooks/railway.md]
-tickets: [72, 163, 168, 169, 170, 234, 240, 243, 246, 247, 261, 262]
+tickets: [72, 163, 168, 169, 170, 234, 240, 243, 246, 247, 261, 262, 263]
 verified: 2026-12-22
 ---
 # Sources and the daily pipeline
@@ -16,7 +16,7 @@ manages the sources on `/sources`: a website (justjoin.it or No Fluff Jobs), a n
 ## How to get there
 - Stages in order: `DailyPipeline.cs`. The schedule: `PipelineHostedService.cs`. 'Run now': `RunNowService.cs` (`ManagedSourceKey`). A manual run: `RunPipelineCommand.cs`.
 - One adapter per kind in `src/JobRadar.Core/Ingestion`. Every HTTP adapter fetches through `PublicSourceFetcher`. A board added by address runs a saved `ReadPlan`
-  (host-bound URLs) in `GenericBoardOfferSource`, sharing `FeedEntries` (`RssOfferSource.cs`); HTML via sandboxed `HtmlSelectors`. Tests: `ReadPlanJsonTests`, `GenericBoardOfferSourceTests`, `GenericBoardHtmlListingTests`, `HtmlSelectorsTests`.
+  (host-bound URLs) in `GenericBoardOfferSource`, sharing `FeedEntries` (`RssOfferSource.cs`); HTML via sandboxed `HtmlSelectors`; it is a managed `Board` source, plan in `offer_sources.read_plan`, built by `GenericBoardOfferSourceFactory`. Tests: `ReadPlanJsonTests`, `GenericBoardOfferSourceTests`, `GenericBoardHtmlListingTests`, `HtmlSelectorsTests`.
 - A filter becomes `SourceCriteria` through `SourceFilterParser` (`source-filter` step, ZDR; `ParseWithoutBoardFieldsAsync` offers no board fields); `BoardFieldsStep` (`board-fields` prompt) adds a board's fields by id, never changes criteria, falls back with a fixed code. Tests: `SourceFilterParserTests`, `BoardFieldsStepTests`.
 - `ExtractionJob` asks `ICriteriaJudge` (`src/JobRadar.Core/Criteria`, OpenRouter's Decisions API, `docs/CRITERIA_JUDGE.md`) once per content
   hash; a `CriteriaDropRule` drop is Failed/`criteria_failed`, counted as `CriteriaDropped`, not `Failed`; `eval criteria-judge` measures that rule. Tests: `OpenRouterDecisionsJudgeTests`.
@@ -41,5 +41,5 @@ manages the sources on `/sources`: a website (justjoin.it or No Fluff Jobs), a n
 - The confirm is stateless: the check's text and criteria JSON travel in hidden fields and are re-validated on save.
 - Offers of a managed source are stored under its generated `src-…` key, never its display name. The name is private:
   logs use an alias.
-- Changing a source's kind, URL, filter or criteria (compared as JSON) gives it a new key and clears the last result. Archived offers stay.
+- Changing a source's kind, URL, filter, criteria or a Board's read plan (compared as JSON) gives it a new key and clears the last result. Archived offers stay.
 - A failed source fails the Ingestion stage and stops the run, so no digest that day. A skipped one doesn't.

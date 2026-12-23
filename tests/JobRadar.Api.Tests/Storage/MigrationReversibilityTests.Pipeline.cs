@@ -73,9 +73,71 @@ public sealed partial class MigrationReversibilityTests
         await MigrateToAsync(connectionString, "AddSourceFilters");
 
         Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(22, await HistoryCountAsync(connectionString));
         await AssertTwoSavedFiltersAsync(connectionString, justJoinIt, noFluff, other);
         Assert.Equal(rowsBefore, await EveryRowBeforeSourceFiltersAsync(connectionString, withoutFilterId: true));
+    }
+
+    // ---- #263 AC7: AddBoardReadPlan adds and drops only offer_sources.read_plan ----
+
+    private const string ReadPlanColumn = "offer_sources.read_plan jsonb YES ";
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddBoardReadPlanDropsOnlyItsColumnAndKeepsEveryRow()
+    {
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddSourceFilters");
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(22, await HistoryCountAsync(connectionString));
+        await SeedEveryTableBeforeSourceFiltersAsync(connectionString);
+        await InsertSourceAsync(connectionString, "Feed", "src-ccccccccccc1", "Rss", null, null);
+        await InsertSourceAsync(connectionString, "JJ remote", "src-ccccccccccc2", "JustJoinIt", SameSentence, """{"criteria": [{"id": "c1"}]}""");
+        await InsertSourceAsync(connectionString, "NFJ remote", "src-ccccccccccc3", "NoFluffJobs", SameSentence, null);
+        await ExecuteAsync(connectionString,
+            """INSERT INTO source_filters (name, sentence, criteria, created_at, updated_at) VALUES ('Filter 1', 'Remote', '{"criteria": []}', now(), now());""");
+        await ExecuteAsync(connectionString, "UPDATE offer_sources SET filter_id = (SELECT min(id) FROM source_filters) WHERE kind = 'JustJoinIt';");
+        var rowsBefore = await EveryRowOfEveryTableAsync(connectionString);
+        var schemaBefore = await SchemaColumnsAsync(connectionString);
+
+        await MigrateToAsync(connectionString, "AddBoardReadPlan");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(23, await HistoryCountAsync(connectionString));
+        var schemaAfter = await SchemaColumnsAsync(connectionString);
+        Assert.Equal([ReadPlanColumn], schemaAfter.Except(schemaBefore));
+        Assert.Equal(schemaBefore, schemaAfter.Where(c => c != ReadPlanColumn).ToList());
+        Assert.Equal(rowsBefore, await EveryRowOfEveryTableAsync(connectionString, withoutReadPlan: true));
+        Assert.Equal(["null", "null", "null"], await RowsAsync(connectionString, "SELECT coalesce(read_plan::text, 'null') FROM offer_sources ORDER BY id"));
+
+        await MigrateToAsync(connectionString, "AddSourceFilters");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(22, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowOfEveryTableAsync(connectionString));
+
+        await MigrateToAsync(connectionString, "AddBoardReadPlan");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(23, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaAfter, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowOfEveryTableAsync(connectionString, withoutReadPlan: true));
+    }
+
+    /// <summary>Every column of every row of every table, read from the catalog; offer_sources' read_plan is left out when asked.</summary>
+    private static async Task<List<string>> EveryRowOfEveryTableAsync(string connectionString, bool withoutReadPlan = false)
+    {
+        var tables = await RowsAsync(
+            connectionString,
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' "
+            + "AND table_name <> '__EFMigrationsHistory' ORDER BY table_name");
+        Assert.Equal(LatestTables, tables);
+        var queries = tables.Select(t => t == "offer_sources" && withoutReadPlan
+            ? $"SELECT '{t} ' || (to_jsonb(x) - 'read_plan')::text FROM {t} x"
+            : $"SELECT '{t} ' || to_jsonb(x)::text FROM {t} x");
+        var rows = await RowsAsync(connectionString, string.Join(" UNION ALL ", queries) + " ORDER BY 1");
+        Assert.True(rows.Count > tables.Count, "every table has a seeded row");
+        return rows;
     }
 
     [Fact]
@@ -108,10 +170,10 @@ public sealed partial class MigrationReversibilityTests
             SourceCriteria.FromJson(shared.Criteria));
         Assert.Equal("Python in Kraków", single.Sentence);
         Assert.Equal(new SourceCriteria([new SourceCriterion("c1", SourceCriterionKind.Skill, "Python")]), SourceCriteria.FromJson(single.Criteria));
-        var links = await context.OfferSources.AsNoTracking().ToDictionaryAsync(s => s.Id, s => s.FilterId);
-        Assert.Equal(shared.Id, links[justJoinIt]);
-        Assert.Equal(shared.Id, links[noFluff]);
-        Assert.Equal(single.Id, links[other]);
+        // Read in SQL: the database is at AddSourceFilters, older than the context's model of offer_sources.
+        Assert.Equal(
+            [$"{justJoinIt} {shared.Id}", $"{noFluff} {shared.Id}", $"{other} {single.Id}"],
+            await RowsAsync(connectionString, $"SELECT id || ' ' || filter_id FROM offer_sources WHERE id IN ({justJoinIt}, {noFluff}, {other}) ORDER BY id"));
     }
 
     private static async Task<long> InsertSourceAsync(string connectionString, string name, string archiveKey, string kind, string? filter, string? criteria)
