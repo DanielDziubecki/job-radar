@@ -269,7 +269,8 @@ public sealed class BoardTestRead
         new ReadPaging(plan.Paging.Start, plan.Paging.Step, Math.Min(plan.Paging.MaxPages, maxPages)),
         plan.Items,
         options,
-        plan.Detail);
+        plan.Detail,
+        plan.Listing);
 
     private async Task<ReadResult> ReadAsync(OfferSourceSettings settings, ReadPlan plan, CancellationToken cancellationToken)
     {
@@ -278,7 +279,8 @@ public sealed class BoardTestRead
         var offers = new List<SourceOffer>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var itemsOnLastAllowedPage = false;
-        var hasMorePages = plan.ListingUrlTemplate.Contains(ReadPlan.PageToken, StringComparison.Ordinal);
+        var hasMorePages = plan.ListingUrlTemplate.Contains(ReadPlan.PageToken, StringComparison.Ordinal)
+            || plan.Listing?.NextPageSelector is not null;
         await foreach (var item in source.FetchAsync(cancellationToken).ConfigureAwait(false))
         {
             if (hasMorePages && counter?.Pages == plan.Paging.MaxPages)

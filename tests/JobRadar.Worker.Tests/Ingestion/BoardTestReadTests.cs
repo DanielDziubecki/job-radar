@@ -205,6 +205,62 @@ public sealed class BoardTestReadTests
         Assert.Equal(["c1", "c2", "c3"], result.JudgedAfterReading);
     }
 
+    [Fact]
+    public async Task ATestReadOfAnHtmlListingPlanKeepsItsListingSelectorsInTheVerifiedPlan()
+    {
+        await using var server = new LoopbackHttpServer(request => ServedResponse.Ok(QueryValue(request.Target, "skill") is null
+            ? HtmlPage([("o1", "c1=meets"), ("o2", "c1=meets"), ("o3", "c1=fails")], next: null)
+            : HtmlPage([("o1", "c1=meets"), ("o2", "c1=meets")], next: null)));
+        var listing = new ListingSelectors("li.offer", "a.go", "h3", "p.lead", "a.next");
+
+        var result = await RunHtml(server, listing, Option("skill", "c1"));
+
+        Assert.Equal(BoardTestReadStatus.Read, result.Status);
+        Assert.Equal(ReadMethod.HtmlListing, result.VerifiedPlan.Method);
+        Assert.Equal(listing, result.VerifiedPlan.Listing);
+        Assert.Equal(["skill"], result.VerifiedPlan.SearchOptions.Select(o => o.Parameter));
+        Assert.Equal(["c1"], result.AppliedCriteria);
+    }
+
+    [Fact]
+    public async Task AnHtmlOptionReadPagedByNextLinkThatFillsBothPagesAndMissesAMatchIsDroppedAsUndetermined()
+    {
+        // The unfiltered read has o1..o4 on one page; the option read has o1 on page 1 and a new matching o5 on page 2,
+        // each with a next link, so the missing o2 may be on a later page.
+        await using var server = new LoopbackHttpServer(request =>
+        {
+            var option = QueryValue(request.Target, "skill") is not null;
+            return ServedResponse.Ok(request.Path switch
+            {
+                "/jobs" when !option => HtmlPage([("o1", "c1=meets"), ("o2", "c1=meets"), ("o3", "c1=fails"), ("o4", "c1=fails")], next: null),
+                "/jobs" => HtmlPage([("o1", "c1=meets")], next: "/jobs/p2?skill=yes"),
+                _ => HtmlPage([("o5", "c1=meets")], next: "/jobs/p3?skill=yes"),
+            });
+        });
+        var listing = new ListingSelectors("li.offer", "a.go", "h3", "p.lead", "a.next");
+
+        var result = await RunHtml(server, listing, Option("skill", "c1"));
+
+        Assert.Equal(2, server.Requests.Count(r => QueryValue(r.Target, "skill") is not null));
+        AssertDropped(result, "skill", "c1", BoardTestRead.UndeterminedReason);
+    }
+
+    private static string HtmlPage(IEnumerable<(string Id, string Content)> items, string? next) =>
+        "<html><body><ul>" + string.Concat(items.Select(i =>
+            $"<li class=\"offer\"><a class=\"go\" href=\"/o/{i.Id}\">go</a><h3>Offer {i.Id}</h3><p class=\"lead\">{i.Content}</p></li>"))
+        + "</ul>" + (next is null ? "" : $"<a class=\"next\" href=\"{next}\">next</a>") + "</body></html>";
+
+    private static async Task<BoardTestReadResult> RunHtml(LoopbackHttpServer server, ListingSelectors listing, params PlanSearchOption[] options)
+    {
+        var resolver = new StrictHostResolver().Map(BoardHost, BoardAddress);
+        var testRead = new BoardTestRead(new FakeJudge(), resolver, TimeProvider.System, connector: new RecordingConnector());
+        var plan = new ReadPlan(
+            ReadMethod.HtmlListing, BoardHost, $"http://{BoardHost}:{server.Port}/jobs", new ReadPaging(1, 1, 5),
+            null, options, null, listing);
+        var settings = new OfferSourceSettings("board", "Board", "JobRadarTest/1.0", 60_000, TimeSpan.FromDays(1), null);
+        return await testRead.RunAsync(settings, plan, Criteria, CancellationToken.None);
+    }
+
     private static void AssertDropped(BoardTestReadResult result, string parameter, string criterionId, string reason)
     {
         Assert.Equal(BoardTestReadStatus.Read, result.Status);
