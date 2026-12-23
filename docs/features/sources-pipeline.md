@@ -33,7 +33,7 @@ manages the sources on `/sources`: a website (justjoin.it, No Fluff Jobs, or a j
 
 ## How to verify
 - `SourcesRoundTripTests` goes from an RSS source seeded through `OfferSourceStore` to an archived offer and the result shown on `/sources` on reload. `UnseenBoardsEndToEndTests` goes from a typed board address (three invented boards: JSON API, feed, HTML with offer pages, one `LoopbackHttpServer` answering by `Host`) through the real setup, test read and confirm to the scheduled run's archive; both hosts need `StrictHostResolver` and `RecordingConnector`, and the worker's fake clock must keep advancing (the fetcher paces on it). `SourcesPageTests` covers the form with a keyed fake `source-filter` chat client; the pending-run list refresh
-  (`?handler=Board`) and the scripted Check (`JobRadar-Fragment: check` → `_SourceCheck.cshtml`, `docs/UI.md`) have browser tests on routed pages, local only: `e2e/tests/sources-board.spec.ts`, `e2e/tests/sources-check.spec.ts`.
+  (`?handler=Board`) and the scripted Check (`JobRadar-Fragment: check` → `_SourceCheck.cshtml`, `docs/UI.md`) have browser tests on routed pages, local only: `e2e/tests/sources-board.spec.ts`, `e2e/tests/sources-check.spec.ts`. `sources-board.spec.ts` also checks that the Board setup button stays visible, with the real `sources.css`, for each filter choice, and that each choice posts its `FilterChoice`.
 - Tests never call a job board: use synthetic responses. The boards are not reachable from the sandbox either.
 
 ## Keep in mind
