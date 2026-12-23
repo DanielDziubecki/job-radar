@@ -19,6 +19,19 @@ public interface IOfferSource
     IAsyncEnumerable<SourceItem> FetchAsync(CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// A source that can open one listing offer's own page (a Board source's plan <see cref="DetailPart"/>, #271), through
+/// the same fetcher and pacing as its listing.
+/// </summary>
+public interface IOfferPageSource
+{
+    /// <summary>Whether the source's plan has a detail part; without one no page is opened.</summary>
+    bool HasDetailPart { get; }
+
+    /// <summary>Reads <paramref name="offer"/>'s full content from its page; a failure is a reason code, never a throw.</summary>
+    Task<OfferPageResult> ReadPageAsync(SourceOffer offer, CancellationToken cancellationToken);
+}
+
 /// <summary>Creates the sources of one kind (e.g. <c>Fixture</c>) from their settings.</summary>
 public interface IOfferSourceFactory
 {

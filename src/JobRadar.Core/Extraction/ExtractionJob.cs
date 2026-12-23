@@ -296,7 +296,7 @@ public sealed partial class ExtractionJob(
     }
 
     /// <summary>The stored verdicts: criterion id, answer (lower case, or "refused") and the answer's probability; no text.</summary>
-    private static string VerdictsJson(IReadOnlyList<CriterionVerdict> verdicts)
+    internal static string VerdictsJson(IReadOnlyList<CriterionVerdict> verdicts)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
