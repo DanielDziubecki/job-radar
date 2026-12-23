@@ -35,4 +35,6 @@
   <data name="UsageRunNow" xml:space="preserve"><value>Fetches the source at once. The row shows &lt;strong&gt;Running…&lt;/strong&gt; until the worker is done.</value></data>
   <data name="UsageRssTerm" xml:space="preserve"><value>RSS / Atom</value></data>
   <data name="UsageRss" xml:space="preserve"><value>Older feeds stay listed. You can enable, disable or remove them, but not add new ones.</value></data>
+  <data name="NoticeBoardFieldsFailed" xml:space="preserve"><value>&lt;strong&gt;The board's search fields could not be worked out for this source.&lt;/strong&gt;</value></data>
+  <data name="NoticeBoardFieldsFailedDetail" xml:space="preserve"><value>It keeps the confirmed criteria without them, so its offers are judged after the fetch. The saved filter is unchanged.</value></data>
 </root>

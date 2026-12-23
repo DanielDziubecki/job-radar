@@ -18,6 +18,17 @@
     string Describe(string id) => preview?.Criteria.Criteria.FirstOrDefault(c => c.Id == id)?.Description ?? id;
     static string Shown(string url) => url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? url[8..] : url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ? url[7..] : url;
     static bool Linkable(string url) => Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp);
+    static IReadOnlyList<SourceCriterion>? TryCriteria(string json)
+    {
+        try
+        {
+            return SourceCriteria.FromJson(json).Criteria;
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+    }
 }
 <form class="source-form" id="editor" method="post" action="/sources" asp-antiforgery="true" data-timeout-ms="@SourcesModel.CheckTimeoutMs" data-msg-checking="@L["MsgChecking"]" data-msg-checking-detail="@L["MsgCheckingDetail"]" data-msg-failed="@L["MsgFailed"]" data-msg-failed-detail="@L["MsgFailedDetail"]" data-msg-timeout="@L["MsgTimeout"]" data-msg-timeout-detail="@L["MsgTimeoutDetail"]" data-msg-changed="@L["MsgChanged"]" data-msg-changed-detail="@L["MsgChangedDetail"]">
   @if (Model.Editing is { } source)
@@ -89,6 +100,8 @@
       }
     </div>
 
+    @if (board)
+    {
     <div class="input-row">
       <label class="input-label" for="filter">@L["FilterLabel"]</label>
       <textarea class="field input-filter" id="filter" name="Filter" rows="3" maxlength="@SourcesModel.MaxSettingLength" placeholder="@(Model.FilterError is null && Model.Filter is null ? L["FilterPlaceholder"].Value : null)" aria-invalid="@(Model.FilterError is null ? null : "true")" aria-describedby="@(Model.FilterError is null ? "filter-hint" : "filter-error")">@Model.Filter</textarea>
@@ -224,10 +237,102 @@
         </div>
       </section>
     }
-
-    @if (!board)
+    }
+    else
     {
-      <partial name="_SourceCheck" model="Model" />
+    <fieldset class="filter-choice" aria-invalid="@(Model.FilterChoiceError is null ? null : "true")">
+      <legend>@L["FilterChoice"]</legend>
+      @if (Model.SavedFilters.Count > 0)
+      {
+        <p class="choice-group">@L["SavedFilters", Count(Model.SavedFilters.Count)]</p>
+        <div class="choice-list">
+          @foreach (var listing in Model.SavedFilters)
+          {
+            var value = listing.Filter.Id.ToString(CultureInfo.InvariantCulture);
+            var saved = TryCriteria(listing.Filter.Criteria);
+            <label class="choice">
+              <input type="radio" name="FilterChoice" value="@value" checked="@(Model.FilterChoice == value)" aria-describedby="choice-@(value)-users">
+              <span class="choice-card">
+                <span class="choice-ring" aria-hidden="true"></span>
+                <span class="choice-name">@listing.Filter.Name</span>
+                <span class="choice-users" id="choice-@(value)-users">@if (listing.Sources.Count > 0) { @L["UsedBy"] <strong>@string.Join(", ", listing.Sources.Select(u => u.DisplayName))</strong> } else { <span class="unused">@L["NotUsed"]</span> }</span>
+                <span class="choice-preview">
+                  <span class="filter-quote">@listing.Filter.Sentence</span>
+                  @if (saved is { Count: > 0 })
+                  {
+                    <span class="chips" aria-label="@L["FilterCriteria"]">
+                      @foreach (var criterion in saved)
+                      {
+                        <span class="chip">@criterion.Description</span>
+                      }
+                    </span>
+                  }
+                </span>
+              </span>
+            </label>
+          }
+        </div>
+      }
+      <div class="choice-specials">
+        <label class="choice">
+          <input type="radio" name="FilterChoice" value="@SourcesModel.NewFilterChoice" id="choice-new" checked="@(Model.FilterChoice == SourcesModel.NewFilterChoice)" aria-describedby="choice-new-hint">
+          <span class="choice-card">
+            <span class="choice-ring" aria-hidden="true"></span>
+            <span class="choice-name choice-icon"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>@L["NewFilter"]</span>
+            <span class="choice-users" id="choice-new-hint">@L["NewFilterHint"]</span>
+          </span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="FilterChoice" value="@SourcesModel.NoFilterChoice" checked="@(Model.FilterChoice == SourcesModel.NoFilterChoice)" aria-describedby="choice-none-hint">
+          <span class="choice-card">
+            <span class="choice-ring" aria-hidden="true"></span>
+            <span class="choice-name choice-icon"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M4.2 11.8l7.6-7.6" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>@L["NoFilterChoice"]</span>
+            <span class="choice-users" id="choice-none-hint">@L["NoFilterHint"]</span>
+          </span>
+        </label>
+      </div>
+      @if (Model.FilterChoiceError is { } choiceError)
+      {
+        <partial name="_SourceFieldError" model='("filter-choice", choiceError, (int?)null)' />
+      }
+
+      <div class="new-filter">
+        <div class="input-row">
+          <label class="input-label" for="filter-name">@L["FilterName"]</label>
+          <input class="field" id="filter-name" name="FilterName" type="text" maxlength="@SourceFilter.MaxNameLength" value="@Model.FilterName" aria-invalid="@(Model.FilterNameError is null ? null : "true")" aria-describedby="@(Model.FilterNameError is null ? "filter-name-hint" : "filter-name-error")">
+          @if (Model.FilterNameError is { } filterNameError)
+          {
+            <partial name="_SourceFieldError" model='("filter-name", filterNameError, (int?)SourceFilter.MaxNameLength)' />
+          }
+          else
+          {
+            <div class="input-meta"><span class="hint" id="filter-name-hint">@L["FilterNameHint"]</span></div>
+          }
+        </div>
+        <div class="input-row">
+          <label class="input-label" for="filter">@L["FilterLabel"]</label>
+          <textarea class="field input-filter" id="filter" name="Filter" rows="3" maxlength="@SourcesModel.MaxSettingLength" placeholder="@(Model.FilterError is null && Model.Filter is null ? L["FilterPlaceholder"].Value : null)" aria-invalid="@(Model.FilterError is null ? null : "true")" aria-describedby="@(Model.FilterError is null ? "filter-hint" : "filter-error")">@Model.Filter</textarea>
+          @if (Model.FilterError is { } filterError)
+          {
+            <partial name="_SourceFieldError" model='("filter", filterError, (int?)(filterError.Reason == "filter_too_long" ? SourcesModel.MaxSettingLength : null))' />
+          }
+          <div class="check-row">
+            <button class="btn btn-quiet" type="submit" formaction="/sources?handler=Check" data-check aria-describedby="check-region"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>@L[reading is null ? "CheckFilter" : "CheckAgain"]</button>
+            @if (Model.FilterError is null)
+            {
+              <p class="hint" id="filter-hint">@L[reading is null ? "CheckHint" : "CheckAgainHint"]</p>
+            }
+          </div>
+        </div>
+
+        <partial name="_SourceCheck" model="Model" />
+      </div>
+
+      <div class="picked-note">
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5.5 8.25l1.75 1.75 3.25-3.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <p>@L[Model.Editing is not null ? "PickedNoteEditing" : "PickedNote"]</p>
+      </div>
+    </fieldset>
     }
 
     <div class="switches">
