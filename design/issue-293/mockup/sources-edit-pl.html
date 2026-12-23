@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Edytuj źródło · Źródła · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="sources.css">
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, strona główna">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Główna">
+        <a href="/digests/latest">Najnowsze</a>
+        <a href="/digests">Archiwum</a>
+        <a href="/profile">Profil</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Materiały</a>
+        <a href="/sources" aria-current="page">Źródła</a>
+        <a href="/filters">Filtry</a>
+        <a href="/ask">Zapytaj</a>
+      </nav>
+      <div class="tools">
+        <form class="lang" method="post" action="/language" aria-label="Język">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <input type="hidden" name="returnUrl" value="/sources?edit=3">
+          <button type="submit" name="language" value="pl" lang="pl" aria-pressed="true" title="Polski">PL<span class="visually-hidden"> Polski</span></button>
+          <button type="submit" name="language" value="en" lang="en" aria-pressed="false" title="English">EN<span class="visually-hidden"> English</span></button>
+        </form>
+        <div class="session">
+          <span class="who" title="Zalogowano jako">owner.demo@example.test</span>
+          <form method="post" action="/signout">
+            <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+            <button class="btn btn-quiet" type="submit">Wyloguj</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div class="sources-page">
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Źródła · Edycja źródła</p>
+        <h1>Gdzie radar <em>patrzy co rano.</em></h1>
+        <p class="lead">Wybierz portal i filtr. Filtr piszesz raz i używasz go w dowolnej liczbie źródeł.</p>
+
+        <section class="board" aria-labelledby="board-title">
+          <h2 class="board-head" id="board-title">Twoje źródła · <strong>2</strong></h2>
+          <ul class="source-list">
+            <li class="source source-editing" aria-current="true">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 4L2.5 8l3 4M10.5 4l3 4-3 4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>justjoin.it</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Włączone</span>
+              </div>
+              <h3 class="source-name">Fictional JJIT</h3>
+              <p class="filter-quote">Senior .NET, fully remote, B2B from 150 PLN/h</p>
+              <ul class="chips" aria-label="Potwierdzone kryteria">
+                <li class="chip">Senior level</li>
+                <li class="chip">.NET</li>
+                <li class="chip">Remote only</li>
+                <li class="chip">B2B from 150 PLN/h</li>
+              </ul>
+              <p class="fetch fetch-ok">
+                <span class="fetch-label"><span class="dot dot-on" aria-hidden="true"></span>Ostatnie pobranie</span>
+                <time datetime="2026-12-22T05:02:00Z">22 gru 2026, 05:02 UTC</time>
+                <span><strong>84</strong> przeczytane oferty</span>
+              </p>
+              <div class="source-actions">
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="3">
+                  <button class="link-btn link-delete" type="submit" aria-label="Usuń źródło: Fictional JJIT"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Usuń</button>
+                </form>
+              </div>
+            </li>
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 3.5h11L9.5 8.5V13l-3-1.5v-3z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>No Fluff Jobs</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Włączone</span>
+              </div>
+              <h3 class="source-name">Cały portal NFJ</h3>
+              <p class="filter-none">Bez filtra · czyta cały portal</p>
+              <p class="fetch fetch-never">
+                <span class="fetch-label"><span class="dot" aria-hidden="true"></span>Jeszcze nie pobrano</span>
+                <span>Przeczytane w następnym codziennym przebiegu</span>
+              </p>
+              <div class="source-actions">
+                <a class="link-btn" href="/sources?edit=6#editor" aria-label="Edytuj źródło: Cały portal NFJ"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edytuj</a>
+              </div>
+            </li>
+          </ul>
+        </section>
+
+        <form class="source-form" id="editor" method="post" action="/sources">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <input type="hidden" name="Id" value="3">
+          <div class="panel">
+            <div class="form-head">
+              <h2 class="form-title">Edytuj źródło</h2>
+              <span class="editing-tag">Ostatni zapis 20 gru 2026</span>
+            </div>
+
+            <fieldset class="kind">
+              <legend>Portal</legend>
+              <div class="kind-options">
+                <label><input type="radio" name="Website" value="JustJoinIt" checked required><span><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 4L2.5 8l3 4M10.5 4l3 4-3 4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>justjoin.it</span></label>
+                <label><input type="radio" name="Website" value="NoFluffJobs" required><span><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 3.5h11L9.5 8.5V13l-3-1.5v-3z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>No Fluff Jobs</span></label>
+              </div>
+            </fieldset>
+
+            <div class="input-row">
+              <label class="input-label" for="name">Nazwa</label>
+              <input class="field input-name" id="name" name="Name" type="text" maxlength="100" required value="Fictional JJIT" aria-describedby="name-limit">
+              <div class="input-meta"><span class="count" id="name-limit"><strong>14</strong> z 100 znaków</span></div>
+            </div>
+
+            <fieldset class="filter-choice">
+              <legend>Filtr</legend>
+              <p class="choice-group">Zapisane filtry · 2</p>
+              <div class="choice-list">
+                <label class="choice">
+                  <input type="radio" name="FilterChoice" value="1" checked aria-describedby="choice-1-users">
+                  <span class="choice-card">
+                    <span class="choice-ring" aria-hidden="true"></span>
+                    <span class="choice-name">Senior .NET zdalnie</span>
+                    <span class="choice-users" id="choice-1-users">Używa: <strong>Fictional JJIT</strong></span>
+                    <span class="choice-preview">
+                      <span class="filter-quote">Senior .NET, fully remote, B2B from 150 PLN/h</span>
+                      <span class="chips" aria-label="Kryteria tego filtra">
+                        <span class="chip">Senior level</span>
+                        <span class="chip">.NET</span>
+                        <span class="chip">Remote only</span>
+                        <span class="chip">B2B from 150 PLN/h</span>
+                      </span>
+                    </span>
+                  </span>
+                </label>
+                <label class="choice">
+                  <input type="radio" name="FilterChoice" value="2" aria-describedby="choice-2-users">
+                  <span class="choice-card">
+                    <span class="choice-ring" aria-hidden="true"></span>
+                    <span class="choice-name">AI w Krakowie albo hybrydowo z Katowic, dowolna umowa</span>
+                    <span class="choice-users" id="choice-2-users"><span class="unused">Nie używa go żadne źródło</span></span>
+                  </span>
+                </label>
+              </div>
+              <div class="choice-specials">
+                <label class="choice">
+                  <input type="radio" name="FilterChoice" value="new" id="choice-new" aria-describedby="choice-new-hint">
+                  <span class="choice-card">
+                    <span class="choice-ring" aria-hidden="true"></span>
+                    <span class="choice-name choice-icon"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Nowy filtr</span>
+                    <span class="choice-users" id="choice-new-hint">Napisz go tutaj; zostanie zapisany do ponownego użycia.</span>
+                  </span>
+                </label>
+                <label class="choice">
+                  <input type="radio" name="FilterChoice" value="none" aria-describedby="choice-none-hint">
+                  <span class="choice-card">
+                    <span class="choice-ring" aria-hidden="true"></span>
+                    <span class="choice-name choice-icon"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M4.2 11.8l7.6-7.6" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>Bez filtra</span>
+                    <span class="choice-users" id="choice-none-hint">Czytaj cały portal.</span>
+                  </span>
+                </label>
+              </div>
+
+              <div class="new-filter">
+                <div class="input-row">
+                  <label class="input-label" for="filter-name">Nazwa filtra</label>
+                  <input class="field" id="filter-name" name="FilterName" type="text" maxlength="100" value="Fictional JJIT">
+                </div>
+                <div class="input-row">
+                  <label class="input-label" for="filter">Czego szukasz</label>
+                  <textarea class="field input-filter" id="filter" name="Filter" rows="3" maxlength="2000"></textarea>
+                </div>
+              </div>
+              <div class="picked-note">
+                <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5.5 8.25l1.75 1.75 3.25-3.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <p>Ten sam filtr i portal: kryteria źródła i historia pobrań zostają. Inny filtr albo portal zeruje historię pobrań.</p>
+              </div>
+            </fieldset>
+
+            <div class="switches">
+              <div class="switch-row">
+                <div class="switch-text">
+                  <strong id="enabled-label">Włączone</strong>
+                  <span id="enabled-hint">Codzienny przebieg czyta tylko włączone źródła.</span>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" name="Enabled" value="true" checked aria-labelledby="enabled-label" aria-describedby="enabled-hint">
+                  <span class="switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+              <div class="switch-row">
+                <div class="switch-text">
+                  <strong id="runnow-label">Uruchom teraz</strong>
+                  <span id="runnow-hint">Pobierz to źródło zaraz po zapisie. Wymaga włączenia.</span>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" name="RunNow" value="true" aria-labelledby="runnow-label" aria-describedby="runnow-hint">
+                  <span class="switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="editor-foot">
+              <span class="count">Filtr: <strong>Senior .NET zdalnie</strong></span>
+              <div class="form-actions">
+                <a class="btn btn-quiet" href="/sources">Anuluj</a>
+                <button class="btn btn-primary" type="submit">Zapisz zmiany</button>
+              </div>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/><line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/><circle class="blip" cx="24" cy="24" r="2.5"/></svg>
+          <span class="panel-label" id="usage-title">Jak działa źródło</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Portal</dt><dd>justjoin.it albo No Fluff Jobs. Radar korzysta z wyszukiwarki każdego portalu; nie trzeba wpisywać adresu.</dd></div>
+          <div><dt>Filtr</dt><dd>Wybierz zapisany filtr albo napisz <strong>Nowy filtr</strong>: zapisze się razem ze źródłem i wybierzesz go przy następnym. Każde źródło dodaje pola wyszukiwania swojego portalu; zapisany filtr się nie zmienia.</dd></div>
+          <div><dt>Uruchom teraz</dt><dd>Pobiera źródło od razu. Wiersz pokazuje <strong>W toku…</strong>, aż worker skończy.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · prywatny, jeden właściciel</div>
+  </footer>
+</body>
+</html>
