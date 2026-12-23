@@ -5,7 +5,7 @@ namespace JobRadar.Api.Tests.Localization;
 /// <summary>
 /// Every English (neutral) resource under src/JobRadar.Api/Resources has a Polish (<c>.pl.resx</c>) sibling with a
 /// non-empty value for each of its keys. Only keys are compared: an English literal that never became a key is not
-/// caught here; each translated page's own tests check that its English texts are gone under Polish.
+/// caught here; PageTextLocalizationTests finds such literals in the pages under Pages/.
 /// </summary>
 public sealed class ResourceCompletenessTests
 {
