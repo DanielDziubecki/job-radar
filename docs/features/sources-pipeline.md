@@ -10,8 +10,7 @@ verified: 2026-12-23
 
 ## Role
 Once a day the worker fetches offers, extracts them, removes duplicates, ranks them and publishes a digest. The owner
-manages the sources on `/sources`: a website (justjoin.it, No Fluff Jobs, or a job board by its address) and a name. justjoin.it and No Fluff Jobs take a filter choice: a saved filter, a new one (name and sentence, read by 'Check filter' without board fields, confirmed, saved with the source) or none.
-A board by address takes a plain sentence, is set up and test-read first and saved only from that preview. Older RSS / Atom rows can only be listed, toggled (`?handler=Toggle`) or removed.
+manages the sources on `/sources`: a website (justjoin.it, No Fluff Jobs, or a job board by its address) and a name. justjoin.it and No Fluff Jobs take a filter choice: a saved filter, a new one (name and sentence, read by 'Check filter' without board fields, confirmed, saved with the source) or none. A board by address takes a plain sentence, is set up and test-read first and saved only from that preview. Older RSS / Atom rows can only be listed, toggled (`?handler=Toggle`) or removed.
 
 ## How to get there
 - Stages in order: `DailyPipeline.cs`. The schedule: `PipelineHostedService.cs`. 'Run now': `RunNowService.cs` (`ManagedSourceKey`). A manual run: `RunPipelineCommand.cs`.
