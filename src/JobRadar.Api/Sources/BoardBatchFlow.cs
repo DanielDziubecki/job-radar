@@ -13,6 +13,9 @@ public enum BoardBatchStatus
     /// <summary>Not reached yet.</summary>
     Pending,
 
+    /// <summary>Being set up right now.</summary>
+    SettingUp,
+
     /// <summary>Set up and saved as its own Board source (<see cref="BoardBatchAddress.SourceId"/>).</summary>
     Added,
 
@@ -32,8 +35,11 @@ public sealed record BoardBatchAddress(string Address, BoardBatchStatus Status, 
 /// <summary>A batch as it is now: every address's outcome in paste order, and whether the worker is done with it.</summary>
 public sealed record BoardBatchSnapshot(IReadOnlyList<BoardBatchAddress> Addresses, bool Finished);
 
-/// <summary>The one filter every address of a batch is set up and saved with: an empty sentence means 'Bez filtra'.</summary>
-public sealed record BoardBatchFilter(string Sentence, SourceCriteria Criteria, long? FilterId)
+/// <summary>
+/// The one filter every address of a batch is set up and saved with: an empty sentence means 'Bez filtra'.
+/// <paramref name="Enabled"/> is whether the added rows are saved enabled.
+/// </summary>
+public sealed record BoardBatchFilter(string Sentence, SourceCriteria Criteria, long? FilterId, bool Enabled = true)
 {
     /// <summary>No filter: empty sentence, empty criteria, no saved filter.</summary>
     public static BoardBatchFilter None { get; } = new(string.Empty, new SourceCriteria([]), null);
@@ -223,10 +229,11 @@ public sealed partial class BoardBatchWorker(
                 continue;
             }
 
+            batch.Record(index, entry with { Status = BoardBatchStatus.SettingUp });
             BoardBatchAddress outcome;
             try
             {
-                outcome = await RunOneAsync(entry.Address, sentence, criteria, setupCriteria, filter.FilterId, stoppingToken).ConfigureAwait(false);
+                outcome = await RunOneAsync(entry.Address, sentence, criteria, setupCriteria, filter, stoppingToken).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
             {
@@ -247,7 +254,7 @@ public sealed partial class BoardBatchWorker(
     }
 
     private async Task<BoardBatchAddress> RunOneAsync(
-        string address, string? sentence, string? criteria, SourceCriteria setupCriteria, long? filterId, CancellationToken cancellationToken)
+        string address, string? sentence, string? criteria, SourceCriteria setupCriteria, BoardBatchFilter filter, CancellationToken cancellationToken)
     {
         if (await IsSavedAsync(address, cancellationToken).ConfigureAwait(false))
         {
@@ -279,7 +286,7 @@ public sealed partial class BoardBatchWorker(
 
         var host = uri.Host;
         var name = host.Length > OfferSource.MaxDisplayNameLength ? host[..OfferSource.MaxDisplayNameLength] : host;
-        var saved = await store.AddAsync(name, OfferSource.BoardKind, address, sentence, criteria, plan.ToJson(), filterId, true, cancellationToken)
+        var saved = await store.AddAsync(name, OfferSource.BoardKind, address, sentence, criteria, plan.ToJson(), filter.FilterId, filter.Enabled, cancellationToken)
             .ConfigureAwait(false);
         LogAddressAdded(logger, saved.Id, address.Length);
         return new BoardBatchAddress(address, BoardBatchStatus.Added, SourceId: saved.Id);
