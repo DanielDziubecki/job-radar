@@ -13,61 +13,9 @@ public sealed partial class SourcesPageTests
 {
     private const string FragmentHeader = "JobRadar-Fragment";
 
-    [Fact]
-    public async Task AScriptedCheckReturnsOnlyTheCheckFragmentWithTheCriteriaAndTheHiddenCheckFields()
-    {
-        var db = await EnglishDatabaseAsync();
-        var model = FilterModel();
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
-        var browser = await SignInAsync(factory, google);
-        var token = await EditorTokenAsync(browser, "/sources");
-        using var full = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Remote B2B", "JustJoinIt", PolishFilter));
-        var fullForm = EditorForm(await full.Content.ReadAsStringAsync());
-
-        using var check = await PostFragmentCheckAsync(browser, Fields(token, "Remote B2B", "JustJoinIt", PolishFilter));
-
-        Assert.Equal(HttpStatusCode.OK, check.StatusCode);
-        var fragment = await check.Content.ReadAsStringAsync();
-        AssertIsOnlyTheFragment(fragment);
-        foreach (var (description, aspect) in new[] { ("Remote only", "Work mode"), ("B2B contract", "Contract"), ("At least 100 PLN per hour", "Salary floor") })
-        {
-            Assert.Contains($"<span class=\"desc\">{description}</span><span class=\"aspect\">{aspect}</span>", fragment, StringComparison.Ordinal);
-        }
-
-        Assert.Equal(PolishFilter, Hidden(fragment, "CheckedFilter"));
-        Assert.Equal(Hidden(fullForm, "Criteria"), Hidden(fragment, "Criteria"));
-        Assert.Equal(2, model.Calls.Count);
-        Assert.Empty(await RowsAsync(db));
-    }
-
-    [Fact]
-    public async Task AScriptedCheckNamesThePartTheModelCouldNotUseNextToTheCriteria()
-    {
-        var db = await EnglishDatabaseAsync();
-        var model = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("""
-            {"criteria":[{"kind":"WorkMode","description":"Remote only","salary":null,"board_field":null}],"unusable":["nice team"]}
-            """));
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
-        var browser = await SignInAsync(factory, google);
-        var token = await EditorTokenAsync(browser, "/sources");
-
-        using var check = await PostFragmentCheckAsync(browser, Fields(token, "Remote", "NoFluffJobs", "only remote, nice team"));
-
-        Assert.Equal(HttpStatusCode.OK, check.StatusCode);
-        var fragment = await check.Content.ReadAsStringAsync();
-        AssertIsOnlyTheFragment(fragment);
-        Assert.Contains("<span class=\"desc\">Remote only</span>", fragment, StringComparison.Ordinal);
-        Assert.Contains("Couldn't use · 1 part", WebUtility.HtmlDecode(fragment), StringComparison.Ordinal);
-        Assert.Contains("<li>nice team</li>", fragment, StringComparison.Ordinal);
-        Assert.Contains("This part is ignored.", fragment, StringComparison.Ordinal);
-        Assert.Empty(await RowsAsync(db));
-    }
-
     [Theory]
-    [InlineData("", "JustJoinIt", "Write a name.")]
-    [InlineData("Fictional other board", "Rss", "Choose justjoin.it, No Fluff Jobs or a job board by its address.")]
+    [InlineData("Fictional other board", "JustJoinIt", "Add a job board by its address.")]
+    [InlineData("Fictional other board", "Rss", "Add a job board by its address.")]
     public async Task AScriptedCheckWithAFieldErrorShowsTheErrorInTheFragmentWithoutCallingTheModel(string name, string website, string message)
     {
         var db = await EnglishDatabaseAsync();
@@ -90,62 +38,6 @@ public sealed partial class SourcesPageTests
         Assert.Empty(await RowsAsync(db));
     }
 
-    [Theory]
-    [InlineData("not-configured")]
-    [InlineData("request-failed")]
-    [InlineData("invalid-answer")]
-    public async Task AFailedScriptedCheckShowsTheFixedFailedTextInTheFragmentAndNoCriteria(string failure)
-    {
-        var db = await EnglishDatabaseAsync();
-        var canary = TelemetryCanary.Create();
-        var model = failure switch
-        {
-            "request-failed" => new ScriptedChatClient().Respond(_ => ScriptedAnswer.Throw(new LlmRequestFailedException(503, canary.Value))),
-            "invalid-answer" => new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("not json " + canary.Value)),
-            _ => null,
-        };
-        using var environment = AmbientLlmEnvironment.WithoutKey();
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
-        var browser = await SignInAsync(factory, google);
-        var token = await EditorTokenAsync(browser, "/sources");
-
-        using var check = await PostFragmentCheckAsync(browser, Fields(token, "Fictional failing", "NoFluffJobs", PolishFilter));
-
-        Assert.Equal(HttpStatusCode.OK, check.StatusCode);
-        var fragment = await check.Content.ReadAsStringAsync();
-        AssertIsOnlyTheFragment(fragment);
-        Assert.Contains("The filter could not be checked.", fragment, StringComparison.Ordinal);
-        Assert.Contains("check-failed", fragment, StringComparison.Ordinal);
-        Assert.DoesNotContain("class=\"criteria\"", fragment, StringComparison.Ordinal);
-        Assert.DoesNotContain("name=\"Criteria\"", fragment, StringComparison.Ordinal);
-        Assert.DoesNotContain(canary.Value, fragment, StringComparison.Ordinal);
-        Assert.DoesNotContain("Exception", fragment, StringComparison.Ordinal);
-        Assert.Empty(await RowsAsync(db));
-    }
-
-    [Fact]
-    public async Task AConfirmBuiltFromAScriptedCheckWithAnEditedFilterIsRefusedAsFilterChanged()
-    {
-        var db = await EnglishDatabaseAsync();
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: FilterModel());
-        var browser = await SignInAsync(factory, google);
-        var token = await EditorTokenAsync(browser, "/sources");
-        using var check = await PostFragmentCheckAsync(browser, Fields(token, "Fictional remote", "JustJoinIt", PolishFilter));
-        var fragment = await check.Content.ReadAsStringAsync();
-        var confirm = Fields(token, "Fictional remote", "JustJoinIt", PolishFilter + " i senior",
-            checkedFilter: Hidden(fragment, "CheckedFilter"), criteria: Hidden(fragment, "Criteria"));
-
-        using var save = await browser.PostFormAsync("/sources", confirm);
-
-        Assert.Equal(HttpStatusCode.OK, save.StatusCode);
-        var page = await save.Content.ReadAsStringAsync();
-        Assert.Contains("id=\"filter-error\"", page, StringComparison.Ordinal);
-        Assert.Contains("Nothing was saved.", page, StringComparison.Ordinal);
-        Assert.Empty(await RowsAsync(db));
-    }
-
     [Fact]
     public async Task AScriptedCheckWithoutAValidAntiforgeryTokenIsRefusedWithoutAModelCall()
     {
@@ -155,10 +47,10 @@ public sealed partial class SourcesPageTests
         await using var factory = CreateFactory(db, google, model: model);
         var browser = await SignInAsync(factory, google);
         var token = await EditorTokenAsync(browser, "/sources");
-        var missing = Fields(token, "Fictional remote", "JustJoinIt", PolishFilter);
+        var missing = Fields(token, "Fictional remote", "Board", PolishFilter);
         missing.RemoveAt(0);
 
-        using var invalid = await PostFragmentCheckAsync(browser, Fields(token + "-invalid", "Fictional remote", "JustJoinIt", PolishFilter));
+        using var invalid = await PostFragmentCheckAsync(browser, Fields(token + "-invalid", "Fictional remote", "Board", PolishFilter));
         using var without = await PostFragmentCheckAsync(browser, missing);
 
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
@@ -182,7 +74,7 @@ public sealed partial class SourcesPageTests
 
         foreach (var browser in new[] { anonymous, stranger })
         {
-            using var check = await PostFragmentCheckAsync(browser, Fields("", "Fictional unauthorized", "JustJoinIt", PolishFilter));
+            using var check = await PostFragmentCheckAsync(browser, Fields("", "Fictional unauthorized", "Board", PolishFilter));
 
             Assert.Equal(HttpStatusCode.Redirect, check.StatusCode);
             Assert.Equal("/signin?ReturnUrl=%2Fsources", check.Headers.Location?.OriginalString);

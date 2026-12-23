@@ -242,14 +242,6 @@
 
 .source-form .form-title { margin: 0; }
 
-.source-form .kind { margin: var(--space-lg) 0 0; padding: 0; border: 0; }
-
-.source-form .kind-options { flex-wrap: wrap; }
-
-.source-form .kind[aria-invalid="true"] .kind-options { border-color: var(--color-stop); }
-
-.source-form .kind-options span { white-space: nowrap; }
-
 .source-form .input-label .opt { letter-spacing: 0; text-transform: none; }
 
 .source-form .input-name { font-family: var(--font-serif); font-size: var(--font-size-lead); line-height: var(--line-height-tight); }
@@ -351,8 +343,6 @@
   .board-empty { grid-template-columns: minmax(0, 1fr); padding: var(--space-lg) var(--space-md); }
   .board-empty svg { width: var(--space-xl); height: var(--space-xl); }
   .source-form .form-title { font-size: var(--font-size-lead); }
-  .source-form .kind-options { border-radius: var(--radius-md); }
-  .source-form .kind-options label { flex: 1 1 100%; }
 }
 
 /* ---------- /sources: the check region and its states (#307), from design/issue-307/mockup/sources.css ---------- */
@@ -453,28 +443,49 @@
 }
 
 /* /sources (#266): a job board added by its address, its test-read preview, refusal and "Work it out again". */
-/* The address is a URL, so it is set in mono: a setting, not prose */
-.input-address { font-family: var(--font-mono); font-size: var(--font-size-small); }
+/* #364: the address is the one thing that says which board, so it reads as an address: always shown, mono,
+   with the globe of the Board kind set inside the field's left edge. */
+.address-field { position: relative; }
 
-/* No JavaScript needed: the Address row shows only while the Board radio is checked, and a new board has no
-   direct "Add source" (it is saved from its preview only). Server-rendered Board states may also render these directly. */
-.address-row, .count-board { display: none; }
+.address-field svg {
+  position: absolute;
+  left: var(--space-md);
+  top: 50%;
+  width: var(--space-md);
+  height: var(--space-md);
+  margin-top: calc(-1 * var(--space-sm));
+  color: var(--color-accent);
+  pointer-events: none;
+}
 
-.source-form:has(input[name="Website"][value="Board"]:checked) .address-row { display: block; }
+.source-form .input-address {
+  padding-left: calc(var(--space-md) + var(--space-lg));
+  font-family: var(--font-mono);
+  font-size: var(--font-size-small);
+}
 
-.source-form:has(input[name="Website"][value="Board"]:checked) .count-board { display: inline; }
+/* #364: a refused website (unknown_website) or a legacy id (legacy_source) has no field of its own, so its message
+   sits under the form head as a stop strip. */
+.form-error {
+  display: flex;
+  gap: var(--space-sm);
+  align-items: flex-start;
+  margin: var(--space-lg) 0 0;
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-sm);
+  border: var(--space-hair) solid var(--color-stop);
+  background: var(--color-stop-soft);
+  font-size: var(--font-size-small);
+  color: var(--color-ink);
+}
 
-.source-form:has(input[name="Website"][value="Board"]:checked) .btn-add,
-.source-form:has(input[name="Website"][value="Board"]:checked) .count-site { display: none; }
+.panel .form-error { color: var(--color-ink); }
 
-/* #352: Board is the default, and its setup button in .form-actions is the form's primary action. It is never inside
-   .new-filter, so a saved filter or "No filter" keeps it; it is hidden only while justjoin.it or No Fluff Jobs is
-   checked, and then .btn-add is the one primary button. */
-.source-form:has(input[name="Website"]:not([value="Board"]):checked) .btn-setup,
-.source-form:has(input[name="Website"]:not([value="Board"]):checked) .setup-hint { display: none; }
+.form-error svg { flex: none; width: var(--space-md); height: var(--space-md); margin-top: var(--space-xs); color: var(--color-stop); }
 
-/* While Board is checked, the per-filter "Check filter" row gives way to the setup button below. */
-.source-form:has(input[name="Website"][value="Board"]:checked) .new-filter .check-row { display: none; }
+/* #352/#364: the setup button in .form-actions is the form's primary action, so a saved filter or "No filter" keeps it.
+   The per-filter "Check filter" row inside .new-filter gives way to it: every new source is a board. */
+.source-form .new-filter .check-row { display: none; }
 
 /* The setup button carries a small radar sweep, the one icon on a primary button in the app */
 .btn-setup svg { color: var(--color-on-accent); }

@@ -34,10 +34,11 @@ public sealed partial class SourcesPageTests
             "Wybierz portal z ofertami i napisz jednym zdaniem, czego szukasz.",
             "Twoje źródła · <strong>0</strong>",
             "<h3>Jeszcze nie masz źródeł.</h3>",
-            "Dodaj poniżej wyszukiwanie z justjoin.it albo No Fluff Jobs.",
+            "Dodaj poniżej portal po jego adresie. Codzienny przebieg czyta każde włączone źródło, a jego stan pojawi się tutaj.",
+            "Dowolny publiczny portal po adresie: radar ustala, jak go czytać, i przed zapisem pokazuje odczyt próbny.",
             "<h2 class=\"form-title\">Dodaj źródło</h2>",
             "<span class=\"panel-label\">Nowe źródło</span>",
-            "<legend>Portal</legend>",
+            ">Adres portalu</label>",
             ">Nazwa</label>",
             "Do <strong>100</strong> znaków",
             "Czego szukasz <span class=\"opt\">(opcjonalnie, po polsku lub angielsku)</span>",
@@ -48,12 +49,12 @@ public sealed partial class SourcesPageTests
             "Nowy filtr",
             "Bez filtra",
             "Jedno krótkie wywołanie modelu odczyta go jako kryteria.",
+            "Radar ustala, jak czytać portal, odczytuje kilka ofert i je pokazuje. Nic nie jest jeszcze zapisane.",
             ">Włączone</strong>",
             "Codzienny przebieg czyta tylko włączone źródła.",
             ">Uruchom teraz</strong>",
             "Pobierz to źródło zaraz po zapisie. Wymaga włączenia.",
-            "Twoje zdanie nigdy nie trafia do logów",
-            ">Dodaj źródło</button>",
+            "Portal zapisuje się dopiero po odczycie próbnym",
             "Jak działa źródło",
             "Starsze kanały zostają na liście.",
         })
@@ -65,6 +66,10 @@ public sealed partial class SourcesPageTests
         {
             Assert.DoesNotContain(english, VisibleText(main), StringComparison.Ordinal);
         }
+
+        Assert.DoesNotContain("justjoin.it", main, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("No Fluff Jobs", main, StringComparison.Ordinal);
+        Assert.DoesNotContain("<legend>Portal</legend>", main, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -149,12 +154,12 @@ public sealed partial class SourcesPageTests
         await using (var context = PostgresContainerFixture.NewContext(db))
         {
             var store = new OfferSourceStore(context);
-            boardId = (await store.AddAsync(boardName, "JustJoinIt", "https://justjoin.it/api/offers/search", PolishFilter, criteria.ToJson(), true, default)).Id;
+            boardId = (await store.AddAsync(boardName, OfferSource.BoardKind, BoardAddress, PolishFilter, criteria.ToJson(), VerifiedPlan("remote").ToJson(), true, default)).Id;
             await store.RequestRunAsync(boardId, default);
             await store.AddAsync(feedName, "Rss", FeedUrl, null, false, default);
             var successful = await store.AddAsync("Fictional successful feed", "Rss", FeedUrl, null, true, default);
             var failed = await store.AddAsync("Fictional throttled feed", "Rss", FeedUrl, null, true, default);
-            await store.AddAsync("Fictional unfetched board", "NoFluffJobs", "https://nofluffjobs.com/api/posting", null, null, true, default);
+            await store.AddAsync("Fictional unfetched board", OfferSource.BoardKind, "https://board.example.test/other", null, null, VerifiedPlan("remote").ToJson(), true, default);
             await store.RecordFetchResultAsync(successful.ArchiveKey, new(at, OfferSourceFetchStatus.Succeeded, 27, null), default);
             await store.RecordFetchResultAsync(failed.ArchiveKey, new(at, OfferSourceFetchStatus.Failed, 0, "http-status-429"), default);
         }
@@ -237,23 +242,20 @@ public sealed partial class SourcesPageTests
         Assert.Contains($"Ostatni zapis {stored.UpdatedAt.UtcDateTime.ToString("d MMM yyyy", PolishCulture)}</span>", form, StringComparison.Ordinal);
         Assert.Contains($"value=\"{boardName}\"", form, StringComparison.Ordinal);
         Assert.Contains(PolishFilter + "</textarea>", form, StringComparison.Ordinal);
-        Assert.Contains("Zmiana filtra zeruje historię pobrań", form, StringComparison.Ordinal);
+        Assert.Contains("Ustal od nowa</button>", form, StringComparison.Ordinal);
+        Assert.Contains("Zmiany zapisują się z nowego odczytu próbnego", form, StringComparison.Ordinal);
         Assert.Contains(">Anuluj</a>", form, StringComparison.Ordinal);
-        Assert.Contains(">Zapisz zmiany</button>", form, StringComparison.Ordinal);
         Assert.Contains("Źródła · Edycja źródła", MainContent(editPage), StringComparison.Ordinal);
     }
 
     [Theory]
     [InlineData("blank_name", "Wpisz nazwę.")]
     [InlineData("name_too_long", "Nazwa jest dłuższa niż 100 znaków.")]
-    [InlineData("unknown_website", "Wybierz justjoin.it, No Fluff Jobs albo portal po adresie.")]
+    [InlineData("unknown_website", "Dodaj portal po jego adresie.")]
     [InlineData("blank_filter", "Napisz, czego szukasz, albo zostaw filtr pusty.")]
     [InlineData("filter_too_long", "Filtr jest dłuższy niż 2\u00A0000 znaków.")]
-    [InlineData("unchecked_filter", "Sprawdź ten filtr i potwierdź jego kryteria przed zapisem.")]
-    [InlineData("filter_changed", "Filtr zmienił się po sprawdzeniu. Sprawdź go ponownie i potwierdź.")]
-    [InlineData("invalid_criteria", "Sprawdź ten filtr i potwierdź jego kryteria przed zapisem.")]
     [InlineData("run_now_disabled", "„Uruchom teraz” wymaga włączenia źródła. Włącz je albo wyłącz „Uruchom teraz”.")]
-    [InlineData("legacy_source", "Starszego źródła RSS / Atom nie można edytować. Włącz je, wyłącz albo usuń na liście.")]
+    [InlineData("legacy_source", "Starszego źródła nie można edytować. Usuń je na liście.")]
     public async Task InPolishARefusedSaveShowsThePolishMessageStoresNothingAndLogsTheSameEnglishReason(string reason, string message)
     {
         var db = await PolishDatabaseAsync();
@@ -261,29 +263,27 @@ public sealed partial class SourcesPageTests
         var before = await RowsAsync(db);
         var logs = new CollectingLoggerProvider();
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, logs: logs, model: FilterModel());
+        await using var factory = CreateFactory(db, google, logs: logs, model: FilterModel(), boardSetup: new FakeBoardSetup());
         var browser = await SignInAsync(factory, google);
         var token = await EditorTokenAsync(browser, "/sources");
+        var confirm = reason == "run_now_disabled";
         var fields = reason switch
         {
-            "blank_name" => Fields(token, "   ", "JustJoinIt", ""),
-            "name_too_long" => Fields(token, new string('n', 101), "JustJoinIt", ""),
-            "unknown_website" => Fields(token, "Fictional board", "Fixture", ""),
-            "blank_filter" => Fields(token, "Fictional board", "JustJoinIt", "   "),
-            "filter_too_long" => Fields(token, "Fictional board", "JustJoinIt", new string('f', 2001)),
-            "unchecked_filter" => Fields(token, "Fictional board", "JustJoinIt", PolishFilter),
-            "invalid_criteria" => Fields(token, "Fictional board", "JustJoinIt", PolishFilter, checkedFilter: PolishFilter, criteria: "{\"criteria\":[{\"id\":\"c1\"}]}"),
-            "run_now_disabled" => Fields(token, "Fictional board", "JustJoinIt", "", enabled: false, runNow: true),
-            "legacy_source" => Fields(token, "Fictional board", "JustJoinIt", "", id: legacyId),
+            "blank_name" => BoardFields(token, "   ", BoardAddress, ""),
+            "name_too_long" => BoardFields(token, new string('n', 101), BoardAddress, ""),
+            "unknown_website" => BoardFields(token, "Fictional board", BoardAddress, "", website: "JustJoinIt"),
+            "blank_filter" => BoardFields(token, "Fictional board", BoardAddress, "   "),
+            "filter_too_long" => BoardFields(token, "Fictional board", BoardAddress, new string('f', 2001)),
+            "legacy_source" => BoardFields(token, "Fictional board", BoardAddress, "", id: legacyId),
             _ => null,
         };
-        if (reason == "filter_changed")
+        if (confirm)
         {
-            using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional board", "JustJoinIt", PolishFilter));
-            fields = ConfirmFields(EditorForm(await check.Content.ReadAsStringAsync()), "Fictional board", "JustJoinIt", PolishFilter + " i senior");
+            using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional board", BoardAddress, "", enabled: false, runNow: true));
+            fields = BoardFields(token, "Fictional board", BoardAddress, "", enabled: false, runNow: true, pending: Hidden(EditorForm(await check.Content.ReadAsStringAsync()), "PendingSetup"));
         }
 
-        using var save = await browser.PostFormAsync("/sources", Assert.IsType<List<KeyValuePair<string, string>>>(fields));
+        using var save = await browser.PostFormAsync(confirm ? "/sources" : "/sources?handler=Check", Assert.IsType<List<KeyValuePair<string, string>>>(fields));
 
         Assert.Equal(HttpStatusCode.OK, save.StatusCode);
         var page = WebUtility.HtmlDecode(await save.Content.ReadAsStringAsync());
@@ -299,81 +299,8 @@ public sealed partial class SourcesPageTests
 
         var after = await RowsAsync(db);
         Assert.Equal(before.Select(s => (s.Id, s.UpdatedAt)), after.Select(s => (s.Id, s.UpdatedAt)));
-        var rejection = Assert.Single(logs.Entries, e => e.Message.StartsWith("source save rejected: " + reason + ", name length ", StringComparison.Ordinal));
+        var rejection = Assert.Single(logs.Entries, e => e.Message.StartsWith((confirm ? "source save rejected: " : "source check rejected: ") + reason + ", name length ", StringComparison.Ordinal));
         Assert.Contains(rejection.State, p => p.Key == "Reason" && (string?)p.Value == reason);
-    }
-
-    [Fact]
-    public async Task InPolishACheckShowsThePolishReadingWithPluralsAndAspectLabelsAndSavesNothing()
-    {
-        var db = await PolishDatabaseAsync();
-        var model = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("""
-            {"criteria":[
-              {"kind":"WorkMode","description":"Remote only","salary":null,"board_field":null},
-              {"kind":"Contract","description":"B2B contract","salary":null,"board_field":null},
-              {"kind":"SalaryFloor","description":"At least 100 PLN per hour","salary":{"amount":100,"currency":"PLN","period":"Hour"},"board_field":null}
-            ],"unusable":["fajny zespół"]}
-            """));
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
-        var browser = await SignInAsync(factory, google);
-        var token = await EditorTokenAsync(browser, "/sources");
-
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional remote", "JustJoinIt", PolishFilter + ", fajny zespół"));
-
-        Assert.Equal(HttpStatusCode.OK, check.StatusCode);
-        var page = WebUtility.HtmlDecode(await check.Content.ReadAsStringAsync());
-        Assert.Contains("<title>Sprawdź swój filtr · Źródła · Job Radar</title>", page, StringComparison.Ordinal);
-        var form = EditorForm(page);
-        foreach (var text in new[]
-        {
-            "Krok 2 z 2 · potwierdź",
-            "Radar odczytał <em>3 kryteria</em>",
-            "<span class=\"desc\">Remote only</span><span class=\"aspect\">Tryb pracy</span>",
-            "<span class=\"desc\">B2B contract</span><span class=\"aspect\">Umowa</span>",
-            "<span class=\"desc\">At least 100 PLN per hour</span><span class=\"aspect\">Minimalna stawka</span>",
-            "Jeszcze nie zapisano",
-            "Nie do użycia · 1 fragment",
-            "<li>fajny zespół</li>",
-            "Ten fragment zostanie pominięty.",
-            "Sprawdź ponownie</button>",
-            "Nie do końca? Popraw zdanie i sprawdź ponownie.",
-            "Zapisze zdanie i te kryteria: <strong>3</strong>",
-            ">Anuluj</a>",
-            ">Potwierdź i zapisz</button>",
-            "<strong>16</strong> z 100 znaków",
-        })
-        {
-            Assert.Contains(text, form, StringComparison.Ordinal);
-        }
-
-        foreach (var english in new[] { "criteria</em>", "Not saved yet", "Couldn't use", "Check again", "Confirm and save", "Work mode", "Salary floor" })
-        {
-            Assert.DoesNotContain(english, form, StringComparison.Ordinal);
-        }
-
-        Assert.Empty(await RowsAsync(db));
-    }
-
-    [Fact]
-    public async Task InPolishAFailedCheckShowsThePolishNoticeAndSavesNothing()
-    {
-        var db = await PolishDatabaseAsync();
-        var model = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Throw(new LlmRequestFailedException(503, "synthetic failure")));
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
-        var browser = await SignInAsync(factory, google);
-        var token = await EditorTokenAsync(browser, "/sources");
-
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional failing", "NoFluffJobs", PolishFilter));
-
-        Assert.Equal(HttpStatusCode.OK, check.StatusCode);
-        var page = WebUtility.HtmlDecode(await check.Content.ReadAsStringAsync());
-        Assert.Contains("<strong>Nie udało się sprawdzić filtra.</strong> Nic nie zostało zapisane.", page, StringComparison.Ordinal);
-        Assert.Contains("Źródła · Nie sprawdzono", page, StringComparison.Ordinal);
-        Assert.Contains("<title>Nie sprawdzono · Źródła · Job Radar</title>", page, StringComparison.Ordinal);
-        Assert.DoesNotContain("The filter could not be checked.", page, StringComparison.Ordinal);
-        Assert.Empty(await RowsAsync(db));
     }
 
     [Fact]
@@ -382,16 +309,20 @@ public sealed partial class SourcesPageTests
         var db = await PolishDatabaseAsync();
         var feedId = await SeedAsync(db);
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: FilterModel());
+        await using var factory = CreateFactory(db, google, model: FilterModel(), boardSetup: new FakeBoardSetup());
         var browser = await SignInAsync(factory, google);
         var token = await EditorTokenAsync(browser, "/sources");
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional run now", "JustJoinIt", PolishFilter, runNow: true));
-        var checkedForm = EditorForm(await check.Content.ReadAsStringAsync());
         KeyValuePair<string, string>[] idFields = [new("__RequestVerificationToken", token), new("Id", feedId.ToString(CultureInfo.InvariantCulture))];
+        async Task<HttpResponseMessage> SetUpAndConfirmAsync(string name, bool enabled = true, bool runNow = false)
+        {
+            using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, name, BoardAddress, "", enabled: enabled, runNow: runNow));
+            var pending = Hidden(EditorForm(await check.Content.ReadAsStringAsync()), "PendingSetup");
+            return await browser.PostFormAsync("/sources", BoardFields(token, name, BoardAddress, "", enabled: enabled, runNow: runNow, pending: pending));
+        }
 
-        using var runNow = await browser.PostFormAsync("/sources", ConfirmFields(checkedForm, "Fictional run now", "JustJoinIt", PolishFilter, runNow: true));
-        using var enabled = await browser.PostFormAsync("/sources", Fields(token, "Fictional enabled", "NoFluffJobs", ""));
-        using var disabled = await browser.PostFormAsync("/sources", Fields(token, "Fictional disabled", "NoFluffJobs", "", enabled: false));
+        using var runNow = await SetUpAndConfirmAsync("Fictional run now", runNow: true);
+        using var enabled = await SetUpAndConfirmAsync("Fictional enabled");
+        using var disabled = await SetUpAndConfirmAsync("Fictional disabled", enabled: false);
         using var toggle = await browser.PostFormAsync("/sources?handler=Toggle", idFields);
         using var remove = await browser.PostFormAsync("/sources?handler=Delete", idFields);
 
@@ -415,53 +346,6 @@ public sealed partial class SourcesPageTests
         Assert.Equal(3, (await RowsAsync(db)).Count);
     }
 
-    /// <summary>The text a reader sees: the markup without its tags, so form field names like 'Enabled' don't count.</summary>
-    [Fact]
-    public async Task InPolishAScriptedCheckAndAFailedOneShowThePolishTextsAndNoEnglishOnes()
-    {
-        var db = await PolishDatabaseAsync();
-        var calls = 0;
-        var model = new ScriptedChatClient().Respond(_ => ++calls == 1
-            ? ScriptedAnswer.Reply("""
-                {"criteria":[{"kind":"WorkMode","description":"Remote only","salary":null,"board_field":null},
-                  {"kind":"Contract","description":"B2B contract","salary":null,"board_field":null},
-                  {"kind":"SalaryFloor","description":"At least 100 PLN per hour","salary":{"amount":100,"currency":"PLN","period":"Hour"},"board_field":null}],"unusable":[]}
-                """)
-            : ScriptedAnswer.Reply("not json"));
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
-        var browser = await SignInAsync(factory, google);
-        var token = await EditorTokenAsync(browser, "/sources");
-
-        using var success = await PostFragmentCheckAsync(browser, Fields(token, "Fictional remote", "JustJoinIt", PolishFilter));
-        using var failed = await PostFragmentCheckAsync(browser, Fields(token, "Fictional remote", "JustJoinIt", PolishFilter));
-
-        var reading = WebUtility.HtmlDecode(await success.Content.ReadAsStringAsync());
-        foreach (var text in new[]
-        {
-            "Radar odczytał <em>3 kryteria</em>",
-            "<span class=\"aspect\">Tryb pracy</span>",
-            "<span class=\"aspect\">Umowa</span>",
-            "<span class=\"aspect\">Minimalna stawka</span>",
-            "Jeszcze nie zapisano",
-        })
-        {
-            Assert.Contains(text, reading, StringComparison.Ordinal);
-        }
-
-        var failure = WebUtility.HtmlDecode(await failed.Content.ReadAsStringAsync());
-        Assert.Contains("Nie udało się sprawdzić filtra.", failure, StringComparison.Ordinal);
-        foreach (var english in new[] { "The radar read", "criteria", "Work mode", "Contract", "Salary floor", "Not saved yet" })
-        {
-            Assert.DoesNotContain(english, VisibleText(reading), StringComparison.Ordinal);
-        }
-
-        foreach (var english in new[] { "could not be checked", "Nothing was saved", "try again" })
-        {
-            Assert.DoesNotContain(english, VisibleText(failure), StringComparison.Ordinal);
-        }
-    }
-
     [Fact]
     public async Task InPolishTheBoardPreviewShowsPolishTextsAndNoEnglishOnes()
     {
@@ -478,7 +362,6 @@ public sealed partial class SourcesPageTests
         var main = MainContent(WebUtility.HtmlDecode(await check.Content.ReadAsStringAsync()));
         foreach (var text in new[]
         {
-            "Portal z ofertami (po adresie)",
             ">Adres portalu</label>",
             "Odczyt próbny znalazł <em>3 oferty</em>",
             "robots.txt zabrania czytania listy ofert tego portalu",
@@ -599,38 +482,4 @@ public sealed partial class SourcesPageTests
 
     private static string VisibleText(string html) => System.Text.RegularExpressions.Regex.Replace(html, "<[^>]+>", " ");
 
-    [Fact]
-    public async Task InPolishTheFilterChoiceTheFilterNameAndTheJudgedAfterTheFetchMessageArePolish()
-    {
-        var db = await PolishDatabaseAsync();
-        var used = await SeedSavedFilterAsync(db, "Fictional A");
-        await SeedFilteredSourceAsync(db, "Fictional JJIT", used);
-        await SeedSavedFilterAsync(db, "Fictional B");
-        var model = SavedFilterModel(ScriptedAnswer.Throw(new LlmRequestFailedException(503, "made-up failure")));
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
-        var browser = await SignInAsync(factory, google);
-
-        using var response = await browser.GetAsync("/sources");
-        var form = WebUtility.HtmlDecode(EditorForm(await response.Content.ReadAsStringAsync()));
-        using var save = await browser.PostFormAsync("/sources", PickFields(Token(form), "Fictional NFJ", "NoFluffJobs", used));
-        var saved = WebUtility.HtmlDecode(MainContent(await save.Content.ReadAsStringAsync()));
-
-        foreach (var text in new[]
-        {
-            "<legend>Filtr</legend>", "Zapisane filtry · 2", "Używa: <strong>Fictional JJIT</strong>", "Nie używa go żadne źródło",
-            "Nowy filtr</span>", "Napisz go tutaj; zostanie zapisany do ponownego użycia.", "Bez filtra</span>", "Czytaj cały portal.",
-            ">Nazwa filtra</label>", "Wzięta z nazwy źródła. Możesz ją zmienić.",
-        })
-        {
-            Assert.Contains(text, form, StringComparison.Ordinal);
-        }
-
-        Assert.Contains("Nie udało się ustalić pól wyszukiwania portalu dla tego źródła.", saved, StringComparison.Ordinal);
-        Assert.Contains("jego oferty są oceniane po pobraniu", saved, StringComparison.Ordinal);
-        foreach (var english in new[] { "Saved filters", "New filter", "No filter", "Filter name", "Used by", "judged after the fetch" })
-        {
-            Assert.DoesNotContain(english, form + saved, StringComparison.Ordinal);
-        }
-    }
 }

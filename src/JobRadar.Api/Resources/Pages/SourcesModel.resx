@@ -6,13 +6,13 @@
   <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
   <data name="BlankName" xml:space="preserve"><value>Write a name.</value></data>
   <data name="NameTooLong" xml:space="preserve"><value>The name is longer than {0} characters.</value></data>
-  <data name="UnknownWebsite" xml:space="preserve"><value>Choose justjoin.it, No Fluff Jobs or a job board by its address.</value></data>
+  <data name="UnknownWebsite" xml:space="preserve"><value>Add a job board by its address.</value></data>
   <data name="FilterTooLong" xml:space="preserve"><value>The filter is longer than {0} characters.</value></data>
   <data name="BlankFilter" xml:space="preserve"><value>Write what you want, or leave the filter empty.</value></data>
   <data name="UncheckedFilter" xml:space="preserve"><value>Check this filter and confirm its criteria before saving.</value></data>
   <data name="FilterChanged" xml:space="preserve"><value>The filter changed after its check. Check it again and confirm.</value></data>
   <data name="RunNowDisabled" xml:space="preserve"><value>Run now needs Enabled on. Turn Enabled on, or Run now off.</value></data>
-  <data name="LegacySource" xml:space="preserve"><value>An older RSS / Atom source can't be edited. Enable, disable or remove it in the list.</value></data>
+  <data name="LegacySource" xml:space="preserve"><value>An older source can't be edited. Remove it in the list.</value></data>
   <data name="BlankAddress" xml:space="preserve"><value>Type the board's web address.</value></data>
   <data name="AddressNotHttp" xml:space="preserve"><value>Type the board's full web address, starting with https:// or http://.</value></data>
   <data name="AddressTooLong" xml:space="preserve"><value>The address is longer than {0} characters.</value></data>
