@@ -89,6 +89,8 @@ The api's settings for the check (configuration keys; on Railway use `__` for `:
 | `Llm:Steps:SourceFilter:Model` | none | The chat model for **Check filter**. Without it every check shows the fixed failure message. |
 | `Llm:Limits:SourceFilter:MaxInputTokens` | 16000 | Estimated input tokens above which the call is not sent. |
 | `Llm:Limits:SourceFilter:MaxOutputTokens` | 1024 | The answer's token cap. |
+| `Llm:Steps:BoardSetup:Model` | none | The chat model of board setup (`BoardSetupAnalyzer`, step 2 above; ZDR). Without it setup refuses with `setup_failed`. |
+| `Llm:Limits:BoardSetup:MaxInputTokens` / `MaxOutputTokens` | 400000 / 2048 | Its request size limit and answer cap. |
 
 The check, save and refusal logs carry only lengths, counts and fixed reason codes, never the name or the sentence.
 

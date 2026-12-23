@@ -1497,6 +1497,88 @@ public sealed class OpenRouterClientTests
         Assert.Single(host.Handler.Requests);
     }
 
+    // ---- #264 AC15: the board-setup step ------------------------------------------------------------------
+
+    private const string BoardSetupModel = "test/board-setup";
+    private static readonly Uri BoardAddress = new("https://jobs.example.test/");
+
+    private static BoardSetupAnalyzer BoardSetupAnalyzerOf(LlmHost host) =>
+        new(host.Chat(LlmSteps.BoardSetup), new EmbeddedOnlyPrompts(), "JobRadarTest/1.0", _ => new OnePageFetcher());
+
+    private static SourceCriteria BoardCriteria { get; } = new([new SourceCriterion("c1", SourceCriterionKind.WorkMode, "Fully remote work")]);
+
+    [Fact]
+    public async Task TheBoardSetupAnalyzerSendsAMarkedStructuredRequestToTheConfiguredModelWithinTheOutputCap()
+    {
+        await using var host = await LlmHost.StartAsync(new()
+        {
+            ["Llm:Steps:BoardSetup:Model"] = BoardSetupModel,
+            ["Llm:Limits:BoardSetup:MaxOutputTokens"] = "700",
+        });
+        host.Handler.Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.ChatJson("""{"outcome":"no_offers","plan":null,"sample_offer_url":null}""", null));
+
+        var result = await BoardSetupAnalyzerOf(host).AnalyzeAsync(BoardAddress, BoardCriteria, CancellationToken.None);
+
+        Assert.Equal(BoardSetupRefusals.NoOffers, result.RefusalCode);
+        var request = Assert.Single(host.Handler.Requests);
+        var body = Body(request);
+        Assert.Equal(BoardSetupModel, body.GetProperty("model").GetString());
+        AssertPrivacyPolicy(request);
+        Assert.DoesNotContain(LlmProfileData.MarkerKey, request.Body, StringComparison.Ordinal);
+        Assert.Equal("json_schema", body.GetProperty("response_format").GetProperty("type").GetString());
+        Assert.True(body.GetProperty("max_tokens").GetInt32() <= 700);
+    }
+
+    [Fact]
+    public async Task TheBoardSetupStepDefaultsToItsOwnOutputCap()
+    {
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:Steps:BoardSetup:Model"] = BoardSetupModel });
+
+        await host.Chat(LlmSteps.BoardSetup).GetResponseAsync("hello", new ChatOptions().WithProfileData());
+
+        Assert.Equal(LlmLimits.BoardSetup.MaxOutputTokens, Body(Assert.Single(host.Handler.Requests)).GetProperty("max_tokens").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnmarkedBoardSetupRequestIsRefusedBeforeSending(bool withOptions)
+    {
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:Steps:BoardSetup:Model"] = BoardSetupModel });
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            host.Chat(LlmSteps.BoardSetup).GetResponseAsync("hello", withOptions ? new ChatOptions() : null));
+
+        Assert.Contains(LlmSteps.BoardSetup, error.Message, StringComparison.Ordinal);
+        Assert.Empty(host.Handler.Requests);
+    }
+
+    [Fact]
+    public async Task ABlankBoardSetupModelGivesSetupFailedWithoutARequest()
+    {
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:Steps:BoardSetup:Model"] = " " });
+
+        var error = await Assert.ThrowsAsync<LlmNotConfiguredException>(() =>
+            host.Chat(LlmSteps.BoardSetup).GetResponseAsync("hello", new ChatOptions().WithProfileData()));
+        var result = await BoardSetupAnalyzerOf(host).AnalyzeAsync(BoardAddress, BoardCriteria, CancellationToken.None);
+
+        Assert.Equal("Llm:Steps:BoardSetup:Model", error.Setting);
+        Assert.Equal(BoardSetupRefusals.SetupFailed, result.RefusalCode);
+        Assert.Null(result.Plan);
+        Assert.Empty(host.Handler.Requests);
+    }
+
+    private sealed class OnePageFetcher : IPublicSourceFetcher
+    {
+        public Task<string> FetchAsync(Uri uri, CancellationToken cancellationToken) => uri.AbsolutePath == "/"
+            ? Task.FromResult("<html><body>Offers</body></html>")
+            : throw new SourceFetchFailedException(SourceFetchFailedException.Reasons.HttpStatus, 404);
+
+        public void Dispose()
+        {
+        }
+    }
+
     private sealed class EmbeddedOnlyPrompts : IPromptProvider
     {
         public Task<PromptResolution> GetAsync(string name, CancellationToken cancellationToken) =>
