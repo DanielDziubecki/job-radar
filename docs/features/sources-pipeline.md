@@ -3,7 +3,7 @@ area: sources-pipeline
 code: [src/JobRadar.Core/Ingestion, src/JobRadar.Core/Pipeline/DailyPipeline.cs, src/JobRadar.Worker/Pipeline, src/JobRadar.Worker/RunPipelineCommand.cs, src/JobRadar.Core/Storage/OfferSourceStore.cs, src/JobRadar.Api/Pages/Sources.cshtml.cs, src/JobRadar.Api/Sources/BoardSetupFlow.cs, src/JobRadar.Api/Pages/Filters.cshtml.cs]
 tests: [tests/JobRadar.Worker.Tests/Pipeline/SourcesRoundTripTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunPipelineCommandTests.cs, tests/JobRadar.Worker.Tests/Pipeline/SchedulerGateTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunNowServiceTests.cs, tests/JobRadar.Api.Tests/Filters/FiltersPageTests.cs, tests/JobRadar.Api.Tests/Sources/SourcesPageTests.Board.cs]
 docs: [docs/INGESTION.md, docs/DATABASE.md, docs/runbooks/railway.md]
-tickets: [72, 163, 168, 169, 170, 234, 240, 243, 246, 247, 261, 262, 263, 264, 265, 266, 267, 268, 270, 271, 272, 292, 293, 295, 305, 307, 308]
+tickets: [72, 163, 168, 169, 170, 234, 240, 243, 246, 247, 261, 262, 263, 264, 265, 266, 267, 268, 270, 271, 272, 292, 293, 295, 301, 305, 307, 308]
 verified: 2026-12-23
 ---
 # Sources and the daily pipeline
@@ -37,7 +37,7 @@ manages the sources on `/sources`: a website (justjoin.it, No Fluff Jobs, or a j
 - Tests never call a job board: use synthetic responses. The boards are not reachable from the sandbox either.
 
 ## Keep in mind
-- Saving a source fetches nothing by itself. The next scheduled run does, or 'Run now' (`run_requested_at`, picked up within a minute).
+- Saving a source fetches nothing by itself. The next scheduled run does, or 'Run now' (`run_requested_at`, picked up within a minute). Every Check filter call (/sources, /filters CheckSentence) and /filters ConfirmSentence board-fields call first takes one use via `UsageAllowance.TryTakeAsync` with kind `source_filter` (#301), only when a call would be sent (not for an empty filter, no criteria or a board without search fields); a refusal makes no call. The /sources save board step (#293) is not gated yet. Tests seed an approval (`SourceFilterAllowanceSeeds`).
 - The justjoin.it / No Fluff Jobs confirm is stateless: the check's text and criteria JSON travel in hidden fields and are re-validated on save. A Board confirm is not: `IBoardSetupService` (setup + test read) result is kept in memory by `PendingBoardSetups` (30 min, tied to the edited Id) and the form carries only `PendingSetup`; a restart loses it (`setup_expired`). The scripted Check skips Board: its setup posts the full page. Tests fake `IBoardSetupService`.
 - Offers of a managed source are stored under its generated `src-…` key, never its display name. The name is private:
   logs use an alias.
