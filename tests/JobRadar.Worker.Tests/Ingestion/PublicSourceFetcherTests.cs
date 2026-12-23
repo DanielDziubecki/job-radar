@@ -358,6 +358,55 @@ public sealed class PublicSourceFetcherTests
     }
 
     [Fact]
+    public async Task ABodyWithoutContentLengthThatPassesTheCapFailsWithResponseTooLargeWithoutWaitingForItsEnd()
+    {
+        var clock = new FakeTimeProvider();
+        var body = $"oversized body {new string('x', 2_000)}";
+        await using var server = new LoopbackHttpServer(_ => new ServedResponse(200, body, Mode: ServeMode.ChunkedThenStall), clock: clock);
+        var resolver = new StrictHostResolver().Map(FeedHost, FeedAddress);
+        using var fetcher = Fetcher(resolver, new RecordingConnector(), clock, limits: new SourceFetchLimits(TimeSpan.FromSeconds(2), 5, 1_024));
+
+        var failure = await Assert.ThrowsAsync<SourceFetchFailedException>(
+            () => fetcher.FetchAsync(new Uri($"http://{FeedHost}:{server.Port}/big"), CancellationToken.None).WaitAsync(WaitLimit));
+
+        Assert.Equal(Reasons.ResponseTooLarge, failure.Reason);
+        Assert.Null(failure.Status);
+        AssertContentFree(failure, FeedHost, "/big", "oversized body", UserAgent);
+    }
+
+    [Fact]
+    public async Task AContentLengthAboveTheCapFailsWithResponseTooLargeRightAfterTheHeaders()
+    {
+        var clock = new FakeTimeProvider();
+        await using var server = new LoopbackHttpServer(_ => new ServedResponse(200, "announced body", Mode: ServeMode.AnnounceLargeThenStall), clock: clock);
+        var resolver = new StrictHostResolver().Map(FeedHost, FeedAddress);
+        using var fetcher = Fetcher(resolver, new RecordingConnector(), clock, limits: new SourceFetchLimits(TimeSpan.FromSeconds(2), 5, 1_024));
+
+        var failure = await Assert.ThrowsAsync<SourceFetchFailedException>(
+            () => fetcher.FetchAsync(new Uri($"http://{FeedHost}:{server.Port}/announced"), CancellationToken.None).WaitAsync(WaitLimit));
+
+        Assert.Equal(Reasons.ResponseTooLarge, failure.Reason);
+        Assert.Null(failure.Status);
+        AssertContentFree(failure, FeedHost, "/announced", "announced body", UserAgent);
+    }
+
+    [Theory]
+    [InlineData(1_000)]
+    [InlineData(1_024)]
+    public async Task ABodyUnderOrExactlyAtTheCapIsReturnedUnchanged(int size)
+    {
+        var body = "zażółć " + new string('b', size - 11);
+        Assert.Equal(size, System.Text.Encoding.UTF8.GetByteCount(body));
+        await using var server = new LoopbackHttpServer(_ => ServedResponse.Ok(body));
+        var resolver = new StrictHostResolver().Map(FeedHost, FeedAddress);
+        using var fetcher = Fetcher(resolver, new RecordingConnector(), TimeProvider.System, limits: new SourceFetchLimits(TimeSpan.FromSeconds(30), 5, 1_024));
+
+        var fetched = await fetcher.FetchAsync(new Uri($"http://{FeedHost}:{server.Port}/feed"), CancellationToken.None);
+
+        Assert.Equal(body, fetched);
+    }
+
+    [Fact]
     public async Task AnUnsupportedResponseCharsetFailsWithTransportWithoutExposingTheHeaderOrBody()
     {
         var charset = $"unknown-encoding-{Guid.NewGuid():N}";

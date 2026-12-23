@@ -24,6 +24,12 @@ public enum ServeMode
     Normal,
     NeverAnswer,
     StallBody,
+
+    /// <summary>Chunked, with no Content-Length: the body as one chunk, then the body never ends.</summary>
+    ChunkedThenStall,
+
+    /// <summary>Announces a Content-Length a million bytes larger than the body it sends, then stalls.</summary>
+    AnnounceLargeThenStall,
 }
 
 /// <summary>A response the loopback server writes.</summary>
@@ -140,11 +146,25 @@ public sealed class LoopbackHttpServer : IAsyncDisposable
                         }
 
                         var body = Encoding.UTF8.GetBytes(response.Body);
-                        var length = response.Mode == ServeMode.StallBody ? body.Length + 1000 : body.Length;
+                        var length = response.Mode switch
+                        {
+                            ServeMode.StallBody => body.Length + 1000,
+                            ServeMode.AnnounceLargeThenStall => body.Length + 1_000_000,
+                            _ => body.Length,
+                        };
                         var builder = new StringBuilder()
-                            .Append(System.Globalization.CultureInfo.InvariantCulture, $"HTTP/1.1 {response.Status} Status\r\n")
-                            .Append(System.Globalization.CultureInfo.InvariantCulture, $"Content-Length: {length}\r\n")
-                            .Append(System.Globalization.CultureInfo.InvariantCulture, $"Content-Type: text/plain; charset={response.Charset}\r\n");
+                            .Append(System.Globalization.CultureInfo.InvariantCulture, $"HTTP/1.1 {response.Status} Status\r\n");
+                        if (response.Mode == ServeMode.ChunkedThenStall)
+                        {
+                            builder.Append("Transfer-Encoding: chunked\r\n");
+                            body = [.. Encoding.ASCII.GetBytes(body.Length.ToString("x", System.Globalization.CultureInfo.InvariantCulture) + "\r\n"), .. body, .. "\r\n"u8.ToArray()];
+                        }
+                        else
+                        {
+                            builder.Append(System.Globalization.CultureInfo.InvariantCulture, $"Content-Length: {length}\r\n");
+                        }
+
+                        builder.Append(System.Globalization.CultureInfo.InvariantCulture, $"Content-Type: text/plain; charset={response.Charset}\r\n");
                         if (response.Location is not null)
                         {
                             builder.Append(System.Globalization.CultureInfo.InvariantCulture, $"Location: {response.Location}\r\n");
@@ -154,7 +174,7 @@ public sealed class LoopbackHttpServer : IAsyncDisposable
                         await stream.WriteAsync(Encoding.ASCII.GetBytes(builder.ToString()), _stop.Token);
                         await stream.WriteAsync(body, _stop.Token);
                         await stream.FlushAsync(_stop.Token);
-                        if (response.Mode == ServeMode.StallBody)
+                        if (response.Mode is ServeMode.StallBody or ServeMode.ChunkedThenStall or ServeMode.AnnounceLargeThenStall)
                         {
                             await Task.Delay(Timeout.Infinite, _stop.Token);
                         }

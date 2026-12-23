@@ -20,6 +20,19 @@ public sealed class IngestionOptions
 
     /// <summary>The offer pages the daily run opens (<c>Ingestion:OfferPages</c>).</summary>
     public OfferPagesOptions OfferPages { get; } = new();
+
+    /// <summary>The limits of every source fetch (<c>Ingestion:Fetch</c>).</summary>
+    public FetchOptions Fetch { get; } = new();
+}
+
+/// <summary>Settings under <c>Ingestion:Fetch</c>.</summary>
+public sealed class FetchOptions
+{
+    /// <summary>The full name of <see cref="MaxResponseBytes"/>.</summary>
+    public const string MaxResponseBytesSetting = IngestionOptions.SectionName + ":" + nameof(IngestionOptions.Fetch) + ":" + nameof(MaxResponseBytes);
+
+    /// <summary>The most body bytes one fetched response may have; must be positive. Defaults to 32 MiB.</summary>
+    public long MaxResponseBytes { get; set; } = SourceFetchLimits.DefaultMaxResponseBytes;
 }
 
 /// <summary>Settings under <c>Ingestion:OfferPages</c>.</summary>
@@ -98,6 +111,11 @@ public sealed class IngestionOptionsValidator(bool fixtureOnly = false) : IValid
         if (options.OfferPages.MaxPerRun is < 0 or > OfferPagesOptions.MaxPerRunLimit)
         {
             failures.Add($"{OfferPagesOptions.MaxPerRunSetting} must be between 0 and {OfferPagesOptions.MaxPerRunLimit} offer pages per run.");
+        }
+
+        if (options.Fetch.MaxResponseBytes <= 0)
+        {
+            failures.Add($"{FetchOptions.MaxResponseBytesSetting} must be a positive number of bytes.");
         }
 
         foreach (var (sourceName, source) in options.Sources)
