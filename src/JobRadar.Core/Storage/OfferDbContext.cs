@@ -92,7 +92,7 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
     /// <summary>The app's non-private settings: one row holding the language.</summary>
     public DbSet<AppSettings> AppSettings => Set<AppSettings>();
 
-    /// <summary>The counted application helper submits.</summary>
+    /// <summary>The counted uses of the paid actions with a monthly allowance, by kind.</summary>
     public DbSet<ApplicationHelperSubmit> ApplicationHelperSubmits => Set<ApplicationHelperSubmit>();
 
     /// <inheritdoc />
@@ -293,6 +293,7 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             submit.ToTable("application_helper_submits");
             submit.HasKey(s => s.Id);
             submit.Property(s => s.SubmittedAt).HasColumnType("timestamp with time zone");
+            submit.Property(s => s.Kind).HasColumnType("text").HasDefaultValue(UsageKinds.ApplicationHelper);
             submit.HasIndex(s => s.SubmittedAt);
         });
 
