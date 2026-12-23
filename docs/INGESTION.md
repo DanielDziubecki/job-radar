@@ -192,6 +192,40 @@ key holds only offers from this run.
    `SELECT external_id, fetched_at, payload FROM raw_offers WHERE source = '<archive_key>' ORDER BY id LIMIT 20;`
    **Pass** only if every inspected offer matches the filter (for example its `category` is the one you set).
 
+### Job boards added by address
+
+This checks the live setup model on boards it has never seen. CI covers the same path only with invented boards
+and a fake model (`UnseenBoardsEndToEndTests`).
+
+1. Pick two or three real job boards that no prompt, test or code in this repository names (`grep -ri <host> src/`
+   finds nothing), ideally one with a public JSON API, one with only an RSS/Atom feed and one with only HTML listing
+   pages. For each, confirm that its current terms and robots.txt permit automated reading and storage (see "The
+   owner's responsibility"). Skip a board behind a sign-in or a bot challenge.
+2. In `/sources`, choose **Job board (by address)**, type the board's address, a name and a filter sentence with at
+   least one criterion the board can apply itself (for example "remote only") and one it can't. Press **Set up and
+   test-read**.
+3. Read the preview. **Pass** only if it shows sample offers from this board, and for each checked sample the marks
+   for pay, contract type and requirements (Found or Not found, not only Not checked). For a board whose listing
+   holds only titles or snippets, the preview must say the fields came from the offer page and offer pages are
+   **Working**.
+4. Check the criteria: for each criterion the preview lists as applied by the board, open the board in a browser with
+   and without that search option. **Pass** only if the option gives fewer offers and every offer it shows matches
+   that criterion. A criterion listed as judged after reading needs no board check.
+5. **Confirm and save** with **Enabled** on. The row shows **Never fetched**.
+6. Wait for the next scheduled run (`Pipeline:RunAt`, scheduler not paused), then reload `/sources`. **Pass** only if
+   the row shows a **Last fetch** after step 5 and **offers read > 0**.
+7. Inspect the archive read-only, as in the justjoin.it check: the source's `archive_key`, then
+   `SELECT external_id, not_fully_read_since, payload FROM raw_offers WHERE source = '<archive_key>' ORDER BY id LIMIT 20;`
+   **Pass** only if every inspected offer matches the filter's applied criteria, and for a board with offer pages
+   the payloads carry the offer page's full text with `not_fully_read_since` empty (up to
+   `Ingestion:OfferPages:MaxPerRun` per run).
+
+**Fails the check:** a refusal on a board whose terms allow reading (note its code), a preview without offers or
+with every mark Not checked, an applied criterion whose option doesn't narrow or hides a matching offer, a row that
+shows **Can't be read any more**, **Never fetched** after the run or **0 offers read**, archived offers that don't
+match the filter, or listing snippets where the offer page should be. Anything other than every **Pass** above is a
+Fail.
+
 ### HTML listing read plans
 
 A `ReadPlan` with the method `HtmlListing` carries `ListingSelectors`: `itemSelector` (one offer on a listing page),
