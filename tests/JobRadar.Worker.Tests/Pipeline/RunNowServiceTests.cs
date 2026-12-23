@@ -42,7 +42,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
     public async Task ARequestedSourceIsFetchedAloneWithinAPollRecordsItsCountsAndClearsTheRequest()
     {
         var database = await ShortTimeoutDatabaseAsync();
-        var board = new FakeBoard(OfferSource.JustJoinItKind, settings => settings.Url == "https://a.example.test/"
+        var board = new FakeBoard(OfferSource.RssKind, settings => settings.Url == "https://a.example.test/"
             ? [Item("a01"), Item("a02"), SourceItem.Failed("broken", "invalid")]
             : [Item("b01")]);
         var fixture = new FakeBoard(FixtureOfferSource.KindName, _ => [Item("f01")]);
@@ -50,8 +50,8 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         var logs = new CollectingLoggerProvider();
         await using var context = PostgresContainerFixture.NewContext(database);
         var store = new OfferSourceStore(context);
-        var b = await store.AddAsync("Board B display canary", OfferSource.JustJoinItKind, "https://b.example.test/", "filter-b-canary", true, CancellationToken.None);
-        var a = await store.AddAsync("Board A display canary", OfferSource.JustJoinItKind, "https://a.example.test/", "filter-a-canary", true, CancellationToken.None);
+        var b = await store.AddAsync("Board B display canary", OfferSource.RssKind, "https://b.example.test/", "filter-b-canary", true, CancellationToken.None);
+        var a = await store.AddAsync("Board A display canary", OfferSource.RssKind, "https://a.example.test/", "filter-a-canary", true, CancellationToken.None);
         Assert.True(await store.RequestRunAsync(a.Id, CancellationToken.None));
         using var host = BuildHost(database, time, logs, [board, fixture]);
         await host.StartAsync();
@@ -95,12 +95,12 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
             throw new InvalidOperationException("synthetic adapter failure");
         }
 
-        var board = new FakeBoard(OfferSource.JustJoinItKind, Fetch);
+        var board = new FakeBoard(OfferSource.RssKind, Fetch);
         var time = new FakeTimeProvider(Start);
         var extraction = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("{}"));
         await using var context = PostgresContainerFixture.NewContext(database);
         var store = new OfferSourceStore(context);
-        var a = await store.AddAsync("Board A", OfferSource.JustJoinItKind, "https://a.example.test/", null, true, CancellationToken.None);
+        var a = await store.AddAsync("Board A", OfferSource.RssKind, "https://a.example.test/", null, true, CancellationToken.None);
         Assert.True(await store.RequestRunAsync(a.Id, CancellationToken.None));
         using var host = BuildHost(database, time, new CollectingLoggerProvider(), [board], extraction);
         await host.StartAsync();
@@ -166,12 +166,12 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
     public async Task WhileTheSchedulerIsPausedARequestIsRecordedAsSchedulerPausedWithoutFetchingAndCleared()
     {
         var database = await ShortTimeoutDatabaseAsync();
-        var board = new FakeBoard(OfferSource.JustJoinItKind, _ => [Item("a01")]);
+        var board = new FakeBoard(OfferSource.RssKind, _ => [Item("a01")]);
         var pipeline = new BlockingPipeline("runnow", new ConcurrentQueue<string>(), block: false);
         var time = new FakeTimeProvider(Start);
         await using var context = PostgresContainerFixture.NewContext(database);
         var store = new OfferSourceStore(context);
-        var a = await store.AddAsync("Board A", OfferSource.JustJoinItKind, "https://a.example.test/", null, true, CancellationToken.None);
+        var a = await store.AddAsync("Board A", OfferSource.RssKind, "https://a.example.test/", null, true, CancellationToken.None);
         Assert.True(await store.RequestRunAsync(a.Id, CancellationToken.None));
         using var host = BuildHost(database, time, new CollectingLoggerProvider(), [board], pipeline: pipeline);
         await host.Services.GetRequiredService<IPipelineRunGate>().SetPausedAsync(true, CancellationToken.None);
@@ -199,11 +199,11 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
     {
         var database = await ShortTimeoutDatabaseAsync();
         long id = 0;
-        var board = new FakeBoard(OfferSource.JustJoinItKind, settings =>
+        var board = new FakeBoard(OfferSource.RssKind, settings =>
         {
             // The owner replaces the source's URL while it is being fetched: it gets a new archive key.
             using var context = PostgresContainerFixture.NewContext(database);
-            Assert.True(new OfferSourceStore(context).EditAsync(id, "Board A", OfferSource.JustJoinItKind, "https://replaced.example.test/", null, true, CancellationToken.None)
+            Assert.True(new OfferSourceStore(context).EditAsync(id, "Board A", OfferSource.RssKind, "https://replaced.example.test/", null, true, CancellationToken.None)
                 .GetAwaiter().GetResult());
             return [];
         });
@@ -212,7 +212,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         await using (var context = PostgresContainerFixture.NewContext(database))
         {
             var store = new OfferSourceStore(context);
-            id = (await store.AddAsync("Board A", OfferSource.JustJoinItKind, "https://a.example.test/", null, true, CancellationToken.None)).Id;
+            id = (await store.AddAsync("Board A", OfferSource.RssKind, "https://a.example.test/", null, true, CancellationToken.None)).Id;
             Assert.True(await store.RequestRunAsync(id, CancellationToken.None));
         }
 
@@ -236,12 +236,12 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
     public async Task ARequestForADisabledSourceIsClearedWithoutAFetchAndLeavesItsLastResult()
     {
         var database = await ShortTimeoutDatabaseAsync();
-        var board = new FakeBoard(OfferSource.JustJoinItKind, _ => [Item("a01")]);
+        var board = new FakeBoard(OfferSource.RssKind, _ => [Item("a01")]);
         var pipeline = new BlockingPipeline("runnow", new ConcurrentQueue<string>(), block: false);
         var time = new FakeTimeProvider(Start);
         await using var context = PostgresContainerFixture.NewContext(database);
         var store = new OfferSourceStore(context);
-        var a = await store.AddAsync("Board A", OfferSource.JustJoinItKind, "https://a.example.test/", null, false, CancellationToken.None);
+        var a = await store.AddAsync("Board A", OfferSource.RssKind, "https://a.example.test/", null, false, CancellationToken.None);
         var previous = new OfferSourceFetchResult(Start.AddDays(-1), OfferSourceFetchStatus.Succeeded, 4, null);
         await store.RecordFetchResultAsync(a.ArchiveKey, previous, CancellationToken.None);
         Assert.True(await store.RequestRunAsync(a.Id, CancellationToken.None));
@@ -256,6 +256,74 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         Assert.Empty(pipeline.Calls);
         Assert.Empty(board.Fetches);
         var row = await FindAsync(database, a.Id);
+        Assert.Equal(previous, new OfferSourceFetchResult(row.LastRunAt.GetValueOrDefault(), row.LastStatus.GetValueOrDefault(), row.OffersRead.GetValueOrDefault(), row.FailureReason));
+    }
+
+    // ---- #365 AC4 / AC5: a request on a retired kind is cleared without a run ---------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ARequestForAJustJoinItSourceIsClearedWithoutARunOrFetchAndLeavesItsLastResult()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var board = new FakeBoard(OfferSource.JustJoinItKind, _ => [Item("a01")]);
+        var pipeline = new BlockingPipeline("runnow", new ConcurrentQueue<string>(), block: false);
+        var time = new FakeTimeProvider(Start);
+        var logs = new CollectingLoggerProvider();
+        await using var context = PostgresContainerFixture.NewContext(database);
+        var store = new OfferSourceStore(context);
+        var legacy = await store.AddAsync("Legacy display canary", OfferSource.JustJoinItKind, "https://legacy.example.test/", "filter-legacy-canary", true, CancellationToken.None);
+        var previous = new OfferSourceFetchResult(Start.AddDays(-1), OfferSourceFetchStatus.Succeeded, 4, null);
+        await store.RecordFetchResultAsync(legacy.ArchiveKey, previous, CancellationToken.None);
+        Assert.True(await store.RequestRunAsync(legacy.Id, CancellationToken.None));
+        using var host = BuildHost(database, time, logs, [board], pipeline: pipeline);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        await WaitFor(async () => (await FindAsync(database, legacy.Id)).RunRequestedAt is null, "the request was never cleared");
+        await host.StopAsync();
+
+        Assert.Empty(pipeline.Calls);
+        Assert.Empty(board.Fetches);
+        var row = await FindAsync(database, legacy.Id);
+        Assert.Equal(previous, new OfferSourceFetchResult(row.LastRunAt.GetValueOrDefault(), row.LastStatus.GetValueOrDefault(), row.OffersRead.GetValueOrDefault(), row.FailureReason));
+        var entry = Assert.Single(logs.Entries, e => e.Category == typeof(RunNowService).FullName && e.Level == LogLevel.Information);
+        Assert.Contains(entry.State, p => p.Key == "SourceId" && Equals(p.Value, legacy.Id));
+        var runNowLogs = logs.Entries.Where(e => e.Category == typeof(RunNowService).FullName).Select(e => e.Message + string.Join(' ', e.State.Select(p => p.Value)));
+        foreach (var marker in new[] { "display canary", "legacy.example.test", "filter-legacy-canary", legacy.ArchiveKey })
+        {
+            Assert.DoesNotContain(runNowLogs, text => text.Contains(marker, StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WhileTheSchedulerIsPausedARequestForANoFluffJobsSourceIsClearedWithoutRecordingSchedulerPaused()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var board = new FakeBoard(OfferSource.NoFluffJobsKind, _ => [Item("a01")]);
+        var pipeline = new BlockingPipeline("runnow", new ConcurrentQueue<string>(), block: false);
+        var time = new FakeTimeProvider(Start);
+        await using var context = PostgresContainerFixture.NewContext(database);
+        var store = new OfferSourceStore(context);
+        var legacy = await store.AddAsync("Legacy", OfferSource.NoFluffJobsKind, "https://legacy.example.test/", null, true, CancellationToken.None);
+        var previous = new OfferSourceFetchResult(Start.AddDays(-1), OfferSourceFetchStatus.Succeeded, 3, null);
+        await store.RecordFetchResultAsync(legacy.ArchiveKey, previous, CancellationToken.None);
+        Assert.True(await store.RequestRunAsync(legacy.Id, CancellationToken.None));
+        using var host = BuildHost(database, time, new CollectingLoggerProvider(), [board], pipeline: pipeline);
+        await host.Services.GetRequiredService<IPipelineRunGate>().SetPausedAsync(true, CancellationToken.None);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        await WaitFor(async () => (await FindAsync(database, legacy.Id)).RunRequestedAt is null, "the request was never cleared");
+        await host.StopAsync();
+
+        Assert.Empty(pipeline.Calls);
+        Assert.Empty(board.Fetches);
+        var row = await FindAsync(database, legacy.Id);
+        Assert.NotEqual(RunNowService.SchedulerPausedReason, row.FailureReason);
         Assert.Equal(previous, new OfferSourceFetchResult(row.LastRunAt.GetValueOrDefault(), row.LastStatus.GetValueOrDefault(), row.OffersRead.GetValueOrDefault(), row.FailureReason));
     }
 
@@ -531,7 +599,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
     {
         await using var context = PostgresContainerFixture.NewContext(database);
         var store = new OfferSourceStore(context);
-        var source = await store.AddAsync("Board A", OfferSource.JustJoinItKind, "https://a.example.test/", null, true, CancellationToken.None);
+        var source = await store.AddAsync("Board A", OfferSource.RssKind, "https://a.example.test/", null, true, CancellationToken.None);
         Assert.True(await store.RequestRunAsync(source.Id, CancellationToken.None));
         return source;
     }

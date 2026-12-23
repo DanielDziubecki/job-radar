@@ -299,6 +299,15 @@ public sealed class OfferSource
         return JsonElement.DeepEquals(a.RootElement, b.RootElement);
     }
 
+    /// <summary>
+    /// Whether <paramref name="kind"/> names a retired kind (#365): <see cref="JustJoinItKind"/> or
+    /// <see cref="NoFluffJobsKind"/>, compared case-insensitively. Rows of a retired kind stay stored but are never
+    /// fetched, their run-now requests are cleared without a run and /filters sentence edits skip them. Never throws.
+    /// </summary>
+    public static bool IsRetiredKind(string kind) =>
+        string.Equals(kind, JustJoinItKind, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(kind, NoFluffJobsKind, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>The allow-list constant <paramref name="kind"/> names, compared case-insensitively.</summary>
     public static string CanonicalKind(string kind) =>
         CanonicalKindOrNull(kind) ?? throw new ArgumentException($"The kind must be one of {string.Join(", ", ManagedKinds)}.", nameof(kind));
