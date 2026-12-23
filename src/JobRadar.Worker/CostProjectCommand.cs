@@ -51,6 +51,8 @@ internal static partial class CostProjectCommand
             var approval = new CostApproval(environment, assumptionsHash, projection.MonthlyUsd, projection.Warning, breakdown, now)
             {
                 ApplicationHelperSubmitsPerMonth = projection.ApplicationHelperSubmitsPerMonth,
+                MarketQuestionsPerMonth = projection.MarketQuestionsPerMonth,
+                SourceFilterCallsPerMonth = projection.SourceFilterCallsPerMonth,
             };
             await using (var scope = services.CreateAsyncScope())
             {

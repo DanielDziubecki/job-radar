@@ -71,6 +71,12 @@ public sealed class CostApproval
 
     /// <summary>The approved application helper submits a month, or null when the projection had no helper step.</summary>
     public long? ApplicationHelperSubmitsPerMonth { get; init; }
+
+    /// <summary>The approved /ask market questions a month, or null when the projection had no market block.</summary>
+    public long? MarketQuestionsPerMonth { get; init; }
+
+    /// <summary>The approved source-filter model calls a month, or null when the projection had no source-filter block.</summary>
+    public long? SourceFilterCallsPerMonth { get; init; }
 }
 
 /// <summary>The approved monthly tailoring allowance, not a balance, and the approval that authorized it.</summary>
@@ -144,6 +150,42 @@ public static class CostApprovals
             .OrderByDescending(a => a.CreatedAt)
             .ThenByDescending(a => a.Id)
             .Select(a => a.ApplicationHelperSubmitsPerMonth)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// The /ask market question allowance of the newest approval for <paramref name="environment"/> (by creation time,
+    /// then id) that is still valid at <paramref name="now"/> and has a market allowance, or null. Like
+    /// <see cref="FindApplicationHelperAllowanceAsync"/>, the hash is not matched.
+    /// </summary>
+    public static Task<long?> FindMarketQuestionAllowanceAsync(
+        OfferDbContext context, string environment, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var utcNow = now.ToUniversalTime();
+        return context.CostApprovals.AsNoTracking()
+            .Where(a => a.Environment == environment && a.ExpiresAt > utcNow && a.MarketQuestionsPerMonth != null)
+            .OrderByDescending(a => a.CreatedAt)
+            .ThenByDescending(a => a.Id)
+            .Select(a => a.MarketQuestionsPerMonth)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// The source-filter call allowance of the newest approval for <paramref name="environment"/> (by creation time,
+    /// then id) that is still valid at <paramref name="now"/> and has a source-filter allowance, or null. Like
+    /// <see cref="FindApplicationHelperAllowanceAsync"/>, the hash is not matched.
+    /// </summary>
+    public static Task<long?> FindSourceFilterAllowanceAsync(
+        OfferDbContext context, string environment, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var utcNow = now.ToUniversalTime();
+        return context.CostApprovals.AsNoTracking()
+            .Where(a => a.Environment == environment && a.ExpiresAt > utcNow && a.SourceFilterCallsPerMonth != null)
+            .OrderByDescending(a => a.CreatedAt)
+            .ThenByDescending(a => a.Id)
+            .Select(a => a.SourceFilterCallsPerMonth)
             .FirstOrDefaultAsync(cancellationToken);
     }
 

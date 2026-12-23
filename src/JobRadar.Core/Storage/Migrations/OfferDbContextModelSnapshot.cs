@@ -110,9 +110,17 @@ namespace JobRadar.Core.Storage.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("expires_at");
 
+                    b.Property<long?>("MarketQuestionsPerMonth")
+                        .HasColumnType("bigint")
+                        .HasColumnName("market_questions_per_month");
+
                     b.Property<decimal>("ProjectedMonthlyUsd")
                         .HasColumnType("numeric")
                         .HasColumnName("projected_monthly_usd");
+
+                    b.Property<long?>("SourceFilterCallsPerMonth")
+                        .HasColumnType("bigint")
+                        .HasColumnName("source_filter_calls_per_month");
 
                     b.Property<bool>("Warning")
                         .HasColumnType("boolean")

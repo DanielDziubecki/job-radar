@@ -75,6 +75,12 @@ public sealed record CostProjectionResult(
     /// <summary>The monthly application helper submit allowance, only on an approvable projection with the helper on.</summary>
     public long? ApplicationHelperSubmitsPerMonth { get; internal init; }
 
+    /// <summary>The monthly /ask question allowance, only on an approvable projection with the market block on.</summary>
+    public long? MarketQuestionsPerMonth { get; internal init; }
+
+    /// <summary>The monthly source-filter call allowance, only on an approvable projection with the source-filter block on.</summary>
+    public long? SourceFilterCallsPerMonth { get; internal init; }
+
     /// <summary>Whether the settings can be approved.</summary>
     public bool Approved => Reason is null;
 
@@ -108,7 +114,14 @@ public sealed record CostProjectionResult(
 /// requests (one per judged offer, never retried) at the judge's full limits, and its model, limits and volume join the
 /// hash. While <c>CostProjection:Volumes:ApplicationHelperSubmitsPerMonth</c> is set or
 /// <c>Llm:Steps:ApplicationHelper:Model</c> is nonblank, an 'application-helper' step prices every allowed submit at the
-/// helper's full limits (one call, never retried), and its model, limits and allowance join the hash. A month is 31 days.
+/// helper's full limits (one call, never retried), and its model, limits and allowance join the hash. While
+/// <c>CostProjection:Volumes:MarketQuestionsPerMonth</c> is set, each /ask question is priced at its worst case: one
+/// full-limit call each of market-classify, market-filters, market-rerank and market-answer, plus a 'market-embedding'
+/// request of one input at the full embedding MaxInputTokens with its overhead and RequestUsd; the four models, their
+/// limits and the volume join the hash (the embedding model and limits are already in it). While
+/// <c>CostProjection:Volumes:SourceFilterCallsPerMonth</c> is set, a 'source-filter' step prices every allowed call on
+/// the source-filter step (a parse or one per-board call) at its full limits, never retried, and its model, limits and
+/// volume join the hash. A month is 31 days.
 /// </summary>
 public static partial class CostProjection
 {
@@ -160,6 +173,16 @@ public static partial class CostProjection
     /// <summary>The step name of the application helper in the breakdown.</summary>
     public const string ApplicationHelperStep = LlmSteps.ApplicationHelper;
 
+    /// <summary>The step name of the /ask query embedding in the breakdown.</summary>
+    public const string MarketEmbeddingStep = "market-embedding";
+
+    /// <summary>The step name of source-filter calls (parses and per-board calls) in the breakdown.</summary>
+    public const string SourceFilterStep = LlmSteps.SourceFilter;
+
+    /// <summary>The market question steps priced per /ask question, in breakdown order.</summary>
+    public static IReadOnlyList<string> MarketQuestionSteps { get; } =
+        [LlmSteps.MarketClassify, LlmSteps.MarketFilters, LlmSteps.MarketRerank, LlmSteps.MarketAnswer];
+
     /// <summary>The cascade switch: absent means off; a non-boolean value gives <see cref="CostRejection.InvalidCascade"/>.</summary>
     public const string CascadeSetting = RankingOptions.SectionName + ":Cascade:Enabled";
 
@@ -204,6 +227,15 @@ public static partial class CostProjection
 
         /// <summary>Application helper submits per month, failed ones included (at least 1 when configured).</summary>
         public const string ApplicationHelperSubmitsPerMonth = "CostProjection:Volumes:ApplicationHelperSubmitsPerMonth";
+
+        /// <summary>/ask market questions per month, failed ones included (at least 1 when set).</summary>
+        public const string MarketQuestionsPerMonth = "CostProjection:Volumes:MarketQuestionsPerMonth";
+
+        /// <summary>
+        /// Model calls on the source-filter step per month, failed ones included (at least 1 when set): each Check filter or
+        /// sentence check, and each per-board call (one per source a shared filter is applied to).
+        /// </summary>
+        public const string SourceFilterCallsPerMonth = "CostProjection:Volumes:SourceFilterCallsPerMonth";
     }
 
     private const string ExtractionAttemptsSetting = ExtractionOptions.SectionName + ":" + nameof(ExtractionOptions.MaxAttempts);
@@ -421,6 +453,64 @@ public static partial class CostProjection
             ]);
         }
 
+        // The market block is on only while its volume is set (blank included): one call per question at each of the four
+        // steps' full limits, never retried, plus one query embedding request. Its lines follow the judge lines.
+        var marketLines = new List<string>();
+        long? marketAllowance = null;
+        var marketVolumeRaw = configuration[Volumes.MarketQuestionsPerMonth];
+        if (marketVolumeRaw is not null)
+        {
+            var questions = Volume(marketVolumeRaw, Volumes.MarketQuestionsPerMonth, minimum: 1);
+            foreach (var step in MarketQuestionSteps)
+            {
+                var modelSetting = LlmOptions.StepModelSetting(step);
+                var model = PinnedModel(configuration, modelSetting);
+                var inputSetting = LlmLimits.MaxInputTokensSetting(step);
+                var outputSetting = LlmLimits.MaxOutputTokensSetting(step);
+                var input = RequiredLimit(configuration, inputSetting);
+                var output = RequiredLimit(configuration, outputSetting);
+                var price = PriceOf(prices, model, chat: true);
+
+                allSteps.Add((step, questions, questions * ChatRequestUnits(new LlmChatLimits(input, output), price)));
+                marketLines.AddRange([
+                    $"model.{step}={model}",
+                    $"limit.{inputSetting}={input.ToString(CultureInfo.InvariantCulture)}",
+                    $"limit.{outputSetting}={output.ToString(CultureInfo.InvariantCulture)}",
+                ]);
+            }
+
+            var queryEmbeddingUnits =
+                TokenUsd((embeddings.MaxInputTokens * OneToken) + Tokens(embeddingPrice.RequestOverheadTokens), embeddingPrice.InputUsdPerMillionTokens)
+                + Exact(embeddingPrice.RequestUsd);
+            allSteps.Add((MarketEmbeddingStep, questions, questions * queryEmbeddingUnits));
+            marketAllowance = questions;
+            marketLines.Add($"volume.{Volumes.MarketQuestionsPerMonth}={questions.ToString(CultureInfo.InvariantCulture)}");
+        }
+
+        // The source-filter block is on only while its volume is set: every call (parse or per-board) at the full limits.
+        var sourceFilterLines = new List<string>();
+        long? sourceFilterAllowance = null;
+        var sourceFilterVolumeRaw = configuration[Volumes.SourceFilterCallsPerMonth];
+        if (sourceFilterVolumeRaw is not null)
+        {
+            var calls = Volume(sourceFilterVolumeRaw, Volumes.SourceFilterCallsPerMonth, minimum: 1);
+            var model = PinnedModel(configuration, LlmOptions.StepModelSetting(LlmSteps.SourceFilter));
+            var inputSetting = LlmLimits.MaxInputTokensSetting(LlmSteps.SourceFilter);
+            var outputSetting = LlmLimits.MaxOutputTokensSetting(LlmSteps.SourceFilter);
+            var input = RequiredLimit(configuration, inputSetting);
+            var output = RequiredLimit(configuration, outputSetting);
+            var price = PriceOf(prices, model, chat: true);
+
+            allSteps.Add((SourceFilterStep, calls, calls * ChatRequestUnits(new LlmChatLimits(input, output), price)));
+            sourceFilterAllowance = calls;
+            sourceFilterLines.AddRange([
+                $"model.{LlmSteps.SourceFilter}={model}",
+                $"limit.{inputSetting}={input.ToString(CultureInfo.InvariantCulture)}",
+                $"limit.{outputSetting}={output.ToString(CultureInfo.InvariantCulture)}",
+                $"volume.{Volumes.SourceFilterCallsPerMonth}={calls.ToString(CultureInfo.InvariantCulture)}",
+            ]);
+        }
+
         var totalUnits = allSteps.Aggregate(BigInteger.Zero, (sum, step) => sum + step.Units);
 
         List<CostStepProjection> steps;
@@ -456,6 +546,8 @@ public static partial class CostProjection
         }
 
         optionLines.AddRange(judgeLines);
+        optionLines.AddRange(marketLines);
+        optionLines.AddRange(sourceFilterLines);
 
         var hash = Hash(
             LlmOptions.DefaultBaseUrl,
@@ -475,6 +567,8 @@ public static partial class CostProjection
         {
             TailoringAttemptsPerMonth = tailoringAllowance,
             ApplicationHelperSubmitsPerMonth = helperAllowance,
+            MarketQuestionsPerMonth = marketAllowance,
+            SourceFilterCallsPerMonth = sourceFilterAllowance,
         };
     }
 
