@@ -194,9 +194,11 @@ public sealed partial class FiltersModel(
         CheckedCriteria = criteria;
         CheckedSentence = sentence;
         Criteria = criteria.ToJson();
-        Reach = listing.Sources;
-        ReachKinds = await context.OfferSources.AsNoTracking().Where(s => s.FilterId == id).ToDictionaryAsync(s => s.Id, s => s.Kind, cancellationToken);
-        LogSentenceChecked(logger, id, sentence.Length, criteria.Criteria.Count, listing.Sources.Count);
+        // A retired kind (#365) won't get the new sentence, so it is left out of the impact panel.
+        var kinds = await context.OfferSources.AsNoTracking().Where(s => s.FilterId == id).ToDictionaryAsync(s => s.Id, s => s.Kind, cancellationToken);
+        ReachKinds = kinds.Where(k => !OfferSource.IsRetiredKind(k.Value)).ToDictionary(k => k.Key, k => k.Value);
+        Reach = [.. listing.Sources.Where(s => ReachKinds.ContainsKey(s.Id))];
+        LogSentenceChecked(logger, id, sentence.Length, criteria.Criteria.Count, Reach.Count);
         return Page();
     }
 
@@ -236,7 +238,10 @@ public sealed partial class FiltersModel(
 
         // The board steps run before anything is written; each falls back to the confirmed criteria on its own. A step
         // that would call the model takes one use first, committed on its own; a refused one makes no call.
-        var sources = await context.OfferSources.AsNoTracking().Where(s => s.FilterId == id).OrderBy(s => s.Id).ToListAsync(cancellationToken);
+        // Rows of a retired kind (#365) keep their filter, criteria and archive key: no use, no model call, no edit.
+        var sources = (await context.OfferSources.AsNoTracking().Where(s => s.FilterId == id).OrderBy(s => s.Id).ToListAsync(cancellationToken))
+            .Where(s => !OfferSource.IsRetiredKind(s.Kind))
+            .ToList();
         var results = new List<(OfferSource Source, BoardFieldsResult Result, bool Held)>();
         foreach (var source in sources)
         {
