@@ -551,7 +551,8 @@ public sealed partial class ExtractionJob(
         new(ChatRole.User, $"{PayloadStart}\n{payload}\n{PayloadEnd}"),
     ];
 
-    private static decimal? ReportedCost(ChatResponse response)
+    /// <summary>The USD cost a response reported under <see cref="LlmUsage.CostKey"/>, or null; shared with the board test read.</summary>
+    internal static decimal? ReportedCost(ChatResponse response)
     {
         if (response.AdditionalProperties is null || !response.AdditionalProperties.TryGetValue(LlmUsage.CostKey, out var value))
         {
