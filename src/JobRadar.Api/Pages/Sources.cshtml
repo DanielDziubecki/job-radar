@@ -12,11 +12,6 @@
     var eyebrow = rejected ? L["EyebrowRejected"] : failed ? L["EyebrowFailed"] : editing ? L["EyebrowEditing"] : empty ? L["EyebrowEmpty"]
         : L["EyebrowEnabled", Model.Sources.Count(s => s.Enabled).ToString("N0", System.Globalization.CultureInfo.CurrentCulture), Model.Sources.Count.ToString("N0", System.Globalization.CultureInfo.CurrentCulture)];
     ViewData["Nav"] = DigestNav.Sources;
-    if (Model.RunPending)
-    {
-        // Every refresh is a GET of the list, never a re-sent POST.
-        ViewData["Refresh"] = "5;url=/sources";
-    }
     var editorFirst = rejected || failed || checkedFilter;
 }
 <div class="sources-page">
@@ -90,3 +85,5 @@
     <div><dt>@L["UsageRssTerm"]</dt><dd>@L["UsageRss"]</dd></div>
   </dl>
 </aside>
+@* While a run is pending the script refreshes only the list (?handler=Board), so the form keeps what is typed. *@
+<script>@Html.Raw(JobRadar.Api.Scripts.Scripts.SourcesBoard)</script>
