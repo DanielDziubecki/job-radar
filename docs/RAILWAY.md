@@ -358,9 +358,22 @@ What it needs, all as worker variables in Railway:
      application-helper` log line.
   3. Submit once on `/offers/{id}/application` and check that it prepares an answer.
 
-- **Not in the projection yet.** The api's `/ask` market steps (`Llm__Steps__Market*`) and the `/sources` filter check
-  (`Llm__Steps__SourceFilter__Model`) are paid model calls the owner starts from the app, but `cost-project` does not
-  price or bound them yet. They need their own ticket.
+- **/ask market questions.** A set `CostProjection__Volumes__MarketQuestionsPerMonth` (1 through 10,000,000,
+  `invalid_volume`; blank counts as set) adds the steps `market-classify`, `market-filters`, `market-rerank`,
+  `market-answer` and `market-embedding`, and records the monthly question allowance on the approval
+  (`cost_approvals.market_questions_per_month`). Each question is priced at its worst case: one call of each market
+  step at its full limits (never retried) plus one query embedding of MaxInputTokens with its overhead and RequestUsd.
+  On the worker set `Llm__Steps__MarketClassify__Model`, `__MarketFilters__Model`, `__MarketRerank__Model` and
+  `__MarketAnswer__Model` (pinned slugs, each with a chat price entry), and both `Llm__Limits__<Step>__MaxInputTokens`
+  and `__MaxOutputTokens` for each of the four. The four models, their limits and the volume join the hash only while
+  the volume is set; the embedding model is already in it. Without the volume, market models and limits change
+  neither the projection nor the hash.
+- **Source-filter calls.** A set `CostProjection__Volumes__SourceFilterCallsPerMonth` (1 through 10,000,000) adds a
+  `source-filter` step and records the monthly call allowance (`cost_approvals.source_filter_calls_per_month`). One
+  call is one model call on the source-filter step: a Check filter on `/sources`, a sentence check on `/filters`, or
+  one per-board call (once per source a shared filter is applied to). Each is priced at the full
+  `Llm__Limits__SourceFilter__*` limits at `Llm__Steps__SourceFilter__Model`, never retried; the model, both limits and
+  the volume join the hash only while the volume is set. Nothing enforces either allowance yet (#300, #301).
 
 How it prices a 31-day month: each extraction or ranking attempt at MaxInputTokens + RequestOverheadTokens input
 tokens, MaxOutputTokens output tokens and RequestUsd, × MaxAttempts; rescoring after CV replacements the same way, at
