@@ -520,9 +520,11 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
             var broken = await store.AddAsync("Fictional broken board", OfferSource.BoardKind, "https://board.example.test/jobs", null, null, plan, true, default);
             var feed = await store.AddAsync("Fictional failed feed", OfferSource.RssKind, FeedUrl, null, true, default);
             var empty = await store.AddAsync("Fictional empty board", OfferSource.BoardKind, "https://board.example.test/empty", null, null, plan, true, default);
+            var large = await store.AddAsync("Fictional oversized board", OfferSource.JustJoinItKind, "https://justjoin.it/api/offers/search", null, true, default);
             await store.RecordFetchResultAsync(broken.ArchiveKey, new(at, OfferSourceFetchStatus.Failed, 0, OfferSource.BoardUnreadableReason), default);
             await store.RecordFetchResultAsync(feed.ArchiveKey, new(at, OfferSourceFetchStatus.Failed, 0, "source_failed"), default);
             await store.RecordFetchResultAsync(empty.ArchiveKey, new(at, OfferSourceFetchStatus.Succeeded, 0, null), default);
+            await store.RecordFetchResultAsync(large.ArchiveKey, new(at, OfferSourceFetchStatus.Failed, 0, SourceFetchFailedException.Reasons.ResponseTooLarge), default);
         }
 
         await using var google = new FakeGoogle();
@@ -546,6 +548,10 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         Assert.Contains("Last fetch", zero, StringComparison.Ordinal);
         Assert.Contains("<strong>0</strong> offers read", zero, StringComparison.Ordinal);
         Assert.DoesNotContain("Can't be read any more", zero, StringComparison.Ordinal);
+        var tooLarge = WebUtility.HtmlDecode(SourceRow(page, "Fictional oversized board"));
+        Assert.Contains("Last fetch failed", tooLarge, StringComparison.Ordinal);
+        Assert.Contains("<code class=\"fetch-code\">response_too_large</code>", tooLarge, StringComparison.Ordinal);
+        Assert.DoesNotContain("Can't be read any more", tooLarge, StringComparison.Ordinal);
     }
 
     [Theory]
