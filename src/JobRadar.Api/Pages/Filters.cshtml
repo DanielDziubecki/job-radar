@@ -1,0 +1,184 @@
+@page "/filters"
+@model FiltersModel
+@using JobRadar.Api.Pages.Digests
+@using JobRadar.Core.Ingestion
+@using JobRadar.Core.Storage
+@using System.Globalization
+@inject Microsoft.AspNetCore.Mvc.Localization.IViewLocalizer L
+@{
+    var culture = CultureInfo.CurrentCulture;
+    string Count(int n) => n.ToString("N0", culture);
+    string Plural(string name, int n) => name + "_" + DigestCountFormat.Category(n, culture);
+    var rejected = Model.NameError is not null;
+    var refused = Model.Refused is not null;
+    var empty = Model.Filters.Count == 0;
+    var inUse = Model.Filters.Count(f => f.Sources.Count > 0);
+    ViewData["Title"] = L[rejected ? "TitleRejected" : refused ? "TitleRefused" : Model.Renaming is not null ? "TitleRenaming" : "Title"].Value;
+    ViewData["Nav"] = DigestNav.Filters;
+    var eyebrow = rejected ? L["EyebrowRejected"] : refused ? L["EyebrowRefused"] : Model.Renaming is not null ? L["EyebrowRenaming"]
+        : empty ? L["EyebrowEmpty"] : L["EyebrowCounts", Count(Model.Filters.Count), Count(inUse)];
+    var maxName = Count(SourceFilter.MaxNameLength);
+    IReadOnlyList<string> Descriptions(string criteria)
+    {
+        try
+        {
+            return [.. SourceCriteria.FromJson(criteria).Criteria.Select(c => c.Description)];
+        }
+        catch (FormatException)
+        {
+            return [];
+        }
+    }
+}
+<div class="filters-page">
+  <p class="eyebrow"><span class="dot @(rejected || refused ? "dot-stop" : empty ? null : "dot-on")" aria-hidden="true"></span>@L["FiltersLabel"] · @eyebrow</p>
+  <h1>@L["Headline"]</h1>
+  <p class="lead">@L["Lead"]</p>
+
+  @if (Model.Renamed || Model.Removed)
+  {
+    <div class="notice" role="status">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <p>@L[Model.Removed ? "NoticeRemoved" : "NoticeRenamed"]</p>
+    </div>
+  }
+  @if (rejected)
+  {
+    <div class="notice notice-stop" role="alert">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 7v6M12 16.5v.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+      <p>@L["NoticeRejected"]</p>
+    </div>
+  }
+  @if (Model.Refused is { } refusal)
+  {
+    <div class="notice notice-stop" role="alert">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 7v6M12 16.5v.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+      <div>
+        <p><strong>@L["RefusedTitle", refusal.Filter.Name]</strong> @L[Plural("RefusedUsedBy", refusal.Sources.Count), Count(refusal.Sources.Count)]</p>
+        <ul>
+          @foreach (var source in refusal.Sources)
+          {
+            <li>@source.DisplayName</li>
+          }
+        </ul>
+        <p class="then">@L["RefusedThen"]</p>
+      </div>
+    </div>
+  }
+
+  @if (empty)
+  {
+    <section class="empty" aria-labelledby="empty-title">
+      <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor" stroke-dasharray="3 4"/><line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/></svg>
+      <h2 id="empty-title">@L["EmptyTitle"]</h2>
+      <p>@L["EmptyText"]</p>
+      <a class="btn btn-primary" href="/sources">@L["EmptyAction"]
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8h10M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </a>
+    </section>
+  }
+  else
+  {
+    <section class="board" aria-labelledby="board-title">
+      <h2 class="board-head" id="board-title">@L["BoardTitle"] · <strong>@Count(Model.Filters.Count)</strong></h2>
+      <ul class="filters">
+        @foreach (var listing in Model.Filters)
+        {
+          var filter = listing.Filter;
+          var editing = Model.Renaming == filter.Id;
+          var isRefused = Model.Refused?.Filter.Id == filter.Id;
+          var users = listing.Sources.Count;
+          var usedId = "used-" + filter.Id.ToString(CultureInfo.InvariantCulture);
+          <li class="filter@(editing ? " filter-editing" : null)@(isRefused ? " filter-refused" : null)" id="@(editing ? "rename" : null)">
+            <div class="filter-top">
+              @if (users == 0)
+              {
+                <span class="state"><span class="dot" aria-hidden="true"></span>@L["StateUnused"]</span>
+              }
+              else if (isRefused)
+              {
+                <span class="state state-stop"><span class="dot dot-stop" aria-hidden="true"></span>@L[Plural("StateInUse", users), Count(users)]</span>
+              }
+              else
+              {
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>@L[Plural("StateSources", users), Count(users)]</span>
+              }
+            </div>
+            @if (editing)
+            {
+              <form class="rename" method="post" action="/filters?handler=Rename" asp-antiforgery="true">
+                <input type="hidden" name="Id" value="@filter.Id">
+                <label class="rename-label" for="Name">@L["RenameLabel"]</label>
+                <input class="field" id="Name" name="Name" type="text" value="@Model.Name" maxlength="@SourceFilter.MaxNameLength" required aria-invalid="@(rejected ? "true" : null)" aria-describedby="@(rejected ? "name-error " : null)name-hint name-count" placeholder="@(rejected ? filter.Name : null)">
+                @if (Model.NameError is { } error)
+                {
+                  <p class="field-error" id="name-error">@error</p>
+                }
+                <div class="rename-meta">
+                  <p class="rename-hint" id="name-hint">@L["RenameHint"]</p>
+                  <span class="count" id="name-count">@L["RenameLimit", maxName]</span>
+                </div>
+                <div class="rename-actions">
+                  <button class="btn btn-primary" type="submit">@L["RenameSave"]</button>
+                  <a class="btn btn-quiet" href="/filters">@L["RenameCancel"]</a>
+                </div>
+              </form>
+            }
+            else
+            {
+              <h3 class="filter-name">@filter.Name</h3>
+            }
+            <p class="filter-quote">@filter.Sentence</p>
+            <ul class="chips" aria-label="@L["CriteriaLabel"]">
+              @foreach (var description in Descriptions(filter.Criteria))
+              {
+                <li class="chip">@description</li>
+              }
+            </ul>
+            @if (users == 0)
+            {
+              <div class="used-by used-none">
+                <span class="used-label">@L["UsedBy"]</span>
+                <p>@L["UsedByNone"]</p>
+              </div>
+            }
+            else
+            {
+              <div class="used-by">
+                <span class="used-label" id="@usedId">@L["UsedBy"]</span>
+                <ul class="used-list" aria-labelledby="@usedId">
+                  @foreach (var source in listing.Sources)
+                  {
+                    <li>@source.DisplayName</li>
+                  }
+                </ul>
+              </div>
+            }
+            @if (!editing)
+            {
+              <div class="filter-actions">
+                <a class="link-btn" href="/filters?rename=@filter.Id#rename" aria-label="@L["RenameAria", filter.Name]"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>@L["Rename"]</a>
+                <form method="post" action="/filters?handler=Delete" asp-antiforgery="true">
+                  <input type="hidden" name="Id" value="@filter.Id">
+                  <button class="link-btn link-delete" type="submit" aria-label="@L["RemoveAria", filter.Name]"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>@L["Remove"]</button>
+                </form>
+              </div>
+            }
+          </li>
+        }
+      </ul>
+    </section>
+  }
+</div>
+<aside class="usage" aria-labelledby="usage-title">
+  <div class="usage-head">
+    <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/><line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/><circle class="blip" cx="24" cy="24" r="2.5"/></svg>
+    <span class="panel-label" id="usage-title">@L["UsageTitle"]</span>
+  </div>
+  <dl class="facts">
+    <div><dt>@L["UsageFilterTerm"]</dt><dd>@L["UsageFilter"]</dd></div>
+    <div><dt>@L["UsageRenameTerm"]</dt><dd>@L["UsageRename"]</dd></div>
+    <div><dt>@L["UsageRemoveTerm"]</dt><dd>@L["UsageRemove"]</dd></div>
+    <div><dt>@L["UsageNewTerm"]</dt><dd>@L["UsageNew"]</dd></div>
+  </dl>
+</aside>

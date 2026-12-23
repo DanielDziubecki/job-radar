@@ -1,9 +1,9 @@
 ---
 area: sources-pipeline
-code: [src/JobRadar.Core/Ingestion, src/JobRadar.Core/Pipeline/DailyPipeline.cs, src/JobRadar.Worker/Pipeline, src/JobRadar.Worker/RunPipelineCommand.cs, src/JobRadar.Core/Storage/OfferSourceStore.cs, src/JobRadar.Api/Pages/Sources.cshtml.cs]
-tests: [tests/JobRadar.Worker.Tests/Pipeline/SourcesRoundTripTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunPipelineCommandTests.cs, tests/JobRadar.Worker.Tests/Pipeline/SchedulerGateTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunNowServiceTests.cs]
+code: [src/JobRadar.Core/Ingestion, src/JobRadar.Core/Pipeline/DailyPipeline.cs, src/JobRadar.Worker/Pipeline, src/JobRadar.Worker/RunPipelineCommand.cs, src/JobRadar.Core/Storage/OfferSourceStore.cs, src/JobRadar.Api/Pages/Sources.cshtml.cs, src/JobRadar.Api/Pages/Filters.cshtml.cs]
+tests: [tests/JobRadar.Worker.Tests/Pipeline/SourcesRoundTripTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunPipelineCommandTests.cs, tests/JobRadar.Worker.Tests/Pipeline/SchedulerGateTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunNowServiceTests.cs, tests/JobRadar.Api.Tests/Filters/FiltersPageTests.cs]
 docs: [docs/INGESTION.md, docs/DATABASE.md, docs/runbooks/railway.md]
-tickets: [72, 163, 168, 169, 170, 234, 240, 243, 246, 247, 261, 262, 263, 264, 267, 270, 305, 308]
+tickets: [72, 163, 168, 169, 170, 234, 240, 243, 246, 247, 261, 262, 263, 264, 267, 270, 292, 305, 308]
 verified: 2026-12-23
 ---
 # Sources and the daily pipeline
@@ -20,8 +20,8 @@ manages the sources on `/sources`: a website (justjoin.it or No Fluff Jobs), a n
 - A filter becomes `SourceCriteria` through `SourceFilterParser` (`source-filter` step, ZDR; descriptions in the `AppLanguage` the caller passes, Polish when none is stored; `ParseWithoutBoardFieldsAsync` offers no board fields); `BoardFieldsStep` (`board-fields` prompt) adds a board's fields by id, never changes criteria, falls back with a fixed code. Tests: `SourceFilterParserTests`, `BoardFieldsStepTests`.
 - `ExtractionJob` asks `ICriteriaJudge` (`src/JobRadar.Core/Criteria`, OpenRouter's Decisions API, `docs/CRITERIA_JUDGE.md`) once per content
   hash; a `CriteriaDropRule` drop is Failed/`criteria_failed`, counted as `CriteriaDropped`, not `Failed`; `eval criteria-judge` measures that rule. Tests: `OpenRouterDecisionsJudgeTests`.
-- A managed source's criteria reach its adapter as `OfferSourceSettings.Criteria`. The board adapters send only
-  full-cover criteria for a field on their `SearchFields` list (which the parser and `BoardFieldsStep` offer the model); the rest is judged after fetching.
+- Saved filters (`SourceFilterStore`): listed, renamed (name only) and removed (refused while a source uses it) on `/filters` (`Filters.cshtml.cs`). Tests: `FiltersPageTests`.
+- A managed source's criteria reach its adapter as `OfferSourceSettings.Criteria`. The board adapters send only full-cover criteria for a field on their `SearchFields` list (which the parser and `BoardFieldsStep` offer the model); the rest is judged after fetching.
 
 | | Scheduled run | Run now | `run-pipeline` |
 | --- | --- | --- | --- |

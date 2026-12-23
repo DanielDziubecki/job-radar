@@ -14,6 +14,7 @@
   <data name="NavCv" xml:space="preserve"><value>CV</value></data>
   <data name="NavMaterial" xml:space="preserve"><value>Material</value></data>
   <data name="NavSources" xml:space="preserve"><value>Sources</value></data>
+  <data name="NavFilters" xml:space="preserve"><value>Filters</value></data>
   <data name="NavAsk" xml:space="preserve"><value>Ask</value></data>
   <data name="LanguageLabel" xml:space="preserve"><value>Language</value></data>
   <data name="SignedInAs" xml:space="preserve"><value>Signed in as</value></data>
