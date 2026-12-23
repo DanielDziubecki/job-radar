@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Przygotuj aplikację · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="application.css">
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, strona główna">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="12" cy="12" r="1.75" fill="currentColor"/>
+        </svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Główna">
+        <a href="/digests/latest">Najnowsze</a>
+        <a href="/digests">Archiwum</a>
+        <a href="/profile">Profil</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Materiały</a>
+        <a href="/sources">Źródła</a>
+        <a href="/ask">Zapytaj</a>
+      </nav>
+      <div class="tools">
+        <form class="lang" method="post" action="/language" aria-label="Język">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <input type="hidden" name="returnUrl" value="/offers/40871/application">
+          <button type="submit" name="language" value="pl" lang="pl" aria-pressed="true" title="Polski">PL<span class="visually-hidden"> Polski</span></button>
+          <button type="submit" name="language" value="en" lang="en" aria-pressed="false" title="English">EN<span class="visually-hidden"> English</span></button>
+        </form>
+        <div class="session">
+          <span class="who" title="Zalogowano jako">owner.demo@example.test</span>
+          <form method="post" action="/signout">
+            <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+            <button class="btn btn-quiet" type="submit">Wyloguj</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <a class="back" href="/digests/latest">← Najnowszy przegląd</a>
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Aplikacja · Jeszcze nie przygotowana</p>
+        <h1 class="offer-title">Senior .NET Engineer, AI Platform (LLM agents and retrieval)</h1>
+        <div class="offer-head">
+          <p class="offer-line">
+            <span class="company company-none">Nie podano firmy</span>
+            <span class="salary">B2B 180–230 PLN/godz.; UoP 24000–29000 PLN/mies.</span>
+            <span class="url">jobs.example.test/offers/senior-dotnet-ai-platform</span>
+          </p>
+        </div>
+        <p class="lead">Podsumowanie dopasowania i punkty do rozmowy dla tej oferty, zbudowane wyłącznie z twojego CV, projektów i notatek. Każde twierdzenie pokazuje fragment, na którym się opiera.</p>
+
+        <form class="prepare" method="post" action="/offers/40871/application">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <div class="panel">
+            <div class="prepare-row">
+              <label class="tick" for="cover">
+                <input type="checkbox" id="cover" name="CoverLetter" value="true">
+                <span>
+                  <span class="tick-text">Napisz też list motywacyjny</span>
+                  <span class="tick-hint">Krótki list, zdanie po zdaniu, każde ze swoimi źródłami.</span>
+                </span>
+              </label>
+              <button class="btn btn-primary" type="submit">Przygotuj aplikację</button>
+            </div>
+            <p class="prepare-foot">To potrwa kilka sekund · nic nie jest wysyłane ani zapisywane</p>
+          </div>
+        </form>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+            <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
+            <circle cx="24" cy="24" r="2.5" fill="currentColor"/>
+          </svg>
+          <span class="panel-label" id="usage-title">Jak to powstaje</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Źródła</dt><dd>Tylko <strong>twoje</strong> CV, projekty i notatki. Otwórz źródło, aby przeczytać cytowany fragment.</dd></div>
+          <div><dt>Sprawdzone</dt><dd>Twierdzenie bez pasującego źródła jest <strong>usuwane</strong>; strona podaje, ile ich było.</dd></div>
+          <div><dt>Nic nie wysyłamy</dt><dd>Żadnego e-maila ani kontaktu z rekruterem. Skopiuj to, czego chcesz użyć.</dd></div>
+          <div><dt>Prywatność</dt><dd>Nic nie jest zapisywane ani nie trafia do logów czy śladów telemetrii.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · prywatny, jeden właściciel</div>
+  </footer>
+</body>
+</html>
