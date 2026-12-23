@@ -57,6 +57,33 @@ public sealed class SourceFilterStore(OfferDbContext context)
         return true;
     }
 
+    /// <summary>
+    /// Replaces the sentence and criteria of the filter with <paramref name="id"/>; false when no such row exists.
+    /// Throws an <see cref="ArgumentException"/> on a blank sentence or invalid or board-field criteria, changing nothing.
+    /// The sources that use the filter keep their own copies: the caller updates them.
+    /// </summary>
+    public async Task<bool> ReplaceSentenceAsync(long id, string sentence, string criteria, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sentence);
+        SourceFilter.CanonicalCriteria(criteria);
+        var filter = await context.SourceFilters.FirstOrDefaultAsync(f => f.Id == id, cancellationToken).ConfigureAwait(false);
+        if (filter is null)
+        {
+            return false;
+        }
+
+        filter.ReplaceSentence(sentence, criteria, DateTimeOffset.UtcNow);
+        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>The filter with <paramref name="id"/> and the sources that use it, by id; null when no such row exists.</summary>
+    public async Task<SourceFilterListing?> FindAsync(long id, CancellationToken cancellationToken)
+    {
+        var filter = await context.SourceFilters.AsNoTracking().FirstOrDefaultAsync(f => f.Id == id, cancellationToken).ConfigureAwait(false);
+        return filter is null ? null : new SourceFilterListing(filter, await UsersAsync(id, cancellationToken).ConfigureAwait(false));
+    }
+
     /// <summary>Every saved filter by id, each with the sources that use it, by id; never tracked.</summary>
     public async Task<IReadOnlyList<SourceFilterListing>> ListAsync(CancellationToken cancellationToken)
     {
