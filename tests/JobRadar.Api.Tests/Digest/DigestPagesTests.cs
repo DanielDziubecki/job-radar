@@ -608,7 +608,8 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
     public async Task ReExtractingAndRescoringAnOfferAfterPublicationChangesNeitherTheSnapshotNorThePage()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
-        var offer = await SeedOfferAsync(db, "original", company: "Original Company",
+        var offer = await SeedOfferAsync(db, "original", title: $"Synthetic Engineer 9000 original {Guid.NewGuid():N}",
+            company: "Original Company", url: $"https://example.test/offers/original-9000-{Guid.NewGuid():N}",
             salaries: [new SalaryRange("B2B", 100.5m, 120m, "PLN", SalaryPeriod.Hour)]);
         await ScoreAsync(db, offer, "Original reason.", ["OriginalGap"]);
         var digest = await ComposeAsync(db);
@@ -637,9 +638,11 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
         Assert.Equal(
             [new Shown(offer.Title, "Original Company", "B2B 100.5–120 PLN/hour", offer.Url, offer.Url, "Original reason.", "Missing: OriginalGap")],
             Items(page));
-        foreach (var changed in new[] { "Re-extracted Title", "re-extracted", "New Company", "9000", "Rescored reason.", "NewGap" })
+        Assert.DoesNotContain("EUR", Assert.Single(Items(page)).Salary, StringComparison.Ordinal);
+        var decodedPage = WebUtility.HtmlDecode(page);
+        foreach (var changed in new[] { "Re-extracted Title", "re-extracted", "New Company", "UoP 9000–9999 EUR/month", "Rescored reason.", "NewGap" })
         {
-            Assert.DoesNotContain(changed, page, StringComparison.Ordinal);
+            Assert.DoesNotContain(changed, decodedPage, StringComparison.Ordinal);
         }
     }
 
