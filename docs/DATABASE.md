@@ -22,7 +22,7 @@ backup, `Down` and restore is in [runbooks/database-rollback.md](runbooks/databa
 | `owner_material` | The owner's projects and notes, one row per item. Private data: never logged. |
 | `material_chunks` | The embedded chunks of the CV and of each project or note, derived from `owner_cv` and `owner_material` (`source_kind`, `source_id`, `ordinal`, unique together). No foreign key; `MaterialIndexer` replaces stale chunks and removes orphans. Private data: never logged. |
 | `cv_versions` | One tailored CV version per offer and CV upload. Private data: never logged. |
-| `offer_sources` | The offer sources the owner manages in the app, with each one's last fetch result (null until the first), optional confirmed `criteria` (jsonb) and a pending run-now request (`run_requested_at`, null when none) and the saved filter it uses (`filter_id`, nullable, restricting foreign key to `source_filters`). No foreign key to `raw_offers`. |
+| `offer_sources` | The offer sources the owner manages in the app, with each one's last fetch result (null until the first), optional confirmed `criteria` (jsonb), a `Board` source's `read_plan` (jsonb, canonical `ReadPlan` JSON; null for every other kind) and a pending run-now request (`run_requested_at`, null when none) and the saved filter it uses (`filter_id`, nullable, restricting foreign key to `source_filters`). No foreign key to `raw_offers`. |
 | `source_filters` | The saved filters (#290): a `name` (not unique, at most 100 characters), the owner's `sentence` and its confirmed `criteria` (jsonb, `SourceCriteria` without any `boardField` key), and created and updated times. A filter a source's `filter_id` points to can't be deleted. |
 | `offer_criteria_checks` | The last criteria check of a raw offer from a source with criteria, keyed by `raw_offer_id` (foreign key to `raw_offers`, restrict): the content hash it was judged on, `outcome` (`Checked`, `Dropped` or `NotChecked`), `verdicts` (jsonb: criterion id, meets/fails/unclear, probability), a fixed reason code, cost and `checked_at`. |
 | `pipeline_scheduler` | One row: `paused` (set by `scheduler pause` / `resume`; due runs are then skipped) and `last_run_started_at`, set when a due scheduled run starts, even one then skipped while paused. Manual `run-pipeline` runs never change it. A missing row means not paused. |
@@ -200,6 +200,12 @@ and records each fetch result. The display name is never the archive key: offers
 - **Replacing the kind, URL, filter or criteria** keeps the row's `id` but gives it a fresh archive key and resets the
   four fetch-status columns to null, in the same update. Criteria are compared as JSON values (whitespace and key order
   don't count). The edit overload without criteria keeps the stored criteria.
+- A **`Board` source** (a job board added by its address, #263) needs a valid `ReadPlan` in `read_plan`, stored in its
+  canonical JSON form; every other kind has none. Saving a Board without a valid plan, or a plan on another kind, throws
+  an `ArgumentException` naming `readPlan` and changes nothing. A plan whose canonical JSON changed is a replace (fresh
+  key, status reset); the same plan with its keys in another order changes nothing. The edits without a plan keep the
+  stored one. The scheduled run reads a Board through `GenericBoardOfferSourceFactory` from the saved plan, with no
+  model call. `AddBoardReadPlan` adds only the nullable column; Down drops it.
 - **Removing** deletes only the `offer_sources` row. Adding the same settings again gets a fresh archive key.
 - Archived offers are **never deleted or rekeyed**: offers under an old key stay in `raw_offers` (and `offers`) as
   they were.

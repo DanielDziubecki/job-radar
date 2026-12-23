@@ -43,13 +43,16 @@ public sealed class OfferSource
     /// <summary>The No Fluff Jobs kind (#167).</summary>
     public const string NoFluffJobsKind = "NoFluffJobs";
 
+    /// <summary>A job board added by its address, read from its saved <see cref="Ingestion.ReadPlan"/> (#263).</summary>
+    public const string BoardKind = "Board";
+
     /// <summary>The longest display name, in .NET characters.</summary>
     public const int MaxDisplayNameLength = 100;
 
     /// <summary>The longest failure reason code, in .NET characters.</summary>
     public const int MaxFailureReasonLength = 100;
 
-    private static readonly string[] ManagedKinds = [RssKind, JustJoinItKind, NoFluffJobsKind];
+    private static readonly string[] ManagedKinds = [RssKind, JustJoinItKind, NoFluffJobsKind, BoardKind];
 
     private OfferSource()
     {
@@ -61,12 +64,14 @@ public sealed class OfferSource
 
     /// <summary>
     /// Creates a managed source with validated settings and a generated archive key. <paramref name="createdAt"/> must
-    /// be in UTC; <paramref name="criteria"/> is null or valid JSON text.
+    /// be in UTC; <paramref name="criteria"/> is null or valid JSON text; <paramref name="readPlan"/> is a valid read plan
+    /// for a <see cref="BoardKind"/> source and null for every other kind (see <see cref="CanonicalReadPlan"/>).
     /// </summary>
-    public OfferSource(string displayName, string archiveKey, string kind, string url, string? filter, bool enabled, DateTimeOffset createdAt, string? criteria = null)
+    public OfferSource(string displayName, string archiveKey, string kind, string url, string? filter, bool enabled, DateTimeOffset createdAt, string? criteria = null, string? readPlan = null)
     {
         ValidateSettings(displayName, kind, url);
         ValidateJson(criteria, nameof(criteria));
+        var plan = CanonicalReadPlan(kind, readPlan);
         ArgumentException.ThrowIfNullOrWhiteSpace(archiveKey);
         if (createdAt.Offset != TimeSpan.Zero)
         {
@@ -79,6 +84,7 @@ public sealed class OfferSource
         Url = url;
         Filter = filter;
         Criteria = criteria;
+        ReadPlan = plan;
         Enabled = enabled;
         CreatedAt = Truncate(createdAt);
         UpdatedAt = Truncate(createdAt);
@@ -93,7 +99,7 @@ public sealed class OfferSource
     /// <summary>The generated key offers are archived under (<c>raw_offers.source</c>): 'src-' plus 12 lowercase hex characters.</summary>
     public string ArchiveKey { get; private set; }
 
-    /// <summary>One of <see cref="RssKind"/>, <see cref="JustJoinItKind"/> and <see cref="NoFluffJobsKind"/>.</summary>
+    /// <summary>One of <see cref="RssKind"/>, <see cref="JustJoinItKind"/>, <see cref="NoFluffJobsKind"/> and <see cref="BoardKind"/>.</summary>
     public string Kind { get; private set; }
 
     /// <summary>The absolute http/https URL the source is read from.</summary>
@@ -104,6 +110,12 @@ public sealed class OfferSource
 
     /// <summary>The confirmed criteria as opaque JSON text, or null for a source without criteria.</summary>
     public string? Criteria { get; private set; }
+
+    /// <summary>
+    /// A <see cref="BoardKind"/> source's read plan as JSON text (stored in its canonical form), or null for every other
+    /// kind. Compared as JSON values, so key order and whitespace don't count.
+    /// </summary>
+    public string? ReadPlan { get; private set; }
 
     /// <summary>
     /// The saved filter (<c>source_filters</c>) this source uses, or null. The source keeps its own
@@ -159,13 +171,14 @@ public sealed class OfferSource
     }
 
     /// <summary>
-    /// Replaces the kind, URL, filter or criteria: the row gets the fresh archive key <paramref name="archiveKey"/> and
+    /// Replaces the kind, URL, filter, criteria or read plan: the row gets the fresh archive key <paramref name="archiveKey"/> and
     /// all four fetch-status fields reset to null; a pending run request stays. Archived offers under the old key are
     /// untouched. <paramref name="updatedAt"/> must be in UTC.
     /// </summary>
-    public void Replace(string kind, string url, string? filter, string? criteria, string archiveKey, DateTimeOffset updatedAt)
+    public void Replace(string kind, string url, string? filter, string? criteria, string? readPlan, string archiveKey, DateTimeOffset updatedAt)
     {
         ValidateJson(criteria, nameof(criteria));
+        var plan = CanonicalReadPlan(kind, readPlan);
         if (CanonicalKindOrNull(kind) is null)
         {
             throw new ArgumentException($"The kind must be one of {string.Join(", ", ManagedKinds)}.", nameof(kind));
@@ -183,6 +196,7 @@ public sealed class OfferSource
         Url = url;
         Filter = filter;
         Criteria = criteria;
+        ReadPlan = plan;
         ArchiveKey = archiveKey;
         LastRunAt = null;
         LastStatus = null;
@@ -228,6 +242,33 @@ public sealed class OfferSource
         catch (JsonException)
         {
             throw new ArgumentException("The value must be valid JSON.", paramName);
+        }
+    }
+
+    /// <summary>
+    /// The canonical JSON of <paramref name="readPlan"/> for a source of <paramref name="kind"/>: a
+    /// <see cref="BoardKind"/> source needs a valid <see cref="Ingestion.ReadPlan"/>, and every other kind must have
+    /// none (null). Throws an <see cref="ArgumentException"/> naming <c>readPlan</c> otherwise.
+    /// </summary>
+    public static string? CanonicalReadPlan(string kind, string? readPlan)
+    {
+        if (!string.Equals(CanonicalKindOrNull(kind), BoardKind, StringComparison.Ordinal))
+        {
+            return readPlan is null ? null : throw new ArgumentException("Only a Board source has a read plan.", nameof(readPlan));
+        }
+
+        if (readPlan is null)
+        {
+            throw new ArgumentException("A Board source needs a read plan.", nameof(readPlan));
+        }
+
+        try
+        {
+            return Ingestion.ReadPlan.FromJson(readPlan).ToCanonicalJson();
+        }
+        catch (FormatException)
+        {
+            throw new ArgumentException("The read plan is not a valid read plan.", nameof(readPlan));
         }
     }
 
