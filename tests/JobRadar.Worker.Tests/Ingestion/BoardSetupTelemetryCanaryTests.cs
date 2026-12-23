@@ -1,0 +1,132 @@
+using System.Net;
+using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Ingestion;
+using JobRadar.Core.Llm;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using OpenTelemetry.Logs;
+using OpenTelemetry.Trace;
+
+namespace JobRadar.Worker.Tests.Ingestion;
+
+/// <summary>
+/// The board's pages, the model's answer and the address never reach exported spans or logs, nor the console, while
+/// the board-setup span arrives with only codes and counts (#264 AC14).
+/// </summary>
+[Collection(HostTestsGroup.Name)]
+public sealed class BoardSetupTelemetryCanaryTests
+{
+    private const string Model = "test/board-setup";
+
+    [Fact]
+    public async Task ACanaryInTheBoardsPagesAndInTheAnswerAndTheAddressNeverReachTelemetryOrTheConsole()
+    {
+        var canary = TelemetryCanary.Create();
+        var host = $"{canary.Value.ToLowerInvariant()}.example.test";
+        var address = new Uri($"https://{host}/offers-{canary.Value}");
+        var pages = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [address.AbsoluteUri] = $"<html><body>Engineer {canary.Value}</body></html>",
+            [$"https://{host}/robots.txt"] = $"User-agent: *\nDisallow: /{canary.Value}\n",
+        };
+        var valid = $$"""
+            {
+              "outcome": "plan",
+              "sample_offer_url": null,
+              "plan": {
+                "method": "HtmlListing", "listingUrlTemplate": "https://{{host}}/{{canary.Value}}?p={page}",
+                "paging": { "start": 1, "step": 1, "maxPages": 2 }, "items": null, "searchOptions": [], "detail": null,
+                "listing": { "itemSelector": "li.offer", "linkSelector": "a", "titleSelector": "h2", "contentSelector": "p", "nextPageSelector": null }
+              }
+            }
+            """;
+        var invalid = $"not json {canary.Value}";
+        var answers = new Queue<string>([valid, invalid]);
+        var handler = new RecordingHttpHandler
+        {
+            Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.ChatJson(answers.Dequeue(), null)),
+        };
+        await using var langfuse = new OtlpTestReceiver();
+        await using var otlp = new OtlpTestReceiver();
+        using var output = new CapturedConsole();
+        using (var app = BuildHost(langfuse, otlp, handler, pages))
+        {
+            await app.StartAsync();
+            var analyzer = app.Services.GetRequiredService<BoardSetupAnalyzer>();
+            var criteria = new SourceCriteria([new SourceCriterion("c1", SourceCriterionKind.Other, $"Wish {canary.Value}")]);
+
+            var succeeded = await analyzer.AnalyzeAsync(address, criteria, CancellationToken.None);
+            var failed = await analyzer.AnalyzeAsync(address, criteria, CancellationToken.None);
+
+            // Positive proof first: both calls carried the canary, and both outcomes came back.
+            Assert.Null(succeeded.RefusalCode);
+            Assert.Equal([BoardSetupWarning.RobotsDisallowsListing], succeeded.Warnings.Select(w => w.Code));
+            Assert.Equal(BoardSetupRefusals.SetupFailed, failed.RefusalCode);
+            Assert.Equal(2, handler.Requests.Count);
+            Assert.All(handler.Requests, r => Assert.Contains(canary.Value, r.Body, StringComparison.Ordinal));
+
+            app.Services.GetRequiredService<TracerProvider>().ForceFlush();
+            app.Services.GetRequiredService<LoggerProvider>().ForceFlush();
+            Assert.True(
+                await otlp.WaitUntilAsync(r => Spans(r, BoardSetupAnalyzer.SpanName).Count() >= 2 && Spans(r, $"chat {Model}").Count() >= 2),
+                "the analyzer's and the chat spans never reached OTLP");
+            Assert.True(
+                await langfuse.WaitUntilAsync(r => Otlp.Spans(r).Count(s => s.Name == BoardSetupAnalyzer.SpanName) >= 2),
+                "the analyzer's spans never reached Langfuse");
+            await app.StopAsync();
+        }
+
+        var spans = Spans(otlp.Requests, BoardSetupAnalyzer.SpanName).ToList();
+        var outcomes = spans.Select(s => s.Attributes[BoardSetupAnalyzer.OutcomeTag]).ToList();
+        Assert.Contains("success", outcomes);
+        Assert.Contains(BoardSetupRefusals.SetupFailed, outcomes);
+        Assert.Contains(spans, s => s.Attributes.TryGetValue("jobradar.board_setup.plan_kind", out var kind) && kind == "HtmlListing");
+        canary.AssertAbsentFrom(langfuse, otlp);
+        canary.AssertAbsentFrom(output);
+    }
+
+    private static IEnumerable<Otlp.Span> Spans(IEnumerable<OtlpRequest> requests, string name) =>
+        Otlp.Spans(requests.Where(r => r.Path == "/v1/traces")).Where(s => s.Name == name);
+
+    private static IHost BuildHost(OtlpTestReceiver langfuse, OtlpTestReceiver otlp, RecordingHttpHandler handler, IReadOnlyDictionary<string, string> pages)
+    {
+        var keys = SyntheticLangfuseKeys.Create("board-setup-canary");
+        var builder = WorkerHost.CreateBuilder(["--environment", "Production"]);
+        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(new Dictionary<string, string?>
+        {
+            [TelemetryTestSettings.LangfusePublicKey] = keys.PublicValue,
+            [TelemetryTestSettings.LangfuseSecretKey] = keys.SecretValue,
+            [TelemetryTestSettings.LangfuseEndpoint] = langfuse.BaseUrl,
+            [TelemetryTestSettings.OtlpEndpoint] = otlp.BaseUrl,
+            ["Llm:Steps:BoardSetup:Model"] = Model,
+            ["Logging:LogLevel:Default"] = "Trace",
+        }));
+        builder.Logging.SetMinimumLevel(LogLevel.Trace);
+        builder.Services.AddSingleton<ILlmApiKeyProvider>(new FixedLlmApiKeyProvider(SyntheticLlmKey.Create("board-setup-canary")));
+        builder.Services.AddHttpClient("OpenRouter").ConfigurePrimaryHttpMessageHandler(() => handler);
+        // The prompt fetch must not leave the machine: Langfuse answers 500 and the embedded copy is used.
+        builder.Services.AddHttpClient("Langfuse").ConfigurePrimaryHttpMessageHandler(() =>
+            new RecordingHttpHandler { Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.InternalServerError, "{}") });
+        // Job boards are not reachable from tests: the analyzer reads synthetic pages through a fake fetcher.
+        builder.Services.AddSingleton(provider => new BoardSetupAnalyzer(
+            provider.GetRequiredKeyedService<IChatClient>(LlmSteps.BoardSetup),
+            provider.GetRequiredService<IPromptProvider>(),
+            "JobRadarTest/1.0",
+            _ => new MapFetcher(pages)));
+        return builder.Build();
+    }
+
+    private sealed class MapFetcher(IReadOnlyDictionary<string, string> pages) : IPublicSourceFetcher
+    {
+        public Task<string> FetchAsync(Uri uri, CancellationToken cancellationToken) => pages.TryGetValue(uri.AbsoluteUri, out var page)
+            ? Task.FromResult(page)
+            : throw new SourceFetchFailedException(SourceFetchFailedException.Reasons.HttpStatus, 404);
+
+        public void Dispose()
+        {
+        }
+    }
+}

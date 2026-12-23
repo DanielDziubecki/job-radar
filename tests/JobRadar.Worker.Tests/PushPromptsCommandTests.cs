@@ -4,6 +4,7 @@ using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Cv;
 using JobRadar.Core.Extraction;
 using JobRadar.Core.Grounding;
+using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Ranking;
 using Microsoft.Extensions.Configuration;
@@ -34,7 +35,7 @@ public sealed class PushPromptsCommandTests
         var run = await RunAsync(Settings(keys), handler);
 
         Assert.Equal(0, run.ExitCode);
-        Assert.Equal(12, run.Handler.Requests.Count);
+        Assert.Equal(13, run.Handler.Requests.Count);
         var expected = new[]
         {
             ("extraction", ExtractionJob.SystemPrompt),
@@ -49,6 +50,7 @@ public sealed class PushPromptsCommandTests
             ("grounding-judge", GroundingEval.JudgePrompt),
             ("source-filter", EmbeddedPrompts.Text("source-filter")),
             ("board-fields", EmbeddedPrompts.Text("board-fields")),
+            ("board-setup", BoardSetupAnalyzer.SystemPrompt),
         };
         foreach (var (request, (name, text)) in run.Handler.Requests.Zip(expected))
         {
@@ -71,7 +73,7 @@ public sealed class PushPromptsCommandTests
             Assert.DoesNotContain(CvTailor.SystemPrompt, logText, StringComparison.Ordinal);
             Assert.DoesNotContain(ApplicationHelper.SystemPrompt, logText, StringComparison.Ordinal);
         }));
-        Assert.Equal(12, run.Logs.Count(e => e.Level == LogLevel.Information && e.Message.Contains("version", StringComparison.Ordinal)));
+        Assert.Equal(13, run.Logs.Count(e => e.Level == LogLevel.Information && e.Message.Contains("version", StringComparison.Ordinal)));
     }
 
     // ---- AC10: missing keys send nothing and exit 2 -------------------------------------------------------
