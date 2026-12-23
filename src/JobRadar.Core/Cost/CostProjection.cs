@@ -72,6 +72,9 @@ public sealed record CostProjectionResult(
     /// <summary>The monthly tailoring allowance (initial attempts and retries), only on an approvable tailoring projection.</summary>
     public long? TailoringAttemptsPerMonth { get; internal init; }
 
+    /// <summary>The monthly application helper submit allowance, only on an approvable projection with the helper on.</summary>
+    public long? ApplicationHelperSubmitsPerMonth { get; internal init; }
+
     /// <summary>Whether the settings can be approved.</summary>
     public bool Approved => Reason is null;
 
@@ -103,7 +106,9 @@ public sealed record CostProjectionResult(
 /// retries) is priced at the full chat limits, and its model, limits and allowance join the hash. While
 /// <c>Llm:Steps:CriteriaJudge:Model</c> is nonblank, a 'criteria-judge' step prices <c>JudgedOffersPerDay</c> × 31
 /// requests (one per judged offer, never retried) at the judge's full limits, and its model, limits and volume join the
-/// hash. A month is 31 days.
+/// hash. While <c>CostProjection:Volumes:ApplicationHelperSubmitsPerMonth</c> is set or
+/// <c>Llm:Steps:ApplicationHelper:Model</c> is nonblank, an 'application-helper' step prices every allowed submit at the
+/// helper's full limits (one call, never retried), and its model, limits and allowance join the hash. A month is 31 days.
 /// </summary>
 public static partial class CostProjection
 {
@@ -152,6 +157,9 @@ public static partial class CostProjection
     /// <summary>The step name of the criteria judge in the breakdown.</summary>
     public const string CriteriaJudgeStep = LlmSteps.CriteriaJudge;
 
+    /// <summary>The step name of the application helper in the breakdown.</summary>
+    public const string ApplicationHelperStep = LlmSteps.ApplicationHelper;
+
     /// <summary>The cascade switch: absent means off; a non-boolean value gives <see cref="CostRejection.InvalidCascade"/>.</summary>
     public const string CascadeSetting = RankingOptions.SectionName + ":Cascade:Enabled";
 
@@ -193,6 +201,9 @@ public static partial class CostProjection
 
         /// <summary>Offers sent to the criteria judge per day, run-now included (at least 1 while the judge is configured).</summary>
         public const string JudgedOffersPerDay = "CostProjection:Volumes:JudgedOffersPerDay";
+
+        /// <summary>Application helper submits per month, failed ones included (at least 1 when configured).</summary>
+        public const string ApplicationHelperSubmitsPerMonth = "CostProjection:Volumes:ApplicationHelperSubmitsPerMonth";
     }
 
     private const string ExtractionAttemptsSetting = ExtractionOptions.SectionName + ":" + nameof(ExtractionOptions.MaxAttempts);
@@ -360,6 +371,32 @@ public static partial class CostProjection
             ]);
         }
 
+        // The helper is on when its volume is set or its model is nonblank: one call per submit, never retried, at the
+        // full limits. Its lines follow the tailoring lines, so a configuration without it keeps its hash.
+        long? helperAllowance = null;
+        var helperModelSetting = LlmOptions.StepModelSetting(LlmSteps.ApplicationHelper);
+        var helperModelRaw = configuration[helperModelSetting];
+        var helperVolumeRaw = configuration[Volumes.ApplicationHelperSubmitsPerMonth];
+        if (!string.IsNullOrWhiteSpace(helperModelRaw) || helperVolumeRaw is not null)
+        {
+            var model = PinnedModel(helperModelRaw, helperModelSetting);
+            var inputSetting = LlmLimits.MaxInputTokensSetting(LlmSteps.ApplicationHelper);
+            var outputSetting = LlmLimits.MaxOutputTokensSetting(LlmSteps.ApplicationHelper);
+            var input = RequiredLimit(configuration, inputSetting);
+            var output = RequiredLimit(configuration, outputSetting);
+            var submits = Volume(helperVolumeRaw, Volumes.ApplicationHelperSubmitsPerMonth, minimum: 1);
+            var price = PriceOf(prices, model, chat: true);
+
+            allSteps.Add((ApplicationHelperStep, submits, submits * ChatRequestUnits(new LlmChatLimits(input, output), price)));
+            helperAllowance = submits;
+            optionLines.AddRange([
+                $"model.{LlmSteps.ApplicationHelper}={model}",
+                $"limit.{inputSetting}={input.ToString(CultureInfo.InvariantCulture)}",
+                $"limit.{outputSetting}={output.ToString(CultureInfo.InvariantCulture)}",
+                $"volume.{Volumes.ApplicationHelperSubmitsPerMonth}={submits.ToString(CultureInfo.InvariantCulture)}",
+            ]);
+        }
+
         // Only a nonblank judge model turns the step on; stray judge limits or volume alone change nothing.
         var judgeLines = new List<string>();
         var judgeModelSetting = LlmOptions.StepModelSetting(LlmSteps.CriteriaJudge);
@@ -434,7 +471,11 @@ public static partial class CostProjection
             ],
             prices,
             optionLines);
-        return new CostProjectionResult(null, null, steps, total, hash) { TailoringAttemptsPerMonth = tailoringAllowance };
+        return new CostProjectionResult(null, null, steps, total, hash)
+        {
+            TailoringAttemptsPerMonth = tailoringAllowance,
+            ApplicationHelperSubmitsPerMonth = helperAllowance,
+        };
     }
 
     /// <summary>

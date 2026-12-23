@@ -37,7 +37,7 @@ Every other variable on these services is owned by the file too, except the ones
 worker's secret `Llm__ApiKey` and `Digest__LinkSigningKey`, the api's Google sign-in settings `Auth__*` and
 its proxy networks `ForwardedHeaders__*` (see "Google sign-in" below), the optional
 `Telemetry__*` and `Profile__Path`, `PrivateData__*` (see "Private data" below), and the worker's LLM and cost settings `Llm__Steps__*`,
-`Llm__Embeddings__*`, `Llm__Limits__*`, `CostProjection__*` and `Ranking__Cascade__*` ("Cost approval" below), the worker's prompt settings `Prompts__*` ("Prompts" below), and the api's market and source-filter settings `Llm__Steps__Market{Classify,Filters,Rerank,Answer}__Model`, `Llm__Steps__SourceFilter__Model`, `Llm__Embeddings__Model` and `Llm__Limits__*` ("/Ask on the api" below). Those live only in Railway. A variable added by hand in Railway and not ignored
+`Llm__Embeddings__*`, `Llm__Limits__*`, `CostProjection__*` and `Ranking__Cascade__*` ("Cost approval" below), the worker's prompt settings `Prompts__*` ("Prompts" below), and the api's market and source-filter settings `Llm__Steps__Market{Classify,Filters,Rerank,Answer}__Model`, `Llm__Steps__SourceFilter__Model`, `Llm__Steps__ApplicationHelper__Model` ("Cost approval" below), `Llm__Embeddings__Model` and `Llm__Limits__*` ("/Ask on the api" below). Those live only in Railway. A variable added by hand in Railway and not ignored
 shows up in the next plan as a removal.
 
 Not in the file, because Railway's IaC does not cover them yet: the environments themselves, the
@@ -325,6 +325,42 @@ What it needs, all as worker variables in Railway:
      `over_budget`) and at most the setting's name: fix that setting and run it again.
   3. Until `cost-project` approves the new settings, the daily run does not stop: it proceeds without an approval,
      so it ranks without the CV (fallback mode), as with the cascade and the prefilter.
+
+- **Application helper.** A set `CostProjection__Volumes__ApplicationHelperSubmitsPerMonth` or a nonblank
+  `Llm__Steps__ApplicationHelper__Model` adds an `application-helper` step and records its monthly submit allowance
+  on the approval (`cost_approvals.application_helper_submits_per_month`). On the **worker**, where `cost-project`
+  runs, set all of these (the `worker/Llm__*` and `worker/CostProjection__*` ignore patterns keep them):
+  - `Llm__Steps__ApplicationHelper__Model`: a pinned lowercase `vendor/model` slug (`unpinned_model`,
+    `unsupported_route`), with its `CostProjection__Prices__<n>__*` entry declared as a chat model (`missing_price`).
+  - `Llm__Limits__ApplicationHelper__MaxInputTokens` and `__MaxOutputTokens`, explicit positive whole numbers
+    (`invalid_limit`).
+  - `CostProjection__Volumes__ApplicationHelperSubmitsPerMonth`: the submits allowed in any 31 days, from 1 through
+    10,000,000 (`invalid_volume`). Every submit counts, failed calls included.
+
+  The step prices every allowed submit as one call (never retried) at MaxInputTokens + RequestOverheadTokens input
+  tokens, MaxOutputTokens output tokens and RequestUsd, with the highest declared value of each price field. The
+  model, both limits and the allowance join the hash only while the step is on, so without them the steps, total and
+  hash are unchanged. Because the worker's own approval check hashes the same worker variables, changing any of them
+  means running `cost-project` again for the daily run as well.
+
+  On the **api**, set `Llm__Steps__ApplicationHelper__Model` and both `Llm__Limits__ApplicationHelper__*` to the same
+  values as on the worker (`api/Llm__Steps__ApplicationHelper__Model` and `api/Llm__Limits__*` are ignored by the
+  file). Nothing checks that they match: the page enforces only the allowance. On each POST of
+  `/offers/{id}/application` the api takes the allowance of the newest unexpired approval of its environment
+  (`RAILWAY_ENVIRONMENT_NAME`) that has one, and counts the submits of the last 31 days
+  (`application_helper_submits`). With no such approval, or the allowance used up, it calls no model and shows
+  "The monthly allowance is used up or not approved". Otherwise it records the submit before the model call.
+
+  **After deploying this change, and after changing any helper variable**, the helper stays closed until a new
+  approval exists: approvals recorded before it have no helper allowance.
+  1. Set the worker and api variables above, and redeploy both services so they bind them.
+  2. Run `dotnet JobRadar.Worker.dll cost-project` on the worker. Check for exit `0` and a `Cost projection step
+     application-helper` log line.
+  3. Submit once on `/offers/{id}/application` and check that it prepares an answer.
+
+- **Not in the projection yet.** The api's `/ask` market steps (`Llm__Steps__Market*`) and the `/sources` filter check
+  (`Llm__Steps__SourceFilter__Model`) are paid model calls the owner starts from the app, but `cost-project` does not
+  price or bound them yet. They need their own ticket.
 
 How it prices a 31-day month: each extraction or ranking attempt at MaxInputTokens + RequestOverheadTokens input
 tokens, MaxOutputTokens output tokens and RequestUsd, × MaxAttempts; rescoring after CV replacements the same way, at

@@ -167,7 +167,7 @@ public sealed class DatabaseRollbackFixture : IAsyncLifetime
           VALUES (1, 1, 1, 87, 'Backend 1', 'Firma A', 'https://example.com/1', '[{"min": 100.50}]', E'Good\nmatch', '{Azure}', '[{"description": "Remote", "mark": "uncertain"}]'), (1, 2, 2, 60, NULL, NULL, NULL, NULL, NULL, NULL, NULL), (2, 3, 1, 50, 'Gone', NULL, NULL, NULL, NULL, NULL, NULL);
         DELETE FROM digests WHERE id = 2;
         INSERT INTO digest_feedback (digest_item_id, vote, recorded_at) VALUES (1, 'Up', now());
-        INSERT INTO cost_approvals (environment, assumptions_hash, projected_monthly_usd, warning, breakdown, created_at, expires_at) VALUES ('staging', repeat('e', 64), 12.5, false, '{"ranking": 1}', now(), now() + interval '30 days');
+        INSERT INTO cost_approvals (environment, assumptions_hash, projected_monthly_usd, warning, breakdown, created_at, expires_at, application_helper_submits_per_month) VALUES ('staging', repeat('e', 64), 12.5, false, '{"ranking": 1}', now(), now() + interval '30 days', 40);
         INSERT INTO owner_profile (id, preferences, hard_filters, version, updated_at) VALUES (1, E'Remote\nonly', '[{"kind": "company"}]', repeat('d', 64), now());
         INSERT INTO owner_cv (id, content, file_name, extracted_text, content_type, size_bytes, sha256, uploaded_at) VALUES (1, '\x00ff5c0a', 'cv.pdf', E'Synthetic\tCV', 'Pdf', 4, repeat('f', 64), now());
         INSERT INTO owner_material (kind, title, body, updated_at) VALUES ('Project', 'Radar', E'Line 1\nLine 2', now()), ('Note', 'Gone', 'x', now());
@@ -186,6 +186,7 @@ public sealed class DatabaseRollbackFixture : IAsyncLifetime
         INSERT INTO app_settings (id, language, updated_at) VALUES (1, 'en', now());
         INSERT INTO source_filters (name, sentence, criteria, created_at, updated_at) VALUES ('Filter 1', E'Zdalnie\tB2B', '{"criteria": [{"id": "c1", "kind": "Contract", "description": "B2B"}]}', now(), now());
         UPDATE offer_sources SET filter_id = (SELECT min(id) FROM source_filters);
+        INSERT INTO application_helper_submits (submitted_at) VALUES (now());
         UPDATE pipeline_scheduler SET paused = true, last_run_started_at = now()
         """;
 }

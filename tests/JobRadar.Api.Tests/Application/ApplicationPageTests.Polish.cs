@@ -67,6 +67,7 @@ public sealed partial class ApplicationPageTests
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "pl");
         var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
+        await SeedApprovalAsync(db, allowance: 10);
         await SeedMaterialAsync(db);
         using var chat = Answering(withUngrounded: true);
         await using var google = new FakeGoogle();
@@ -118,6 +119,7 @@ public sealed partial class ApplicationPageTests
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "pl");
         var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
+        await SeedApprovalAsync(db, allowance: 10);
         using var chat = Answering();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, chat);
