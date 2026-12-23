@@ -1,0 +1,248 @@
+/* /filters (#292): saved filters, the sources that use each, rename and remove. Fold into src/JobRadar.Api/Styles/site.css.
+   Tokens only. Reuses the /sources list vocabulary (#240): board head, serif name, italic sentence, criteria chips,
+   mono link buttons. New here: the "used by" strip, the inline rename form and the refused entry. */
+
+.board { margin-top: var(--space-xxl); }
+.board-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  margin: 0 0 var(--space-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  font-weight: var(--font-weight-regular);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+.board-head::after { content: ""; flex: 1; height: var(--space-hair); background: var(--color-line); }
+.board-head strong { color: var(--color-ink); font-weight: var(--font-weight-medium); }
+
+.filters { list-style: none; margin: 0; padding: 0; counter-reset: filter; }
+.filter {
+  counter-increment: filter;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-sm) var(--space-md);
+  padding: var(--space-lg) 0;
+  border-bottom: var(--space-hair) solid var(--color-line);
+}
+
+/* Top line: a mono ordinal and how many sources use it */
+.filter-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-md); }
+.filter-top::before {
+  content: "F" counter(filter, decimal-leading-zero);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.08em;
+  color: var(--color-muted);
+}
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+.state-on { color: var(--color-accent); }
+.state-stop { color: var(--color-stop); }
+
+.filter-name {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-family: var(--font-serif);
+  font-weight: var(--font-weight-regular);
+  font-size: var(--font-size-lead);
+  line-height: var(--line-height-tight);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.filter-quote {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding-left: var(--space-md);
+  border-left: var(--space-xs) solid var(--color-line-strong);
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-body);
+  color: var(--color-ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.chips { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-sm); margin: 0; padding: 0; list-style: none; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-hair) var(--space-sm);
+  border-radius: var(--radius-pill);
+  border: var(--space-hair) solid var(--color-line-strong);
+  font-size: var(--font-size-small);
+  color: var(--color-ink);
+}
+.chip::before { content: ""; width: var(--space-xs); height: var(--space-xs); border-radius: var(--radius-pill); background: var(--color-accent); }
+
+/* "Used by": the sources sharing this filter, on the field colour like the /sources fetch strip */
+.used-by {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-xs) var(--space-md);
+  margin: var(--space-sm) 0 0;
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-sm);
+  border: var(--space-hair) solid var(--color-line);
+  background: var(--color-field);
+}
+.used-label {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-accent-strong);
+}
+.used-list { display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-md); margin: 0; padding: 0; list-style: none; }
+.used-list li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-size: var(--font-size-small);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+.used-list li::before {
+  content: "";
+  flex: none;
+  width: var(--space-sm);
+  height: var(--space-sm);
+  border: var(--space-hair) solid var(--color-accent);
+  border-radius: var(--radius-pill);
+}
+.used-none { border-style: dashed; border-color: var(--color-line-strong); background: transparent; }
+.used-none .used-label { color: var(--color-muted); }
+.used-none p { margin: 0; font-size: var(--font-size-small); color: var(--color-ink-soft); }
+
+/* Row actions: the /sources mono link buttons */
+.filter-actions { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: var(--space-sm); }
+.filter-actions form { margin: 0; }
+.link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-sm);
+  border: var(--space-hair) solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-ink-soft);
+  text-decoration: none;
+  cursor: pointer;
+}
+.link-btn svg { width: var(--space-md); height: var(--space-md); }
+.link-btn:hover { color: var(--color-ink); border-color: var(--color-line-strong); }
+.link-delete:hover { color: var(--color-stop); border-color: var(--color-stop-soft); background: var(--color-stop-soft); }
+
+/* The entry being renamed: lifted onto a surface panel, the form replaces the name */
+.filter-editing {
+  margin: var(--space-sm) calc(-1 * var(--space-lg));
+  padding: var(--space-lg);
+  background: var(--color-surface);
+  border: var(--space-hair) solid var(--color-line-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-panel);
+}
+.rename { grid-column: 1 / -1; margin: 0; }
+.rename-label {
+  display: block;
+  margin-bottom: var(--space-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+.rename .field {
+  font-family: var(--font-serif);
+  font-size: var(--font-size-lead);
+  line-height: var(--line-height-tight);
+}
+.rename-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-sm) var(--space-md);
+  margin-top: var(--space-sm);
+}
+.rename-hint { margin: 0; font-size: var(--font-size-small); color: var(--color-ink-soft); }
+.rename-meta .count { margin-left: auto; white-space: nowrap; }
+.rename-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-top: var(--space-lg);
+  padding-top: var(--space-lg);
+  border-top: var(--space-hair) solid var(--color-line);
+}
+
+/* A filter whose removal was refused: a stop edge on the left, its sources strip turns stop-tinted */
+.filter-refused::before {
+  content: "";
+  position: absolute;
+  left: calc(-1 * var(--space-md));
+  top: var(--space-lg);
+  bottom: var(--space-lg);
+  width: var(--space-xs);
+  border-radius: var(--radius-pill);
+  background: var(--color-stop);
+}
+.filter-refused .used-by { border-color: var(--color-stop); background: var(--color-stop-soft); }
+.filter-refused .used-label { color: var(--color-stop); }
+.filter-refused .used-list li::before { border-color: var(--color-stop); }
+
+.notice ul { margin: var(--space-sm) 0 0; padding-left: var(--space-lg); }
+.notice li { overflow-wrap: anywhere; }
+.notice .then { margin-top: var(--space-sm); color: var(--color-ink-soft); font-size: var(--font-size-small); }
+
+/* Empty state */
+.empty {
+  margin-top: var(--space-xxl);
+  padding: var(--space-xl) var(--space-lg);
+  border: var(--space-hair) dashed var(--color-line-strong);
+  border-radius: var(--radius-md);
+  text-align: left;
+}
+.empty svg { display: block; width: var(--space-xxl); height: var(--space-xxl); margin-bottom: var(--space-lg); color: var(--color-line-strong); }
+.empty svg .beam { stroke: var(--color-accent); }
+.empty h2 {
+  margin: 0 0 var(--space-sm);
+  font-family: var(--font-serif);
+  font-weight: var(--font-weight-regular);
+  font-size: var(--font-size-title);
+  line-height: var(--line-height-tight);
+}
+.empty p { margin: 0 0 var(--space-lg); color: var(--color-ink-soft); }
+
+@media (max-width: 720px) {
+  .board { margin-top: var(--space-xl); }
+  .filter { grid-template-columns: minmax(0, 1fr); }
+  .filter-actions { grid-column: 1; grid-row: auto; margin-left: calc(-1 * var(--space-sm)); }
+  .filter-editing { margin-left: calc(-1 * var(--space-sm)); margin-right: calc(-1 * var(--space-sm)); padding: var(--space-md); }
+  .filter-refused::before { left: calc(-1 * var(--space-sm)); }
+  .used-by { flex-direction: column; gap: var(--space-xs); }
+  .rename-actions .btn { flex: 1; justify-content: center; }
+  .empty { padding: var(--space-lg) var(--space-md); }
+  .empty h2 { font-size: var(--font-size-lead); }
+}
