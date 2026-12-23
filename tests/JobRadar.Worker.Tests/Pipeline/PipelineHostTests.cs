@@ -65,6 +65,8 @@ public sealed class PipelineHostTests(PostgresContainerFixture postgres) : IClas
 
         var options = host.Services.GetRequiredService<IOptions<PipelineOptions>>().Value;
         Assert.Equal((TimeSpan.FromHours(6), TimeSpan.FromHours(7), "Europe/Warsaw"), (options.RunAt, options.Deadline, options.TimeZone));
+        Assert.Equal(TimeSpan.FromMinutes(10), options.RunNowTimeout);
+        Assert.Equal("00:10:00", ShippedSettings()["Pipeline:RunNow:Timeout"]);
         var delivery = host.Services.GetRequiredService<IOptions<Core.Digest.DigestDeliveryOptions>>().Value;
         Assert.True(string.IsNullOrEmpty(delivery.Directory));
         Assert.False(delivery.Enabled);
@@ -110,6 +112,23 @@ public sealed class PipelineHostTests(PostgresContainerFixture postgres) : IClas
         await host.StopAsync();
     }
 
+    // ---- #356 AC1: the run-now timeout defaults to ten minutes and is read from Pipeline:RunNow:Timeout -------------
+
+    [Theory]
+    [InlineData(null, "00:10:00")]
+    [InlineData("00:03:30", "00:03:30")]
+    public void TheRunNowTimeoutIsTenMinutesWhenUnsetAndOtherwiseTheConfiguredValue(string? configured, string expected)
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Pipeline:RunNow:Timeout"] = configured })
+            .Build();
+        using var services = new ServiceCollection().AddJobRadarPipelineOptions(configuration).BuildServiceProvider();
+
+        var options = services.GetRequiredService<IOptions<PipelineOptions>>().Value;
+
+        Assert.Equal(TimeSpan.Parse(expected, System.Globalization.CultureInfo.InvariantCulture), options.RunNowTimeout);
+    }
+
     // ---- AC9: invalid settings stop startup, naming the setting ------------------------------------------------
 
     public static TheoryData<string, string, string> InvalidSettings => new()
@@ -122,6 +141,9 @@ public sealed class PipelineHostTests(PostgresContainerFixture postgres) : IClas
         { "Pipeline:Deadline", "-01:00:00", "Pipeline:Deadline" },
         { "Pipeline:Deadline", "24:00:00", "Pipeline:Deadline" },
         { "Pipeline:Deadline", "1.02:00:00", "Pipeline:Deadline" },
+        { "Pipeline:RunNow:Timeout", "00:00:00", "Pipeline:RunNow:Timeout" },
+        { "Pipeline:RunNow:Timeout", "-00:01:00", "Pipeline:RunNow:Timeout" },
+        { "Pipeline:RunNow:Timeout", "abc", "Pipeline:RunNow:Timeout" },
     };
 
     [Theory]
