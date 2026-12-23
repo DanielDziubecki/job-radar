@@ -28,7 +28,8 @@ public sealed class BoardSetupAnalyzerTests
             "paging": { "start": 1, "step": 1, "maxPages": 3 },
             "items": { "itemsPath": "$.data", "idPath": "$.id", "urlPath": "$.url", "titlePath": "$.title", "contentPath": "$.body" },
             "searchOptions": [],
-            "detail": null
+            "detail": null,
+            "listing": null
           }
         }
         """;
@@ -43,7 +44,8 @@ public sealed class BoardSetupAnalyzerTests
             "paging": { "start": 1, "step": 1, "maxPages": 5 },
             "items": null,
             "searchOptions": [],
-            "detail": null
+            "detail": null,
+            "listing": { "itemSelector": "li.offer", "linkSelector": "a", "titleSelector": "h2", "contentSelector": "p", "nextPageSelector": null }
           }
         }
         """;
@@ -99,7 +101,8 @@ public sealed class BoardSetupAnalyzerTests
               "sample_offer_url": "{{sample}}",
               "plan": {
                 "method": "HtmlListing", "listingUrlTemplate": "https://{{Host}}/", "paging": { "start": 1, "step": 1, "maxPages": 1 },
-                "items": null, "searchOptions": [], "detail": null
+                "items": null, "searchOptions": [], "detail": null,
+                "listing": { "itemSelector": "li.offer", "linkSelector": "a", "titleSelector": "h2", "contentSelector": "p", "nextPageSelector": null }
               }
             }
             """;
@@ -110,7 +113,8 @@ public sealed class BoardSetupAnalyzerTests
               "plan": {
                 "method": "HtmlListing", "listingUrlTemplate": "https://{{Host}}/", "paging": { "start": 1, "step": 1, "maxPages": 1 },
                 "items": null, "searchOptions": [],
-                "detail": { "urlPath": null, "urlTemplate": "https://{{Host}}/offer/{id}", "content": { "kind": "CssSelector", "value": "main.offer" } }
+                "detail": { "urlPath": null, "urlTemplate": "https://{{Host}}/offer/{id}", "content": { "kind": "CssSelector", "value": "main.offer" } },
+                "listing": { "itemSelector": "li.offer", "linkSelector": "a", "titleSelector": "h2", "contentSelector": "p", "nextPageSelector": null }
               }
             }
             """;
@@ -245,6 +249,7 @@ public sealed class BoardSetupAnalyzerTests
         HtmlPlan.Replace("\"items\": null,", string.Empty, StringComparison.Ordinal),
         HtmlPlan.Replace("\"HtmlListing\"", "\"Scrape\"", StringComparison.Ordinal),
         HtmlPlan.Replace("\"maxPages\": 5", "\"maxPages\": 50", StringComparison.Ordinal),
+        HtmlPlan.Replace("\"listing\": { \"itemSelector\": \"li.offer\", \"linkSelector\": \"a\", \"titleSelector\": \"h2\", \"contentSelector\": \"p\", \"nextPageSelector\": null }", "\"listing\": null", StringComparison.Ordinal),
         """{"outcome":"plan","plan":null,"sample_offer_url":null}""",
     };
 

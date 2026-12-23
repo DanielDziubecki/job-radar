@@ -38,7 +38,8 @@ public sealed class BoardSetupTelemetryCanaryTests
               "sample_offer_url": null,
               "plan": {
                 "method": "HtmlListing", "listingUrlTemplate": "https://{{host}}/{{canary.Value}}?p={page}",
-                "paging": { "start": 1, "step": 1, "maxPages": 2 }, "items": null, "searchOptions": [], "detail": null
+                "paging": { "start": 1, "step": 1, "maxPages": 2 }, "items": null, "searchOptions": [], "detail": null,
+                "listing": { "itemSelector": "li.offer", "linkSelector": "a", "titleSelector": "h2", "contentSelector": "p", "nextPageSelector": null }
               }
             }
             """;

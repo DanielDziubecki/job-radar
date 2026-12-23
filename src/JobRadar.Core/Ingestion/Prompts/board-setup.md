@@ -46,3 +46,7 @@ Answer with one JSON object and nothing else, with exactly the keys `outcome` (`
 - `detail`: null when the listing carries full content, else `urlPath` (an item-relative JSON path of the offer
   page's URL) or `urlTemplate` (an absolute URL with an `{id}` token), the other one null, and `content` with `kind`
   (`JsonPath` or `CssSelector`) and `value`.
+- `listing`: for `HtmlListing` only, else null: CSS selectors `itemSelector` (one offer item, from the page root),
+  `linkSelector` (within an item, the element whose `href` is the offer's link), `titleSelector` and
+  `contentSelector` (within an item, may be null) and `nextPageSelector` (the next page's link, or null; when it is
+  given the listing URL has no `{page}` token).
