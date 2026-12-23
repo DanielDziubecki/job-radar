@@ -149,6 +149,8 @@ public sealed partial class IngestionJob(
         var board = managed && string.Equals(configured.Kind, OfferSource.BoardKind, StringComparison.Ordinal);
         var name = configured.ManagedLogName ?? configured.Name;
         int inserted = 0, updated = 0, unchanged = 0, failed = 0, ordinal = 0;
+        var started = timeProvider.GetTimestamp();
+        LogSourceStarted(logger, name);
         try
         {
             // Created inside the failure boundary: a source that can't be built fails alone.
@@ -201,19 +203,22 @@ public sealed partial class IngestionJob(
                 }
             }
 
+            var parsed = ordinal - failed;
+            LogEntriesRead(logger, name, ordinal, parsed);
+
             // A board that read offers before and now matches nothing, or whose every entry failed, changed its layout.
             if (board && inserted + updated + unchanged == 0
                 && (ordinal > 0 || await scope.ServiceProvider.GetRequiredService<OfferSourceStore>()
                     .HasArchivedOffersAsync(configured.Name, cancellationToken).ConfigureAwait(false)))
             {
-                return BoardUnreadable(name, 0, 0, 0, failed);
+                return BoardUnreadable(name, 0, 0, 0, failed, started);
             }
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             if (board)
             {
-                return BoardUnreadable(name, inserted, updated, unchanged, failed);
+                return BoardUnreadable(name, inserted, updated, unchanged, failed, started);
             }
 
             string? managedReason = null;
@@ -229,11 +234,13 @@ public sealed partial class IngestionJob(
             }
 
             var partial = new SourceRunSummary(name, inserted, updated, unchanged, failed, SourceFailed: true, FailureReason: managedReason);
-            LogSourceSummary(logger, name, partial.New, partial.Updated, partial.Unchanged, partial.Failed);
+            var partialMs = Elapsed(started);
+            LogSourceSaved(logger, name, partial.New, partial.Updated, partial.Unchanged, partial.Failed, partialMs);
             return partial;
         }
 
-        LogSourceSummary(logger, name, inserted, updated, unchanged, failed);
+        var durationMs = Elapsed(started);
+        LogSourceSaved(logger, name, inserted, updated, unchanged, failed, durationMs);
         return new SourceRunSummary(name, inserted, updated, unchanged, failed, SourceFailed: false);
     }
 
@@ -390,12 +397,16 @@ public sealed partial class IngestionJob(
         }
     }
 
-    private SourceRunSummary BoardUnreadable(string name, int inserted, int updated, int unchanged, int failed)
+    private SourceRunSummary BoardUnreadable(string name, int inserted, int updated, int unchanged, int failed, long started)
     {
         LogBoardUnreadable(logger, name, OfferSource.BoardUnreadableReason);
-        LogSourceSummary(logger, name, inserted, updated, unchanged, failed);
+        var durationMs = Elapsed(started);
+        LogSourceSaved(logger, name, inserted, updated, unchanged, failed, durationMs);
         return new SourceRunSummary(name, inserted, updated, unchanged, failed, SourceFailed: false, FailureReason: OfferSource.BoardUnreadableReason);
     }
+
+    /// <summary>Milliseconds since <paramref name="started"/>, a <see cref="TimeProvider.GetTimestamp"/> value.</summary>
+    private double Elapsed(long started) => timeProvider.GetElapsedTime(started).TotalMilliseconds;
 
     /// <summary>The lowercase SHA-256 hex of the payload's UTF-8 bytes.</summary>
     private static string ContentHash(string payload) =>
@@ -422,6 +433,12 @@ public sealed partial class IngestionJob(
     [LoggerMessage(Level = LogLevel.Error, Message = "Ingestion source {Source} failed ({ExceptionType})")]
     private static partial void LogSourceFailed(ILogger logger, string source, string exceptionType);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Ingestion source {Source}: {New} new, {Updated} updated, {Unchanged} unchanged, {Failed} failed")]
-    private static partial void LogSourceSummary(ILogger logger, string source, int @new, int updated, int unchanged, int failed);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Ingestion source {Source} fetch started")]
+    private static partial void LogSourceStarted(ILogger logger, string source);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Ingestion source {Source} read {Entries} entries, {Parsed} parsed")]
+    private static partial void LogEntriesRead(ILogger logger, string source, int entries, int parsed);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Ingestion source {Source} saved: {New} new, {Updated} updated, {Unchanged} unchanged, {Failed} failed in {DurationMs} ms")]
+    private static partial void LogSourceSaved(ILogger logger, string source, int @new, int updated, int unchanged, int failed, double durationMs);
 }

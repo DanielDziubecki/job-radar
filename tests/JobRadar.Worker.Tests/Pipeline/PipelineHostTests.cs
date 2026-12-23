@@ -350,7 +350,7 @@ public sealed class PipelineHostTests(PostgresContainerFixture postgres) : IClas
         await Task.Delay(Settle);
         await AdvanceTo(time, new DateTimeOffset(2027, 6, 1, 4, 0, 0, TimeSpan.Zero));
         // The pipeline's own skip message: the snapshot source logs its "no profile" at the run's start, before ingestion.
-        await WaitFor(() => logs.Entries.Any(e => e.Message == $"Pipeline run skipped ranking, digest and delivery: {DailyPipeline.NoProfileReason}"), "the run never reported its no-profile skip");
+        await WaitFor(() => logs.Entries.Any(IsNoProfileSkip), "the run never reported its no-profile skip");
         await host.StopAsync();
 
         var pipelineLogs = logs.Entries.Where(e => e.Category == typeof(DailyPipeline).FullName).ToList();
@@ -360,12 +360,17 @@ public sealed class PipelineHostTests(PostgresContainerFixture postgres) : IClas
         }
 
         Assert.Contains(pipelineLogs, e => e.Level == LogLevel.Information
-            && e.Message == $"Pipeline run skipped ranking, digest and delivery: {DailyPipeline.NoProfileReason}");
+            && IsNoProfileSkip(e)
+            && e.State.Any(p => p.Key == "DurationMs" && p.Value is double));
         Assert.DoesNotContain(logs.Entries, e => e.Level >= LogLevel.Error);
         await using var context = PostgresContainerFixture.NewContext(database);
         Assert.Equal(0, await context.RawOffers.CountAsync(r => r.Source == "fixture"));
         Assert.Equal(0, await context.Digests.CountAsync());
     }
+
+    private static bool IsNoProfileSkip(CapturedLogEntry e) =>
+        e.Template == "Pipeline run skipped ranking, digest and delivery: {SkipReason} in {DurationMs} ms"
+        && e.State.Any(p => p.Key == "SkipReason" && Equals(p.Value, DailyPipeline.NoProfileReason));
 
     /// <summary>
     /// The real worker host over the shipped appsettings.json and the given overrides, with a controllable clock

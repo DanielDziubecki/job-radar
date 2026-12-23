@@ -266,6 +266,7 @@ public sealed partial class DailyPipeline(
     {
         ArgumentNullException.ThrowIfNull(options);
         using var run = JobRadarActivitySources.ActivitySource.StartActivity(RunSpanName);
+        var runStarted = timeProvider.GetTimestamp();
         var outcomes = new List<PipelineStageOutcome>();
         long? digestId = null;
         string? path = null;
@@ -362,7 +363,8 @@ public sealed partial class DailyPipeline(
 
             var reasonCode = reason.ToString();
             run?.SetTag(PrivateDataTag, reasonCode);
-            LogPrivateStagesSkipped(logger, reasonCode);
+            var lockedMs = RunMs(runStarted);
+            LogPrivateStagesSkipped(logger, reasonCode, lockedMs);
         }
         else
         {
@@ -397,7 +399,8 @@ public sealed partial class DailyPipeline(
                 }
 
                 run?.SetTag(SkipReasonTag, NoProfileReason);
-                LogNoProfileSkipped(logger, NoProfileReason);
+                var noProfileMs = RunMs(runStarted);
+                LogNoProfileSkipped(logger, NoProfileReason, noProfileMs);
             }
 
             ok = ok
@@ -443,7 +446,8 @@ public sealed partial class DailyPipeline(
             if (previewed)
             {
                 outcomes.Add(new PipelineStageOutcome(PipelineStage.Delivery, PipelineStageStatus.Skipped, TimeSpan.Zero, 0m, null) { SkipReason = PreviewReason });
-                LogPreviewed(logger, previewIds.Count);
+                var previewMs = RunMs(runStarted);
+                LogPreviewed(logger, previewIds.Count, previewMs);
             }
         }
 
@@ -461,16 +465,17 @@ public sealed partial class DailyPipeline(
         // A locked run, or one with no profile, is neither delivered nor on time, and not a failure: the private stages
         // were skipped on purpose.
         var skipped = locked is not null || noProfile || previewed;
+        var runMs = RunMs(runStarted);
         if (!skipped && publishedOnly && digest is { } published)
         {
             onTime = published.PublishedAt <= deadline;
             if (onTime)
             {
-                LogPublishedOnTime(logger, published.DigestId, deadline, total);
+                LogPublishedOnTime(logger, published.DigestId, deadline, runMs, total);
             }
             else
             {
-                LogPublishedLate(logger, published.DigestId, deadline, published.PublishedAt, total);
+                LogPublishedLate(logger, published.DigestId, deadline, published.PublishedAt, runMs, total);
             }
         }
         else if (!skipped && ok)
@@ -479,18 +484,18 @@ public sealed partial class DailyPipeline(
             onTime = finishedAt <= deadline;
             if (onTime)
             {
-                LogOnTime(logger, digestId ?? 0, deadline, total);
+                LogOnTime(logger, digestId ?? 0, deadline, runMs, total);
             }
             else
             {
-                LogLate(logger, digestId ?? 0, deadline, finishedAt, total);
+                LogLate(logger, digestId ?? 0, deadline, finishedAt, runMs, total);
             }
         }
         else if (!skipped)
         {
             var failed = outcomes.First(o => o.Status == PipelineStageStatus.Failed);
             run?.SetStatus(ActivityStatusCode.Error, StageName(failed.Stage));
-            LogNotDelivered(logger, StageName(failed.Stage), failed.ErrorType ?? string.Empty, total, costComplete);
+            LogNotDelivered(logger, StageName(failed.Stage), failed.ErrorType ?? string.Empty, runMs, total, costComplete);
         }
 
         run?.SetTag(OnTimeTag, onTime);
@@ -507,6 +512,7 @@ public sealed partial class DailyPipeline(
         var name = StageName(stage);
         using var span = JobRadarActivitySources.ActivitySource.StartActivity(SpanName(stage));
         span?.SetTag(StageTag, name);
+        LogStageStarted(logger, name);
         var started = timeProvider.GetTimestamp();
         StageResult result;
         try
@@ -542,6 +548,9 @@ public sealed partial class DailyPipeline(
         return true;
     }
 
+    /// <summary>The run's elapsed milliseconds since <paramref name="runStarted"/>, a <see cref="TimeProvider.GetTimestamp"/> value.</summary>
+    private double RunMs(long runStarted) => timeProvider.GetElapsedTime(runStarted).TotalMilliseconds;
+
     private static bool IsCostBearing(PipelineStage stage) =>
         stage is PipelineStage.Extraction or PipelineStage.Deduplication or PipelineStage.Ranking;
 
@@ -557,14 +566,17 @@ public sealed partial class DailyPipeline(
         public static StageResult Skip(string reason) => new(0m, null, reason);
     }
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline preview selected {OfferCount} offers; no digest recorded or delivered")]
-    private static partial void LogPreviewed(ILogger logger, int offerCount);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline preview selected {OfferCount} offers in {DurationMs} ms; no digest recorded or delivered")]
+    private static partial void LogPreviewed(ILogger logger, int offerCount, double durationMs);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline run skipped ranking, digest and delivery: {SkipReason}")]
-    private static partial void LogNoProfileSkipped(ILogger logger, string skipReason);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline run skipped ranking, digest and delivery: {SkipReason} in {DurationMs} ms")]
+    private static partial void LogNoProfileSkipped(ILogger logger, string skipReason, double durationMs);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline run skipped ranking, digest and delivery: private data is locked ({PrivateDataReason})")]
-    private static partial void LogPrivateStagesSkipped(ILogger logger, string privateDataReason);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline run skipped ranking, digest and delivery: private data is locked ({PrivateDataReason}) in {DurationMs} ms")]
+    private static partial void LogPrivateStagesSkipped(ILogger logger, string privateDataReason, double durationMs);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline stage {Stage} started")]
+    private static partial void LogStageStarted(ILogger logger, string stage);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline stage {Stage} succeeded in {DurationMs} ms; cost {CostUsd} USD")]
     private static partial void LogStageSucceeded(ILogger logger, string stage, double durationMs, decimal costUsd);
@@ -581,18 +593,18 @@ public sealed partial class DailyPipeline(
     [LoggerMessage(Level = LogLevel.Error, Message = "Digest {DigestId} was recorded but not delivered: delivery failed ({ExceptionType}) {Setting}")]
     private static partial void LogDeliveryFailed(ILogger logger, long digestId, string exceptionType, string setting);
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "Pipeline run did not deliver a digest: stage {Stage} failed ({ErrorType}); total cost {TotalCostUsd} USD (cost complete: {CostComplete})")]
-    private static partial void LogNotDelivered(ILogger logger, string stage, string errorType, decimal totalCostUsd, bool costComplete);
+    [LoggerMessage(Level = LogLevel.Error, Message = "Pipeline run did not deliver a digest: stage {Stage} failed ({ErrorType}) in {DurationMs} ms; total cost {TotalCostUsd} USD (cost complete: {CostComplete})")]
+    private static partial void LogNotDelivered(ILogger logger, string stage, string errorType, double durationMs, decimal totalCostUsd, bool costComplete);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline run published digest {DigestId} on time (deadline {Deadline}); total cost {TotalCostUsd} USD")]
-    private static partial void LogPublishedOnTime(ILogger logger, long digestId, DateTimeOffset deadline, decimal totalCostUsd);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline run published digest {DigestId} on time (deadline {Deadline}) in {DurationMs} ms; total cost {TotalCostUsd} USD")]
+    private static partial void LogPublishedOnTime(ILogger logger, long digestId, DateTimeOffset deadline, double durationMs, decimal totalCostUsd);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Pipeline run published digest {DigestId} late: deadline {Deadline}, published {FinishedAt}; total cost {TotalCostUsd} USD")]
-    private static partial void LogPublishedLate(ILogger logger, long digestId, DateTimeOffset deadline, DateTimeOffset finishedAt, decimal totalCostUsd);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Pipeline run published digest {DigestId} late: deadline {Deadline}, published {FinishedAt}, in {DurationMs} ms; total cost {TotalCostUsd} USD")]
+    private static partial void LogPublishedLate(ILogger logger, long digestId, DateTimeOffset deadline, DateTimeOffset finishedAt, double durationMs, decimal totalCostUsd);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline run delivered digest {DigestId} on time (deadline {Deadline}); total cost {TotalCostUsd} USD")]
-    private static partial void LogOnTime(ILogger logger, long digestId, DateTimeOffset deadline, decimal totalCostUsd);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline run delivered digest {DigestId} on time (deadline {Deadline}) in {DurationMs} ms; total cost {TotalCostUsd} USD")]
+    private static partial void LogOnTime(ILogger logger, long digestId, DateTimeOffset deadline, double durationMs, decimal totalCostUsd);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Pipeline run delivered digest {DigestId} late: deadline {Deadline}, finished {FinishedAt}; total cost {TotalCostUsd} USD")]
-    private static partial void LogLate(ILogger logger, long digestId, DateTimeOffset deadline, DateTimeOffset finishedAt, decimal totalCostUsd);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Pipeline run delivered digest {DigestId} late: deadline {Deadline}, finished {FinishedAt}, in {DurationMs} ms; total cost {TotalCostUsd} USD")]
+    private static partial void LogLate(ILogger logger, long digestId, DateTimeOffset deadline, DateTimeOffset finishedAt, double durationMs, decimal totalCostUsd);
 }
