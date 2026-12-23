@@ -235,12 +235,39 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         Assert.Empty(run.Extraction.Calls);
     }
 
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData(OfferSource.JustJoinItKind)]
+    [InlineData(OfferSource.NoFluffJobsKind)]
+    public async Task AScheduledManagedSourceWhoseFetchIsTooLargeRecordsResponseTooLargeAndStopsThePipeline(string kind)
+    {
+        var time = NewScheduleClock();
+        IEnumerable<SourceItem> Fetch(OfferSourceSettings _) =>
+            throw new SourceFetchFailedException(SourceFetchFailedException.Reasons.ResponseTooLarge);
+
+        var factory = new ManagedFactory(kind, Fetch);
+        var run = await ArrangeManagedAsync(time, factory);
+        await using var context = PostgresContainerFixture.NewContext(run.Database);
+        var store = new OfferSourceStore(context);
+        var source = await store.AddAsync("Too large board", kind, "https://large.example.test/", null, true, CancellationToken.None);
+
+        var summary = await run.Pipeline.RunAsync(time.GetUtcNow().AddHours(1), new PipelineRunOptions { IncludeManagedSources = true }, CancellationToken.None);
+
+        Assert.Equal(PipelineStageStatus.Failed, summary[PipelineStage.Ingestion].Status);
+        Assert.Equal("SourceFailed", summary[PipelineStage.Ingestion].ErrorType);
+        Assert.All(summary.Stages.Skip(1), stage => Assert.Equal(PipelineStageStatus.NotRun, stage.Status));
+        var row = Assert.IsType<OfferSource>(await store.FindAsync(source.Id, CancellationToken.None));
+        Assert.Equal((OfferSourceFetchStatus.Failed, SourceFetchFailedException.Reasons.ResponseTooLarge), (row.LastStatus, row.FailureReason));
+        Assert.Empty(run.Extraction.Calls);
+    }
+
     private const string BoardPlan = """{"method":"JsonApi","boardHost":"board.example.test","listingUrlTemplate":"https://board.example.test/api?page={page}","paging":{"start":1,"step":1,"maxPages":2},"items":{"itemsPath":"$.data","idPath":"$.id","urlPath":"$.url"},"searchOptions":[]}""";
 
     [Theory]
     [Trait("Category", "Integration")]
     [InlineData("changed_structure", true, OfferSourceFetchStatus.Failed, 0)]
     [InlineData("http_403_first_read", false, OfferSourceFetchStatus.Failed, 0)]
+    [InlineData("response_too_large_first_read", false, OfferSourceFetchStatus.Failed, 0)]
     [InlineData("no_items_array", false, OfferSourceFetchStatus.Failed, 0)]
     [InlineData("all_entries_failed", true, OfferSourceFetchStatus.Failed, 0)]
     [InlineData("empty_first_read", false, OfferSourceFetchStatus.Succeeded, 0)]
@@ -257,6 +284,8 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             {
                 case "http_403_first_read":
                     throw new SourceFetchFailedException("http_status", 403);
+                case "response_too_large_first_read":
+                    throw new SourceFetchFailedException(SourceFetchFailedException.Reasons.ResponseTooLarge);
                 case "no_items_array":
                     throw new InvalidDataException(error);
                 case "all_entries_failed":

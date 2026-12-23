@@ -117,6 +117,48 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         Assert.Equal(0, await context.OfferExtractions.CountAsync());
     }
 
+    // ---- #355: a failed fetch records the fetcher's reason code, not the generic one --------------------------------
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData(OfferSource.JustJoinItKind, SourceFetchFailedException.Reasons.ResponseTooLarge)]
+    [InlineData(OfferSource.NoFluffJobsKind, SourceFetchFailedException.Reasons.ResponseTooLarge)]
+    [InlineData(OfferSource.JustJoinItKind, SourceFetchFailedException.Reasons.Timeout)]
+    public async Task AFetcherFailureRecordsTheFetchersReasonCodeOnTheRowAndLogsOnlyTheAliasAndReason(string kind, string reason)
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        IEnumerable<SourceItem> Fetch(OfferSourceSettings _) => throw new SourceFetchFailedException(reason);
+
+        var board = new FakeBoard(kind, Fetch);
+        var time = new FakeTimeProvider(Start);
+        var logs = new CollectingLoggerProvider();
+        var extraction = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("{}"));
+        await using var context = PostgresContainerFixture.NewContext(database);
+        var store = new OfferSourceStore(context);
+        var a = await store.AddAsync("Board A display canary", kind, "https://a.example.test/", null, true, CancellationToken.None);
+        Assert.True(await store.RequestRunAsync(a.Id, CancellationToken.None));
+        using var host = BuildHost(database, time, logs, [board], extraction);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the request was never cleared");
+        await host.StopAsync();
+
+        var row = await FindAsync(database, a.Id);
+        Assert.Equal((OfferSourceFetchStatus.Failed, reason), (row.LastStatus, row.FailureReason));
+        Assert.Empty(extraction.Calls);
+        Assert.Equal(0, await context.OfferExtractions.CountAsync());
+        Assert.Contains(logs.Entries, e => e.Template == "Ingestion source {Source} failed: {Reason}"
+            && e.State.Any(p => p.Key == "Source" && Equals(p.Value, "managed-1"))
+            && e.State.Any(p => p.Key == "Reason" && Equals(p.Value, reason)));
+        Assert.DoesNotContain(logs.Entries, e => e.Template?.Contains("goes on without source", StringComparison.Ordinal) == true);
+        foreach (var marker in new[] { "display canary", "a.example.test" })
+        {
+            Assert.All(logs.Entries.SelectMany(e => e.AllText()), text => Assert.DoesNotContain(marker, text, StringComparison.Ordinal));
+        }
+    }
+
     // ---- AC8: a paused scheduler ends the request as failed with a fixed reason ------------------------------------
 
     [Fact]

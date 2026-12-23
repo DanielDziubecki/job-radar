@@ -305,7 +305,7 @@ public sealed partial class DailyPipeline(
             fixture = summary.Fixture;
             foreach (var source in summary.Sources)
             {
-                if (source.FailureReason is { } reason)
+                if (!source.SourceFailed && source.FailureReason is { } reason)
                 {
                     LogSourceUnreadable(logger, StageName(PipelineStage.Ingestion), source.Source, reason);
                 }

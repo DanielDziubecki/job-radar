@@ -52,7 +52,9 @@ public sealed record IngestionRunSummary(IReadOnlyList<SourceRunSummary> Sources
 /// hold what was processed before it did (all zero when it threw before yielding anything). <see cref="SkipReason"/>
 /// is the reason code of a source that read nothing on purpose (all counts zero; not a failure), else null.
 /// <see cref="FailureReason"/> is <see cref="OfferSource.BoardUnreadableReason"/> for a managed Board source that can't be
-/// read: recorded as failed, but not a <see cref="SourceFailed"/> that stops the run (#267); else null.
+/// read: recorded as failed, but not a <see cref="SourceFailed"/> that stops the run (#267); for a failed managed
+/// non-Board source it is the fetcher's reason code (<see cref="SourceFetchFailedException.Reason"/>) or
+/// <c>source_failed</c>; else null.
 /// </summary>
 public sealed record SourceRunSummary(string Source, int New, int Updated, int Unchanged, int Failed, bool SourceFailed, string? SkipReason = null, string? FailureReason = null);
 
@@ -214,16 +216,19 @@ public sealed partial class IngestionJob(
                 return BoardUnreadable(name, inserted, updated, unchanged, failed);
             }
 
+            string? managedReason = null;
             if (managed)
             {
-                LogManagedSourceFailed(logger, name, ManagedFailureReason);
+                // The fetcher's fixed reason code (timeout, response_too_large, ...) tells the owner why; anything else stays generic.
+                managedReason = exception is SourceFetchFailedException fetchFailure ? fetchFailure.Reason : ManagedFailureReason;
+                LogManagedSourceFailed(logger, name, managedReason);
             }
             else
             {
                 LogSourceFailed(logger, name, exception.GetType().Name);
             }
 
-            var partial = new SourceRunSummary(name, inserted, updated, unchanged, failed, SourceFailed: true);
+            var partial = new SourceRunSummary(name, inserted, updated, unchanged, failed, SourceFailed: true, FailureReason: managedReason);
             LogSourceSummary(logger, name, partial.New, partial.Updated, partial.Unchanged, partial.Failed);
             return partial;
         }
