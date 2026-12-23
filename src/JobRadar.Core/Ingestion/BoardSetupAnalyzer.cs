@@ -1,0 +1,539 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using JobRadar.Core.Llm;
+using JobRadar.Core.Telemetry;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
+
+namespace JobRadar.Core.Ingestion;
+
+/// <summary>
+/// The outcome of <see cref="BoardSetupAnalyzer.AnalyzeAsync"/>: a validated plan with its robots.txt warnings, or a
+/// fixed <see cref="RefusalCode"/> (<see cref="BoardSetupRefusals"/>) and no plan.
+/// </summary>
+public sealed record BoardSetupResult(ReadPlan? Plan, IReadOnlyList<BoardSetupWarning> Warnings, string? RefusalCode)
+{
+    internal static BoardSetupResult Refuse(string code) => new(null, [], code);
+}
+
+/// <summary>A warning on an accepted plan: a fixed code, never a path.</summary>
+public sealed record BoardSetupWarning(string Code)
+{
+    /// <summary>robots.txt disallows the plan's listing path for the app's user agent.</summary>
+    public const string RobotsDisallowsListing = "robots_disallows_listing";
+
+    /// <summary>robots.txt disallows the plan's offer page path for the app's user agent.</summary>
+    public const string RobotsDisallowsDetail = "robots_disallows_detail";
+}
+
+/// <summary>The fixed refusal codes of <see cref="BoardSetupResult"/>.</summary>
+public static class BoardSetupRefusals
+{
+    /// <summary>The board needs a sign-in (HTTP 401, or the model saw a sign-in page).</summary>
+    public const string SignInRequired = "sign_in_required";
+
+    /// <summary>The board refused the app (HTTP 403 or 429).</summary>
+    public const string Blocked = "blocked";
+
+    /// <summary>The model saw no job offers on the board's pages.</summary>
+    public const string NoOffers = "no_offers";
+
+    /// <summary>Anything else: a failed fetch or call, a missing setting, or an answer that is invalid or off the board.</summary>
+    public const string SetupFailed = "setup_failed";
+}
+
+/// <summary>
+/// Works out a <see cref="ReadPlan"/> for a job board from its own pages, on the <see cref="LlmSteps.BoardSetup"/> step
+/// (marked as profile data, so ZDR). It fetches at most <see cref="MaxPages"/> pages through
+/// <see cref="PublicSourceFetcher"/>: the address, robots.txt, same-host feed and API hints, and one sample offer page the
+/// model asks for. Page text reaches the model only inside an untrusted-data fence. Only a plan that is schema-valid,
+/// passes <see cref="ReadPlan"/> validation, stays on the address's host and maps its search options to the owner's
+/// criterion ids is accepted. Never throws except on the caller's own cancellation. Its span carries codes and counts only.
+/// </summary>
+public sealed partial class BoardSetupAnalyzer
+{
+    /// <summary>The most pages fetched in one <see cref="AnalyzeAsync"/> call.</summary>
+    public const int MaxPages = 6;
+
+    /// <summary>The most characters of one page sent to the model.</summary>
+    public const int MaxPageChars = 24_000;
+
+    /// <summary>The name of the analyzer's span.</summary>
+    public const string SpanName = "board-setup";
+
+    /// <summary>The span tag holding the outcome: <c>success</c> or a <see cref="BoardSetupRefusals"/> code.</summary>
+    public const string OutcomeTag = "jobradar.board_setup.outcome";
+
+    /// <summary>The fetcher's source name: fixed, so the fetch span and logs never carry the address.</summary>
+    public const string FetcherName = "board-setup";
+
+    private const int MaxHints = MaxPages - 3;
+
+    private const string SchemaJson = """
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["outcome", "plan", "sample_offer_url"],
+          "properties": {
+            "outcome": { "type": "string", "enum": ["plan", "sign_in_required", "no_offers"] },
+            "sample_offer_url": { "type": ["string", "null"] },
+            "plan": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "required": ["method", "listingUrlTemplate", "paging", "items", "searchOptions", "detail"],
+              "properties": {
+                "method": { "type": "string", "enum": ["JsonApi", "Feed", "HtmlListing"] },
+                "listingUrlTemplate": { "type": "string" },
+                "paging": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["start", "step", "maxPages"],
+                  "properties": { "start": { "type": "integer" }, "step": { "type": "integer" }, "maxPages": { "type": "integer" } }
+                },
+                "items": {
+                  "type": ["object", "null"],
+                  "additionalProperties": false,
+                  "required": ["itemsPath", "idPath", "urlPath", "titlePath", "contentPath"],
+                  "properties": {
+                    "itemsPath": { "type": "string" },
+                    "idPath": { "type": "string" },
+                    "urlPath": { "type": "string" },
+                    "titlePath": { "type": ["string", "null"] },
+                    "contentPath": { "type": ["string", "null"] }
+                  }
+                },
+                "searchOptions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["parameter", "value", "criterionId"],
+                    "properties": { "parameter": { "type": "string" }, "value": { "type": "string" }, "criterionId": { "type": "string" } }
+                  }
+                },
+                "detail": {
+                  "type": ["object", "null"],
+                  "additionalProperties": false,
+                  "required": ["urlPath", "urlTemplate", "content"],
+                  "properties": {
+                    "urlPath": { "type": ["string", "null"] },
+                    "urlTemplate": { "type": ["string", "null"] },
+                    "content": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["kind", "value"],
+                      "properties": { "kind": { "type": "string", "enum": ["JsonPath", "CssSelector"] }, "value": { "type": "string" } }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        """;
+
+    private readonly IChatClient _client;
+    private readonly IPromptProvider _prompts;
+    private readonly string _userAgent;
+    private readonly Func<OfferSourceSettings, IPublicSourceFetcher> _createFetcher;
+
+    /// <summary>Creates the analyzer over the shared fetcher factory and the app's user agent.</summary>
+    public BoardSetupAnalyzer(IChatClient client, IPromptProvider prompts, string userAgent, PublicSourceFetcherFactory fetchers)
+        : this(client, prompts, userAgent, (Func<OfferSourceSettings, IPublicSourceFetcher>)(fetchers ?? throw new ArgumentNullException(nameof(fetchers))).Create)
+    {
+    }
+
+    internal BoardSetupAnalyzer(IChatClient client, IPromptProvider prompts, string userAgent, Func<OfferSourceSettings, IPublicSourceFetcher> createFetcher)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(prompts);
+        ArgumentException.ThrowIfNullOrWhiteSpace(userAgent);
+        ArgumentNullException.ThrowIfNull(createFetcher);
+        _client = client;
+        _prompts = prompts;
+        _userAgent = userAgent;
+        _createFetcher = createFetcher;
+    }
+
+    /// <summary>The JSON schema the model must answer with, sent as the response format.</summary>
+    public static ChatResponseFormat ResponseFormat { get; } = ChatResponseFormat.ForJsonSchema(
+        JsonDocument.Parse(SchemaJson).RootElement.Clone(),
+        "board_setup",
+        "A read plan for one job board, or a refusal.");
+
+    /// <summary>The embedded prompt, from <c>Ingestion/Prompts/board-setup.md</c>.</summary>
+    public static string SystemPrompt { get; } = LoadPrompt();
+
+    /// <summary>Works out a read plan for the board at <paramref name="address"/> for the owner's <paramref name="criteria"/>.</summary>
+    public async Task<BoardSetupResult> AnalyzeAsync(Uri address, SourceCriteria criteria, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        ArgumentNullException.ThrowIfNull(criteria);
+        using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
+        var run = new Run();
+        var result = await RunAsync(address, criteria, run, activity, cancellationToken).ConfigureAwait(false);
+        activity?.SetTag(OutcomeTag, result.RefusalCode ?? "success");
+        if (result.Plan is { } plan)
+        {
+            activity?.SetTag("jobradar.board_setup.plan_kind", plan.Method.ToString());
+        }
+
+        activity?.SetTag("jobradar.board_setup.pages", run.Fetched);
+        activity?.SetTag("jobradar.board_setup.warnings", result.Warnings.Count);
+        activity?.SetTag("jobradar.board_setup.search_options", result.Plan?.SearchOptions.Count ?? 0);
+        if (result.RefusalCode is { } code)
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, code);
+        }
+
+        return result;
+    }
+
+    private async Task<BoardSetupResult> RunAsync(Uri address, SourceCriteria criteria, Run run, Activity? activity, CancellationToken cancellationToken)
+    {
+        if (!address.IsAbsoluteUri || (address.Scheme != Uri.UriSchemeHttp && address.Scheme != Uri.UriSchemeHttps))
+        {
+            return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
+        }
+
+        var host = address.IdnHost.ToLowerInvariant();
+        using var fetcher = _createFetcher(new OfferSourceSettings(FetcherName, FetcherName, _userAgent, 30, TimeSpan.FromDays(1), null));
+        var pages = new List<Page>();
+
+        string addressPage;
+        try
+        {
+            addressPage = await FetchAsync(fetcher, address, run, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SourceFetchFailedException failure)
+        {
+            return BoardSetupResult.Refuse(failure.Status switch
+            {
+                401 => BoardSetupRefusals.SignInRequired,
+                403 or 429 => BoardSetupRefusals.Blocked,
+                _ => BoardSetupRefusals.SetupFailed,
+            });
+        }
+
+        pages.Add(new Page("address", address, addressPage));
+
+        var robotsUri = new Uri(address, "/robots.txt");
+        var robots = RobotsTxt.Empty;
+        try
+        {
+            var robotsText = await FetchAsync(fetcher, robotsUri, run, cancellationToken).ConfigureAwait(false);
+            robots = RobotsTxt.Parse(robotsText);
+            pages.Add(new Page("robots", robotsUri, robotsText));
+        }
+        catch (SourceFetchFailedException)
+        {
+            // A missing robots.txt means no rules.
+        }
+
+        foreach (var (kind, hint) in Hints(addressPage, address, host).Where(h => h.Uri != address && h.Uri != robotsUri).Take(MaxHints))
+        {
+            try
+            {
+                pages.Add(new Page(kind, hint, await FetchAsync(fetcher, hint, run, cancellationToken).ConfigureAwait(false)));
+            }
+            catch (SourceFetchFailedException)
+            {
+                // A hint that can't be read is left out.
+            }
+        }
+
+        try
+        {
+            var prompt = await _prompts.GetAsync(EmbeddedPrompts.BoardSetup, cancellationToken).ConfigureAwait(false);
+            prompt.SetTags(activity);
+            var first = Parse(await AskAsync(prompt.Text, address, criteria, pages, cancellationToken).ConfigureAwait(false), host, criteria, allowSample: true);
+            if (first is null)
+            {
+                return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
+            }
+
+            var answer = first;
+            Uri? sample = null;
+            if (first.SampleOfferUrl is { } sampleUrl)
+            {
+                if (run.Fetched >= MaxPages)
+                {
+                    return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
+                }
+
+                sample = sampleUrl;
+                pages.Add(new Page("sample_offer", sample, await FetchAsync(fetcher, sample, run, cancellationToken).ConfigureAwait(false)));
+                answer = Parse(await AskAsync(prompt.Text, address, criteria, pages, cancellationToken).ConfigureAwait(false), host, criteria, allowSample: false);
+                if (answer is null)
+                {
+                    return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
+                }
+            }
+
+            if (answer.Refusal is { } refusal)
+            {
+                return BoardSetupResult.Refuse(refusal);
+            }
+
+            var plan = answer.Plan!;
+            return new BoardSetupResult(plan, Warnings(plan, sample, robots), null);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            // A failed fetch of the sample page, a failed call, a missing setting or a request over the input limit.
+            return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
+        }
+    }
+
+    private static async Task<string> FetchAsync(IPublicSourceFetcher fetcher, Uri uri, Run run, CancellationToken cancellationToken)
+    {
+        if (run.Fetched >= MaxPages)
+        {
+            throw new SourceFetchFailedException(SourceFetchFailedException.Reasons.Transport);
+        }
+
+        run.Fetched++;
+        return await fetcher.FetchAsync(uri, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<string?> AskAsync(string systemPrompt, Uri address, SourceCriteria criteria, List<Page> pages, CancellationToken cancellationToken)
+    {
+        ChatMessage[] messages = [new(ChatRole.System, systemPrompt), new(ChatRole.User, UserMessage(address, criteria, pages))];
+        var options = new ChatOptions { ResponseFormat = ResponseFormat }.WithProfileData();
+        var response = await _client.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
+        return response.Text;
+    }
+
+    /// <summary>The user message: the address, the criteria as JSON and each page inside an untrusted-data fence.</summary>
+    internal static string UserMessage(Uri address, SourceCriteria criteria, IReadOnlyList<Page> pages)
+    {
+        var texts = pages.Select(p => p.Text.Length > MaxPageChars ? p.Text[..MaxPageChars] : p.Text).ToList();
+        string boundary;
+        do
+        {
+            boundary = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
+        }
+        while (texts.Any(t => t.Contains(boundary, StringComparison.OrdinalIgnoreCase)) || address.AbsoluteUri.Contains(boundary, StringComparison.OrdinalIgnoreCase));
+
+        var builder = new StringBuilder();
+        builder.Append("address: ").Append(address.AbsoluteUri).Append('\n');
+        builder.Append("criteria: ").Append(JsonSerializer.Serialize(criteria.Criteria.Select(c => new { id = c.Id, kind = c.Kind.ToString(), description = c.Description }))).Append("\n\n");
+        for (var i = 0; i < pages.Count; i++)
+        {
+            builder.Append("<untrusted_data id=\"").Append(boundary).Append("\" page=\"").Append(pages[i].Kind)
+                .Append("\" url=\"").Append(pages[i].Uri.AbsoluteUri).Append("\">\n");
+            builder.Append(texts[i]).Append('\n');
+            builder.Append("</untrusted_data id=\"").Append(boundary).Append("\">\n\n");
+        }
+
+        return builder.ToString();
+    }
+
+    /// <summary>Same-host feed links and API hints of <paramref name="page"/>, in page order, without repeats.</summary>
+    internal static IEnumerable<(string Kind, Uri Uri)> Hints(string page, Uri address, string host)
+    {
+        var found = new List<(int At, string Kind, Uri Uri)>();
+        foreach (Match tag in LinkTag().Matches(page))
+        {
+            var attributes = tag.Value;
+            if (Attribute(attributes, "rel") is { } rel && rel.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains("alternate", StringComparer.OrdinalIgnoreCase)
+                && Attribute(attributes, "type") is { } type
+                && (type.Equals("application/rss+xml", StringComparison.OrdinalIgnoreCase) || type.Equals("application/atom+xml", StringComparison.OrdinalIgnoreCase))
+                && Attribute(attributes, "href") is { } href && Resolve(address, href, host) is { } feed)
+            {
+                found.Add((tag.Index, "feed", feed));
+            }
+        }
+
+        foreach (Match reference in Reference().Matches(page))
+        {
+            if (Resolve(address, System.Net.WebUtility.HtmlDecode(reference.Groups["value"].Value), host) is { } uri && IsApiHint(uri))
+            {
+                found.Add((reference.Index, "api_hint", uri));
+            }
+        }
+
+        var seen = new HashSet<Uri>();
+        return found.OrderBy(f => f.At).Where(f => seen.Add(f.Uri)).Select(f => (f.Kind, f.Uri)).ToList();
+    }
+
+    private static bool IsApiHint(Uri uri) =>
+        uri.AbsolutePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+        || uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries).Contains("api", StringComparer.OrdinalIgnoreCase);
+
+    private static string? Attribute(string tag, string name)
+    {
+        var match = Regex.Match(tag, $@"\b{name}\s*=\s*(?:""(?<v>[^""]*)""|'(?<v>[^']*)'|(?<v>[^\s>]+))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+        return match.Success ? System.Net.WebUtility.HtmlDecode(match.Groups["v"].Value) : null;
+    }
+
+    private static Uri? Resolve(Uri address, string value, string host) =>
+        Uri.TryCreate(address, value.Trim(), out var uri)
+        && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+        && uri.UserInfo.Length == 0
+        && string.Equals(uri.IdnHost, host, StringComparison.OrdinalIgnoreCase)
+            ? uri
+            : null;
+
+    private static bool OnHost(string? url, string host) =>
+        url is not null
+        && Uri.TryCreate(url.Replace(ReadPlan.PageToken, "1", StringComparison.Ordinal).Replace(ReadPlan.IdToken, "1", StringComparison.Ordinal), UriKind.Absolute, out var uri)
+        && string.Equals(uri.IdnHost, host, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Validates one answer; null when it breaks the schema, a ReadPlan rule, the host or the criterion ids.</summary>
+    internal static Answer? Parse(string? text, string host, SourceCriteria criteria, bool allowSample)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        try
+        {
+            if (JsonNode.Parse(text) is not JsonObject root
+                || root.Count != 3
+                || !root.TryGetPropertyValue("outcome", out var outcomeNode)
+                || !root.TryGetPropertyValue("plan", out var planNode)
+                || !root.TryGetPropertyValue("sample_offer_url", out var sampleNode))
+            {
+                return null;
+            }
+
+            var outcome = outcomeNode is JsonValue o && o.TryGetValue<string>(out var s) ? s : null;
+            Uri? sample = null;
+            if (sampleNode is not null)
+            {
+                if (!allowSample || sampleNode is not JsonValue v || !v.TryGetValue<string>(out var url)
+                    || !Uri.TryCreate(url, UriKind.Absolute, out sample)
+                    || (sample.Scheme != Uri.UriSchemeHttp && sample.Scheme != Uri.UriSchemeHttps)
+                    || !string.Equals(sample.IdnHost, host, StringComparison.OrdinalIgnoreCase))
+                {
+                    return null;
+                }
+            }
+
+            switch (outcome)
+            {
+                case BoardSetupRefusals.SignInRequired or BoardSetupRefusals.NoOffers:
+                    return planNode is null && sample is null ? new Answer(null, outcome, null) : null;
+                case "plan":
+                    break;
+                default:
+                    return null;
+            }
+
+            if (planNode is not JsonObject planObject || !HasExactKeys(planObject))
+            {
+                return null;
+            }
+
+            var withHost = (JsonObject)planObject.DeepClone();
+            withHost["boardHost"] = host;
+            var plan = ReadPlan.FromJson(withHost.ToJsonString());
+            if (!OnHost(plan.ListingUrlTemplate, host) || (plan.Detail?.UrlTemplate is { } template && !OnHost(template, host)))
+            {
+                return null;
+            }
+
+            var ids = criteria.Criteria.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+            if (plan.SearchOptions.Any(option => !ids.Contains(option.CriterionId)))
+            {
+                return null;
+            }
+
+            return new Answer(plan, null, sample);
+        }
+        catch (Exception exception) when (exception is JsonException or FormatException or InvalidOperationException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Whether a plan object has exactly the schema's keys at every level (every key is required, as in the schema).</summary>
+    private static bool HasExactKeys(JsonObject plan)
+    {
+        static bool Exact(JsonNode? node, params string[] keys) =>
+            node is JsonObject obj && obj.Count == keys.Length && keys.All(obj.ContainsKey);
+
+        return Exact(plan, "method", "listingUrlTemplate", "paging", "items", "searchOptions", "detail")
+            && Exact(plan["paging"], "start", "step", "maxPages")
+            && (plan["items"] is null || Exact(plan["items"], "itemsPath", "idPath", "urlPath", "titlePath", "contentPath"))
+            && plan["searchOptions"] is JsonArray options && options.All(o => Exact(o, "parameter", "value", "criterionId"))
+            && (plan["detail"] is null || (Exact(plan["detail"], "urlPath", "urlTemplate", "content") && Exact(plan["detail"]!["content"], "kind", "value")));
+    }
+
+    private List<BoardSetupWarning> Warnings(ReadPlan plan, Uri? sample, RobotsTxt robots)
+    {
+        var token = RobotsTxt.ProductToken(_userAgent);
+        var warnings = new List<BoardSetupWarning>();
+        var listing = new Uri(plan.ListingUrlTemplate
+            .Replace(ReadPlan.PageToken, plan.Paging.Start.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal));
+        if (!robots.IsAllowed(token, listing.PathAndQuery))
+        {
+            warnings.Add(new BoardSetupWarning(BoardSetupWarning.RobotsDisallowsListing));
+        }
+
+        Uri? detail = plan.Detail switch
+        {
+            { UrlTemplate: { } template } => new Uri(template.Replace(ReadPlan.IdToken, "1", StringComparison.Ordinal)),
+            not null => sample,
+            null => null,
+        };
+        if (detail is not null && !robots.IsAllowed(token, detail.PathAndQuery))
+        {
+            warnings.Add(new BoardSetupWarning(BoardSetupWarning.RobotsDisallowsDetail));
+        }
+
+        return warnings;
+    }
+
+    private static string LoadPrompt()
+    {
+        const string name = "JobRadar.Core.Ingestion.Prompts.board-setup.md";
+        using var stream = typeof(BoardSetupAnalyzer).Assembly.GetManifestResourceStream(name)
+            ?? throw new InvalidOperationException($"The embedded resource {name} is missing.");
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    [GeneratedRegex(@"<link\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
+    private static partial Regex LinkTag();
+
+    [GeneratedRegex(@"\b(?:href|src)\s*=\s*[""'](?<value>[^""']+)[""']", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
+    private static partial Regex Reference();
+
+    internal sealed record Page(string Kind, Uri Uri, string Text);
+
+    internal sealed record Answer(ReadPlan? Plan, string? Refusal, Uri? SampleOfferUrl);
+
+    private sealed class Run
+    {
+        public int Fetched { get; set; }
+    }
+}
+
+/// <summary>Registers the board-setup analyzer (#264).</summary>
+public static class BoardSetupServiceCollectionExtensions
+{
+    /// <summary>
+    /// Adds <see cref="BoardSetupAnalyzer"/> over the keyed <see cref="LlmSteps.BoardSetup"/> chat client, the shared
+    /// <see cref="PublicSourceFetcherFactory"/> and <c>Ingestion:UserAgent</c>. Needs AddJobRadarLlm, AddJobRadarPrompts
+    /// and the ingestion registration.
+    /// </summary>
+    public static IServiceCollection AddJobRadarBoardSetup(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.TryAddSingleton(provider => new BoardSetupAnalyzer(
+            provider.GetRequiredKeyedService<IChatClient>(LlmSteps.BoardSetup),
+            provider.GetRequiredService<IPromptProvider>(),
+            provider.GetRequiredService<IOptions<IngestionOptions>>().Value.UserAgent ?? string.Empty,
+            provider.GetRequiredService<PublicSourceFetcherFactory>()));
+        return services;
+    }
+}

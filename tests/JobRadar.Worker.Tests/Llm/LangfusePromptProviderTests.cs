@@ -243,10 +243,10 @@ public sealed class LangfusePromptProviderTests
     }
 
     [Fact]
-    public void TheEmbeddedPromptNamesListTheMarketPromptsThenTheApplicationHelperTheGroundingJudgeTheSourceFilterAndTheBoardFieldsAfterTheExistingOnes()
+    public void TheEmbeddedPromptNamesListTheMarketPromptsThenTheApplicationHelperTheGroundingJudgeTheSourceFilterTheBoardFieldsAndTheBoardSetupAfterTheExistingOnes()
     {
         Assert.Equal(
-            ["extraction", "ranking", "screening", "tailoring", "market-classify", "market-filters", "market-rerank", "market-answer", "application-helper", "grounding-judge", "source-filter", "board-fields"],
+            ["extraction", "ranking", "screening", "tailoring", "market-classify", "market-filters", "market-rerank", "market-answer", "application-helper", "grounding-judge", "source-filter", "board-fields", "board-setup"],
             EmbeddedPrompts.Names);
     }
 
@@ -281,6 +281,50 @@ public sealed class LangfusePromptProviderTests
         Assert.Equal(("board-fields", EmbeddedPrompts.Text("board-fields"), "embedded", "embedded"),
             (resolution.Name, resolution.Text, resolution.Version, resolution.Source));
         Assert.Empty(handler.Requests);
+    }
+
+    // ---- #264 AC4, AC15: the board-setup prompt is embedded, states the read order and names no real board ---
+
+    [Fact]
+    public async Task WithoutLangfuseKeysTheBoardSetupPromptResolvesToItsEmbeddedCopy()
+    {
+        var handler = new RecordingHttpHandler();
+        await using var services = Build(new Dictionary<string, string?>(), handler, new FakeTimeProvider(), new CollectingLoggerProvider());
+
+        var resolution = await services.GetRequiredService<IPromptProvider>().GetAsync("board-setup", CancellationToken.None);
+
+        Assert.Equal(BoardSetupAnalyzer.SystemPrompt, EmbeddedPrompts.Text("board-setup"));
+        Assert.False(string.IsNullOrWhiteSpace(BoardSetupAnalyzer.SystemPrompt));
+        Assert.Equal(("board-setup", BoardSetupAnalyzer.SystemPrompt, "embedded", "embedded"),
+            (resolution.Name, resolution.Text, resolution.Version, resolution.Source));
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public void TheBoardSetupPromptPrefersAJsonApiThenAFeedThenHtmlListingAndAsksForTheDetailPartWhenTheListingLacksFullContent()
+    {
+        var prompt = BoardSetupAnalyzer.SystemPrompt;
+
+        var api = prompt.IndexOf("1. a public JSON API", StringComparison.Ordinal);
+        var feed = prompt.IndexOf("2. else an RSS or Atom feed", StringComparison.Ordinal);
+        var html = prompt.IndexOf("3. else the board's HTML listing pages", StringComparison.Ordinal);
+        Assert.True(api >= 0 && api < feed && feed < html, "the order JSON API, RSS/Atom, HTML listing is not stated");
+        Assert.Contains("When the listing lacks an offer's full content", prompt, StringComparison.Ordinal);
+        Assert.Contains("the plan must include the\ndetail part", prompt.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("justjoin")]
+    [InlineData("nofluffjobs")]
+    [InlineData("linkedin")]
+    [InlineData("pracuj")]
+    [InlineData("indeed")]
+    [InlineData("olx")]
+    [InlineData("rocketjobs")]
+    [InlineData("bulldogjob")]
+    public void TheBoardSetupPromptNamesNoRealBoard(string board)
+    {
+        Assert.DoesNotContain(board, BoardSetupAnalyzer.SystemPrompt, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
