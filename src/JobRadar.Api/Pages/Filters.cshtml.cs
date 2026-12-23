@@ -13,7 +13,7 @@ namespace JobRadar.Api.Pages;
 
 /// <summary>
 /// Owner-only list of the saved filters (<see cref="SourceFilterStore"/>) with the sources that use each. A rename
-/// changes only the filter's name; a remove is refused while a source uses the filter. New filters are made on /sources.
+/// changes only the filter's name; a remove is refused while a source uses the filter. New filters are made on /sources (#293).
 /// A sentence edit (#294) is checked first (<see cref="SourceFilterParser.ParseWithoutBoardFieldsAsync"/>, saving nothing),
 /// then confirmed statelessly: the filter and every source that uses it get the confirmed criteria, each source with its
 /// own board fields (<see cref="BoardFieldsStep"/>), in one transaction.

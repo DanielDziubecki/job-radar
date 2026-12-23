@@ -68,7 +68,7 @@ public sealed partial class SourcesPageTests
         var criteria = SourceCriteria.FromJson(Assert.IsType<string>(stored.Criteria));
         Assert.Equal(SourceCriteria.FromJson(checkedCriteria).ToJson(), criteria.ToJson());
         Assert.Equal(["Praca wyłącznie zdalna", "Umowa B2B", "Co najmniej 100 PLN za godzinę"], criteria.Criteria.Select(c => c.Description));
-        Assert.Single(model.Calls);
+        Assert.Equal(1, SourceFilterCalls(model));
     }
 
     [Fact]

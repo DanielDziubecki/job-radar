@@ -23,4 +23,8 @@
   <data name="Refusal_test_read_failed" xml:space="preserve"><value>The test read of this board failed. Nothing was saved; try again in a moment.</value></data>
   <data name="Refusal_not_configured" xml:space="preserve"><value>The radar couldn't set up this board: the filter step is not configured. Nothing was saved.</value></data>
   <data name="RefusalUnknown" xml:space="preserve"><value>The radar couldn't set up this board. Nothing was saved.</value></data>
+  <data name="EmptySentence" xml:space="preserve"><value>Write what you want, or choose No filter.</value></data>
+  <data name="BlankFilterName" xml:space="preserve"><value>Give the filter a name, up to 100 characters.</value></data>
+  <data name="FilterNameTooLong" xml:space="preserve"><value>The filter name is longer than {0} characters.</value></data>
+  <data name="UnknownFilter" xml:space="preserve"><value>That saved filter no longer exists. Choose another one.</value></data>
 </root>

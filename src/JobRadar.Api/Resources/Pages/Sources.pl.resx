@@ -35,4 +35,6 @@
   <data name="UsageRunNow" xml:space="preserve"><value>Pobiera źródło od razu. Wiersz pokazuje &lt;strong&gt;W toku…&lt;/strong&gt;, aż worker skończy.</value></data>
   <data name="UsageRssTerm" xml:space="preserve"><value>RSS / Atom</value></data>
   <data name="UsageRss" xml:space="preserve"><value>Starsze kanały zostają na liście. Możesz je włączyć, wyłączyć albo usunąć, ale nie dodasz nowych.</value></data>
+  <data name="NoticeBoardFieldsFailed" xml:space="preserve"><value>&lt;strong&gt;Nie udało się ustalić pól wyszukiwania portalu dla tego źródła.&lt;/strong&gt;</value></data>
+  <data name="NoticeBoardFieldsFailedDetail" xml:space="preserve"><value>Zostają mu potwierdzone kryteria bez nich, więc jego oferty są oceniane po pobraniu. Zapisany filtr się nie zmienił.</value></data>
 </root>

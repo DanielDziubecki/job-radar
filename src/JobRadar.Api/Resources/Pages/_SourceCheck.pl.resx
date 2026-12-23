@@ -23,4 +23,5 @@
   <data name="UnusableHint" xml:space="preserve"><value>Ten fragment zostanie pominięty. Napisz go jako coś, co oferta może pokazać, albo go usuń.</value></data>
   <data name="FailedTitle" xml:space="preserve"><value>Nie udało się sprawdzić filtra.</value></data>
   <data name="FailedDetail" xml:space="preserve"><value>Nic nie zostało zapisane. Twój tekst jest nadal w formularzu; spróbuj ponownie za chwilę.</value></data>
+  <data name="ReadingNote" xml:space="preserve"><value>Zostanie zapisany jako filtr do ponownego użycia. Przy zapisie to źródło dodaje do swojej kopii pola wyszukiwania swojego portalu; zapisany filtr nie ma żadnych.</value></data>
 </root>

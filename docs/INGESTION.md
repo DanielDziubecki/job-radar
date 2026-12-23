@@ -37,19 +37,31 @@ Open `/sources` (the **Sources** link in the app's navigation) and fill in **Add
 | --- | --- |
 | **Website** | **justjoin.it** or **No Fluff Jobs**. There is no address to type: the source stores the board's fixed search endpoint (`JustJoinItOfferSource.SearchEndpoint`, `NoFluffJobsOfferSource.ListingEndpoint`) as its URL. |
 | **Name** | Your own label, up to 100 characters. It is never the archive key: offers are stored under a generated `src-…` key (docs/DATABASE.md, "Managed offer sources"). |
-| **Filter** *(optional)* | A plain Polish or English sentence, up to 2,000 characters, for example `tylko zdalnie, remote zarobki na b2b od 100zł/h`. Leave it empty to read the whole board. |
+| **Filter** | One choice. A **saved filter** (listed first, by id, each with the names of the sources that use it, since names need not be unique), **New filter** (preselected) or **No filter** (read the whole board). |
+| **Filter name** *(New filter)* | The name the new filter is saved under, up to 100 characters. It starts as the source's name; change it if you like. |
+| **What you want** *(New filter)* | A plain Polish or English sentence, up to 2,000 characters, for example `tylko zdalnie, remote zarobki na b2b od 100zł/h`. |
 | **Enabled** | On: the daily run reads the source. Off: it is kept with its settings and archive, but skipped. |
 | **Run now** | Asks the worker to fetch the source right after saving (sets `run_requested_at`). Needs **Enabled** on. |
 
-**Check filter** makes one call on the api's `source-filter` step (`SourceFilterParser`) and lists the criteria it
+For a **New filter**, **Check filter** makes one call on the api's `source-filter` step
+(`SourceFilterParser.ParseWithoutBoardFieldsAsync`, so no criterion carries a board field) and lists the criteria it
 read, by their descriptions, plus every part of the sentence it couldn't use. Nothing is saved yet. To correct a
-criterion, edit the sentence and check again; otherwise **Confirm and save** stores the sentence and the confirmed
-criteria (JSON in `offer_sources.criteria`). A save with a filter that wasn't checked, or that changed after its
-check, is refused with "Nothing was saved.". If the step has no model configured or the call fails, the page says
-"The filter could not be checked." and saves nothing. An empty filter saves with no criteria and makes no call.
+criterion, edit the sentence and check again; otherwise **Confirm and save** stores the new saved filter
+(`source_filters`: name, sentence, confirmed criteria) and the source in one transaction. A save with a sentence that
+wasn't checked, or that changed after its check, an empty sentence, or a blank or too long filter name is refused with
+"Nothing was saved." and writes neither table. If the step has no model configured or the call fails, the page says
+"The filter could not be checked." and saves nothing. A **saved filter** needs no check; picking one never changes
+it. **No filter** saves the source with no filter, no criteria and no saved filter, and makes no call.
 The descriptions are written in the app's stored language (Polish when none is stored), whatever language the
 sentence is in; board field values stay in the board's own form. Criteria already saved are not rewritten when the
 language changes, and the confirm doesn't depend on it.
+
+On save, the source stores `filter_id` and its own copy: the filter's sentence in `offer_sources.filter` and its
+criteria plus the board fields `BoardFieldsStep` works out for the source's website in `offer_sources.criteria`. When
+that step fails (or its criteria differ from the confirmed ones), the source is still saved with the confirmed
+criteria and no board fields, and the page says that its offers are judged after the fetch. Picking another filter
+or another website replaces the copy (a fresh board-fields call, a new archive key, 'Never fetched'); **No filter**
+clears it. A rename or toggle with the same filter and website keeps the copy and the key and makes no call.
 
 **Board search and criteria:** the justjoin.it and No Fluff Jobs adapters always call their fixed search endpoint;
 they don't read the filter sentence itself. A managed board source's confirmed criteria narrow that search only where
@@ -66,8 +78,8 @@ board's field names and copies each valid answer onto the criterion with that id
 failed call, a bad answer or a board with no field list it returns the criteria with no board fields and a fixed
 code on its `board-fields` span; those offers are judged after fetching.
 
-An existing justjoin.it or No Fluff Jobs row opens with its filter text and no criteria; saving it needs a check and a
-confirmation. **RSS / Atom** sources can no longer be added: older RSS rows stay listed with their address and can be
+An existing justjoin.it or No Fluff Jobs row opens with its saved filter picked. A row with a filter sentence but no
+saved filter opens with **New filter** and its sentence filled in; saving it needs a check and a confirmation. **RSS / Atom** sources can no longer be added: older RSS rows stay listed with their address and can be
 enabled, disabled (**Enable** / **Disable**) or removed, but not edited.
 
 ### Adding a job board by its address (milestone M1)
