@@ -2040,6 +2040,113 @@ h1 { overflow-wrap: break-word; hyphens: manual; }
   .criteria .aspect { grid-column: 2; }
 }
 
+/* ---------- /sources: the check region and its states (#307), from design/issue-307/mockup/sources.css ---------- */
+/* The region is always in the form, empty until a check; it takes no space when empty. */
+.check-region:empty { display: none; }
+
+/* #307: the Check button while a check runs. The script sets disabled and aria-busy="true"; the label stays, the
+   magnifier gives way to the radar sweep, so the button itself says "working". */
+.btn[aria-busy="true"] {
+  border-color: var(--color-accent);
+  color: var(--color-accent-strong);
+  background: var(--color-accent-soft);
+  cursor: progress;
+}
+.btn[aria-busy="true"] svg { display: none; }
+.btn[aria-busy="true"]::before {
+  content: "";
+  flex: none;
+  width: var(--space-md);
+  height: var(--space-md);
+  border-radius: var(--radius-pill);
+  border: var(--space-hair) solid var(--color-accent);
+  background: conic-gradient(from 0deg, var(--color-accent) 0deg, transparent 90deg);
+  animation: sweep 1.6s linear infinite;
+}
+.btn:disabled:not([aria-busy="true"]) { opacity: 0.6; cursor: not-allowed; }
+
+/* #307: one strip for every non-result state: checking, failed, timed out, text changed. Same shape as the reading
+   box so the swap doesn't jump; the colour says which state it is. */
+.check-status {
+  display: grid;
+  grid-template-columns: var(--space-lg) minmax(0, 1fr);
+  gap: var(--space-xs) var(--space-md);
+  align-items: start;
+  margin-top: var(--space-lg);
+  padding: var(--space-md) var(--space-lg);
+  border-radius: var(--radius-md);
+  border: var(--space-hair) solid var(--color-line-strong);
+  background: var(--color-field);
+}
+.check-status-icon { display: flex; align-items: center; justify-content: center; height: var(--space-lg); }
+.check-status-icon svg { width: var(--space-md); height: var(--space-md); }
+.check-status-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: var(--font-size-lead);
+  line-height: var(--line-height-tight);
+  color: var(--color-ink);
+}
+.panel .check-status-detail { grid-column: 2; margin: 0; font-size: var(--font-size-small); color: var(--color-ink-soft); }
+
+.check-checking { border-color: var(--color-accent); background: var(--color-accent-soft); }
+.check-checking .check-status-title { font-style: italic; color: var(--color-accent-strong); }
+/* a thin scanning line under the text: the only motion on the page */
+.check-scan {
+  grid-column: 2;
+  position: relative;
+  height: var(--space-hair);
+  margin-top: var(--space-sm);
+  overflow: hidden;
+  background: var(--color-line-strong);
+}
+.check-scan::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 30%;
+  background: var(--color-accent);
+  animation: scan 1.4s ease-in-out infinite alternate;
+}
+@keyframes scan { to { left: 70%; } }
+
+.check-failed { border-color: var(--color-stop); background: var(--color-stop-soft); }
+.check-failed .check-status-icon { color: var(--color-stop); }
+.check-timeout { border-color: var(--color-stop); border-style: dashed; background: var(--color-stop-soft); }
+.check-timeout .check-status-icon { color: var(--color-stop); }
+
+.check-stale { border-style: dashed; background: transparent; }
+.check-stale .check-status-icon { color: var(--color-muted); }
+
+/* #307: field errors of a scripted check sit in the region, under a mono label */
+.check-errors { margin-top: var(--space-lg); padding: var(--space-md) var(--space-lg); border-radius: var(--radius-md); border: var(--space-hair) solid var(--color-stop); background: var(--color-stop-soft); }
+.check-errors .field-error { margin-top: var(--space-xs); color: var(--color-ink); }
+.check-errors .field-error svg { color: var(--color-stop); }
+.check-errors .unusable-label { margin-bottom: var(--space-xs); }
+
+.check-status-icon .sweep {
+  position: relative;
+  flex: none;
+  width: var(--space-md);
+  height: var(--space-md);
+  border-radius: var(--radius-pill);
+  border: var(--space-hair) solid var(--color-accent);
+  background: conic-gradient(from 0deg, var(--color-accent) 0deg, transparent 90deg);
+  animation: sweep 1.6s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .check-status-icon .sweep, .btn[aria-busy="true"]::before, .check-scan::after { animation: none; }
+  .check-scan::after { width: 100%; opacity: 0.5; }
+}
+
+@media (max-width: 720px) {
+  .check-status, .check-errors { padding: var(--space-md); gap: var(--space-xs) var(--space-sm); }
+  .check-status-title { font-size: var(--font-size-body); }
+}
+
 /* ---------- Digest: the Prepare application row (#141), from design/issue-141/mockup/digest.css ---------- */
 .apply {
   display: grid;
