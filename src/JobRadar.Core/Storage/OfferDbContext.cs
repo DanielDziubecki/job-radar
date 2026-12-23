@@ -393,6 +393,9 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             source.Property(s => s.LastRunAt).HasColumnType("timestamp with time zone");
             source.Property(s => s.LastStatus).HasConversion<string>().HasMaxLength(10);
             source.Property(s => s.FailureReason).HasMaxLength(OfferSource.MaxFailureReasonLength);
+            source.Property(s => s.RunStage).HasMaxLength(OfferSource.MaxRunStageLength);
+            source.Property(s => s.RunStartedAt).HasColumnType("timestamp with time zone");
+            source.Property(s => s.ProgressUpdatedAt).HasColumnType("timestamp with time zone");
             source.HasOne<SourceFilter>().WithMany().HasForeignKey(s => s.FilterId).OnDelete(DeleteBehavior.Restrict);
         });
 

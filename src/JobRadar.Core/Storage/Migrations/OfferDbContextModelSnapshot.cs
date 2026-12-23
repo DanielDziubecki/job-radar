@@ -714,6 +714,26 @@ namespace JobRadar.Core.Storage.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("offers_read");
 
+                    b.Property<int?>("OffersSaved")
+                        .HasColumnType("integer")
+                        .HasColumnName("offers_saved");
+
+                    b.Property<int?>("OffersScanned")
+                        .HasColumnType("integer")
+                        .HasColumnName("offers_scanned");
+
+                    b.Property<int?>("PagesScanned")
+                        .HasColumnType("integer")
+                        .HasColumnName("pages_scanned");
+
+                    b.Property<int?>("PagesTotal")
+                        .HasColumnType("integer")
+                        .HasColumnName("pages_total");
+
+                    b.Property<DateTimeOffset?>("ProgressUpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("progress_updated_at");
+
                     b.Property<string>("ReadPlan")
                         .HasColumnType("jsonb")
                         .HasColumnName("read_plan");
@@ -721,6 +741,15 @@ namespace JobRadar.Core.Storage.Migrations
                     b.Property<DateTimeOffset?>("RunRequestedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("run_requested_at");
+
+                    b.Property<string>("RunStage")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("run_stage");
+
+                    b.Property<DateTimeOffset?>("RunStartedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("run_started_at");
 
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
