@@ -891,6 +891,10 @@ namespace JobRadar.Core.Storage.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("fetched_at");
 
+                    b.Property<DateTimeOffset?>("NotFullyReadSince")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("not_fully_read_since");
+
                     b.Property<string>("Payload")
                         .IsRequired()
                         .HasColumnType("text")
