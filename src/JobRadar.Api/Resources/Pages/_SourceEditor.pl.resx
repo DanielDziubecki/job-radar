@@ -75,4 +75,17 @@
   <data name="FootBoardNew" xml:space="preserve"><value>Portal zapisuje się dopiero po odczycie próbnym</value></data>
   <data name="FootBoardEditing" xml:space="preserve"><value>Zmiany zapisują się z nowego odczytu próbnego</value></data>
   <data name="FootNothingSaved" xml:space="preserve"><value>Nic nie zapisano</value></data>
+  <data name="FilterChoice" xml:space="preserve"><value>Filtr</value></data>
+  <data name="SavedFilters" xml:space="preserve"><value>Zapisane filtry · {0}</value></data>
+  <data name="UsedBy" xml:space="preserve"><value>Używa:</value></data>
+  <data name="NotUsed" xml:space="preserve"><value>Nie używa go żadne źródło</value></data>
+  <data name="FilterCriteria" xml:space="preserve"><value>Kryteria tego filtra</value></data>
+  <data name="NewFilter" xml:space="preserve"><value>Nowy filtr</value></data>
+  <data name="NewFilterHint" xml:space="preserve"><value>Napisz go tutaj; zostanie zapisany do ponownego użycia.</value></data>
+  <data name="NoFilterChoice" xml:space="preserve"><value>Bez filtra</value></data>
+  <data name="NoFilterHint" xml:space="preserve"><value>Czytaj cały portal.</value></data>
+  <data name="FilterName" xml:space="preserve"><value>Nazwa filtra</value></data>
+  <data name="FilterNameHint" xml:space="preserve"><value>Wzięta z nazwy źródła. Możesz ją zmienić.</value></data>
+  <data name="PickedNote" xml:space="preserve"><value>Już sprawdzony, nie trzeba sprawdzać ponownie. Przy zapisie to źródło dodaje do swojej kopii pola wyszukiwania swojego portalu; sam zapisany filtr się nie zmienia.</value></data>
+  <data name="PickedNoteEditing" xml:space="preserve"><value>Ten sam filtr i portal: kryteria źródła i historia pobrań zostają. Inny filtr albo portal zeruje historię pobrań.</value></data>
 </root>

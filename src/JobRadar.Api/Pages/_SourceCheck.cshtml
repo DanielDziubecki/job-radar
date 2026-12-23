@@ -9,7 +9,7 @@
     // page shows those as its notice and next to each field.
     var reading = Model.CheckedCriteria;
     var fragment = Model.CheckFragment;
-    var errors = fragment ? new[] { ("website", Model.WebsiteError, (int?)null), ("name", Model.NameError, (int?)OfferSource.MaxDisplayNameLength), ("filter", Model.FilterError, (int?)(Model.FilterError?.Reason == "filter_too_long" ? SourcesModel.MaxSettingLength : null)) }
+    var errors = fragment ? new[] { ("website", Model.WebsiteError, (int?)null), ("name", Model.NameError, (int?)OfferSource.MaxDisplayNameLength), ("filter-name", Model.FilterNameError, (int?)SourceFilter.MaxNameLength), ("filter", Model.FilterError, (int?)(Model.FilterError?.Reason == "filter_too_long" ? SourcesModel.MaxSettingLength : null)) }
         .Where(e => e.Item2 is not null).ToList() : [];
     var failed = fragment && Model.CheckFailed;
     var criteriaCount = reading?.Criteria.Count ?? 0;
@@ -55,6 +55,7 @@ else
           <p class="hint">@L["UnusableHint"]</p>
         </div>
       }
+      <p class="reading-note">@L["ReadingNote"]</p>
     </section>
   }
   @if (errors.Count > 0)

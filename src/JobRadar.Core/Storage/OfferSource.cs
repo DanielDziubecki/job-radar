@@ -73,7 +73,7 @@ public sealed class OfferSource
     /// be in UTC; <paramref name="criteria"/> is null or valid JSON text; <paramref name="readPlan"/> is a valid read plan
     /// for a <see cref="BoardKind"/> source and null for every other kind (see <see cref="CanonicalReadPlan"/>).
     /// </summary>
-    public OfferSource(string displayName, string archiveKey, string kind, string url, string? filter, bool enabled, DateTimeOffset createdAt, string? criteria = null, string? readPlan = null)
+    public OfferSource(string displayName, string archiveKey, string kind, string url, string? filter, bool enabled, DateTimeOffset createdAt, string? criteria = null, string? readPlan = null, long? filterId = null)
     {
         ValidateSettings(displayName, kind, url);
         ValidateJson(criteria, nameof(criteria));
@@ -91,6 +91,7 @@ public sealed class OfferSource
         Filter = filter;
         Criteria = criteria;
         ReadPlan = plan;
+        FilterId = filterId;
         Enabled = enabled;
         CreatedAt = Truncate(createdAt);
         UpdatedAt = Truncate(createdAt);
@@ -166,6 +167,13 @@ public sealed class OfferSource
         }
 
         DisplayName = displayName;
+        UpdatedAt = Truncate(updatedAt);
+    }
+
+    /// <summary>Points the source at the saved filter <paramref name="filterId"/>, or at none; the archive key and every fetch-status value stay.</summary>
+    public void UseFilter(long? filterId, DateTimeOffset updatedAt)
+    {
+        FilterId = filterId;
         UpdatedAt = Truncate(updatedAt);
     }
 

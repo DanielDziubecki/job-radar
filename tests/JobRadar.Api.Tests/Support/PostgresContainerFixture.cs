@@ -35,7 +35,14 @@ public sealed class PostgresContainerFixture : IAsyncLifetime
     {
         var adminConnectionString = await GetConnectionStringAsync();
         var name = $"test_{Guid.NewGuid():N}";
-        var connectionString = new NpgsqlConnectionStringBuilder(adminConnectionString) { Database = name }.ConnectionString;
+        // Each test database gets its own pool and a class runs its tests one after another: idle connections of the
+        // finished tests are pruned within seconds, so a class with many tests stays under max_connections.
+        var connectionString = new NpgsqlConnectionStringBuilder(adminConnectionString)
+        {
+            Database = name,
+            ConnectionIdleLifetime = 2,
+            ConnectionPruningInterval = 1,
+        }.ConnectionString;
         await using var context = NewContext(connectionString);
         await context.GetService<IRelationalDatabaseCreator>().CreateAsync();
         return connectionString;

@@ -12,17 +12,30 @@ using Microsoft.Extensions.Localization;
 namespace JobRadar.Api.Pages;
 
 /// <summary>
-/// Owner-only settings and last fetch results for managed sources. A board source is added or edited in two steps:
-/// 'Check filter' reads the plain-text filter into criteria (<see cref="SourceFilterParser"/>) and saves nothing; the
-/// confirm posts the checked text and criteria back and saves them. RSS rows are legacy: listed, toggled, removed.
+/// Owner-only settings and last fetch results for managed sources. A board source picks its filter (#293): a saved
+/// filter (<see cref="SourceFilterStore"/>), a new one or none. A new filter is added in two steps: 'Check filter' reads
+/// the sentence into criteria without board fields (<see cref="SourceFilterParser.ParseWithoutBoardFieldsAsync"/>) and
+/// saves nothing; the confirm posts the checked text and criteria back and saves the filter with the source. On save
+/// the source gets its own copy with its board's fields (<see cref="BoardFieldsStep"/>), or without them when that step
+/// falls back. RSS rows are legacy: listed, toggled, removed.
 /// </summary>
 public sealed partial class SourcesModel(
-    SchemaReadinessHealthCheck schema, OfferDbContext context, SourceFilterParser parser, IStringLocalizer<SourcesModel> localizer,
-    IBoardSetupService boardSetup, PendingBoardSetups pendingSetups, ILogger<SourcesModel> logger) : PageModel
+    SchemaReadinessHealthCheck schema, OfferDbContext context, SourceFilterParser parser, BoardFieldsStep boardFields,
+    IStringLocalizer<SourcesModel> localizer, IBoardSetupService boardSetup, PendingBoardSetups pendingSetups, ILogger<SourcesModel> logger) : PageModel
 {
+    /// <summary>The <see cref="FilterChoice"/> of a new filter typed in the form.</summary>
+    public const string NewFilterChoice = "new";
+
+    /// <summary>The <see cref="FilterChoice"/> of a source without a filter.</summary>
+    public const string NoFilterChoice = "none";
+
     private readonly OfferSourceStore _store = new(context);
+    private readonly SourceFilterStore _filters = new(context);
 
     public IReadOnlyList<OfferSource> Sources { get; private set; } = [];
+
+    /// <summary>The saved filters the form offers, by id, each with the sources that use it.</summary>
+    public IReadOnlyList<SourceFilterListing> SavedFilters { get; private set; } = [];
 
     public const int MaxSettingLength = 2000;
 
@@ -62,6 +75,9 @@ public sealed partial class SourcesModel(
     public bool Removed { get; private set; }
     public bool Toggled { get; private set; }
 
+    /// <summary>The saved source's board step fell back (failed, or changed a criterion): its offers are judged after the fetch.</summary>
+    public bool SavedBoardFieldsFailed { get; private set; }
+
     /// <summary>The criteria of a successful check (or of a still-valid check on a refused save); null otherwise.</summary>
     public SourceCriteria? CheckedCriteria { get; private set; }
 
@@ -76,7 +92,9 @@ public sealed partial class SourcesModel(
     public SourceInputError? WebsiteError { get; private set; }
     public SourceInputError? FilterError { get; private set; }
     public SourceInputError? RunNowError { get; private set; }
-    public bool Rejected => (NameError ?? WebsiteError ?? FilterError ?? RunNowError ?? AddressError) is not null;
+    public SourceInputError? FilterChoiceError { get; private set; }
+    public SourceInputError? FilterNameError { get; private set; }
+    public bool Rejected => (NameError ?? WebsiteError ?? FilterChoiceError ?? FilterNameError ?? FilterError ?? RunNowError ?? AddressError) is not null;
 
     /// <summary>Whether some row waits for its requested run, so the page script refreshes the list (?handler=Board).</summary>
     public bool RunPending => Sources.Any(s => s.RunRequestedAt is not null);
@@ -117,6 +135,16 @@ public sealed partial class SourcesModel(
     [BindProperty]
     public string? PendingSetup { get; set; }
 
+    /// <summary>The filter choice: a saved filter's id, <see cref="NewFilterChoice"/> or <see cref="NoFilterChoice"/>.</summary>
+    [BindProperty]
+    [DisplayFormat(ConvertEmptyStringToNull = false)]
+    public string? FilterChoice { get; set; }
+
+    /// <summary>The name a new filter is saved under; proposed from the source's name.</summary>
+    [BindProperty]
+    [DisplayFormat(ConvertEmptyStringToNull = false)]
+    public string? FilterName { get; set; }
+
     [BindProperty]
     public bool Enabled { get; set; }
 
@@ -149,6 +177,9 @@ public sealed partial class SourcesModel(
             Filter = source.Filter;
             Address = source.Kind == OfferSource.BoardKind ? source.Url : null;
             Enabled = source.Enabled;
+            FilterChoice = source.FilterId is { } filterId ? filterId.ToString(CultureInfo.InvariantCulture)
+                : source.Filter is not null ? NewFilterChoice : NoFilterChoice;
+            FilterName = FilterChoice == NewFilterChoice ? source.DisplayName : null;
         }
 
         return await BoardAsync(cancellationToken);
@@ -194,6 +225,9 @@ public sealed partial class SourcesModel(
         var filter = Filter ?? string.Empty;
         var website = CanonicalWebsite(Website);
         Validate(name, website, filter);
+        // Only a new filter is checked; its name is proposed from the source's name.
+        FilterChoice = NewFilterChoice;
+        FilterName = string.IsNullOrEmpty(FilterName) ? name : FilterName;
         CheckedFilter = null;
         Criteria = null;
         if (website == OfferSource.BoardKind)
@@ -201,24 +235,16 @@ public sealed partial class SourcesModel(
             return await CheckBoardAsync(name, filter, cancellationToken);
         }
 
+        FilterError ??= filter.Length == 0 ? new("empty_sentence", localizer["EmptySentence"], 0) : null;
+
         if (RejectedError() is { } error)
         {
             LogCheckRejected(logger, error.Reason, name.Length, (Website ?? string.Empty).Length, filter.Length);
             return CheckFragment ? Partial("_SourceCheck", this) : await RefusedAsync(cancellationToken);
         }
 
-        var board = website ?? throw new InvalidOperationException("The website has not been validated.");
-        if (filter.Length == 0)
-        {
-            // An empty filter reads the whole board: nothing to ask the model.
-            CheckedCriteria = new SourceCriteria([]);
-            CheckedFilter = string.Empty;
-            LogChecked(logger, name.Length, 0, 0, 0);
-            return await CheckResultAsync(cancellationToken);
-        }
-
         var language = await new AppSettingsStore(context).GetLanguageAsync(cancellationToken) ?? AppLanguage.Pl;
-        var result = await parser.ParseAsync(filter, board, language, cancellationToken);
+        var result = await parser.ParseWithoutBoardFieldsAsync(filter, language, cancellationToken);
         if (!result.Succeeded || result.Criteria is not { } criteria)
         {
             LogCheckFailed(logger, result.FailureReason ?? SourceFilterFailures.AnswerInvalid, name.Length, filter.Length);
@@ -261,12 +287,38 @@ public sealed partial class SourcesModel(
         }
 
         Validate(name, website, filter);
-        var confirmed = FilterError is null ? ConfirmedCriteria(filter) : null;
+        var choice = ResolveChoice(filter);
+        SourceFilterListing? picked = null;
+        SourceCriteria? confirmed = null;
+        string? filterName = null;
+        if (choice is { } savedFilterId)
+        {
+            // A saved filter: its own sentence and criteria; the textarea is not used.
+            FilterError = null;
+            picked = await _filters.FindAsync(savedFilterId, cancellationToken);
+            FilterChoiceError = picked is null ? new("unknown_filter", localizer["UnknownFilter"], 0) : null;
+        }
+        else if (FilterChoice == NewFilterChoice)
+        {
+            // An empty name field takes the proposed name, the source's name; only a typed blank name is refused.
+            filterName = string.IsNullOrEmpty(FilterName) ? name : FilterName;
+            FilterNameError = string.IsNullOrEmpty(FilterName) ? null
+                : string.IsNullOrWhiteSpace(FilterName) ? new("blank_filter_name", localizer["BlankFilterName"], FilterName.Length)
+                : FilterName.Length > SourceFilter.MaxNameLength ? new("filter_name_too_long", localizer["FilterNameTooLong", Number(SourceFilter.MaxNameLength)], FilterName.Length)
+                : null;
+            FilterError ??= filter.Length == 0 ? new("empty_sentence", localizer["EmptySentence"], 0) : null;
+            confirmed = FilterError is null ? ConfirmedCriteria(filter) : null;
+        }
+        else
+        {
+            FilterError = null;
+        }
+
         RunNowError = RunNow && !Enabled ? new("run_now_disabled", localizer["RunNowDisabled"], 0) : null;
         if (RejectedError() is { } error)
         {
             LogRejected(logger, error.Reason, name.Length, (Website ?? string.Empty).Length, filter.Length);
-            CheckedCriteria = filter.Length > 0 ? confirmed : null;
+            CheckedCriteria = FilterChoice == NewFilterChoice && filter.Length > 0 ? confirmed : null;
             if (CheckedCriteria is null)
             {
                 CheckedFilter = null;
@@ -278,29 +330,59 @@ public sealed partial class SourcesModel(
 
         var kind = website ?? throw new InvalidOperationException("The website has not been validated.");
         var url = kind == OfferSource.JustJoinItKind ? JustJoinItOfferSource.SearchEndpoint : NoFluffJobsOfferSource.ListingEndpoint;
-        var savedFilter = filter.Length == 0 ? null : filter;
-        var savedCriteria = savedFilter is null ? null : confirmed?.ToJson();
-        long savedId;
-        if (Id is { } id)
+        string? savedFilter = null;
+        string? savedCriteria = null;
+        string? fallback = null;
+        if (picked is not null && Editing is { } current && current.Kind == kind && current.FilterId == picked.Filter.Id)
         {
-            if (!await _store.EditAsync(id, name, kind, url, savedFilter, savedCriteria, Enabled, cancellationToken))
+            // The same filter on the same board: the source keeps its copy and its archive key; no board step.
+            (savedFilter, savedCriteria) = (current.Filter, current.Criteria);
+        }
+        else if (picked is not null || confirmed is not null)
+        {
+            var criteria = confirmed ?? SourceCriteria.FromJson(picked!.Filter.Criteria);
+            savedFilter = picked?.Filter.Sentence ?? filter;
+            (savedCriteria, fallback) = await WithBoardFieldsAsync(criteria, kind, cancellationToken);
+        }
+
+        long savedId;
+        long? filterId = picked?.Filter.Id;
+        await using (var transaction = await context.Database.BeginTransactionAsync(cancellationToken))
+        {
+            if (confirmed is not null)
             {
-                return NotFound();
+                filterId = (await _filters.AddAsync(filterName!, filter, confirmed.ToJson(), cancellationToken)).Id;
             }
 
-            savedId = id;
-        }
-        else
-        {
-            savedId = (await _store.AddAsync(name, kind, url, savedFilter, savedCriteria, Enabled, cancellationToken)).Id;
+            if (Id is { } id)
+            {
+                if (!await _store.EditAsync(id, name, kind, url, savedFilter, savedCriteria, null, filterId, Enabled, cancellationToken))
+                {
+                    return NotFound();
+                }
+
+                savedId = id;
+            }
+            else
+            {
+                savedId = (await _store.AddAsync(name, kind, url, savedFilter, savedCriteria, null, filterId, Enabled, cancellationToken)).Id;
+            }
+
+            await transaction.CommitAsync(cancellationToken);
         }
 
+        if (fallback is not null)
+        {
+            LogBoardFieldsFellBack(logger, savedId, fallback);
+        }
+
+        SavedBoardFieldsFailed = fallback is not null;
         if (RunNow)
         {
             await _store.RequestRunAsync(savedId, cancellationToken);
         }
 
-        LogSaved(logger, savedId, kind, name.Length, filter.Length, confirmed?.Criteria.Count ?? 0, RunNow);
+        LogSaved(logger, savedId, kind, name.Length, (savedFilter ?? string.Empty).Length, savedCriteria is null ? 0 : SourceCriteria.FromJson(savedCriteria).Criteria.Count, RunNow);
         Saved = true;
         SavedEnabled = Enabled;
         SavedRunNow = RunNow;
@@ -480,14 +562,61 @@ public sealed partial class SourcesModel(
 
         try
         {
-            return SourceCriteria.FromJson(Criteria);
+            return SourceCriteria.FromJson(SourceFilter.CanonicalCriteria(Criteria));
         }
-        catch (FormatException)
+        catch (Exception exception) when (exception is ArgumentException or FormatException)
         {
             FilterError = new("invalid_criteria", message, filter.Length);
             return null;
         }
     }
+
+    /// <summary>
+    /// The posted saved filter's id, or null for a new filter or none (<see cref="FilterChoice"/> is set to which). A post
+    /// without a choice is a new filter when it has a sentence and none otherwise; an unparsable choice is refused.
+    /// </summary>
+    private long? ResolveChoice(string filter)
+    {
+        if (string.IsNullOrEmpty(FilterChoice))
+        {
+            FilterChoice = filter.Length > 0 ? NewFilterChoice : NoFilterChoice;
+        }
+
+        if (FilterChoice is NewFilterChoice or NoFilterChoice)
+        {
+            return null;
+        }
+
+        if (long.TryParse(FilterChoice, NumberStyles.None, CultureInfo.InvariantCulture, out var id))
+        {
+            return id;
+        }
+
+        FilterChoiceError = new("unknown_filter", localizer["UnknownFilter"], 0);
+        return null;
+    }
+
+    /// <summary>
+    /// The source's copy of <paramref name="confirmed"/> with its board's fields, and the fallback code when the step
+    /// failed or changed a criterion (then the copy is the confirmed criteria without board fields). No board fields
+    /// for the kind, or no criteria, is not a fallback.
+    /// </summary>
+    private async Task<(string Criteria, string? Fallback)> WithBoardFieldsAsync(SourceCriteria confirmed, string kind, CancellationToken cancellationToken)
+    {
+        var result = await boardFields.AddAsync(confirmed, kind, cancellationToken);
+        var withoutFields = new SourceCriteria(result.Criteria.Criteria.Select(c => new SourceCriterion(c.Id, c.Kind, c.Description, c.Salary)));
+        if (!withoutFields.Equals(confirmed))
+        {
+            return (confirmed.ToJson(), MismatchFallback);
+        }
+
+        return result.FallbackReason is null or BoardFieldsFallbacks.NoBoardFields or BoardFieldsFallbacks.NoCriteria
+            ? (result.Criteria.ToJson(), null)
+            : (confirmed.ToJson(), result.FallbackReason);
+    }
+
+    /// <summary>The fallback code of a board step whose criteria differ from the confirmed ones.</summary>
+    private const string MismatchFallback = "criteria_changed";
 
     private async Task<bool> FindEditingAsync(CancellationToken cancellationToken)
     {
@@ -522,7 +651,7 @@ public sealed partial class SourcesModel(
 
     private static string Number(int value) => value.ToString("N0", CultureInfo.CurrentCulture);
 
-    private SourceInputError? RejectedError() => WebsiteError ?? NameError ?? FilterError ?? RunNowError;
+    private SourceInputError? RejectedError() => WebsiteError ?? NameError ?? FilterChoiceError ?? FilterNameError ?? FilterError ?? RunNowError;
 
     /// <summary>A refused check or save: keeps what was typed, except a value that is itself the refused one.</summary>
     private async Task<PageResult> RefusedAsync(CancellationToken cancellationToken)
@@ -531,6 +660,8 @@ public sealed partial class SourcesModel(
         Website = CanonicalWebsite(Website) ?? Editing?.Kind;
         Filter = FilterError is { Reason: "filter_too_long" or "blank_filter" } ? null : Filter;
         Address = Website == OfferSource.BoardKind ? Address : null;
+        FilterName = FilterNameError is null ? FilterName ?? (FilterChoice == NewFilterChoice ? Name : null) : null;
+        FilterChoice = FilterChoiceError is null ? FilterChoice : NewFilterChoice;
         return await BoardAsync(cancellationToken);
     }
 
@@ -549,6 +680,8 @@ public sealed partial class SourcesModel(
         Unusable = [];
         Enabled = true;
         RunNow = false;
+        FilterChoice = NewFilterChoice;
+        FilterName = null;
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "source check rejected: {Reason}, name length {NameLength}, website length {WebsiteLength}, filter length {FilterLength}")]
@@ -572,6 +705,9 @@ public sealed partial class SourcesModel(
     [LoggerMessage(Level = LogLevel.Information, Message = "board set up: address length {AddressLength}, filter length {FilterLength}, criteria {CriteriaCount}, samples {SampleCount}, applied {AppliedCount}, warnings {WarningCount}")]
     private static partial void LogBoardChecked(ILogger logger, int addressLength, int filterLength, int criteriaCount, int sampleCount, int appliedCount, int warningCount);
 
+    [LoggerMessage(Level = LogLevel.Warning, Message = "source board fields fell back: id {Id}, {Reason}")]
+    private static partial void LogBoardFieldsFellBack(ILogger logger, long id, string reason);
+
     [LoggerMessage(Level = LogLevel.Information, Message = "source toggled: id {Id}, enabled {Enabled}")]
     private static partial void LogToggled(ILogger logger, long id, bool enabled);
 
@@ -588,6 +724,7 @@ public sealed partial class SourcesModel(
     private async Task<PageResult> BoardAsync(CancellationToken cancellationToken)
     {
         Sources = await _store.ListAsync(cancellationToken);
+        SavedFilters = await _filters.ListAsync(cancellationToken);
         return Page();
     }
 }

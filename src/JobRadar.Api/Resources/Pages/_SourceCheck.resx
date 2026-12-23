@@ -23,4 +23,5 @@
   <data name="UnusableHint" xml:space="preserve"><value>This part is ignored. Rephrase it as something an offer can show, or leave it out.</value></data>
   <data name="FailedTitle" xml:space="preserve"><value>The filter could not be checked.</value></data>
   <data name="FailedDetail" xml:space="preserve"><value>Nothing was saved. Your text is still in the form; try again in a moment.</value></data>
+  <data name="ReadingNote" xml:space="preserve"><value>Saved as a filter for reuse. On save, this source adds its board's own search fields to its copy; the saved filter keeps none.</value></data>
 </root>

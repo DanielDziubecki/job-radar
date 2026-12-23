@@ -134,7 +134,7 @@
       .then(function (html) {
         var reply = fragmentOf(html);
         if (!reply) { throw new Error('not a fragment'); }
-        if (current.stale || filter.value !== current.text) {
+        if (current.stale || filter.value !== current.text || (newChoice && !newChoice.checked)) {
           // The text changed while the check ran: its criteria are not for this text.
           show('changed');
         } else {
@@ -148,12 +148,38 @@
       });
   }
 
+  // The check is only for a new filter (#293): with a saved filter or none picked, the button is hidden and unused.
+  var newChoice = document.getElementById('choice-new');
+
   form.addEventListener('submit', function (event) {
     if (event.submitter !== button) { return; }
     // A job board by address (#266) is set up and test-read by a full post: its preview is the whole editor.
     if (form.querySelector('input[name="Website"][value="Board"]:checked')) { return; }
+    if (newChoice && !newChoice.checked) { return; }
     event.preventDefault();
     check();
+  });
+
+  // The filter name is proposed from the source's name until the owner types one of their own.
+  var sourceName = form.querySelector('[name="Name"]');
+  var filterName = form.querySelector('[name="FilterName"]');
+  if (sourceName && filterName) {
+    var proposed = filterName.value === '' || filterName.value === sourceName.value;
+    filterName.addEventListener('input', function () { proposed = filterName.value === ''; });
+    sourceName.addEventListener('input', function () { if (proposed) { filterName.value = sourceName.value; } });
+  }
+
+  // Another choice after a check: the checked criteria no longer go with what will be saved.
+  Array.prototype.forEach.call(form.querySelectorAll('input[name="FilterChoice"]'), function (choice) {
+    choice.addEventListener('change', function () {
+      if (pending) {
+        pending.stale = true;
+        return;
+      }
+      if (region.querySelector('input[name="Criteria"], input[name="CheckedFilter"], .reading')) {
+        show('changed');
+      }
+    });
   });
 
   filter.addEventListener('input', function () {
