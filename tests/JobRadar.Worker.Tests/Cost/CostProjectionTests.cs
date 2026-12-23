@@ -1364,4 +1364,306 @@ public sealed class CostProjectionTests
         Assert.True(a.Approved && b.Approved, a.Reason ?? b.Reason);
         Assert.NotEqual(a.AssumptionsHash, b.AssumptionsHash);
     }
+
+    // ---- M1-T1 (#299): the /ask market-question and source-filter blocks -------------------------------------------
+
+    private const string MarketVolumeSetting = "CostProjection:Volumes:MarketQuestionsPerMonth";
+    private const string SourceFilterVolumeSetting = "CostProjection:Volumes:SourceFilterCallsPerMonth";
+    private const string ClassifyModelSetting = "Llm:Steps:MarketClassify:Model";
+    private const string FiltersModelSetting = "Llm:Steps:MarketFilters:Model";
+    private const string RerankModelSetting = "Llm:Steps:MarketRerank:Model";
+    private const string AnswerModelSetting = "Llm:Steps:MarketAnswer:Model";
+    private const string ClassifyInputSetting = "Llm:Limits:MarketClassify:MaxInputTokens";
+    private const string ClassifyOutputSetting = "Llm:Limits:MarketClassify:MaxOutputTokens";
+    private const string FiltersInputSetting = "Llm:Limits:MarketFilters:MaxInputTokens";
+    private const string FiltersOutputSetting = "Llm:Limits:MarketFilters:MaxOutputTokens";
+    private const string RerankInputSetting = "Llm:Limits:MarketRerank:MaxInputTokens";
+    private const string RerankOutputSetting = "Llm:Limits:MarketRerank:MaxOutputTokens";
+    private const string AnswerInputSetting = "Llm:Limits:MarketAnswer:MaxInputTokens";
+    private const string AnswerOutputSetting = "Llm:Limits:MarketAnswer:MaxOutputTokens";
+    private const string SourceFilterModelSetting = "Llm:Steps:SourceFilter:Model";
+    private const string SourceFilterInputSetting = "Llm:Limits:SourceFilter:MaxInputTokens";
+    private const string SourceFilterOutputSetting = "Llm:Limits:SourceFilter:MaxOutputTokens";
+    private const string MarketCheapModel = "vendor-h/market-small";
+    private const string MarketAnswerModel = "vendor-h/market-large";
+    private const string SourceFilterModel = "vendor-i/filter-1";
+
+    private static (string Key, string? Value)[] Price(int index, string model, string input, string output, string overhead, string requestUsd) =>
+    [
+        ($"CostProjection:Prices:{index}:Model", model),
+        ($"CostProjection:Prices:{index}:InputUsdPerMillionTokens", input),
+        ($"CostProjection:Prices:{index}:OutputUsdPerMillionTokens", output),
+        ($"CostProjection:Prices:{index}:RequestOverheadTokens", overhead),
+        ($"CostProjection:Prices:{index}:RequestUsd", requestUsd),
+        ($"CostProjection:Prices:{index}:TokenBound", "utf8-bytes"),
+        ($"CostProjection:Prices:{index}:Coverage", "all-charges"),
+    ];
+
+    /// <summary>
+    /// The market models and limits without the volume: classify, filters and rerank share the cheap model
+    /// (1 $/M in, 2 $/M out, 100 overhead, no request fee), answer uses the large one (2 $/M in, 10 $/M out, 100
+    /// overhead, 0.001 a request).
+    /// </summary>
+    private static (string Key, string? Value)[] MarketModelsAndLimits() =>
+    [
+        (ClassifyModelSetting, MarketCheapModel),
+        (FiltersModelSetting, MarketCheapModel),
+        (RerankModelSetting, MarketCheapModel),
+        (AnswerModelSetting, MarketAnswerModel),
+        (ClassifyInputSetting, "4000"),
+        (ClassifyOutputSetting, "100"),
+        (FiltersInputSetting, "4000"),
+        (FiltersOutputSetting, "400"),
+        (RerankInputSetting, "10000"),
+        (RerankOutputSetting, "500"),
+        (AnswerInputSetting, "30000"),
+        (AnswerOutputSetting, "2000"),
+        .. Price(7, MarketCheapModel, "1", "2", "100", "0"),
+        .. Price(8, MarketAnswerModel, "2", "10", "100", "0.001"),
+    ];
+
+    /// <summary>The baseline plus the market block with 50 questions a month.</summary>
+    private static Dictionary<string, string?> WithMarketQuestions() => With([.. MarketModelsAndLimits(), (MarketVolumeSetting, "50")]);
+
+    /// <summary>The source-filter model (0.5 $/M in, 1.5 $/M out, 200 overhead, 0.0005 a request) and limits without the volume.</summary>
+    private static (string Key, string? Value)[] SourceFilterModelAndLimits() =>
+    [
+        (SourceFilterModelSetting, SourceFilterModel),
+        (SourceFilterInputSetting, "16000"),
+        (SourceFilterOutputSetting, "1000"),
+        .. Price(9, SourceFilterModel, "0.5", "1.5", "200", "0.0005"),
+    ];
+
+    /// <summary>The baseline plus the source-filter block with 20 calls a month.</summary>
+    private static Dictionary<string, string?> WithSourceFilterCalls() => With([.. SourceFilterModelAndLimits(), (SourceFilterVolumeSetting, "20")]);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WithNeitherVolumeTheBaselineKeepsItsStepsTotalAndHashEvenWithMarketAndSourceFilterModels(bool withModels)
+    {
+        // The same pinned constant as TailoringOffPreservesThePreChangeHashEvenWithStrayLimits.
+        const string BaselineHashOnMain = "5f4ba194380abd04f8445c9828cf1d451191236fc8f14142b8aca71b6b509c57";
+        var baselineSteps = Evaluate(Baseline()).Steps;
+        var settings = withModels ? With([.. MarketModelsAndLimits(), .. SourceFilterModelAndLimits()]) : Baseline();
+        if (withModels)
+        {
+            // Unhashed price entries would change the hash on their own; leave only the models and limits.
+            foreach (var key in settings.Keys.Where(k => k.StartsWith("CostProjection:Prices:7", StringComparison.Ordinal)
+                || k.StartsWith("CostProjection:Prices:8", StringComparison.Ordinal)
+                || k.StartsWith("CostProjection:Prices:9", StringComparison.Ordinal)).ToList())
+            {
+                settings.Remove(key);
+            }
+        }
+
+        var result = Evaluate(settings);
+
+        Assert.Equal(BaselineHashOnMain, result.AssumptionsHash);
+        Assert.Equal(baselineSteps, result.Steps);
+        Assert.Equal(23.78973m, result.MonthlyUsd);
+        Assert.Null(result.MarketQuestionsPerMonth);
+        Assert.Null(result.SourceFilterCallsPerMonth);
+    }
+
+    [Fact]
+    public void WithNeitherVolumeTheTailoringConfigurationKeepsItsHash()
+    {
+        // Captured by running WithTailoring() on main before #297 (see ApplicationHelperOffPreservesThePreChangeTailoringHash).
+        const string TailoringHashOnMain = "073c9eb250bb62b34f68b7569e05e00e0377214eeb6abdb2c43736153c0d719b";
+        var settings = WithTailoring();
+        settings[ClassifyModelSetting] = MarketCheapModel;
+        settings[SourceFilterModelSetting] = SourceFilterModel;
+        settings[SourceFilterInputSetting] = "16000";
+
+        var result = Evaluate(settings);
+
+        Assert.Equal(TailoringHashOnMain, result.AssumptionsHash);
+        Assert.Equal(26.95973m, result.MonthlyUsd);
+        Assert.Null(result.MarketQuestionsPerMonth);
+        Assert.Null(result.SourceFilterCallsPerMonth);
+    }
+
+    [Fact]
+    public void MarketQuestionsPriceEveryStepAndTheQueryEmbeddingAtFullLimitsAndRecordTheAllowance()
+    {
+        var result = Evaluate(WithMarketQuestions());
+
+        Assert.True(result.Approved, result.Reason);
+        // classify: 50 × ((4000 + 100) × 1/1e6 + 100 × 2/1e6) = 50 × 0.0043 = 0.215.
+        Assert.Equal(new CostStepProjection("market-classify", 50, 0.215m), Step(result, "market-classify"));
+        // filters: 50 × (4100 × 1/1e6 + 400 × 2/1e6) = 50 × 0.0049 = 0.245.
+        Assert.Equal(new CostStepProjection("market-filters", 50, 0.245m), Step(result, "market-filters"));
+        // rerank: 50 × (10100 × 1/1e6 + 500 × 2/1e6) = 50 × 0.0111 = 0.555.
+        Assert.Equal(new CostStepProjection("market-rerank", 50, 0.555m), Step(result, "market-rerank"));
+        // answer: 50 × (30100 × 2/1e6 + 2000 × 10/1e6 + 0.001) = 50 × 0.0812 = 4.06.
+        Assert.Equal(new CostStepProjection("market-answer", 50, 4.06m), Step(result, "market-answer"));
+        // embedding: 50 × ((2000 + 100) × 0.02/1e6 + 0.001) = 50 × 0.001042 = 0.0521.
+        Assert.Equal(new CostStepProjection("market-embedding", 50, 0.0521m), Step(result, "market-embedding"));
+        Assert.Equal(23.78973m + 0.215m + 0.245m + 0.555m + 4.06m + 0.0521m, result.MonthlyUsd);
+        Assert.Equal(50, result.MarketQuestionsPerMonth);
+        Assert.Null(result.SourceFilterCallsPerMonth);
+    }
+
+    [Fact]
+    public void SourceFilterCallsArePricedAtTheFullLimitsAndRecordTheAllowance()
+    {
+        var result = Evaluate(WithSourceFilterCalls());
+
+        Assert.True(result.Approved, result.Reason);
+        // 20 × ((16000 + 200) × 0.5/1e6 + 1000 × 1.5/1e6 + 0.0005) = 20 × 0.0101 = 0.202.
+        Assert.Equal(new CostStepProjection("source-filter", 20, 0.202m), Step(result, "source-filter"));
+        Assert.Equal(23.78973m + 0.202m, result.MonthlyUsd);
+        Assert.Equal(20, result.SourceFilterCallsPerMonth);
+        Assert.Null(result.MarketQuestionsPerMonth);
+    }
+
+    [Fact]
+    public void BothBlocksTogetherAddTheirStepsAndAllowances()
+    {
+        var settings = WithMarketQuestions();
+        foreach (var (key, value) in SourceFilterModelAndLimits())
+        {
+            settings[key] = value;
+        }
+
+        settings[SourceFilterVolumeSetting] = "20";
+
+        var result = Evaluate(settings);
+
+        Assert.True(result.Approved, result.Reason);
+        Assert.Equal(23.78973m + 5.1271m + 0.202m, result.MonthlyUsd);
+        Assert.Equal(50, result.MarketQuestionsPerMonth);
+        Assert.Equal(20, result.SourceFilterCallsPerMonth);
+    }
+
+    [Theory]
+    [InlineData(ClassifyModelSetting, " ", CostRejection.UnpinnedModel)]
+    [InlineData(FiltersModelSetting, null, CostRejection.UnpinnedModel)]
+    [InlineData(RerankModelSetting, "@preset/market", CostRejection.UnpinnedModel)]
+    [InlineData(AnswerModelSetting, "vendor-h/market-large:online", CostRejection.UnsupportedRoute)]
+    [InlineData(AnswerModelSetting, "vendor-h/unpriced", CostRejection.MissingPrice)]
+    [InlineData(ClassifyInputSetting, null, CostRejection.InvalidLimit)]
+    [InlineData(FiltersOutputSetting, "0", CostRejection.InvalidLimit)]
+    [InlineData(RerankInputSetting, "0", CostRejection.InvalidLimit)]
+    [InlineData(AnswerOutputSetting, null, CostRejection.InvalidLimit)]
+    [InlineData(MarketVolumeSetting, "", CostRejection.InvalidVolume)]
+    [InlineData(MarketVolumeSetting, "0", CostRejection.InvalidVolume)]
+    [InlineData(MarketVolumeSetting, "10000001", CostRejection.InvalidVolume)]
+    public void OptingIntoMarketQuestionsRequiresEveryValidAssumption(string key, string? value, string reason)
+    {
+        var settings = WithMarketQuestions();
+        settings[key] = value;
+
+        var result = Evaluate(settings);
+
+        Assert.Equal(reason, result.Reason);
+        Assert.Equal(reason == CostRejection.MissingPrice ? CostProjection.PricesSection : key, result.Setting);
+        Assert.Null(result.AssumptionsHash);
+    }
+
+    [Theory]
+    [InlineData(SourceFilterModelSetting, " ", CostRejection.UnpinnedModel)]
+    [InlineData(SourceFilterModelSetting, "@preset/filter", CostRejection.UnpinnedModel)]
+    [InlineData(SourceFilterModelSetting, "vendor-i/filter-1:free", CostRejection.UnsupportedRoute)]
+    [InlineData(SourceFilterModelSetting, "vendor-i/unpriced", CostRejection.MissingPrice)]
+    [InlineData(SourceFilterInputSetting, null, CostRejection.InvalidLimit)]
+    [InlineData(SourceFilterOutputSetting, "0", CostRejection.InvalidLimit)]
+    [InlineData(SourceFilterVolumeSetting, "", CostRejection.InvalidVolume)]
+    [InlineData(SourceFilterVolumeSetting, "0", CostRejection.InvalidVolume)]
+    [InlineData(SourceFilterVolumeSetting, "10000001", CostRejection.InvalidVolume)]
+    public void OptingIntoSourceFilterCallsRequiresEveryValidAssumption(string key, string? value, string reason)
+    {
+        var settings = WithSourceFilterCalls();
+        settings[key] = value;
+
+        var result = Evaluate(settings);
+
+        Assert.Equal(reason, result.Reason);
+        Assert.Equal(reason == CostRejection.MissingPrice ? CostProjection.PricesSection : key, result.Setting);
+        Assert.Null(result.AssumptionsHash);
+    }
+
+    [Theory]
+    [InlineData(MarketVolumeSetting, "51")]
+    [InlineData(ClassifyInputSetting, "4001")]
+    [InlineData(ClassifyOutputSetting, "101")]
+    [InlineData(FiltersInputSetting, "4001")]
+    [InlineData(FiltersOutputSetting, "401")]
+    [InlineData(RerankInputSetting, "10001")]
+    [InlineData(RerankOutputSetting, "501")]
+    [InlineData(AnswerInputSetting, "30001")]
+    [InlineData(AnswerOutputSetting, "2001")]
+    [InlineData(ClassifyModelSetting, MarketAnswerModel)]
+    [InlineData(FiltersModelSetting, MarketAnswerModel)]
+    [InlineData(RerankModelSetting, MarketAnswerModel)]
+    [InlineData(AnswerModelSetting, MarketCheapModel)]
+    public void EachHashedMarketAssumptionChangesTheHash(string key, string value)
+    {
+        // Both price entries are declared in both configurations, so a model swap changes only the model line.
+        var first = Evaluate(WithMarketQuestions());
+        var second = Evaluate(Changed(WithMarketQuestions(), key, value));
+
+        Assert.True(first.Approved && second.Approved, first.Reason ?? second.Reason);
+        Assert.NotEqual(first.AssumptionsHash, second.AssumptionsHash);
+    }
+
+    [Theory]
+    [InlineData(SourceFilterVolumeSetting, "21")]
+    [InlineData(SourceFilterInputSetting, "16001")]
+    [InlineData(SourceFilterOutputSetting, "1001")]
+    public void EachHashedSourceFilterAssumptionChangesTheHash(string key, string value)
+    {
+        var first = Evaluate(WithSourceFilterCalls());
+        var second = Evaluate(Changed(WithSourceFilterCalls(), key, value));
+
+        Assert.True(first.Approved && second.Approved);
+        Assert.NotEqual(first.AssumptionsHash, second.AssumptionsHash);
+    }
+
+    [Fact]
+    public void TheSourceFilterModelChangesTheHash()
+    {
+        // Both configurations declare both price entries, so only the source-filter model differs.
+        var first = WithSourceFilterCalls();
+        foreach (var (key, value) in Price(10, "vendor-i/filter-2", "0.5", "1.5", "200", "0.0005"))
+        {
+            first[key] = value;
+        }
+
+        var other = new Dictionary<string, string?>(first) { [SourceFilterModelSetting] = "vendor-i/filter-2" };
+
+        var a = Evaluate(first);
+        var b = Evaluate(other);
+
+        Assert.True(a.Approved && b.Approved, a.Reason ?? b.Reason);
+        Assert.NotEqual(a.AssumptionsHash, b.AssumptionsHash);
+    }
+
+    [Fact]
+    public void TurningEitherBlockOnChangesTheBaselineHash()
+    {
+        var baseline = Evaluate(With([.. MarketModelsAndLimits(), .. SourceFilterModelAndLimits()])).AssumptionsHash;
+
+        Assert.NotEqual(baseline, Evaluate(With([.. MarketModelsAndLimits(), .. SourceFilterModelAndLimits(), (MarketVolumeSetting, "50")])).AssumptionsHash);
+        Assert.NotEqual(baseline, Evaluate(With([.. MarketModelsAndLimits(), .. SourceFilterModelAndLimits(), (SourceFilterVolumeSetting, "20")])).AssumptionsHash);
+    }
+
+    [Theory]
+    [InlineData(MarketVolumeSetting, "1000")]
+    [InlineData(SourceFilterVolumeSetting, "2000")]
+    public void ABlockThatTakesTheTotalAboveTheBudgetIsOverBudgetWithNoHash(string key, string value)
+    {
+        // 1000 questions add 102.542 USD and 2000 source-filter calls 20.2 USD, each above what the 30 USD budget leaves.
+        var settings = With([.. MarketModelsAndLimits(), .. SourceFilterModelAndLimits(), (key, value)]);
+
+        var result = Evaluate(settings);
+
+        Assert.Equal(CostRejection.OverBudget, result.Reason);
+        Assert.Null(result.AssumptionsHash);
+        Assert.NotEmpty(result.Steps);
+        Assert.True(result.MonthlyUsd > 30m);
+        Assert.Null(result.MarketQuestionsPerMonth);
+        Assert.Null(result.SourceFilterCallsPerMonth);
+    }
 }

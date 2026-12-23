@@ -304,6 +304,77 @@ public sealed partial class MigrationReversibilityTests
         return rows;
     }
 
+    // ---- #299 AC9: AddMarketAndSourceFilterAllowances adds and drops only the approval's two allowance columns ----
+
+    private static readonly string[] MarketAndSourceFilterColumns =
+    [
+        "cost_approvals.market_questions_per_month int8 YES ",
+        "cost_approvals.source_filter_calls_per_month int8 YES ",
+    ];
+
+    private const string AllowancesQuery =
+        "SELECT coalesce(market_questions_per_month::text, 'null') || ' ' || coalesce(source_filter_calls_per_month::text, 'null') FROM cost_approvals";
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddMarketAndSourceFilterAllowancesDropsOnlyItsTwoColumnsAndReapplyingRecreatesThemNull()
+    {
+        // Seed the predecessor (AddCvTailoringAttempts) before Up so the snapshot also exposes any change Up made itself.
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddCvTailoringAttempts");
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(26, await HistoryCountAsync(connectionString));
+        await SeedEveryTableBeforeSourceFiltersAsync(connectionString);
+        await InsertSourceAsync(connectionString, "JJ remote", "src-aaaaaaaaaaa1", "JustJoinIt", SameSentence, """{"criteria": []}""");
+        await ExecuteAsync(connectionString,
+            """INSERT INTO source_filters (name, sentence, criteria, created_at, updated_at) VALUES ('Filter 1', 'Remote', '{"criteria": []}', now(), now());""");
+        await ExecuteAsync(connectionString, "UPDATE offer_sources SET filter_id = (SELECT min(id) FROM source_filters);");
+        await ExecuteAsync(connectionString, "UPDATE cost_approvals SET application_helper_submits_per_month = 40;");
+        await ExecuteAsync(connectionString, "INSERT INTO application_helper_submits (submitted_at) VALUES (now());");
+        await ExecuteAsync(connectionString,
+            "INSERT INTO cv_tailoring_attempts (offer_id, upload_id, attempt, reserved_at) VALUES (1, '00000000-0000-0000-0000-000000000001', 1, now());");
+        var rowsBefore = await EveryRowWithoutMarketAndSourceFilterAllowancesAsync(connectionString);
+        var schemaBefore = await SchemaColumnsAsync(connectionString);
+
+        await MigrateToAsync(connectionString, "AddMarketAndSourceFilterAllowances");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        var schemaAfter = await SchemaColumnsAsync(connectionString);
+        Assert.Equal(schemaBefore, schemaAfter.Where(c => !MarketAndSourceFilterColumns.Contains(c)).ToList());
+        Assert.Equal(MarketAndSourceFilterColumns.Order(StringComparer.Ordinal), schemaAfter.Except(schemaBefore).Order(StringComparer.Ordinal));
+        Assert.Equal(rowsBefore, await EveryRowWithoutMarketAndSourceFilterAllowancesAsync(connectionString));
+        Assert.Equal(["null null"], await RowsAsync(connectionString, AllowancesQuery));
+        await ExecuteAsync(connectionString, "UPDATE cost_approvals SET market_questions_per_month = 30, source_filter_calls_per_month = 70;");
+
+        await MigrateToAsync(connectionString, "AddCvTailoringAttempts");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(26, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowWithoutMarketAndSourceFilterAllowancesAsync(connectionString));
+
+        await MigrateToAsync(connectionString, "AddMarketAndSourceFilterAllowances");
+
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaAfter, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowWithoutMarketAndSourceFilterAllowancesAsync(connectionString));
+        Assert.Equal(["null null"], await RowsAsync(connectionString, AllowancesQuery));
+    }
+
+    /// <summary>Every column of every row of every table, minus the approvals' market and source-filter allowance columns.</summary>
+    private static async Task<List<string>> EveryRowWithoutMarketAndSourceFilterAllowancesAsync(string connectionString)
+    {
+        var tables = await RowsAsync(
+            connectionString,
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' "
+            + "AND table_name <> '__EFMigrationsHistory' ORDER BY table_name");
+        Assert.Equal(LatestTables, tables);
+        var queries = tables.Select(t => $"SELECT '{t} ' || (to_jsonb(x) - 'market_questions_per_month' - 'source_filter_calls_per_month')::text FROM {t} x");
+        var rows = await RowsAsync(connectionString, string.Join(" UNION ALL ", queries) + " ORDER BY 1");
+        Assert.True(rows.Count > tables.Count, "every table has a seeded row");
+        return rows;
+    }
+
     // ---- M1-T11 AC13: AddCostApprovals reverts and re-applies without touching the older tables -----------
 
     [Fact]

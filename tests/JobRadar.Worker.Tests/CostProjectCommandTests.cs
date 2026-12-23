@@ -828,4 +828,156 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
             new List<string?> { "extraction", "ranking", "rescoring", "embeddings" },
             breakdown.RootElement.EnumerateArray().Select(e => e.GetProperty("step").GetString()).ToList());
     }
+
+    // ---- M1-T1 (#299): the /ask market question and source-filter allowances -------------------------------------
+
+    private const string MarketModel = "vendor-h/market-1";
+
+    /// <summary>
+    /// Approvable plus both blocks on one priced model (1 $/M in, 2 $/M out, 100 overhead, no request fee) at 1000 input
+    /// and 100 output tokens a call, 0.0013 each: 10 questions give 0.013 per market step and 10 query embeddings of
+    /// (2000 + 100) × 0.02/1e6 + 0.001 = 0.01042; 5 source-filter calls give 0.0065.
+    /// </summary>
+    private static Dictionary<string, string?> WithMarketAndSourceFilter() => With(
+        ("Llm:Steps:MarketClassify:Model", MarketModel),
+        ("Llm:Steps:MarketFilters:Model", MarketModel),
+        ("Llm:Steps:MarketRerank:Model", MarketModel),
+        ("Llm:Steps:MarketAnswer:Model", MarketModel),
+        ("Llm:Steps:SourceFilter:Model", MarketModel),
+        ("Llm:Limits:MarketClassify:MaxInputTokens", "1000"),
+        ("Llm:Limits:MarketClassify:MaxOutputTokens", "100"),
+        ("Llm:Limits:MarketFilters:MaxInputTokens", "1000"),
+        ("Llm:Limits:MarketFilters:MaxOutputTokens", "100"),
+        ("Llm:Limits:MarketRerank:MaxInputTokens", "1000"),
+        ("Llm:Limits:MarketRerank:MaxOutputTokens", "100"),
+        ("Llm:Limits:MarketAnswer:MaxInputTokens", "1000"),
+        ("Llm:Limits:MarketAnswer:MaxOutputTokens", "100"),
+        ("Llm:Limits:SourceFilter:MaxInputTokens", "1000"),
+        ("Llm:Limits:SourceFilter:MaxOutputTokens", "100"),
+        ("CostProjection:Volumes:MarketQuestionsPerMonth", "10"),
+        ("CostProjection:Volumes:SourceFilterCallsPerMonth", "5"),
+        ("CostProjection:Prices:7:Model", MarketModel),
+        ("CostProjection:Prices:7:InputUsdPerMillionTokens", "1"),
+        ("CostProjection:Prices:7:OutputUsdPerMillionTokens", "2"),
+        ("CostProjection:Prices:7:RequestOverheadTokens", "100"),
+        ("CostProjection:Prices:7:RequestUsd", "0"),
+        ("CostProjection:Prices:7:TokenBound", "utf8-bytes"),
+        ("CostProjection:Prices:7:Coverage", "all-charges"));
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheMarketAndSourceFilterAllowancesAreStoredOnTheApprovalWithTheirBreakdownSteps()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+
+        var run = await RunAsync(db, WithMarketAndSourceFilter());
+
+        Assert.Equal(0, run.ExitCode);
+        var row = Assert.Single(await ApprovalsAsync(db));
+        Assert.Equal(10L, row.MarketQuestionsPerMonth);
+        Assert.Equal(5L, row.SourceFilterCallsPerMonth);
+        Assert.Null(row.ApplicationHelperSubmitsPerMonth);
+        Assert.Equal(23.91373m + (4 * 0.013m) + 0.01042m + 0.0065m, row.ProjectedMonthlyUsd);
+        using var breakdown = JsonDocument.Parse(row.Breakdown);
+        var steps = breakdown.RootElement.EnumerateArray()
+            .ToDictionary(e => e.GetProperty("step").GetString()!, e => (e.GetProperty("requests").GetInt64(), e.GetProperty("usd").GetDecimal()));
+        Assert.Equal((10L, 0.013m), steps["market-classify"]);
+        Assert.Equal((10L, 0.013m), steps["market-filters"]);
+        Assert.Equal((10L, 0.013m), steps["market-rerank"]);
+        Assert.Equal((10L, 0.013m), steps["market-answer"]);
+        Assert.Equal((10L, 0.01042m), steps["market-embedding"]);
+        Assert.Equal((5L, 0.0065m), steps["source-filter"]);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task WithoutTheMarketAndSourceFilterVolumesTheApprovalHasNoAllowancesAndTodaysBreakdown()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var settings = WithMarketAndSourceFilter();
+        settings.Remove("CostProjection:Volumes:MarketQuestionsPerMonth");
+        settings.Remove("CostProjection:Volumes:SourceFilterCallsPerMonth");
+
+        var run = await RunAsync(db, settings);
+
+        Assert.Equal(0, run.ExitCode);
+        var row = Assert.Single(await ApprovalsAsync(db));
+        Assert.Null(row.MarketQuestionsPerMonth);
+        Assert.Null(row.SourceFilterCallsPerMonth);
+        Assert.Equal(23.91373m, row.ProjectedMonthlyUsd);
+        using var breakdown = JsonDocument.Parse(row.Breakdown);
+        Assert.Equal(
+            new List<string?> { "extraction", "ranking", "rescoring", "embeddings" },
+            breakdown.RootElement.EnumerateArray().Select(e => e.GetProperty("step").GetString()).ToList());
+    }
+
+    private static CostApproval SeededApproval(string environment, DateTimeOffset createdAt, long? questions, long? calls) =>
+        new(environment, new string('a', 64), 1m, false, "[]", createdAt)
+        {
+            MarketQuestionsPerMonth = questions,
+            SourceFilterCallsPerMonth = calls,
+        };
+
+    private static async Task SeedAsync(string connectionString, params CostApproval[] approvals)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        context.CostApprovals.AddRange(approvals);
+        await context.SaveChangesAsync();
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheAllowanceLookupsReturnTheNewestValidApprovalInTheEnvironmentThatHasEachAllowance()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var now = T + TimeSpan.FromDays(40);
+        await SeedAsync(
+            db,
+            // Expired at now, though the newest with each allowance before the others were created.
+            SeededApproval(Environment, now - TimeSpan.FromDays(31), questions: 999, calls: 999),
+            SeededApproval(Environment, now - TimeSpan.FromDays(5), questions: 30, calls: null),
+            SeededApproval(Environment, now - TimeSpan.FromDays(4), questions: null, calls: 70),
+            // The newest valid one has neither allowance.
+            SeededApproval(Environment, now - TimeSpan.FromDays(1), questions: null, calls: null),
+            // Newer, but another environment.
+            SeededApproval("production", now - TimeSpan.FromHours(1), questions: 500, calls: 500));
+
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var questions = await CostApprovals.FindMarketQuestionAllowanceAsync(context, Environment, now, CancellationToken.None);
+        var calls = await CostApprovals.FindSourceFilterAllowanceAsync(context, Environment, now, CancellationToken.None);
+
+        Assert.Equal(30L, questions);
+        Assert.Equal(70L, calls);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheAllowanceLookupsPreferTheHigherIdWhenTwoApprovalsShareTheirCreationTime()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await SeedAsync(db, SeededApproval(Environment, T, questions: 10, calls: 20));
+        await SeedAsync(db, SeededApproval(Environment, T, questions: 11, calls: 21));
+
+        await using var context = PostgresContainerFixture.NewContext(db);
+
+        Assert.Equal(11L, await CostApprovals.FindMarketQuestionAllowanceAsync(context, Environment, T, CancellationToken.None));
+        Assert.Equal(21L, await CostApprovals.FindSourceFilterAllowanceAsync(context, Environment, T, CancellationToken.None));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheAllowanceLookupsAreNullWhenNoValidApprovalHasTheAllowance()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await SeedAsync(
+            db,
+            SeededApproval(Environment, T, questions: null, calls: null),
+            SeededApproval(Environment, T - TimeSpan.FromDays(30), questions: 10, calls: 10),
+            SeededApproval("production", T, questions: 10, calls: 10));
+
+        await using var context = PostgresContainerFixture.NewContext(db);
+
+        Assert.Null(await CostApprovals.FindMarketQuestionAllowanceAsync(context, Environment, T, CancellationToken.None));
+        Assert.Null(await CostApprovals.FindSourceFilterAllowanceAsync(context, Environment, T, CancellationToken.None));
+    }
 }
