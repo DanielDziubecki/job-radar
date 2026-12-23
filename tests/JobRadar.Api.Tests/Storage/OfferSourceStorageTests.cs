@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore;
 namespace JobRadar.Api.Tests.Storage;
 
 /// <summary>#163: the managed offer source store over Postgres (AC1–AC7); #239: criteria and run requests.</summary>
-public sealed class OfferSourceStorageTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
+public sealed partial class OfferSourceStorageTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
     [Fact]
     [Trait("Category", "Integration")]
@@ -139,6 +139,7 @@ public sealed class OfferSourceStorageTests(PostgresContainerFixture postgres) :
             id = added.Id;
             archiveKey = added.ArchiveKey;
             await store.RecordFetchResultAsync(archiveKey, new OfferSourceFetchResult(runAt, OfferSourceFetchStatus.Failed, 0, "http_error"), CancellationToken.None);
+            await SeedRunProgressAsync(store, archiveKey);
         }
 
         await using (var context = PostgresContainerFixture.NewContext(connectionString))
@@ -155,6 +156,7 @@ public sealed class OfferSourceStorageTests(PostgresContainerFixture postgres) :
             Assert.Equal(OfferSourceFetchStatus.Failed, row.LastStatus);
             Assert.Equal(0, row.OffersRead);
             Assert.Equal("http_error", row.FailureReason);
+            AssertSeededRunProgress(row);
         }
     }
 
@@ -175,6 +177,7 @@ public sealed class OfferSourceStorageTests(PostgresContainerFixture postgres) :
             id = added.Id;
             archiveKey = added.ArchiveKey;
             await store.RecordFetchResultAsync(archiveKey, new OfferSourceFetchResult(runAt, OfferSourceFetchStatus.Failed, 5, "http_error"), CancellationToken.None);
+            await SeedRunProgressAsync(store, archiveKey);
         }
 
         await using (var context = PostgresContainerFixture.NewContext(connectionString))
@@ -191,7 +194,26 @@ public sealed class OfferSourceStorageTests(PostgresContainerFixture postgres) :
             Assert.Equal(OfferSourceFetchStatus.Failed, row.LastStatus);
             Assert.Equal(5, row.OffersRead);
             Assert.Equal("http_error", row.FailureReason);
+            AssertSeededRunProgress(row);
         }
+    }
+
+    /// <summary>A run in stage processing with known counters and times, as <see cref="AssertSeededRunProgress"/> expects.</summary>
+    private static async Task SeedRunProgressAsync(OfferSourceStore store, string archiveKey)
+    {
+        Assert.True(await store.StartRunAsync(archiveKey, new DateTimeOffset(2026, 12, 26, 8, 0, 0, TimeSpan.Zero), CancellationToken.None));
+        Assert.True(await store.ReportProgressAsync(archiveKey, OfferSource.RunStageProcessing, 3, 10, 42, new DateTimeOffset(2026, 12, 26, 8, 5, 0, TimeSpan.Zero), CancellationToken.None));
+    }
+
+    private static void AssertSeededRunProgress(OfferSource row)
+    {
+        Assert.Equal(OfferSource.RunStageProcessing, row.RunStage);
+        Assert.Equal(new DateTimeOffset(2026, 12, 26, 8, 0, 0, TimeSpan.Zero), row.RunStartedAt);
+        Assert.Equal(new DateTimeOffset(2026, 12, 26, 8, 5, 0, TimeSpan.Zero), row.ProgressUpdatedAt);
+        Assert.Equal(3, row.PagesScanned);
+        Assert.Equal(10, row.PagesTotal);
+        Assert.Equal(42, row.OffersScanned);
+        Assert.Equal(0, row.OffersSaved);
     }
 
     public static TheoryData<string, string, string?> ReplacementCases => new()
@@ -993,6 +1015,7 @@ public sealed class OfferSourceStorageTests(PostgresContainerFixture postgres) :
             var added = await store.AddAsync("Board", OfferSource.JustJoinItKind, "https://example.test/api", "remote ok", CriteriaA, null, filterA, enabled: true, CancellationToken.None);
             (id, key) = (added.Id, added.ArchiveKey);
             await store.RecordFetchResultAsync(key, new OfferSourceFetchResult(runAt, OfferSourceFetchStatus.Succeeded, 4, null), CancellationToken.None);
+            await SeedRunProgressAsync(store, key);
         }
 
         await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
@@ -1009,6 +1032,9 @@ public sealed class OfferSourceStorageTests(PostgresContainerFixture postgres) :
         {
             var row = Assert.Single(await new OfferSourceStore(fresh).ListAsync(CancellationToken.None));
             Assert.Equal((filterB, key, (DateTimeOffset?)runAt), (row.FilterId, row.ArchiveKey, row.LastRunAt));
+            Assert.Equal((OfferSourceFetchStatus?)OfferSourceFetchStatus.Succeeded, row.LastStatus);
+            Assert.Equal(4, row.OffersRead);
+            AssertSeededRunProgress(row);
         }
 
         await using (var context = PostgresContainerFixture.NewContext(connectionString))

@@ -403,7 +403,7 @@ public sealed partial class MigrationReversibilityTests
         await MigrateToAsync(connectionString, "AddUsageKind");
 
         Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(28, await HistoryCountAsync(connectionString));
         var schemaAfter = await SchemaColumnsAsync(connectionString);
         Assert.Equal(schemaBefore, schemaAfter.Where(c => c != UsageKindColumn).ToList());
         Assert.Equal([UsageKindColumn], schemaAfter.Except(schemaBefore));
@@ -422,7 +422,7 @@ public sealed partial class MigrationReversibilityTests
 
         await MigrateToAsync(connectionString, "AddUsageKind");
 
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(28, await HistoryCountAsync(connectionString));
         Assert.Equal(schemaAfter, await SchemaColumnsAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryRowWithoutUsageKindAsync(connectionString));
         Assert.Equal(["application_helper", "application_helper"], await RowsAsync(connectionString, "SELECT kind FROM application_helper_submits ORDER BY id"));
@@ -438,6 +438,92 @@ public sealed partial class MigrationReversibilityTests
         Assert.Equal(LatestTables, tables);
         var queries = tables.Select(t => t == "application_helper_submits"
             ? $"SELECT '{t} ' || (to_jsonb(x) - 'kind')::text FROM {t} x"
+            : $"SELECT '{t} ' || to_jsonb(x)::text FROM {t} x");
+        var rows = await RowsAsync(connectionString, string.Join(" UNION ALL ", queries) + " ORDER BY 1");
+        Assert.True(rows.Count > tables.Count, "every table has a seeded row");
+        return rows;
+    }
+
+    // ---- #368 AC1: AddSourceRunProgress adds and drops only the seven offer_sources run-progress columns --------------
+
+    private static readonly string[] RunProgressColumns =
+    [
+        "offer_sources.run_stage varchar YES ",
+        "offer_sources.run_started_at timestamptz YES ",
+        "offer_sources.progress_updated_at timestamptz YES ",
+        "offer_sources.pages_scanned int4 YES ",
+        "offer_sources.pages_total int4 YES ",
+        "offer_sources.offers_scanned int4 YES ",
+        "offer_sources.offers_saved int4 YES ",
+    ];
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddSourceRunProgressDropsOnlyTheRunProgressColumnsAndKeepsEveryRow()
+    {
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddUsageKind");
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(28, await HistoryCountAsync(connectionString));
+        await SeedEveryTableBeforeSourceFiltersAsync(connectionString);
+        await InsertSourceAsync(connectionString, "JJ remote", "src-aaaaaaaaaaa1", "JustJoinIt", SameSentence, """{"criteria": []}""");
+        await InsertSourceAsync(connectionString, "NFJ plain", "src-aaaaaaaaaaa2", "NoFluffJobs", null, null);
+        await ExecuteAsync(connectionString,
+            """INSERT INTO source_filters (name, sentence, criteria, created_at, updated_at) VALUES ('Filter 1', 'Remote', '{"criteria": []}', now(), now());""");
+        await ExecuteAsync(connectionString,
+            "UPDATE offer_sources SET filter_id = (SELECT min(id) FROM source_filters), last_run_at = now(), last_status = 'Failed', "
+            + "offers_read = 3, failure_reason = 'http_error', run_requested_at = now() WHERE archive_key = 'src-aaaaaaaaaaa1';");
+        await ExecuteAsync(connectionString, "INSERT INTO application_helper_submits (submitted_at, kind) VALUES (now(), 'market_question');");
+        await ExecuteAsync(connectionString,
+            "INSERT INTO cv_tailoring_attempts (offer_id, upload_id, attempt, reserved_at) VALUES (1, '00000000-0000-0000-0000-000000000001', 1, now());");
+        var rowsBefore = await EveryRowWithoutRunProgressAsync(connectionString);
+        var schemaBefore = await SchemaColumnsAsync(connectionString);
+
+        await MigrateToAsync(connectionString, "AddSourceRunProgress");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(29, await HistoryCountAsync(connectionString));
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        var schemaAfter = await SchemaColumnsAsync(connectionString);
+        Assert.Equal(schemaBefore, schemaAfter.Where(c => !RunProgressColumns.Contains(c)).ToList());
+        Assert.Equal(RunProgressColumns.Order(), schemaAfter.Except(schemaBefore).Order());
+        Assert.Equal(rowsBefore, await EveryRowWithoutRunProgressAsync(connectionString));
+        await AssertRunProgressNullAsync(connectionString);
+        await ExecuteAsync(connectionString,
+            "UPDATE offer_sources SET run_stage = 'ingestion', run_started_at = now(), progress_updated_at = now(), pages_scanned = 1, "
+            + "pages_total = 2, offers_scanned = 3, offers_saved = 4;");
+
+        await MigrateToAsync(connectionString, "AddUsageKind");
+
+        Assert.Equal(28, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowWithoutRunProgressAsync(connectionString));
+
+        await MigrateToAsync(connectionString, "AddSourceRunProgress");
+
+        Assert.Equal(29, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaAfter, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowWithoutRunProgressAsync(connectionString));
+        await AssertRunProgressNullAsync(connectionString);
+    }
+
+    private static async Task AssertRunProgressNullAsync(string connectionString)
+    {
+        var rows = await RowsAsync(connectionString,
+            "SELECT (run_stage IS NULL AND run_started_at IS NULL AND progress_updated_at IS NULL AND pages_scanned IS NULL "
+            + "AND pages_total IS NULL AND offers_scanned IS NULL AND offers_saved IS NULL)::text FROM offer_sources ORDER BY id");
+        Assert.Equal(["true", "true"], rows);
+    }
+
+    /// <summary>Every column of every row of every table, minus the seven offer_sources run-progress columns.</summary>
+    private static async Task<List<string>> EveryRowWithoutRunProgressAsync(string connectionString)
+    {
+        var tables = await RowsAsync(
+            connectionString,
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' "
+            + "AND table_name <> '__EFMigrationsHistory' ORDER BY table_name");
+        Assert.Equal(LatestTables, tables);
+        var queries = tables.Select(t => t == "offer_sources"
+            ? $"SELECT '{t} ' || (to_jsonb(x) - 'run_stage' - 'run_started_at' - 'progress_updated_at' - 'pages_scanned' - 'pages_total' - 'offers_scanned' - 'offers_saved')::text FROM {t} x"
             : $"SELECT '{t} ' || to_jsonb(x)::text FROM {t} x");
         var rows = await RowsAsync(connectionString, string.Join(" UNION ALL ", queries) + " ORDER BY 1");
         Assert.True(rows.Count > tables.Count, "every table has a seeded row");
