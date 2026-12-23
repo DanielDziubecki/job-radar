@@ -9,7 +9,7 @@ namespace JobRadar.Core.Storage;
 /// The offer tables (raw_offers, offers, offer_salary_ranges, offer_extractions, offer_criteria_checks, offer_embeddings
 /// and offer_scores),
 /// the digest tables (digests, digest_items and digest_feedback), cost_approvals, owner_profile, owner_cv,
-/// owner_material, material_chunks, cv_versions, offer_sources, source_filters, pipeline_scheduler, profile_embeddings and app_settings.
+/// owner_material, material_chunks, cv_versions, cv_tailoring_attempts, offer_sources, source_filters, pipeline_scheduler, profile_embeddings and app_settings.
 /// </summary>
 public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : DbContext(options)
 {
@@ -76,6 +76,9 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
 
     /// <summary>The tailored CV versions: at most one per offer and CV upload.</summary>
     public DbSet<CvVersion> CvVersions => Set<CvVersion>();
+
+    /// <summary>Every committed tailoring attempt with its reservation time, counted against the monthly allowance.</summary>
+    public DbSet<CvTailoringAttempt> CvTailoringAttempts => Set<CvTailoringAttempt>();
 
     /// <summary>The managed offer sources the owner edits in the app.</summary>
     public DbSet<OfferSource> OfferSources => Set<OfferSource>();
@@ -334,6 +337,18 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             version.Property(v => v.QueuedAt).HasColumnType("timestamp with time zone");
             version.Property(v => v.NextAttemptAt).HasColumnType("timestamp with time zone");
             version.HasOne<Offer>().WithMany().HasForeignKey(v => v.OfferId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<CvTailoringAttempt>(attempt =>
+        {
+            // No foreign key: deleting an offer (and its versions) must not erase spent attempts from the allowance.
+            attempt.ToTable("cv_tailoring_attempts", table => table.HasCheckConstraint("CK_cv_tailoring_attempts_attempt", "attempt BETWEEN 1 AND 3"));
+            attempt.HasKey(a => new { a.OfferId, a.UploadId, a.Attempt });
+            attempt.Property(a => a.OfferId).ValueGeneratedNever();
+            attempt.Property(a => a.UploadId).HasColumnType("uuid").ValueGeneratedNever();
+            attempt.Property(a => a.Attempt).ValueGeneratedNever();
+            attempt.Property(a => a.ReservedAt).HasColumnType("timestamp with time zone");
+            attempt.HasIndex(a => a.ReservedAt);
         });
 
         modelBuilder.Entity<OwnerMaterial>(material =>

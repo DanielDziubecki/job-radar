@@ -125,6 +125,34 @@ namespace JobRadar.Core.Storage.Migrations
                     b.ToTable("cost_approvals", (string)null);
                 });
 
+            modelBuilder.Entity("JobRadar.Core.Storage.CvTailoringAttempt", b =>
+                {
+                    b.Property<long>("OfferId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("offer_id");
+
+                    b.Property<Guid>("UploadId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("upload_id");
+
+                    b.Property<int>("Attempt")
+                        .HasColumnType("integer")
+                        .HasColumnName("attempt");
+
+                    b.Property<DateTimeOffset>("ReservedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reserved_at");
+
+                    b.HasKey("OfferId", "UploadId", "Attempt");
+
+                    b.HasIndex("ReservedAt");
+
+                    b.ToTable("cv_tailoring_attempts", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_cv_tailoring_attempts_attempt", "attempt BETWEEN 1 AND 3");
+                        });
+                });
+
             modelBuilder.Entity("JobRadar.Core.Storage.CvVersion", b =>
                 {
                     b.Property<long>("OfferId")
