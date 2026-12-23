@@ -427,7 +427,7 @@ public sealed partial class SourcesModel(
         }
 
         var outcome = await boardSetup.SetUpAsync(uri, criteria, cancellationToken);
-        if (outcome.TestRead is not { } testRead)
+        if (outcome.TestRead is not { VerifiedPlan: { } verifiedPlan } testRead)
         {
             BoardRefusal = outcome.RefusalCode ?? BoardSetupRefusals.SetupFailed;
             LogBoardRefused(logger, BoardRefusal, address.Length, filter.Length);
@@ -435,7 +435,7 @@ public sealed partial class SourcesModel(
         }
 
         Preview = new PendingBoardSetup(
-            Editing?.Id, address, filter, criteria, testRead.VerifiedPlan, testRead.Samples, testRead.AppliedCriteria, testRead.JudgedAfterReading, outcome.Warnings);
+            Editing?.Id, address, filter, criteria, verifiedPlan, testRead.Samples, testRead.AppliedCriteria, testRead.JudgedAfterReading, outcome.Warnings);
         PendingSetup = pendingSetups.Add(Preview);
         Address = address;
         LogBoardChecked(logger, address.Length, filter.Length, criteria.Criteria.Count, testRead.Samples.Count, testRead.AppliedCriteria.Count, outcome.Warnings.Count);

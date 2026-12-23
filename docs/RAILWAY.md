@@ -374,12 +374,24 @@ What it needs, all as worker variables in Railway:
   one per-board call (once per source a shared filter is applied to). Each is priced at the full
   `Llm__Limits__SourceFilter__*` limits at `Llm__Steps__SourceFilter__Model`, never retried; the model, both limits and
   the volume join the hash only while the volume is set. Nothing enforces either allowance yet (#300, #301).
+- **Board setup.** Always on: a `board-setup` step prices `CostProjection__Volumes__BoardSetupsPerMonth` setups a
+  month (default 4 when unset; 0 is allowed and lists the step at 0; `invalid_volume` when blank, malformed, negative
+  or above 10,000,000), each at its full caps: `Llm__Limits__BoardSetup__MaxCalls` requests (default 30, a whole
+  number of at least 1) and `Llm__Limits__BoardSetup__MaxUsd` USD (default 0.20, a decimal above 0; `invalid_limit`
+  for a bad cap). No price entry is needed. One setup covers the setup model calls and the test read's criteria-judge
+  calls; it stops with `setup_cost_limit` at either cap, but may go over MaxUsd by at most one call's cost, which the
+  projection doesn't add. Set the two caps on **both** the api (where setup runs on /sources) and the worker (which
+  prices them), or on neither for the same code defaults. The volume and both caps join the hash, so the step changed
+  every hash when it shipped: rerun `cost-project` after that deploy and after changing any of the three.
+  `JudgedOffersPerDay` above must count offers of Board sources too, the daily run's judging of their listing content
+  included.
 
 How it prices a 31-day month: each extraction or ranking attempt at MaxInputTokens + RequestOverheadTokens input
 tokens, MaxOutputTokens output tokens and RequestUsd, × MaxAttempts; rescoring after CV replacements the same way, at
 the ranking model; with the cascade on, one screening call per ranked and per rescored offer at the screening
 model and limits (no retries); with the prefilter on, its profile and candidate embeddings as above; with a judge
-model set, one criteria-judge call per judged offer (JudgedOffersPerDay × 31) at the judge's limits (no retries); embeddings at ceil(EmbeddedInputsPerDay / MaxBatchSize) requests per deduplication attempt, each
+model set, one criteria-judge call per judged offer (JudgedOffersPerDay × 31) at the judge's limits (no retries); board
+setups at BoardSetupsPerMonth × MaxCalls requests and BoardSetupsPerMonth × MaxUsd; embeddings at ceil(EmbeddedInputsPerDay / MaxBatchSize) requests per deduplication attempt, each
 input at MaxInputTokens and each request with its overhead and RequestUsd, × 3 attempts a day. The sum is exact (no
 intermediate rounding, fractional overheads included), so a total of exactly $30.00 is approved and any charge above
 it gives `over_budget`; a reported amount that a decimal
