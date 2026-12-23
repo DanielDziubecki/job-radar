@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using JobRadar.Api.Sources;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
@@ -172,7 +173,7 @@ public sealed partial class SourcesPageTests
     [Theory]
     [InlineData("blank_name", "Wpisz nazwę.")]
     [InlineData("name_too_long", "Nazwa jest dłuższa niż 100 znaków.")]
-    [InlineData("unknown_website", "Wybierz justjoin.it albo No Fluff Jobs.")]
+    [InlineData("unknown_website", "Wybierz justjoin.it, No Fluff Jobs albo portal po adresie.")]
     [InlineData("blank_filter", "Napisz, czego szukasz, albo zostaw filtr pusty.")]
     [InlineData("filter_too_long", "Filtr jest dłuższy niż 2\u00A0000 znaków.")]
     [InlineData("unchecked_filter", "Sprawdź ten filtr i potwierdź jego kryteria przed zapisem.")]
@@ -389,6 +390,42 @@ public sealed partial class SourcesPageTests
     }
 
     [Fact]
+    public async Task InPolishTheBoardPreviewShowsPolishTextsAndNoEnglishOnes()
+    {
+        var db = await PolishDatabaseAsync();
+        var setup = new FakeBoardSetup { Warnings = [new BoardSetupWarning(BoardSetupWarning.RobotsDisallowsListing)] };
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: FilterModel(), boardSetup: setup);
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fikcyjny portal", BoardAddress, BoardFilter));
+
+        Assert.Equal(HttpStatusCode.OK, check.StatusCode);
+        var main = MainContent(WebUtility.HtmlDecode(await check.Content.ReadAsStringAsync()));
+        foreach (var text in new[]
+        {
+            "Portal z ofertami (po adresie)",
+            ">Adres portalu</label>",
+            "Odczyt próbny znalazł <em>3 oferty</em>",
+            "robots.txt zabrania czytania listy ofert tego portalu",
+            "Przykładowe oferty",
+            "Stosuje portal",
+            "Oceniane po odczycie",
+            "sprawdź regulamin portalu i jego robots.txt",
+            "Potwierdź i zapisz</button>",
+        })
+        {
+            Assert.Contains(text, main, StringComparison.Ordinal);
+        }
+
+        foreach (var english in new[] { "Job board (by address)", "Board address", "The test read found", "Sample offers", "Applied by the board", "Judged after reading", "Before you confirm", "Confirm and save" })
+        {
+            Assert.DoesNotContain(english, VisibleText(main), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public async Task InPolishTheEditorCarriesThePolishScriptMessages()
     {
         var db = await PolishDatabaseAsync();
@@ -404,6 +441,27 @@ public sealed partial class SourcesPageTests
         Assert.Contains("data-msg-timeout=\"Sprawdzanie trwało za długo.\"", tag, StringComparison.Ordinal);
         Assert.Contains("data-msg-changed=\"Tekst zmienił się od sprawdzenia.\"", tag, StringComparison.Ordinal);
         Assert.DoesNotContain("Checking your filter", tag, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task InPolishARefusedBoardShowsThePolishMessageAndNoEnglishOne()
+    {
+        var db = await PolishDatabaseAsync();
+        var setup = new FakeBoardSetup { Answer = (_, _) => BoardSetupOutcome.Refuse(BoardSetupRefusals.SignInRequired) };
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: FilterModel(), boardSetup: setup);
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fikcyjny portal", BoardAddress, BoardFilter));
+
+        var main = MainContent(WebUtility.HtmlDecode(await check.Content.ReadAsStringAsync()));
+        Assert.Contains("Nie da się dodać tego portalu", main, StringComparison.Ordinal);
+        Assert.Contains("Ten portal pokazuje oferty dopiero po zalogowaniu.", main, StringComparison.Ordinal);
+        Assert.Contains("Powód: <code>sign_in_required</code>", main, StringComparison.Ordinal);
+        Assert.DoesNotContain("This board shows its offers only after a sign-in.", main, StringComparison.Ordinal);
+        Assert.DoesNotContain("can't be added", main, StringComparison.Ordinal);
+        Assert.Empty(await RowsAsync(db));
     }
 
     private static string VisibleText(string html) => System.Text.RegularExpressions.Regex.Replace(html, "<[^>]+>", " ");

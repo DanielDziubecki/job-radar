@@ -39,4 +39,40 @@
   <data name="MsgTimeoutDetail" xml:space="preserve"><value>Nothing was saved. Your text is still in the form; try again in a moment.</value></data>
   <data name="MsgChanged" xml:space="preserve"><value>The text changed since the check.</value></data>
   <data name="MsgChangedDetail" xml:space="preserve"><value>The criteria read before no longer apply. Check the filter again to see the new ones.</value></data>
+  <data name="AddressLabel" xml:space="preserve"><value>Board address</value></data>
+  <data name="AddressPlaceholder" xml:space="preserve"><value>https://careers.example.test/jobs</value></data>
+  <data name="AddressHint" xml:space="preserve"><value>The page where the board lists its offers. Public boards only, no sign-in.</value></data>
+  <data name="SetUpBoard" xml:space="preserve"><value>Set up and test-read</value></data>
+  <data name="SetUpHint" xml:space="preserve"><value>The radar works out how to read the board, reads a few offers and shows them. Nothing is saved yet.</value></data>
+  <data name="SetUpAgain" xml:space="preserve"><value>Set up again</value></data>
+  <data name="SetUpAgainHint" xml:space="preserve"><value>Changed the address or the sentence? Set up again; Confirm saves only what is shown below.</value></data>
+  <data name="SavedSetup" xml:space="preserve"><value>Read plan saved</value></data>
+  <data name="WorkItOutAgain" xml:space="preserve"><value>Work it out again</value></data>
+  <data name="WorkItOutAgainHint" xml:space="preserve"><value>Sets the board up afresh from this address and sentence and shows a new test read. The saved plan stays until you confirm.</value></data>
+  <data name="SetupExpired" xml:space="preserve"><value>&lt;strong&gt;That setup has expired.&lt;/strong&gt; Setups are kept for 30 minutes and nothing was saved. Set the board up again to see a fresh test read.</value></data>
+  <data name="RefusalTitle" xml:space="preserve"><value>This board can't be added</value></data>
+  <data name="RefusalReason" xml:space="preserve"><value>Reason:</value></data>
+  <data name="PreviewFound_Zero" xml:space="preserve"><value>The test read found &lt;em&gt;{0} offers&lt;/em&gt;</value></data>
+  <data name="PreviewFound_One" xml:space="preserve"><value>The test read found &lt;em&gt;{0} offer&lt;/em&gt;</value></data>
+  <data name="PreviewFound_Few" xml:space="preserve"><value>The test read found &lt;em&gt;{0} offers&lt;/em&gt;</value></data>
+  <data name="PreviewFound_Many" xml:space="preserve"><value>The test read found &lt;em&gt;{0} offers&lt;/em&gt;</value></data>
+  <data name="PreviewFrom" xml:space="preserve"><value>From &lt;strong&gt;{0}&lt;/strong&gt;, with the plan the radar worked out</value></data>
+  <data name="RobotsListingTitle" xml:space="preserve"><value>robots.txt disallows this board's listing</value></data>
+  <data name="RobotsDetailTitle" xml:space="preserve"><value>robots.txt disallows this board's offer pages</value></data>
+  <data name="RobotsText" xml:space="preserve"><value>The board asks automated readers to stay out of the pages the radar would read. You can still save it, but only if the board's terms give you permission another way.</value></data>
+  <data name="SampleOffers" xml:space="preserve"><value>Sample offers</value></data>
+  <data name="Untitled" xml:space="preserve"><value>No title on the listing</value></data>
+  <data name="Applied" xml:space="preserve"><value>Applied by the board</value></data>
+  <data name="AppliedHint" xml:space="preserve"><value>The board's own search narrows to these.</value></data>
+  <data name="AppliedNone" xml:space="preserve"><value>None. The board's search doesn't narrow this filter.</value></data>
+  <data name="AppliedNoneNoFilter" xml:space="preserve"><value>None. No filter: the whole board is read.</value></data>
+  <data name="Judged" xml:space="preserve"><value>Judged after reading</value></data>
+  <data name="JudgedHint" xml:space="preserve"><value>The radar checks these on each offer it reads.</value></data>
+  <data name="JudgedNone" xml:space="preserve"><value>None. Every offer goes on to ranking.</value></data>
+  <data name="Terms" xml:space="preserve"><value>&lt;strong&gt;Before you confirm:&lt;/strong&gt; check the board's terms and its robots.txt. Save it only if they allow automated reading and storing its offers.</value></data>
+  <data name="FootBoard" xml:space="preserve"><value>Saves this board, its read plan and &lt;strong&gt;{0}&lt;/strong&gt; criteria</value></data>
+  <data name="FootBoardNoFilter" xml:space="preserve"><value>Saves this board and its read plan, no filter</value></data>
+  <data name="FootBoardNew" xml:space="preserve"><value>A board is saved only after its test read</value></data>
+  <data name="FootBoardEditing" xml:space="preserve"><value>Changes save from the new test read</value></data>
+  <data name="FootNothingSaved" xml:space="preserve"><value>Nothing saved</value></data>
 </root>
