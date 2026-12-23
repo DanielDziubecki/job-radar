@@ -3,7 +3,7 @@ area: sources-pipeline
 code: [src/JobRadar.Core/Ingestion, src/JobRadar.Core/Pipeline/DailyPipeline.cs, src/JobRadar.Worker/Pipeline, src/JobRadar.Worker/RunPipelineCommand.cs, src/JobRadar.Core/Storage/OfferSourceStore.cs, src/JobRadar.Api/Pages/Sources.cshtml.cs, src/JobRadar.Api/Pages/Filters.cshtml.cs]
 tests: [tests/JobRadar.Worker.Tests/Pipeline/SourcesRoundTripTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunPipelineCommandTests.cs, tests/JobRadar.Worker.Tests/Pipeline/SchedulerGateTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunNowServiceTests.cs, tests/JobRadar.Api.Tests/Filters/FiltersPageTests.cs]
 docs: [docs/INGESTION.md, docs/DATABASE.md, docs/runbooks/railway.md]
-tickets: [72, 163, 168, 169, 170, 234, 240, 243, 246, 247, 261, 262, 263, 264, 265, 267, 270, 292, 305, 308]
+tickets: [72, 163, 168, 169, 170, 234, 240, 243, 246, 247, 261, 262, 263, 264, 265, 267, 270, 292, 305, 307, 308]
 verified: 2026-12-23
 ---
 # Sources and the daily pipeline
@@ -33,7 +33,7 @@ manages the sources on `/sources`: a website (justjoin.it or No Fluff Jobs), a n
 
 ## How to verify
 - `SourcesRoundTripTests` goes from an RSS source seeded through `OfferSourceStore` to an archived offer and the result shown on `/sources` on reload. `SourcesPageTests` covers the form with a keyed fake `source-filter` chat client; the pending-run list refresh
-  (`?handler=Board`) has a browser test, `e2e/tests/sources-board.spec.ts`, on routed pages, local only.
+  (`?handler=Board`) and the scripted Check (`JobRadar-Fragment: check` → `_SourceCheck.cshtml`, `docs/UI.md`) have browser tests on routed pages, local only: `e2e/tests/sources-board.spec.ts`, `e2e/tests/sources-check.spec.ts`.
 - Tests never call a job board: use synthetic responses. The boards are not reachable from the sandbox either.
 
 ## Keep in mind

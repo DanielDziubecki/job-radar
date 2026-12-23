@@ -5,8 +5,10 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 // The /sources 'Check filter' script (src/JobRadar.Api/Scripts/sources-check.js) in a real browser. The local stack
 // can't sign in (synthetic Google client), so the page is a routed test page with the same hooks the real editor has
 // (SourcesPageTests asserts them on the real page) and the real script; the Check replies are faked.
-// Runs only in the "browser" project, on the local path of scripts/e2e.sh.
+// Local only, like sources-board.spec.ts: the deploy step against staging installs no browser.
 
+const baseURL = process.env.E2E_BASE_URL ?? "";
+const isLocal = ["127.0.0.1", "localhost"].includes(new URL(baseURL).hostname);
 const origin = "https://sources-check.test";
 const script = readFileSync(join(__dirname, "..", "..", "src", "JobRadar.Api", "Scripts", "sources-check.js"), "utf8");
 
@@ -89,6 +91,8 @@ async function openTestPage(page: Page, reply: CheckReply, { delayMs = 1000, tim
 
 const checkButton = (page: Page) => page.locator("button[data-check]");
 const region = (page: Page) => page.locator("#check-region");
+
+test.skip(!isLocal, "the browser runs only against the local stack; the staging step installs none");
 
 test("a slow check shows the checking state at once, sends one call and swaps only the region", async ({ page }) => {
   const setup = await openTestPage(page, "fragment", { delayMs: 1000 });
