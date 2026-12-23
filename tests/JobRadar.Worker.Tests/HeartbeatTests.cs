@@ -1,7 +1,10 @@
 using System.Diagnostics;
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Pipeline;
+using JobRadar.Worker.Pipeline;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
@@ -75,6 +78,42 @@ public sealed class HeartbeatTests
         Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(5), $"stop took {stopwatch.Elapsed}");
         Assert.DoesNotContain(logs.Entries, e => e.Level >= LogLevel.Error);
         Assert.DoesNotContain(logs.Entries, e => e.Template == HeartbeatTemplate);
+    }
+
+    [Fact]
+    public async Task HeartbeatsKeepComingAtEachIntervalWhileALongPipelineRunIsInProgress()
+    {
+        var logs = new CollectingLoggerProvider();
+        var time = new FakeTimeProvider(new DateTimeOffset(2027, 6, 1, 5, 59, 0, TimeSpan.Zero));
+        var pipeline = new BlockingPipeline();
+        var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory, "--environment", "Production"]);
+        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(new Dictionary<string, string?>
+        {
+            ["Pipeline:RunAt"] = "06:00:00",
+            ["Pipeline:TimeZone"] = "UTC",
+        }));
+        builder.Services.AddSingleton<TimeProvider>(time);
+        builder.Services.Replace(ServiceDescriptor.Singleton<IDailyPipeline>(pipeline));
+        builder.Services.Replace(ServiceDescriptor.Singleton<IPipelineRunGate>(new OpenGate()));
+        builder.Logging.ClearProviders().AddProvider(logs).SetMinimumLevel(LogLevel.Trace);
+        using var host = builder.Build();
+        await host.StartAsync();
+
+        time.Advance(TimeSpan.FromMinutes(1));
+        await pipeline.Started.Task.WaitAsync(WaitLimit);
+        await WaitForHeartbeats(logs, 1);
+        for (var beat = 2; beat <= 4; beat++)
+        {
+            time.Advance(TimeSpan.FromMinutes(1));
+            await WaitForHeartbeats(logs, beat);
+            Assert.False(pipeline.Finished, $"the run finished before heartbeat {beat}");
+        }
+
+        pipeline.Release.SetResult();
+        await pipeline.Done.Task.WaitAsync(WaitLimit);
+        await host.StopAsync();
+
+        Assert.DoesNotContain(logs.Entries, e => e.Level >= LogLevel.Error);
     }
 
     private static async Task AssertOneHeartbeatPerInterval(string? configuredInterval, TimeSpan interval)
@@ -157,4 +196,50 @@ public sealed class HeartbeatTests
         error is AggregateException aggregate
             ? string.Join(" | ", aggregate.Flatten().InnerExceptions.Select(FullMessage))
             : error.InnerException is null ? error.Message : $"{error.Message} | {FullMessage(error.InnerException)}";
+
+    /// <summary>A pipeline run that signals its start and lasts until the test releases it.</summary>
+    private sealed class BlockingPipeline : IDailyPipeline
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public bool Finished => Done.Task.IsCompleted;
+
+        public async Task<PipelineRunSummary> RunAsync(DateTimeOffset deadline, CancellationToken cancellationToken)
+        {
+            Started.TrySetResult();
+            try
+            {
+                await Release.Task.WaitAsync(cancellationToken);
+                return new PipelineRunSummary([], 0m, null, null, Delivered: true, OnTime: true, deadline);
+            }
+            finally
+            {
+                Done.TrySetResult();
+            }
+        }
+    }
+
+    /// <summary>An always-open run lock, never paused: no database in these tests.</summary>
+    private sealed class OpenGate : IPipelineRunGate
+    {
+        public Task<IAsyncDisposable> AcquireAsync(CancellationToken cancellationToken) => Task.FromResult<IAsyncDisposable>(new Released());
+
+        public Task<bool> IsPausedAsync(CancellationToken cancellationToken) => Task.FromResult(false);
+
+        public Task SetPausedAsync(bool paused, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task RecordScheduledRunStartAsync(DateTimeOffset startedAt, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task<SchedulerStatus> GetStatusAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(new SchedulerStatus(false, false, null));
+
+        private sealed class Released : IAsyncDisposable
+        {
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
+    }
 }
