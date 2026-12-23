@@ -452,10 +452,66 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             || entry.Category == typeof(PublicSourceFetcher).FullName).ToList();
         Assert.Contains(logs, entry => entry.Category == typeof(DailyPipeline).FullName && entry.Level == LogLevel.Error);
         Assert.All(logs, entry => Assert.Null(entry.Exception));
+        // The sweep below really sees the progress lines.
+        Assert.Contains(logs, entry => entry.Template == "Ingestion source {Source} fetch started"
+            && entry.State.Any(p => p.Key == "Source" && Equals(p.Value, "managed-1")));
+        Assert.Contains(logs, entry => entry.Template?.StartsWith("Ingestion source {Source} saved:", StringComparison.Ordinal) == true
+            && entry.State.Any(p => p.Key == "Source" && Equals(p.Value, "managed-1")));
+        Assert.Contains(logs, entry => entry.Template == "Pipeline stage {Stage} started");
+        Assert.All(logs.Where(entry => entry.Template is "Ingestion source {Source} fetch started" or "Pipeline stage {Stage} started"
+                || entry.Template?.StartsWith("Ingestion source {Source} saved:", StringComparison.Ordinal) == true
+                || entry.Template?.StartsWith("Ingestion source {Source} read ", StringComparison.Ordinal) == true),
+            entry => Assert.Equal(LogLevel.Information, entry.Level));
         foreach (var marker in new[] { slug, name, "synthetic.example.test", "synthetic-url-canary", "synthetic-refused-canary", parser, payload, error, fake.ArchiveKey, real.ArchiveKey, real.DisplayName })
         {
             Assert.All(logs.SelectMany(entry => entry.AllText()), text => Assert.DoesNotContain(marker, text, StringComparison.Ordinal));
         }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AScheduledRunLogsEachStageStartedAndTheSourceProgressInOrderAndClosesWithTheRunDuration()
+    {
+        var feed = new ManagedFactory(OfferSource.RssKind, _ => [ManagedItem("001"), ManagedItem("003"), SourceItem.Failed("entry-3", "invalid")]);
+        var run = await ArrangeAsync(sourceEnabled: false, sourceFactories: [feed],
+            lastSettings: new() { ["Ingestion:UserAgent"] = "JobRadarScheduledTest/1.0" });
+        await using var context = PostgresContainerFixture.NewContext(run.Database);
+        await new OfferSourceStore(context).AddAsync("Progress feed", OfferSource.RssKind, "https://progress.example.test/feed", null, true, CancellationToken.None);
+
+        var summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), new PipelineRunOptions { IncludeManagedSources = true }, CancellationToken.None);
+
+        Assert.True(summary.Delivered);
+        var logs = run.Logs.Entries
+            .Where(e => e.Level == LogLevel.Information && (e.Category == typeof(IngestionJob).FullName || e.Category == typeof(DailyPipeline).FullName))
+            .ToList();
+        const string started = "Pipeline stage {Stage} started";
+        const string succeeded = "Pipeline stage {Stage} succeeded in {DurationMs} ms; cost {CostUsd} USD";
+        string? Stage(CapturedLogEntry e) => e.State.FirstOrDefault(p => p.Key == "Stage").Value as string;
+        Assert.Equal(
+            [
+                (started, "ingestion"),
+                ("Ingestion source {Source} fetch started", null),
+                ("Ingestion source {Source} read {Entries} entries, {Parsed} parsed", null),
+                ("Ingestion source {Source} saved: {New} new, {Updated} updated, {Unchanged} unchanged, {Failed} failed in {DurationMs} ms", null),
+                (succeeded, "ingestion"),
+                (started, "extraction"), (succeeded, "extraction"),
+                (started, "deduplication"), (succeeded, "deduplication"),
+                (started, "ranking"), (succeeded, "ranking"),
+                (started, "digest"), (succeeded, "digest"),
+                (started, "delivery"), (succeeded, "delivery"),
+            ],
+            logs.Where(e => e.Template == started || e.Template == succeeded || e.Category == typeof(IngestionJob).FullName)
+                .Select(e => (e.Template, Stage(e))));
+        var source = logs.Where(e => e.Category == typeof(IngestionJob).FullName).ToList();
+        Assert.All(source, e => Assert.Equal("managed-1", e.State.Single(p => p.Key == "Source").Value));
+        Assert.Equal((3, 2), ((int)source[1].State.Single(p => p.Key == "Entries").Value!, (int)source[1].State.Single(p => p.Key == "Parsed").Value!));
+        Assert.Equal((2, 0, 0, 1), ((int)source[2].State.Single(p => p.Key == "New").Value!, (int)source[2].State.Single(p => p.Key == "Updated").Value!,
+            (int)source[2].State.Single(p => p.Key == "Unchanged").Value!, (int)source[2].State.Single(p => p.Key == "Failed").Value!));
+        var pipeline = run.Logs.Entries.Where(e => e.Category == typeof(DailyPipeline).FullName).ToList();
+        var outcome = pipeline[^1];
+        Assert.Equal("Pipeline run delivered digest {DigestId} on time (deadline {Deadline}) in {DurationMs} ms; total cost {TotalCostUsd} USD", outcome.Template);
+        Assert.True((double)outcome.State.Single(p => p.Key == "DurationMs").Value! >= 0);
+        Assert.Equal(summary.DigestId, (long?)outcome.State.Single(p => p.Key == "DigestId").Value);
     }
 
     [Theory]
@@ -919,7 +975,9 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
 
         Assert.True(summary.Delivered);
         Assert.True(summary.OnTime);
-        Assert.Contains(run.Logs.Entries, e => e.Level == LogLevel.Information && e.Message.Contains("on time", StringComparison.Ordinal));
+        var onTime = Assert.Single(run.Logs.Entries, e => e.Level == LogLevel.Information && e.Message.Contains("on time", StringComparison.Ordinal));
+        Assert.Contains(onTime.State, p => p.Key == "DurationMs" && p.Value is double ms && ms >= 0);
+        Assert.Contains(onTime.State, p => p.Key == "Deadline" && Equals(p.Value, time.GetUtcNow()));
         Assert.Equal(true, SingleSpan(run, DailyPipeline.RunSpanName).GetTagItem(DailyPipeline.OnTimeTag));
     }
 
@@ -1013,7 +1071,8 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         if (deadlineAfterCommit)
         {
             Assert.Empty(warnings);
-            Assert.Contains(run.Logs.Entries, e => e.Level == LogLevel.Information && e.Message.Contains("published digest", StringComparison.Ordinal));
+            var published = Assert.Single(run.Logs.Entries, e => e.Level == LogLevel.Information && e.Message.Contains("published digest", StringComparison.Ordinal));
+            Assert.Contains(published.State, p => p.Key == "DurationMs" && p.Value is double ms && ms >= 0);
         }
         else
         {
@@ -1021,6 +1080,7 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             Assert.Contains("published", late.Message, StringComparison.Ordinal);
             Assert.Contains("late", late.Message, StringComparison.Ordinal);
             Assert.Contains(late.State, p => p.Key == "FinishedAt" && Equals(p.Value, start.AddMinutes(5)));
+            Assert.Contains(late.State, p => p.Key == "DurationMs" && p.Value is double ms && ms >= 0);
         }
     }
 

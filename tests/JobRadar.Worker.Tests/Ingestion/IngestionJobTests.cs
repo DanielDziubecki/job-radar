@@ -541,6 +541,90 @@ public sealed class IngestionJobTests
         Assert.DoesNotContain(logs.Entries.SelectMany(e => e.AllText()), text => text.Contains(marker, StringComparison.Ordinal));
     }
 
+    private const string StartedTemplate = "Ingestion source {Source} fetch started";
+    private const string ReadTemplate = "Ingestion source {Source} read {Entries} entries, {Parsed} parsed";
+    private const string SavedTemplate = "Ingestion source {Source} saved: {New} new, {Updated} updated, {Unchanged} unchanged, {Failed} failed in {DurationMs} ms";
+
+    [Fact]
+    public async Task AHealthySourceLogsFetchStartedThenEntriesReadAndParsedThenSavedCountsWithDuration()
+    {
+        using var directory = new TempDirectory().WithSyntheticFixtures();
+        directory.Write("bad-json.json", "{ \"externalId\": ");
+        var store = new InMemoryRawOfferStore();
+        var logs = new CollectingLoggerProvider();
+        using var services = IngestionServices.Build(FixtureSettings(directory.Path), store, logs);
+
+        var summary = await services.GetRequiredService<IIngestionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Equal(new SourceRunSummary("fixture", 3, 0, 0, 1, SourceFailed: false), Assert.Single(summary.Sources));
+        var progress = IngestionLogs(logs).Where(e => e.Level == LogLevel.Information).ToList();
+        Assert.Equal([StartedTemplate, ReadTemplate, SavedTemplate], progress.Select(e => e.Template));
+        Assert.All(progress, e => Assert.Equal("fixture", State(e, "Source")));
+        Assert.Equal((4, 3), ((int)State(progress[1], "Entries")!, (int)State(progress[1], "Parsed")!));
+        var saved = progress[2];
+        Assert.Equal((3, 0, 0, 1), ((int)State(saved, "New")!, (int)State(saved, "Updated")!, (int)State(saved, "Unchanged")!, (int)State(saved, "Failed")!));
+        Assert.True((double)State(saved, "DurationMs")! >= 0);
+        Assert.All(progress, e => Assert.Null(e.Exception));
+    }
+
+    [Fact]
+    public async Task AFailingSourceLogsItsReasonAfterFetchStartedThenSavedWithoutEntriesReadAndTheNextSourceStillStarts()
+    {
+        var logs = new CollectingLoggerProvider();
+        var recording = new RecordingSourceFactory("Recording", s => [new SourceOffer($"{s.Name}-1", $"{{\"from\":\"{s.Name}\"}}")]);
+        using var services = IngestionServices.BuildUnvalidated(
+            new Dictionary<string, string?>
+            {
+                ["UserAgent"] = UserAgent,
+                ["Sources:alpha-broken:Enabled"] = "true",
+                ["Sources:alpha-broken:Kind"] = "Throwing",
+                ["Sources:beta-healthy:Enabled"] = "true",
+                ["Sources:beta-healthy:Kind"] = "Recording",
+            },
+            new InMemoryRawOfferStore(),
+            logs,
+            null,
+            new ThrowingSourceFactory("Throwing"),
+            recording);
+
+        var summary = await services.GetRequiredService<IIngestionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Equal(new SourceRunSummary("alpha-broken", 0, 0, 0, 0, SourceFailed: true), summary.Sources.Single(s => s.Source == "alpha-broken"));
+        Assert.Equal(
+            [
+                ("alpha-broken", StartedTemplate),
+                ("alpha-broken", "Ingestion source {Source} failed ({ExceptionType})"),
+                ("alpha-broken", SavedTemplate),
+                ("beta-healthy", StartedTemplate),
+                ("beta-healthy", ReadTemplate),
+                ("beta-healthy", SavedTemplate),
+            ],
+            IngestionLogs(logs).Select(e => ((string?)State(e, "Source"), e.Template)));
+        var failed = IngestionLogs(logs).Single(e => e.Level == LogLevel.Error);
+        Assert.Equal(nameof(InvalidOperationException), State(failed, "ExceptionType"));
+    }
+
+    [Fact]
+    public async Task ASkippedSourceLogsFetchStartedThenItsSkipReasonAtInformation()
+    {
+        var missing = Path.Combine(Path.GetTempPath(), $"jobradar-missing-{Guid.NewGuid():N}");
+        var logs = new CollectingLoggerProvider();
+        using var services = IngestionServices.Build(FixtureSettings(missing), new InMemoryRawOfferStore(), logs);
+
+        var summary = await services.GetRequiredService<IIngestionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Equal(new SourceRunSummary("fixture", 0, 0, 0, 0, SourceFailed: false, SkipReason: FixtureOfferSource.FolderMissingReason), Assert.Single(summary.Sources));
+        var entries = IngestionLogs(logs);
+        Assert.Equal([StartedTemplate, "Ingestion source {Source} skipped: {SkipReason}"], entries.Select(e => e.Template));
+        Assert.All(entries, e => Assert.Equal(LogLevel.Information, e.Level));
+        Assert.Equal(FixtureOfferSource.FolderMissingReason, State(entries[1], "SkipReason"));
+    }
+
+    private static List<CapturedLogEntry> IngestionLogs(CollectingLoggerProvider logs) =>
+        logs.Entries.Where(e => e.Category == typeof(IngestionJob).FullName).ToList();
+
+    private static object? State(CapturedLogEntry e, string key) => e.State.Single(p => p.Key == key).Value;
+
     private static Dictionary<string, string?> RssSettings(string name) => new()
     {
         ["UserAgent"] = UserAgent,
