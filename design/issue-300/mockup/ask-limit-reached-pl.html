@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zapytaj · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="ask.css">
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, strona główna">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="12" cy="12" r="1.75" fill="currentColor"/>
+        </svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Główna">
+        <a href="/digests/latest">Najnowsze</a>
+        <a href="/digests">Archiwum</a>
+        <a href="/profile">Profil</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Materiały</a>
+        <a href="/sources">Źródła</a>
+        <a href="/filters">Filtry</a>
+        <a href="/ask" aria-current="page">Zapytaj</a>
+      </nav>
+      <div class="tools">
+        <form class="lang" method="post" action="/language" aria-label="Język">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <input type="hidden" name="returnUrl" value="/ask">
+          <button type="submit" name="language" value="pl" lang="pl" aria-pressed="true" title="Polski">PL<span class="visually-hidden"> Polski</span></button>
+          <button type="submit" name="language" value="en" lang="en" aria-pressed="false" title="English">EN<span class="visually-hidden"> English</span></button>
+        </form>
+        <div class="session">
+          <span class="who" title="Zalogowano jako">owner.demo@example.test</span>
+          <form method="post" action="/signout">
+            <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+            <button class="btn btn-quiet" type="submit">Wyloguj</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>Zapytaj · Limit zamknięty</p>
+        <h1>Zadaj rynkowi <em>pytanie.</em></h1>
+        <p class="lead">Odpowiedzi opierają się na ofertach zapisanych przez radar i linkują do ofert, z których wynikają. Gdy archiwum nie wystarcza do odpowiedzi, radar mówi to wprost.</p>
+
+        <section class="panel allowance ask-allowance" aria-labelledby="allowance-title" role="status">
+          <div class="allowance-mark" aria-hidden="true">
+            <svg viewBox="0 0 48 48" focusable="false">
+              <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+              <circle class="gauge" cx="24" cy="24" r="15" fill="none" stroke-width="3"/>
+              <rect class="stop" x="19" y="19" width="10" height="10" rx="1.5"/>
+            </svg>
+          </div>
+          <span class="panel-label">Miesięczny limit pytań</span>
+          <h2 id="allowance-title">Miesięczny limit pytań został wyczerpany.</h2>
+          <p class="allowance-text">Pytania z ostatnich 31 dni wykorzystały zatwierdzony limit, więc strona zatrzymała się przed wywołaniem modelu. Pytanie nie zostało wysłane i nic nie policzono.</p>
+          <div class="receipt"><span>Bez wywołania modelu</span><span>Nie policzono</span><span>Pytanie nie wysłane</span></div>
+        </section>
+
+        <form class="ask" method="post" action="/ask">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <div class="panel">
+            <label class="field-label" for="question">Twoje pytanie</label>
+            <p class="field-hint" id="question-hint">
+              <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 7v4.5M8 4.6v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+              <span>Podaj, co jest ważne: stack, umowa, stawka, miasto, jak świeże oferty. Pytanie nie jest zapisywane i nigdy nie trafia do logów ani śladów.</span>
+            </p>
+            <textarea class="field" id="question" name="Question" rows="4" maxlength="1000" required aria-describedby="allowance-title question-hint question-limit">Jaka jest mediana stawek B2B dla seniorów .NET z doświadczeniem w LLM w Krakowie w ostatnich 60 dniach?</textarea>
+            <div class="editor-foot">
+              <span class="count" id="question-limit"><strong>104</strong> z 1&nbsp;000 znaków</span>
+              <button class="btn btn-primary" type="submit">Zapytaj</button>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+            <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/>
+            <circle cx="24" cy="24" r="2.5" fill="currentColor"/>
+          </svg>
+          <span class="panel-label" id="usage-title">Jak działa limit</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Zatwierdzony</dt><dd>Limit pochodzi z najnowszego <strong>zatwierdzenia kosztów</strong> tego środowiska, zapisanego przez <code>cost-project</code>.</dd></div>
+          <div><dt>Liczony</dt><dd>Pytanie liczy się, gdy zostanie wysłane jego pierwsze wywołanie modelu, także gdy się nie uda. Liczone są tylko ostatnie <strong>31 dni</strong>.</dd></div>
+          <div><dt>Ponowne otwarcie</dt><dd>Uruchom ponownie <code>cost-project</code> z limitem pytań albo poczekaj, aż starsze pytania wyjdą z okna.</dd></div>
+          <div><dt>Prywatność</dt><dd>Twoje pytanie nie jest zapisywane i nigdy nie trafia do logów ani śladów.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · prywatny, jeden właściciel</div>
+  </footer>
+</body>
+</html>
