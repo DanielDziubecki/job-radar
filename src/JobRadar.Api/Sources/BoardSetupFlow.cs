@@ -83,7 +83,14 @@ public sealed record PendingBoardSetup(
     IReadOnlyList<BoardTestSample> Samples,
     IReadOnlyList<string> Applied,
     IReadOnlyList<string> JudgedAfterReading,
-    IReadOnlyList<BoardSetupWarning> Warnings);
+    IReadOnlyList<BoardSetupWarning> Warnings)
+{
+    /// <summary>The test read's field checks of the first samples, in sample order (#272).</summary>
+    public IReadOnlyList<BoardFieldCheck> FieldChecks { get; init; } = [];
+
+    /// <summary>Whether the plan's offer-page part worked in the test read.</summary>
+    public OfferPagesStatus OfferPages { get; init; } = OfferPagesStatus.NotUsed;
+}
 
 /// <summary>
 /// Pending board setups in this process's memory, under random ids, for <see cref="Lifetime"/>. A restart loses them;
@@ -136,6 +143,8 @@ public static class BoardSetupFlowServiceCollectionExtensions
         services.AddJobRadarBoardSetup();
         services.TryAddSingleton(provider => new BoardTestRead(
             provider.GetRequiredService<Core.Criteria.ICriteriaJudge>(),
+            provider.GetRequiredKeyedService<Microsoft.Extensions.AI.IChatClient>(LlmSteps.Extraction),
+            provider.GetRequiredService<IPromptProvider>(),
             provider.GetRequiredService<TelemetryHostResolver>(),
             provider.GetRequiredService<TimeProvider>(),
             provider.GetRequiredService<ILogger<PublicSourceFetcher>>(),

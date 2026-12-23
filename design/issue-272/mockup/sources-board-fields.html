@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Test read · Sources · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="sources.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, home">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Main">
+        <a href="/digests/latest">Latest</a>
+        <a href="/digests">Archive</a>
+        <a href="/profile">Profile</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Material</a>
+        <a href="/sources" aria-current="page">Sources</a>
+        <a href="/ask">Ask</a>
+      </nav>
+      <div class="session">
+        <span class="who" title="Signed in as">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Sign out</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Sources · 1 of 1 enabled</p>
+        <h1>Where the radar <em>looks each morning.</em></h1>
+        <p class="lead">Pick a job board and say in a sentence what you want. The radar reads it back as criteria before anything is saved.</p>
+
+        <form class="source-form" id="editor" method="post" action="/sources">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <input type="hidden" name="PendingSetup" value="setup-demo">
+          <div class="panel">
+            <div class="form-head">
+              <h2 class="form-title">Add a source</h2>
+              <span class="panel-label">Step 2 of 2 · confirm</span>
+            </div>
+
+            <div class="input-row">
+              <label class="input-label" for="name">Name</label>
+              <input class="field input-name" id="name" name="Name" type="text" maxlength="100" required value="Northwind Careers, platform roles">
+            </div>
+
+            <div class="input-row">
+              <label class="input-label" for="address">Board address</label>
+              <input class="field input-address" id="address" name="Address" type="url" maxlength="2000" required value="https://careers.northwind.example/jobs">
+            </div>
+
+            <div class="input-row">
+              <label class="input-label" for="filter">What you want <span class="opt">(optional, Polish or English)</span></label>
+              <textarea class="field input-filter" id="filter" name="Filter" rows="3" maxlength="2000" aria-describedby="filter-hint">Fully remote platform engineering, B2B from 22k PLN a month, no pure frontend</textarea>
+              <div class="check-row">
+                <button class="btn btn-quiet" type="submit" formaction="/sources?handler=Check"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 3v2.5h-2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>Set up again</button>
+                <p class="hint" id="filter-hint">Changed the address or the sentence? Set up again; Confirm saves only what is shown below.</p>
+              </div>
+            </div>
+
+            <section class="preview" aria-labelledby="preview-title" role="status">
+              <div class="reading-head">
+                <h3 class="reading-title" id="preview-title">The test read found <em>5 offers</em></h3>
+                <span class="panel-label">Not saved yet</span>
+              </div>
+              <p class="preview-sub">From <strong>careers.northwind.example</strong>, with the plan the radar worked out</p>
+
+              <p class="pages pages-working">
+                <span class="pages-label"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 2.5h6l2.5 2.5v8.5H4z M10 2.5V5h2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Offer pages</span>
+                <span class="pages-state"><span class="dot dot-on" aria-hidden="true"></span>Working</span>
+                <span class="pages-note"><strong>3</strong> of 3 opened pages read</span>
+              </p>
+
+              <h4 class="part-label">Sample offers</h4>
+              <ol class="samples">
+                <li>
+                  <span class="sample-title">Senior Platform Engineer, Kubernetes and internal tooling</span>
+                  <a class="sample-url" href="https://careers.northwind.example/jobs/senior-platform-engineer">careers.northwind.example/jobs/senior-platform-engineer</a>
+                  <div class="fieldcheck">
+                    <p class="fc-from fc-from-page"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 2.5h6l2.5 2.5v8.5H4z M10 2.5V5h2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>From its offer page</p>
+                    <ul class="marks" aria-label="Fields found in this offer">
+                      <li class="mark mark-found"><span class="mark-name">Pay</span><span class="mark-state"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5.25 8.25l1.9 1.9 3.6-3.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Found</span></li>
+                      <li class="mark mark-found"><span class="mark-name">Contract type</span><span class="mark-state"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5.25 8.25l1.9 1.9 3.6-3.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Found</span></li>
+                      <li class="mark mark-found"><span class="mark-name">Requirements</span><span class="mark-state"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5.25 8.25l1.9 1.9 3.6-3.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Found</span></li>
+                    </ul>
+                  </div>
+                </li>
+                <li>
+                  <span class="sample-title">Staff Engineer, Developer Platform and Build Infrastructure (remote within the EU, occasional on-site weeks in Gdańsk)</span>
+                  <a class="sample-url" href="https://careers.northwind.example/jobs/staff-developer-platform-build-infrastructure-remote-eu">careers.northwind.example/jobs/staff-developer-platform-build-infrastructure-remote-eu</a>
+                  <div class="fieldcheck">
+                    <p class="fc-from fc-from-page"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 2.5h6l2.5 2.5v8.5H4z M10 2.5V5h2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>From its offer page</p>
+                    <ul class="marks" aria-label="Fields found in this offer">
+                      <li class="mark mark-missing"><span class="mark-name">Pay</span><span class="mark-state"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Not found</span></li>
+                      <li class="mark mark-found"><span class="mark-name">Contract type</span><span class="mark-state"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5.25 8.25l1.9 1.9 3.6-3.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Found</span></li>
+                      <li class="mark mark-found"><span class="mark-name">Requirements</span><span class="mark-state"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5.25 8.25l1.9 1.9 3.6-3.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Found</span></li>
+                    </ul>
+                  </div>
+                </li>
+                <li>
+                  <span class="sample-title">Platform Reliability Engineer</span>
+                  <a class="sample-url" href="https://careers.northwind.example/jobs/platform-reliability-engineer">careers.northwind.example/jobs/platform-reliability-engineer</a>
+                  <div class="fieldcheck">
+                    <p class="fc-from fc-from-page"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 2.5h6l2.5 2.5v8.5H4z M10 2.5V5h2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>From its offer page</p>
+                    <ul class="marks" aria-label="Fields found in this offer">
+                      <li class="mark mark-found"><span class="mark-name">Pay</span><span class="mark-state"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5.25 8.25l1.9 1.9 3.6-3.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Found</span></li>
+                      <li class="mark mark-found"><span class="mark-name">Contract type</span><span class="mark-state"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5.25 8.25l1.9 1.9 3.6-3.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Found</span></li>
+                      <li class="mark mark-found"><span class="mark-name">Requirements</span><span class="mark-state"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5.25 8.25l1.9 1.9 3.6-3.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Found</span></li>
+                    </ul>
+                  </div>
+                </li>
+                <li>
+                  <span class="sample-title">Senior Site Reliability Engineer, Payments</span>
+                  <a class="sample-url" href="https://careers.northwind.example/jobs/senior-sre-payments">careers.northwind.example/jobs/senior-sre-payments</a>
+                </li>
+                <li>
+                  <span class="sample-title">Engineering Manager, Platform</span>
+                  <a class="sample-url" href="https://careers.northwind.example/jobs/engineering-manager-platform">careers.northwind.example/jobs/engineering-manager-platform</a>
+                </li>
+              </ol>
+              <p class="cap-note">The test read checks fields on the first <strong>3</strong> offers only, to keep setup cheap.</p>
+
+              <div class="split">
+                <section class="side side-applied" aria-labelledby="applied-title">
+                  <h4 class="side-title" id="applied-title"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 3.5h11L9.5 8.5V13l-3-1.5v-3z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Applied by the board <strong>1</strong></h4>
+                  <p class="side-hint">The board's own search narrows to these.</p>
+                  <ul><li>Remote only</li></ul>
+                </section>
+                <section class="side side-judged" aria-labelledby="judged-title">
+                  <h4 class="side-title" id="judged-title"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>Judged after reading <strong>2</strong></h4>
+                  <p class="side-hint">The radar checks these on each offer it reads.</p>
+                  <ul><li>B2B, at least 22,000 PLN a month</li><li>Not a pure frontend role</li></ul>
+                </section>
+              </div>
+
+              <div class="terms">
+                <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 2.5h6l2.5 2.5v8.5H4z M10 2.5V5h2.5M6 8h4.5M6 10.5h4.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>
+                <p><strong>Before you confirm:</strong> check the board's terms and its robots.txt. Save it only if they allow automated reading and storing its offers.</p>
+              </div>
+            </section>
+
+            <div class="switches">
+              <div class="switch-row">
+                <div class="switch-text"><strong id="enabled-label">Enabled</strong><span id="enabled-hint">The daily run reads only enabled sources.</span></div>
+                <label class="switch"><input type="checkbox" name="Enabled" value="true" checked aria-labelledby="enabled-label" aria-describedby="enabled-hint"><span class="switch-track" aria-hidden="true"></span></label>
+              </div>
+            </div>
+
+            <div class="editor-foot">
+              <span class="count">Saves this board, its read plan and <strong>3</strong> criteria</span>
+              <div class="form-actions">
+                <a class="btn btn-quiet" href="/sources">Cancel</a>
+                <button class="btn btn-primary" type="submit">Confirm and save</button>
+              </div>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/><line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/><circle class="blip" cx="24" cy="24" r="2.5"/></svg>
+          <span class="panel-label" id="usage-title">Reading the marks</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Found</dt><dd>The radar read this field from the offer, so ranking and filters can use it.</dd></div>
+          <div><dt>Not found</dt><dd>The offer was read, but this field isn't in it. Offers from this board will rank without it.</dd></div>
+          <div><dt>Not checked</dt><dd>The radar couldn't look this time. The reason sits under the offer.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · private, single owner</div>
+  </footer>
+</body>
+</html>

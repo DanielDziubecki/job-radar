@@ -426,6 +426,66 @@ public sealed partial class SourcesPageTests
     }
 
     [Fact]
+    public async Task InPolishTheBoardPreviewShowsTheFieldMarksTheNotCheckedReasonsAndTheOfferPagesNotice()
+    {
+        var db = await PolishDatabaseAsync();
+        var setup = new FakeBoardSetup
+        {
+            Answer = (_, _) => FieldChecked(OfferPagesStatus.NotUsed, [
+            new BoardFieldCheck(false, null, null, FieldMark.Found, FieldMark.NotFound, FieldMark.Found),
+            BoardFieldCheck.NotChecked(false, null, BoardTestRead.ExtractionFailedReason),
+            BoardFieldCheck.NotChecked(false, null, BoardTestRead.CostLimitReason),
+        ])
+        };
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: FilterModel(), boardSetup: setup);
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fikcyjny portal", BoardAddress, BoardFilter));
+
+        var main = MainContent(WebUtility.HtmlDecode(await check.Content.ReadAsStringAsync()));
+        Assert.Equal(
+            ["Wynagrodzenie:Znalezione", "Rodzaj umowy:Nieznalezione", "Wymagania:Znalezione",
+             "Wynagrodzenie:Niesprawdzone", "Rodzaj umowy:Niesprawdzone", "Wymagania:Niesprawdzone",
+             "Wynagrodzenie:Niesprawdzone", "Rodzaj umowy:Niesprawdzone", "Wymagania:Niesprawdzone"],
+            FieldMarks(main));
+        foreach (var text in new[] { "Strony ofert", "Nieużywane", "Z listy ofert", "Odczyt pól nie udał się tym razem. <code>extraction_failed</code>", "Limit kosztu konfiguracji został osiągnięty" })
+        {
+            Assert.Contains(text, main, StringComparison.Ordinal);
+        }
+
+        foreach (var english in new[] { "Offer pages", "Not used", "From the listing", "Pay", "Contract type", "Requirements", "Not checked", "Found" })
+        {
+            Assert.DoesNotContain(english, VisibleText(main), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task InPolishABoardPreviewWhoseOfferPagesDontWorkSaysSoInPolish()
+    {
+        var db = await PolishDatabaseAsync();
+        var setup = new FakeBoardSetup
+        {
+            Answer = (_, _) => FieldChecked(OfferPagesStatus.NotWorking, [
+            BoardFieldCheck.NotChecked(true, BoardOfferPageReader.FetchFailedReason, null),
+        ])
+        };
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: FilterModel(), boardSetup: setup);
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fikcyjny portal", BoardAddress, BoardFilter));
+
+        var main = MainContent(WebUtility.HtmlDecode(await check.Content.ReadAsStringAsync()));
+        Assert.Contains("Nie udało się odczytać żadnej przykładowej strony oferty", main, StringComparison.Ordinal);
+        Assert.Contains("Strona oferty nieodczytana <code>fetch_failed</code>", main, StringComparison.Ordinal);
+        Assert.Contains("Potwierdź i zapisz</button>", main, StringComparison.Ordinal);
+        Assert.DoesNotContain("No sample offer page could be read", main, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task InPolishTheEditorCarriesThePolishScriptMessages()
     {
         var db = await PolishDatabaseAsync();

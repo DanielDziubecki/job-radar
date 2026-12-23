@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Odczyt próbny · Źródła · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="sources.css">
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, strona główna">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Główna">
+        <a href="/digests/latest">Najnowszy</a>
+        <a href="/digests">Archiwum</a>
+        <a href="/profile">Profil</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Materiały</a>
+        <a href="/sources" aria-current="page">Źródła</a>
+        <a href="/ask">Zapytaj</a>
+      </nav>
+      <div class="session">
+        <span class="who" title="Zalogowano jako">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Wyloguj</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Źródła · 1 z 1 włączone</p>
+        <h1>Gdzie radar <em>patrzy każdego ranka.</em></h1>
+        <p class="lead">Wybierz portal z ofertami i napisz jednym zdaniem, czego szukasz. Radar odczyta to jako kryteria, zanim cokolwiek zostanie zapisane.</p>
+
+        <form class="source-form" id="editor" method="post" action="/sources">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <input type="hidden" name="PendingSetup" value="setup-demo">
+          <div class="panel">
+            <div class="form-head">
+              <h2 class="form-title">Dodaj źródło</h2>
+              <span class="panel-label">Krok 2 z 2 · potwierdź</span>
+            </div>
+
+            <div class="input-row">
+              <label class="input-label" for="name">Nazwa</label>
+              <input class="field input-name" id="name" name="Name" type="text" maxlength="100" required value="Contoso Praca, AI i dane">
+            </div>
+
+            <div class="input-row">
+              <label class="input-label" for="address">Adres portalu</label>
+              <input class="field input-address" id="address" name="Address" type="url" maxlength="2000" required value="https://praca.contoso.example/oferty">
+            </div>
+
+            <div class="input-row">
+              <label class="input-label" for="filter">Czego szukasz <span class="opt">(opcjonalnie, po polsku lub angielsku)</span></label>
+              <textarea class="field input-filter" id="filter" name="Filter" rows="3" maxlength="2000" aria-describedby="filter-hint">Inżynieria AI z .NET, zdalnie, B2B od 180 zł/h</textarea>
+              <div class="check-row">
+                <button class="btn btn-quiet" type="submit" formaction="/sources?handler=Check"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 3v2.5h-2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>Skonfiguruj ponownie</button>
+                <p class="hint" id="filter-hint">Zmieniłeś adres albo zdanie? Skonfiguruj ponownie; Potwierdź zapisuje tylko to, co widać poniżej.</p>
+              </div>
+            </div>
+
+            <section class="preview" aria-labelledby="preview-title" role="status">
+              <div class="reading-head">
+                <h3 class="reading-title" id="preview-title">Odczyt próbny znalazł <em>3 oferty</em></h3>
+                <span class="panel-label">Jeszcze niezapisane</span>
+              </div>
+              <p class="preview-sub">Z <strong>praca.contoso.example</strong>, według planu, który ustalił radar</p>
+
+              <p class="pages">
+                <span class="pages-label"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 2.5h6l2.5 2.5v8.5H4z M10 2.5V5h2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Strony ofert</span>
+                <span class="pages-state"><span class="dot" aria-hidden="true"></span>Nieużywane</span>
+                <span class="pages-note">Lista portalu zawiera pełną treść ofert</span>
+              </p>
+
+              <h4 class="part-label">Przykładowe oferty</h4>
+              <ol class="samples">
+                <li>
+                  <span class="sample-title">Senior AI Engineer (.NET, Semantic Kernel, RAG)</span>
+                  <a class="sample-url" href="https://praca.contoso.example/oferty/senior-ai-engineer-dotnet">praca.contoso.example/oferty/senior-ai-engineer-dotnet</a>
+                  <div class="fieldcheck">
+                    <p class="fc-from"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M3 8h10M3 11.5h6" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>Z listy ofert</p>
+                    <ul class="marks" aria-label="Pola znalezione w tej ofercie">
+                      <li class="mark mark-found"><span class="mark-name">Wynagrodzenie</span><span class="mark-state"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5.25 8.25l1.9 1.9 3.6-3.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Znalezione</span></li>
+                      <li class="mark mark-found"><span class="mark-name">Rodzaj umowy</span><span class="mark-state"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5.25 8.25l1.9 1.9 3.6-3.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Znalezione</span></li>
+                      <li class="mark mark-found"><span class="mark-name">Wymagania</span><span class="mark-state"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5.25 8.25l1.9 1.9 3.6-3.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Znalezione</span></li>
+                    </ul>
+                  </div>
+                </li>
+                <li>
+                  <span class="sample-title">Machine Learning Platform Engineer</span>
+                  <a class="sample-url" href="https://praca.contoso.example/oferty/ml-platform-engineer">praca.contoso.example/oferty/ml-platform-engineer</a>
+                  <div class="fieldcheck">
+                    <p class="fc-from"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M3 8h10M3 11.5h6" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>Z listy ofert</p>
+                    <ul class="marks" aria-label="Pola znalezione w tej ofercie">
+                      <li class="mark mark-unchecked"><span class="mark-name">Wynagrodzenie</span><span class="mark-state">Niesprawdzone</span></li>
+                      <li class="mark mark-unchecked"><span class="mark-name">Rodzaj umowy</span><span class="mark-state">Niesprawdzone</span></li>
+                      <li class="mark mark-unchecked"><span class="mark-name">Wymagania</span><span class="mark-state">Niesprawdzone</span></li>
+                    </ul>
+                    <p class="fc-reason">Odczyt pól nie udał się tym razem. <code>extraction_failed</code></p>
+                  </div>
+                </li>
+                <li>
+                  <span class="sample-title">Data Engineer (Azure, Databricks), praca zdalna z okazjonalnymi wyjazdami do biura w Warszawie</span>
+                  <a class="sample-url" href="https://praca.contoso.example/oferty/data-engineer-azure-databricks">praca.contoso.example/oferty/data-engineer-azure-databricks</a>
+                  <div class="fieldcheck">
+                    <p class="fc-from"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M3 8h10M3 11.5h6" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>Z listy ofert</p>
+                    <ul class="marks" aria-label="Pola znalezione w tej ofercie">
+                      <li class="mark mark-unchecked"><span class="mark-name">Wynagrodzenie</span><span class="mark-state">Niesprawdzone</span></li>
+                      <li class="mark mark-unchecked"><span class="mark-name">Rodzaj umowy</span><span class="mark-state">Niesprawdzone</span></li>
+                      <li class="mark mark-unchecked"><span class="mark-name">Wymagania</span><span class="mark-state">Niesprawdzone</span></li>
+                    </ul>
+                    <p class="fc-reason">Limit kosztu konfiguracji został osiągnięty, więc radar przestał sprawdzać. <code>cost_limit</code></p>
+                  </div>
+                </li>
+              </ol>
+
+              <div class="split">
+                <section class="side side-applied" aria-labelledby="applied-title">
+                  <h4 class="side-title" id="applied-title"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 3.5h11L9.5 8.5V13l-3-1.5v-3z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Stosuje portal <strong>1</strong></h4>
+                  <p class="side-hint">Wyszukiwarka portalu sama zawęża do tych.</p>
+                  <ul><li>Praca zdalna</li></ul>
+                </section>
+                <section class="side side-judged" aria-labelledby="judged-title">
+                  <h4 class="side-title" id="judged-title"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>Oceniane po odczycie <strong>2</strong></h4>
+                  <p class="side-hint">Radar sprawdza je w każdej odczytanej ofercie.</p>
+                  <ul><li>Inżynieria AI z .NET</li><li>B2B, co najmniej 180 zł/h</li></ul>
+                </section>
+              </div>
+
+              <div class="terms">
+                <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 2.5h6l2.5 2.5v8.5H4z M10 2.5V5h2.5M6 8h4.5M6 10.5h4.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>
+                <p><strong>Zanim potwierdzisz:</strong> sprawdź regulamin portalu i jego robots.txt. Zapisz go tylko wtedy, gdy pozwalają na automatyczny odczyt i przechowywanie ofert.</p>
+              </div>
+            </section>
+
+            <div class="editor-foot">
+              <span class="count">Zapisuje ten portal, jego plan odczytu i <strong>3</strong> kryteria</span>
+              <div class="form-actions">
+                <a class="btn btn-quiet" href="/sources">Anuluj</a>
+                <button class="btn btn-primary" type="submit">Potwierdź i zapisz</button>
+              </div>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/><line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/><circle class="blip" cx="24" cy="24" r="2.5"/></svg>
+          <span class="panel-label" id="usage-title">Jak czytać oznaczenia</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Znalezione</dt><dd>Radar odczytał to pole z oferty, więc ranking i filtry mogą z niego korzystać.</dd></div>
+          <div><dt>Nieznalezione</dt><dd>Oferta została odczytana, ale tego pola w niej nie ma.</dd></div>
+          <div><dt>Niesprawdzone</dt><dd>Radar nie mógł tym razem sprawdzić. Powód jest pod ofertą.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · prywatne, jeden właściciel</div>
+  </footer>
+</body>
+</html>
