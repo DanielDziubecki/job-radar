@@ -429,12 +429,25 @@ public sealed partial class FiltersPageTests(PostgresContainerFixture postgres) 
         return (await new SourceFilterStore(context).AddAsync(name, sentence, criteria, default)).Id;
     }
 
-    /// <summary>A board source with its own filter and criteria copy, pointed at the saved filter <paramref name="filterId"/>.</summary>
-    private static async Task<long> SeedSourceAsync(string db, string name, long filterId, string kind = OfferSource.JustJoinItKind)
+    /// <summary>A synthetic read plan for a seeded Board source.</summary>
+    private const string SeedBoardPlan = """{"method":"JsonApi","boardHost":"board.example.test","listingUrlTemplate":"https://board.example.test/api?page={page}","paging":{"start":1,"step":1,"maxPages":1},"items":{"itemsPath":"$.data","idPath":"$.id","urlPath":"$.url"},"searchOptions":[]}""";
+
+    /// <summary>
+    /// A source with its own filter and criteria copy, pointed at the saved filter <paramref name="filterId"/>. A Board
+    /// source gets <paramref name="readPlan"/> (a synthetic one when null).
+    /// </summary>
+    private static async Task<long> SeedSourceAsync(string db, string name, long filterId, string kind = OfferSource.JustJoinItKind, string? readPlan = null)
     {
         await using var context = PostgresContainerFixture.NewContext(db);
-        var url = kind == OfferSource.NoFluffJobsKind ? NoFluffJobsOfferSource.ListingEndpoint : JustJoinItOfferSource.SearchEndpoint;
-        var source = await new OfferSourceStore(context).AddAsync(name, kind, url, RemoteSentence, RemoteCriteria, true, default);
+        var url = kind switch
+        {
+            OfferSource.NoFluffJobsKind => NoFluffJobsOfferSource.ListingEndpoint,
+            OfferSource.JustJoinItKind => JustJoinItOfferSource.SearchEndpoint,
+            OfferSource.BoardKind => "https://board.example.test/",
+            _ => "https://feed.example.test/rss",
+        };
+        var plan = kind == OfferSource.BoardKind ? readPlan ?? SeedBoardPlan : null;
+        var source = await new OfferSourceStore(context).AddAsync(name, kind, url, RemoteSentence, RemoteCriteria, plan, true, default);
         await context.Database.ExecuteSqlInterpolatedAsync($"UPDATE offer_sources SET filter_id = {filterId} WHERE id = {source.Id}");
         return source.Id;
     }
