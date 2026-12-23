@@ -11,11 +11,16 @@
     string Plural(string name, int n) => name + "_" + DigestCountFormat.Category(n, culture);
     var rejected = Model.NameError is not null;
     var refused = Model.Refused is not null;
+    var sentenceRefused = Model.SentenceError is not null;
+    var reading = Model.CheckedCriteria;
     var empty = Model.Filters.Count == 0;
     var inUse = Model.Filters.Count(f => f.Sources.Count > 0);
-    ViewData["Title"] = L[rejected ? "TitleRejected" : refused ? "TitleRefused" : Model.Renaming is not null ? "TitleRenaming" : "Title"].Value;
+    var failedSources = Model.AppliedSources.Where(s => s.BoardFields == FiltersModel.AppliedBoardFields.Failed).ToList();
+    ViewData["Title"] = L[rejected || sentenceRefused ? "TitleRejected" : refused ? "TitleRefused" : Model.Renaming is not null ? "TitleRenaming"
+        : Model.EditingSentence is not null ? "TitleEditing" : "Title"].Value;
     ViewData["Nav"] = DigestNav.Filters;
-    var eyebrow = rejected ? L["EyebrowRejected"] : refused ? L["EyebrowRefused"] : Model.Renaming is not null ? L["EyebrowRenaming"]
+    var eyebrow = rejected ? L["EyebrowRejected"] : refused ? L["EyebrowRefused"] : sentenceRefused ? L["EyebrowNotChecked"]
+        : Model.Renaming is not null ? L["EyebrowRenaming"] : reading is not null ? L["EyebrowChecked"] : Model.EditingSentence is not null ? L["EyebrowEditing"]
         : empty ? L["EyebrowEmpty"] : L["EyebrowCounts", Count(Model.Filters.Count), Count(inUse)];
     var maxName = Count(SourceFilter.MaxNameLength);
     IReadOnlyList<string> Descriptions(string criteria)
@@ -29,9 +34,16 @@
             return [];
         }
     }
+
+    string KindLabel(string kind) => kind switch
+    {
+        OfferSource.JustJoinItKind => "justjoin.it",
+        OfferSource.NoFluffJobsKind => "No Fluff Jobs",
+        _ => L["KindBoard"].Value,
+    };
 }
 <div class="filters-page">
-  <p class="eyebrow"><span class="dot @(rejected || refused ? "dot-stop" : empty ? null : "dot-on")" aria-hidden="true"></span>@L["FiltersLabel"] · @eyebrow</p>
+  <p class="eyebrow"><span class="dot @(rejected || refused || sentenceRefused ? "dot-stop" : empty ? null : "dot-on")" aria-hidden="true"></span>@L["FiltersLabel"] · @eyebrow</p>
   <h1>@L["Headline"]</h1>
   <p class="lead">@L["Lead"]</p>
 
@@ -40,6 +52,57 @@
     <div class="notice" role="status">
       <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <p>@L[Model.Removed ? "NoticeRemoved" : "NoticeRenamed"]</p>
+    </div>
+  }
+  @if (Model.Applied is not null)
+  {
+    var count = Model.AppliedSources.Count;
+    var savedTitle = count == 0 ? L["AppliedNone"] : L[Plural("AppliedTitle", count), Count(count)];
+    var savedThen = count == 0 ? L["AppliedNoneThen"] : L["AppliedThen"];
+    if (failedSources.Count == 0)
+    {
+      <div class="notice" role="status">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <div>
+          <p><strong>@savedTitle</strong></p>
+          <p class="then">@savedThen</p>
+        </div>
+      </div>
+    }
+    else
+    {
+      <div class="notice notice-split" role="status">
+        <div class="notice-row">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <div>
+            <p><strong>@savedTitle</strong></p>
+            <p class="then">@savedThen</p>
+          </div>
+        </div>
+        <div class="notice-row notice-row-stop">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 7v6M12 16.5v.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+          <div>
+            <p><strong>@L[Plural("FallbackTitle", failedSources.Count), Count(failedSources.Count)]</strong></p>
+            <ul>
+              @foreach (var source in failedSources)
+              {
+                <li>@source.DisplayName</li>
+              }
+            </ul>
+            <p class="then">@L["FallbackThen"]</p>
+          </div>
+        </div>
+      </div>
+    }
+  }
+  @if (sentenceRefused)
+  {
+    <div class="notice notice-stop" role="alert">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 7v6M12 16.5v.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+      <div>
+        <p>@L[Model.CheckFailed ? "NoticeCheckFailed" : "NoticeSentenceRejected"]</p>
+        <p class="then">@L["NoticeSentenceThen"]</p>
+      </div>
     </div>
   }
   @if (rejected)
@@ -86,10 +149,13 @@
         {
           var filter = listing.Filter;
           var editing = Model.Renaming == filter.Id;
+          var editingSentence = Model.EditingSentence == filter.Id;
+          var checkedHere = editingSentence && reading is not null;
+          var applied = Model.Applied == filter.Id;
           var isRefused = Model.Refused?.Filter.Id == filter.Id;
           var users = listing.Sources.Count;
           var usedId = "used-" + filter.Id.ToString(CultureInfo.InvariantCulture);
-          <li class="filter@(editing ? " filter-editing" : null)@(isRefused ? " filter-refused" : null)" id="@(editing ? "rename" : null)">
+          <li class="filter@(editing || editingSentence ? " filter-editing" : null)@(isRefused ? " filter-refused" : null)" id="@(editing ? "rename" : editingSentence ? "edit" : null)">
             <div class="filter-top">
               @if (users == 0)
               {
@@ -102,6 +168,10 @@
               else
               {
                 <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>@L[Plural("StateSources", users), Count(users)]</span>
+              }
+              @if (checkedHere)
+              {
+                <span class="editing-tag">@L["NotSaved"]</span>
               }
             </div>
             @if (editing)
@@ -128,14 +198,143 @@
             {
               <h3 class="filter-name">@filter.Name</h3>
             }
-            <p class="filter-quote">@filter.Sentence</p>
-            <ul class="chips" aria-label="@L["CriteriaLabel"]">
-              @foreach (var description in Descriptions(filter.Criteria))
-              {
-                <li class="chip">@description</li>
-              }
-            </ul>
-            @if (users == 0)
+            @if (editingSentence)
+            {
+              var criteriaCount = reading?.Criteria.Count ?? 0;
+              var sentenceError = Model.SentenceError;
+              <form class="sentence" method="post" action="/filters?handler=@(checkedHere ? "ConfirmSentence" : "CheckSentence")" asp-antiforgery="true">
+                <input type="hidden" name="Id" value="@filter.Id">
+                @if (checkedHere)
+                {
+                  <input type="hidden" name="CheckedSentence" value="@Model.CheckedSentence">
+                  <input type="hidden" name="Criteria" value="@Model.Criteria">
+                }
+                <label class="input-label" for="Sentence">@L["SentenceLabel"]</label>
+                <p class="was">@L[checkedHere ? "WasBefore" : "WasNow"] <q>@filter.Sentence</q></p>
+                <textarea class="field input-filter" id="Sentence" name="Sentence" rows="3" maxlength="@FiltersModel.MaxSentenceLength" required aria-invalid="@(sentenceError is not null ? "true" : null)" aria-describedby="@(sentenceError is not null ? "sentence-error" : "sentence-hint")">@Model.Sentence</textarea>
+                @if (sentenceError is not null)
+                {
+                  <p class="field-error" id="sentence-error"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 5v3.5M8 10.75v.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>@sentenceError</p>
+                }
+                @if (checkedHere)
+                {
+                  <div class="check-row">
+                    <button class="btn btn-quiet" type="submit" formaction="/filters?handler=CheckSentence"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 3v2.5h-2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>@L["CheckAgain"]</button>
+                    <p class="hint" id="sentence-hint">@L["CheckAgainHint"]</p>
+                  </div>
+
+                  <section class="reading" aria-labelledby="reading-title" role="status">
+                    <div class="reading-head">
+                      <h4 class="reading-title" id="reading-title">@L[Plural("Reading", criteriaCount), Count(criteriaCount)]</h4>
+                      <span class="panel-label">@L["NotSavedYet"]</span>
+                    </div>
+                    <ol class="criteria">
+                      @foreach (var criterion in reading!.Criteria)
+                      {
+                        <li><span class="desc">@criterion.Description</span><span class="aspect">@L["Aspect_" + criterion.Kind]</span></li>
+                      }
+                    </ol>
+                  </section>
+
+                  <section class="impact" aria-labelledby="impact-title">
+                    @if (Model.Reach.Count == 0)
+                    {
+                      <div class="impact-head">
+                        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2 3"/></svg>
+                        <div>
+                          <h4 class="impact-title" id="impact-title">@L["ImpactNoneTitle"]</h4>
+                          <p>@L["ImpactNoneText"]</p>
+                        </div>
+                      </div>
+                      <p class="reach-none">@L["ReachNone"]</p>
+                    }
+                    else
+                    {
+                      <div class="impact-head">
+                        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L19 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                        <div>
+                          <h4 class="impact-title" id="impact-title">@L[Plural("ImpactTitle", Model.Reach.Count), Count(Model.Reach.Count)]</h4>
+                          <p>@L["ImpactText"]</p>
+                        </div>
+                      </div>
+                      <ul class="reach" aria-label="@L["ReachLabel"]">
+                        @foreach (var source in Model.Reach)
+                        {
+                          <li><span class="reach-name">@source.DisplayName</span><span class="reach-kind">@KindLabel(Model.ReachKinds.GetValueOrDefault(source.Id, string.Empty))</span></li>
+                        }
+                      </ul>
+                      <dl class="effects">
+                        <div class="effect-cost">
+                          <dt>@L["EffectCostTerm"]</dt>
+                          <dd>@L["EffectCost"] <span class="cost-tag">@L["CostTag"]</span></dd>
+                        </div>
+                        <div>
+                          <dt>@L["EffectSameTerm"]</dt>
+                          <dd>@L["EffectSame"]</dd>
+                        </div>
+                        <div>
+                          <dt>@L["EffectAfterTerm"]</dt>
+                          <dd>@L["EffectAfter"]</dd>
+                        </div>
+                      </dl>
+                    }
+                  </section>
+
+                  <div class="editor-foot">
+                    <span class="count">@L[Plural("FootCriteria", criteriaCount), Count(criteriaCount)]@if (Model.Reach.Count > 0) { @L[Plural("FootSources", Model.Reach.Count), Count(Model.Reach.Count)] }</span>
+                    <div class="form-actions">
+                      <a class="btn btn-quiet" href="/filters">@L["RenameCancel"]</a>
+                      <button class="btn btn-primary" type="submit">@L[Model.Reach.Count == 0 ? "ConfirmSave" : "ConfirmApply"]</button>
+                    </div>
+                  </div>
+                }
+                else
+                {
+                  <div class="check-row">
+                    <button class="btn btn-primary" type="submit"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 3v2.5h-2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>@L[sentenceError is not null ? "CheckAgain" : "CheckSentence"]</button>
+                    <a class="btn btn-quiet" href="/filters">@L["RenameCancel"]</a>
+                  </div>
+                  @if (sentenceError is null)
+                  {
+                    <p class="hint" id="sentence-hint">@L["SentenceHint"]</p>
+                  }
+                }
+              </form>
+            }
+            else
+            {
+              <p class="filter-quote">@filter.Sentence</p>
+              <ul class="chips" aria-label="@L["CriteriaLabel"]">
+                @foreach (var description in Descriptions(filter.Criteria))
+                {
+                  <li class="chip">@description</li>
+                }
+              </ul>
+            }
+            @if (applied && Model.AppliedSources.Count > 0)
+            {
+              <ul class="applied" aria-label="@L["AppliedLabel"]">
+                @foreach (var source in Model.AppliedSources)
+                {
+                  var failed = source.BoardFields == FiltersModel.AppliedBoardFields.Failed;
+                  <li class="@(failed ? "fallback" : null)">
+                    <span class="reach-name">@source.DisplayName</span>
+                    <span class="applied-state"><span class="dot" aria-hidden="true"></span>@L["NeverFetched"]</span>
+                    <p class="applied-note">@(source.BoardFields switch
+                    {
+                        FiltersModel.AppliedBoardFields.Added => L["AppliedAdded", KindLabel(source.Kind)],
+                        FiltersModel.AppliedBoardFields.None => L["AppliedNoFields"],
+                        _ => L["AppliedFailed"],
+                    })</p>
+                  </li>
+                }
+              </ul>
+            }
+            else if (checkedHere)
+            {
+              // The impact panel above lists the sources.
+            }
+            else if (users == 0)
             {
               <div class="used-by used-none">
                 <span class="used-label">@L["UsedBy"]</span>
@@ -154,9 +353,10 @@
                 </ul>
               </div>
             }
-            @if (!editing)
+            @if (!editing && !editingSentence)
             {
               <div class="filter-actions">
+                <a class="link-btn" href="/filters?edit=@filter.Id#edit" aria-label="@L["ChangeSentenceAria", filter.Name]"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 4.5h11M2.5 8h7M2.5 11.5h5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>@L["ChangeSentence"]</a>
                 <a class="link-btn" href="/filters?rename=@filter.Id#rename" aria-label="@L["RenameAria", filter.Name]"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>@L["Rename"]</a>
                 <form method="post" action="/filters?handler=Delete" asp-antiforgery="true">
                   <input type="hidden" name="Id" value="@filter.Id">
@@ -177,6 +377,7 @@
   </div>
   <dl class="facts">
     <div><dt>@L["UsageFilterTerm"]</dt><dd>@L["UsageFilter"]</dd></div>
+    <div><dt>@L["UsageSentenceTerm"]</dt><dd>@L["UsageSentence"]</dd></div>
     <div><dt>@L["UsageRenameTerm"]</dt><dd>@L["UsageRename"]</dd></div>
     <div><dt>@L["UsageRemoveTerm"]</dt><dd>@L["UsageRemove"]</dd></div>
     <div><dt>@L["UsageNewTerm"]</dt><dd>@L["UsageNew"]</dd></div>

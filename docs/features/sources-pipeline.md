@@ -20,7 +20,7 @@ manages the sources on `/sources`: a website (justjoin.it or No Fluff Jobs), a n
 - A filter becomes `SourceCriteria` through `SourceFilterParser` (`source-filter` step, ZDR; descriptions in the `AppLanguage` the caller passes, Polish when none is stored; `ParseWithoutBoardFieldsAsync` offers no board fields); `BoardFieldsStep` (`board-fields` prompt) adds a board's fields by id, never changes criteria, falls back with a fixed code. Tests: `SourceFilterParserTests`, `BoardFieldsStepTests`.
 - `ExtractionJob` asks `ICriteriaJudge` (`src/JobRadar.Core/Criteria`, OpenRouter's Decisions API, `docs/CRITERIA_JUDGE.md`) once per content
   hash; a `CriteriaDropRule` drop is Failed/`criteria_failed`, counted as `CriteriaDropped`, not `Failed`; `eval criteria-judge` measures that rule. Tests: `OpenRouterDecisionsJudgeTests`.
-- Saved filters (`SourceFilterStore`): listed, renamed (name only) and removed (refused while a source uses it) on `/filters` (`Filters.cshtml.cs`). Tests: `FiltersPageTests`.
+- Saved filters (`SourceFilterStore`): listed, renamed (name only), removed (refused while a source uses it) and given a new sentence on `/filters` (`Filters.cshtml.cs`). A sentence edit copies the criteria to every source with `filter_id` = the filter, each with its own `BoardFieldsStep` fields, through `OfferSourceStore.EditAsync`: new archive keys, so only offers fetched afterwards are judged. Tests: `FiltersPageTests`.
 - A managed source's criteria reach its adapter as `OfferSourceSettings.Criteria`. The board adapters send only full-cover criteria for a field on their `SearchFields` list (which the parser and `BoardFieldsStep` offer the model); the rest is judged after fetching.
 
 | | Scheduled run | Run now | `run-pipeline` |
