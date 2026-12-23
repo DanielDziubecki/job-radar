@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Criteria;
 using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
 using JobRadar.Core.PrivateData;
@@ -129,11 +130,130 @@ public sealed partial class SourcesRoundTripTests(PostgresContainerFixture postg
         Assert.DoesNotContain("Never fetched", fetched, StringComparison.Ordinal);
     }
 
+    // ---- #263 AC1: a Board source saved with a read plan is read by the scheduled run from that plan ----
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ABoardSavedWithAReadPlanIsReadByTheScheduledRunFromThePlanWithNoReadPlanModelCall()
+    {
+        var marker = $"synthetic-board-{Guid.NewGuid():N}";
+        var listingUrl = "https://board.example.test/api/jobs?page=1";
+        var plan = $$"""{"method":"JsonApi","boardHost":"board.example.test","listingUrlTemplate":"https://board.example.test/api/jobs?page={page}","paging":{"start":1,"step":1,"maxPages":1},"items":{"itemsPath":"$.data","idPath":"$.id","urlPath":"$.url","titlePath":"$.title","contentPath":"$.body"},"searchOptions":[]}""";
+        var criteria = new SourceCriteria([new SourceCriterion("c1", SourceCriterionKind.Contract, "B2B")]).ToJson();
+        var offerUrl = $"https://board.example.test/offers/{marker}";
+        var transport = new FakeFeedTransport(listingUrl, $$"""{"data":[{"id":"{{marker}}","url":"{{offerUrl}}","title":"Synthetic Engineer","body":"Synthetic offer {{marker}}"}]}""");
+        var boards = new RecordingBoardFactory(new GenericBoardOfferSourceFactory(transport.FetchAsync));
+        var models = new Dictionary<string, ScriptedChatClient>
+        {
+            [LlmSteps.Extraction] = new ScriptedChatClient().On(marker, ScriptedAnswer.Reply(ExtractionAnswer(marker))),
+            [LlmSteps.Ranking] = new ScriptedChatClient().On(marker, ScriptedAnswer.Reply(RankingAnswer())),
+            [LlmSteps.SourceFilter] = new ScriptedChatClient(),
+        };
+        var database = await postgres.CreateMigratedDatabaseAsync();
+        var clock = new ScheduleClock();
+        using var worker = BuildWorker(database, clock, services =>
+        {
+            var production = services.Single(d => d.ServiceType == typeof(IOfferSourceFactory) && d.ImplementationType == typeof(GenericBoardOfferSourceFactory));
+            services.Remove(production);
+            services.AddSingleton<IOfferSourceFactory>(boards);
+            foreach (var (step, client) in models)
+            {
+                services.AddKeyedSingleton<IChatClient>(step, client);
+            }
+
+            services.AddSingleton<ICriteriaJudge>(new MeetsEveryCriterionJudge());
+        });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+
+        OfferSource source;
+        await worker.StartAsync(timeout.Token);
+        try
+        {
+            await clock.Ready.Task.WaitAsync(timeout.Token);
+            await using (var context = PostgresContainerFixture.NewContext(database))
+            {
+                source = await new OfferSourceStore(context).AddAsync(
+                    "Fictional board", OfferSource.BoardKind, "https://board.example.test/", null, criteria, plan, true, CancellationToken.None);
+            }
+
+            Assert.Empty(transport.Requests);
+            clock.Advance(TimeSpan.FromMinutes(1));
+            // The fetch result is recorded after ingestion; extraction follows in the same run.
+            while ((await FindAsync(database, source.Id)).LastRunAt is null || models[LlmSteps.Extraction].Calls.Count == 0)
+            {
+                await Task.Delay(20, timeout.Token);
+            }
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+
+        Assert.Equal([new Uri(listingUrl)], transport.Requests);
+        Assert.Empty(transport.Rejected);
+        await using (var context = PostgresContainerFixture.NewContext(database))
+        {
+            var raw = Assert.Single(await context.RawOffers.AsNoTracking().ToListAsync());
+            Assert.Equal((source.ArchiveKey, marker), (raw.Source, raw.ExternalId));
+            Assert.StartsWith(OfferSource.ArchiveKeyPrefix, raw.Source, StringComparison.Ordinal);
+            using var payload = JsonDocument.Parse(raw.Payload);
+            Assert.Equal(offerUrl, payload.RootElement.GetProperty("url").GetString());
+        }
+
+        var recorded = await FindAsync(database, source.Id);
+        Assert.Equal(new DateTimeOffset(2027, 6, 1, 6, 0, 0, TimeSpan.Zero), recorded.LastRunAt);
+        Assert.Equal((OfferSourceFetchStatus.Succeeded, (int?)1, (string?)null), (recorded.LastStatus, recorded.OffersRead, recorded.FailureReason));
+        var settings = Assert.Single(boards.Settings);
+        Assert.Equal(OfferSource.BoardKind, settings.Kind);
+        Assert.Equal(ReadPlan.FromJson(plan), ReadPlan.FromJson(Assert.IsType<string>(settings.ReadPlan)));
+        Assert.Equal(SourceCriteria.FromJson(criteria), SourceCriteria.FromJson(Assert.IsType<string>(settings.Criteria)));
+        // The only model the run asked is extraction's (ranking has no saved profile here): no setup step was called.
+        Assert.Contains(models[LlmSteps.Extraction].Calls, c => c.Inputs.Any(i => i.Contains(marker, StringComparison.Ordinal)));
+        Assert.Empty(models[LlmSteps.SourceFilter].Calls);
+    }
+
+    /// <summary>The production Board factory, recording the settings of every source it creates.</summary>
+    private sealed class RecordingBoardFactory(IOfferSourceFactory inner) : IOfferSourceFactory
+    {
+        private readonly ConcurrentQueue<OfferSourceSettings> _settings = new();
+
+        public IReadOnlyList<OfferSourceSettings> Settings => _settings.ToArray();
+
+        public string Kind => inner.Kind;
+
+        public IOfferSource Create(OfferSourceSettings settings)
+        {
+            _settings.Enqueue(settings);
+            return inner.Create(settings);
+        }
+    }
+
+    /// <summary>Answers "meets" for every criterion, so the offer stays in the run; no HTTP call.</summary>
+    private sealed class MeetsEveryCriterionJudge : ICriteriaJudge
+    {
+        public Task<CriteriaJudgment> JudgeAsync(string offerText, SourceCriteria criteria, CancellationToken cancellationToken) =>
+            Task.FromResult(new CriteriaJudgment(
+                [.. criteria.Criteria.Select(c => new CriterionVerdict(c.Id, CriterionVerdictStatus.Answered, CriterionAnswer.Meets, new CriterionProbabilities(1, 0, 0)))],
+                0m,
+                null));
+    }
+
     /// <summary>
     /// The real worker host over the shipped appsettings.json, scheduled at 06:00 UTC on a fake clock, with the
     /// production RSS factory replaced by one over <paramref name="feed"/> and scripted model clients.
     /// </summary>
-    private IHost BuildWorker(string database, ScheduleClock clock, FakeFeedTransport feed, string marker)
+    private IHost BuildWorker(string database, ScheduleClock clock, FakeFeedTransport feed, string marker) =>
+        BuildWorker(database, clock, services =>
+        {
+            var production = services.Single(d => d.ServiceType == typeof(IOfferSourceFactory) && d.ImplementationType == typeof(RssOfferSourceFactory));
+            services.Remove(production);
+            services.AddSingleton<IOfferSourceFactory>(new RssOfferSourceFactory(feed.FetchAsync));
+            services.AddKeyedSingleton<IChatClient>(LlmSteps.Extraction, new ScriptedChatClient().On(marker, ScriptedAnswer.Reply(ExtractionAnswer(marker))));
+            services.AddKeyedSingleton<IChatClient>(LlmSteps.Ranking, new ScriptedChatClient().On(marker, ScriptedAnswer.Reply(RankingAnswer())));
+        });
+
+    /// <summary>The real worker host as above, with <paramref name="replace"/> swapping its source factory and model clients.</summary>
+    private IHost BuildWorker(string database, ScheduleClock clock, Action<IServiceCollection> replace)
     {
         var contentRoot = Directory.CreateDirectory(Path.Combine(_root, "content")).FullName;
         File.Copy(Path.Combine(AppContext.BaseDirectory, "appsettings.json"), Path.Combine(contentRoot, "appsettings.json"));
@@ -148,11 +268,7 @@ public sealed partial class SourcesRoundTripTests(PostgresContainerFixture postg
         }));
         builder.Services.AddSingleton<IEnvironmentVariableReader>(FixedEnvironmentVariables.Staging());
         builder.Services.AddSingleton<TimeProvider>(clock);
-        var production = builder.Services.Single(d => d.ServiceType == typeof(IOfferSourceFactory) && d.ImplementationType == typeof(RssOfferSourceFactory));
-        builder.Services.Remove(production);
-        builder.Services.AddSingleton<IOfferSourceFactory>(new RssOfferSourceFactory(feed.FetchAsync));
-        builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Extraction, new ScriptedChatClient().On(marker, ScriptedAnswer.Reply(ExtractionAnswer(marker))));
-        builder.Services.AddKeyedSingleton<IChatClient>(LlmSteps.Ranking, new ScriptedChatClient().On(marker, ScriptedAnswer.Reply(RankingAnswer())));
+        replace(builder.Services);
         builder.Services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(new ScriptedEmbeddingGenerator());
         builder.Logging.ClearProviders();
         return builder.Build();

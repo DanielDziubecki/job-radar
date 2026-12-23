@@ -358,6 +358,7 @@ public sealed class OfferDbContext(DbContextOptions<OfferDbContext> options) : D
             source.Property(s => s.Url).HasColumnType("text");
             source.Property(s => s.Filter).HasColumnType("text");
             source.Property(s => s.Criteria).HasColumnType("jsonb");
+            source.Property(s => s.ReadPlan).HasColumnType("jsonb");
             source.Property(s => s.RunRequestedAt).HasColumnType("timestamp with time zone");
             source.Property(s => s.CreatedAt).HasColumnType("timestamp with time zone");
             source.Property(s => s.UpdatedAt).HasColumnType("timestamp with time zone");
