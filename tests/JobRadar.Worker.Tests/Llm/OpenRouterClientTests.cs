@@ -1518,7 +1518,7 @@ public sealed class OpenRouterClientTests
         });
         host.Handler.Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.ChatJson("""{"outcome":"no_offers","plan":null,"sample_offer_url":null}""", null));
 
-        var result = await BoardSetupAnalyzerOf(host).AnalyzeAsync(BoardAddress, BoardCriteria, CancellationToken.None);
+        var result = await BoardSetupAnalyzerOf(host).AnalyzeAsync(BoardAddress, BoardCriteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         Assert.Equal(BoardSetupRefusals.NoOffers, result.RefusalCode);
         var request = Assert.Single(host.Handler.Requests);
@@ -1561,7 +1561,7 @@ public sealed class OpenRouterClientTests
 
         var error = await Assert.ThrowsAsync<LlmNotConfiguredException>(() =>
             host.Chat(LlmSteps.BoardSetup).GetResponseAsync("hello", new ChatOptions().WithProfileData()));
-        var result = await BoardSetupAnalyzerOf(host).AnalyzeAsync(BoardAddress, BoardCriteria, CancellationToken.None);
+        var result = await BoardSetupAnalyzerOf(host).AnalyzeAsync(BoardAddress, BoardCriteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         Assert.Equal("Llm:Steps:BoardSetup:Model", error.Setting);
         Assert.Equal(BoardSetupRefusals.SetupFailed, result.RefusalCode);

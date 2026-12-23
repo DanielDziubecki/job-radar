@@ -58,8 +58,8 @@ public sealed class BoardSetupTelemetryCanaryTests
             var analyzer = app.Services.GetRequiredService<BoardSetupAnalyzer>();
             var criteria = new SourceCriteria([new SourceCriterion("c1", SourceCriterionKind.Other, $"Wish {canary.Value}")]);
 
-            var succeeded = await analyzer.AnalyzeAsync(address, criteria, CancellationToken.None);
-            var failed = await analyzer.AnalyzeAsync(address, criteria, CancellationToken.None);
+            var succeeded = await analyzer.AnalyzeAsync(address, criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+            var failed = await analyzer.AnalyzeAsync(address, criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
             // Positive proof first: both calls carried the canary, and both outcomes came back.
             Assert.Null(succeeded.RefusalCode);

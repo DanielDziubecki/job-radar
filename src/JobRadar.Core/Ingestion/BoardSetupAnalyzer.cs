@@ -44,6 +44,9 @@ public static class BoardSetupRefusals
     /// <summary>The model saw no job offers on the board's pages.</summary>
     public const string NoOffers = "no_offers";
 
+    /// <summary>The setup's <see cref="BoardSetupBudget"/> refused the next model call.</summary>
+    public const string CostLimit = BoardSetupBudget.CostLimitCode;
+
     /// <summary>Anything else: a failed fetch or call, a missing setting, or an answer that is invalid or off the board.</summary>
     public const string SetupFailed = "setup_failed";
 }
@@ -182,13 +185,18 @@ public sealed partial class BoardSetupAnalyzer
     /// <summary>The embedded prompt, from <c>Ingestion/Prompts/board-setup.md</c>.</summary>
     public static string SystemPrompt { get; } = LoadPrompt();
 
-    /// <summary>Works out a read plan for the board at <paramref name="address"/> for the owner's <paramref name="criteria"/>.</summary>
-    public async Task<BoardSetupResult> AnalyzeAsync(Uri address, SourceCriteria criteria, CancellationToken cancellationToken)
+    /// <summary>
+    /// Works out a read plan for the board at <paramref name="address"/> for the owner's <paramref name="criteria"/>,
+    /// asking <paramref name="budget"/> before each model call: at its cap the setup stops with
+    /// <see cref="BoardSetupRefusals.CostLimit"/> and no plan.
+    /// </summary>
+    public async Task<BoardSetupResult> AnalyzeAsync(Uri address, SourceCriteria criteria, BoardSetupBudget budget, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(address);
         ArgumentNullException.ThrowIfNull(criteria);
+        ArgumentNullException.ThrowIfNull(budget);
         using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
-        var run = new Run();
+        var run = new Run(budget);
         var result = await RunAsync(address, criteria, run, activity, cancellationToken).ConfigureAwait(false);
         activity?.SetTag(OutcomeTag, result.RefusalCode ?? "success");
         if (result.Plan is { } plan)
@@ -199,6 +207,8 @@ public sealed partial class BoardSetupAnalyzer
         activity?.SetTag("jobradar.board_setup.pages", run.Fetched);
         activity?.SetTag("jobradar.board_setup.warnings", result.Warnings.Count);
         activity?.SetTag("jobradar.board_setup.search_options", result.Plan?.SearchOptions.Count ?? 0);
+        activity?.SetTag("jobradar.board_setup.calls", budget.Calls);
+        activity?.SetTag("jobradar.board_setup.usd", (double)budget.RoundedSpentUsd);
         if (result.RefusalCode is { } code)
         {
             activity?.SetStatus(ActivityStatusCode.Error, code);
@@ -264,7 +274,7 @@ public sealed partial class BoardSetupAnalyzer
         {
             var prompt = await _prompts.GetAsync(EmbeddedPrompts.BoardSetup, cancellationToken).ConfigureAwait(false);
             prompt.SetTags(activity);
-            var first = Parse(await AskAsync(prompt.Text, address, criteria, pages, cancellationToken).ConfigureAwait(false), host, criteria, allowSample: true);
+            var first = Parse(await AskAsync(prompt.Text, address, criteria, pages, run.Budget, cancellationToken).ConfigureAwait(false), host, criteria, allowSample: true);
             if (first is null)
             {
                 return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
@@ -281,7 +291,7 @@ public sealed partial class BoardSetupAnalyzer
 
                 sample = sampleUrl;
                 pages.Add(new Page("sample_offer", sample, await FetchAsync(fetcher, sample, run, cancellationToken).ConfigureAwait(false)));
-                answer = Parse(await AskAsync(prompt.Text, address, criteria, pages, cancellationToken).ConfigureAwait(false), host, criteria, allowSample: false);
+                answer = Parse(await AskAsync(prompt.Text, address, criteria, pages, run.Budget, cancellationToken).ConfigureAwait(false), host, criteria, allowSample: false);
                 if (answer is null)
                 {
                     return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
@@ -295,6 +305,10 @@ public sealed partial class BoardSetupAnalyzer
 
             var plan = answer.Plan!;
             return new BoardSetupResult(plan, Warnings(plan, sample, robots), null);
+        }
+        catch (CostLimitReachedException)
+        {
+            return BoardSetupResult.Refuse(BoardSetupRefusals.CostLimit);
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -314,11 +328,18 @@ public sealed partial class BoardSetupAnalyzer
         return await fetcher.FetchAsync(uri, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<string?> AskAsync(string systemPrompt, Uri address, SourceCriteria criteria, List<Page> pages, CancellationToken cancellationToken)
+    private async Task<string?> AskAsync(
+        string systemPrompt, Uri address, SourceCriteria criteria, List<Page> pages, BoardSetupBudget budget, CancellationToken cancellationToken)
     {
+        if (!budget.TryStartCall())
+        {
+            throw new CostLimitReachedException();
+        }
+
         ChatMessage[] messages = [new(ChatRole.System, systemPrompt), new(ChatRole.User, UserMessage(address, criteria, pages))];
         var options = new ChatOptions { ResponseFormat = ResponseFormat }.WithProfileData();
         var response = await _client.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
+        budget.Record(response);
         return response.Text;
     }
 
@@ -525,9 +546,15 @@ public sealed partial class BoardSetupAnalyzer
 
     internal sealed record Answer(ReadPlan? Plan, string? Refusal, Uri? SampleOfferUrl);
 
-    private sealed class Run
+    private sealed class Run(BoardSetupBudget budget)
     {
+        public BoardSetupBudget Budget { get; } = budget;
+
         public int Fetched { get; set; }
+    }
+
+    private sealed class CostLimitReachedException : Exception
+    {
     }
 }
 
