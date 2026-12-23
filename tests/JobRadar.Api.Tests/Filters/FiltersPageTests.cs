@@ -3,11 +3,13 @@ using System.Net;
 using System.Text.RegularExpressions;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Ingestion;
+using JobRadar.Core.Llm;
 using JobRadar.Core.Storage;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -427,11 +429,11 @@ public sealed partial class FiltersPageTests(PostgresContainerFixture postgres) 
     }
 
     /// <summary>A board source with its own filter and criteria copy, pointed at the saved filter <paramref name="filterId"/>.</summary>
-    private static async Task<long> SeedSourceAsync(string db, string name, long filterId)
+    private static async Task<long> SeedSourceAsync(string db, string name, long filterId, string kind = OfferSource.JustJoinItKind)
     {
         await using var context = PostgresContainerFixture.NewContext(db);
-        var source = await new OfferSourceStore(context).AddAsync(
-            name, OfferSource.JustJoinItKind, JustJoinItOfferSource.SearchEndpoint, RemoteSentence, RemoteCriteria, true, default);
+        var url = kind == OfferSource.NoFluffJobsKind ? NoFluffJobsOfferSource.ListingEndpoint : JustJoinItOfferSource.SearchEndpoint;
+        var source = await new OfferSourceStore(context).AddAsync(name, kind, url, RemoteSentence, RemoteCriteria, true, default);
         await context.Database.ExecuteSqlInterpolatedAsync($"UPDATE offer_sources SET filter_id = {filterId} WHERE id = {source.Id}");
         return source.Id;
     }
@@ -516,7 +518,8 @@ public sealed partial class FiltersPageTests(PostgresContainerFixture postgres) 
         }));
 
     private static WebApplicationFactory<Program> CreateFactory(
-        string db, FakeGoogle google, CountingCommandInterceptor? sql = null, OtlpTestReceiver? otlp = null, CollectingLoggerProvider? logs = null) =>
+        string db, FakeGoogle google, CountingCommandInterceptor? sql = null, OtlpTestReceiver? otlp = null, CollectingLoggerProvider? logs = null,
+        ScriptedChatClient? model = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Production");
@@ -539,6 +542,11 @@ public sealed partial class FiltersPageTests(PostgresContainerFixture postgres) 
                 if (sql is not null)
                 {
                     services.ConfigureDbContext<OfferDbContext>(options => options.AddInterceptors(sql));
+                }
+
+                if (model is not null)
+                {
+                    services.AddKeyedSingleton<IChatClient>(LlmSteps.SourceFilter, model);
                 }
             });
         });

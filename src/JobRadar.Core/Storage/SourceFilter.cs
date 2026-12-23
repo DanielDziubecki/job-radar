@@ -73,6 +73,25 @@ public sealed class SourceFilter
         UpdatedAt = Truncate(updatedAt);
     }
 
+    /// <summary>
+    /// Replaces the sentence and its confirmed criteria; the name stays. Throws an <see cref="ArgumentException"/> on a
+    /// blank sentence or criteria that are not valid <see cref="SourceCriteria"/> JSON or carry a board field, changing
+    /// nothing. <paramref name="updatedAt"/> must be in UTC.
+    /// </summary>
+    public void ReplaceSentence(string sentence, string criteria, DateTimeOffset updatedAt)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sentence);
+        var canonical = CanonicalCriteria(criteria);
+        if (updatedAt.Offset != TimeSpan.Zero)
+        {
+            throw new ArgumentException("The update time must be in UTC.", nameof(updatedAt));
+        }
+
+        Sentence = sentence;
+        Criteria = canonical;
+        UpdatedAt = Truncate(updatedAt);
+    }
+
     /// <summary>Throws an <see cref="ArgumentException"/> when <paramref name="name"/> is blank or too long.</summary>
     public static void ValidateName(string name)
     {

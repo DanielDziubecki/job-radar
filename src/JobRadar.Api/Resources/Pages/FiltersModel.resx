@@ -6,4 +6,9 @@
   <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
   <data name="BlankName" xml:space="preserve"><value>Give the filter a name.</value></data>
   <data name="NameTooLong" xml:space="preserve"><value>A name is at most {0} characters.</value></data>
+  <data name="BlankSentence" xml:space="preserve"><value>Write the filter's sentence.</value></data>
+  <data name="SentenceTooLong" xml:space="preserve"><value>A sentence is at most {0} characters.</value></data>
+  <data name="CheckFailed" xml:space="preserve"><value>The check failed. Try again.</value></data>
+  <data name="UncheckedSentence" xml:space="preserve"><value>Check the sentence before saving it.</value></data>
+  <data name="SentenceChanged" xml:space="preserve"><value>The sentence changed after the check. Check it again.</value></data>
 </root>
