@@ -181,7 +181,8 @@ public sealed record ContentLocator
 
 /// <summary>
 /// How to open an offer's own page: exactly one of an item-relative JSON path to its URL or a URL template with an
-/// <c>{id}</c> token, plus where the page's content is. Run by M1-T11; here it is stored and validated.
+/// <c>{id}</c> token, plus where the page's content is. Run by <see cref="BoardOfferPageReader"/>, which for a
+/// <see cref="UrlPath"/> part opens the listing payload's <c>url</c> (the listing item's raw JSON is not kept).
 /// </summary>
 public sealed record DetailPart
 {
