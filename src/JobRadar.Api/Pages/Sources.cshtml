@@ -65,6 +65,13 @@
       }
     </div>
   }
+  @if (Model.RunNowRefusal is { } runNowRefusal)
+  {
+    <div class="notice notice-stop" role="alert">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 7v6M12 16.5v.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+      <p>@runNowRefusal</p>
+    </div>
+  }
   @if (rejected)
   {
     <div class="notice notice-stop" role="alert">

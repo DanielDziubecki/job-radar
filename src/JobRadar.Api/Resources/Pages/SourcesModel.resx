@@ -28,4 +28,5 @@
   <data name="BlankFilterName" xml:space="preserve"><value>Give the filter a name, up to 100 characters.</value></data>
   <data name="FilterNameTooLong" xml:space="preserve"><value>The filter name is longer than {0} characters.</value></data>
   <data name="UnknownFilter" xml:space="preserve"><value>That saved filter no longer exists. Choose another one.</value></data>
+  <data name="RunNowSourceDisabled" xml:space="preserve"><value>This source is disabled, so no run was requested. Enable it first, then run it again.</value></data>
 </root>

@@ -76,6 +76,9 @@ public sealed partial class SourcesModel(
     public bool Removed { get; private set; }
     public bool Toggled { get; private set; }
 
+    /// <summary>The localized refusal of a row's 'Run again' post for a disabled source; null otherwise. Not part of <see cref="Rejected"/>.</summary>
+    public string? RunNowRefusal { get; private set; }
+
     /// <summary>The saved source's board step fell back (failed, or changed a criterion): its offers are judged after the fetch.</summary>
     public bool SavedBoardFieldsFailed { get; private set; }
 
@@ -584,6 +587,38 @@ public sealed partial class SourcesModel(
         return await BoardAsync(cancellationToken);
     }
 
+    /// <summary>A row's 'Run again': asks the worker's run-now poll for the source, unless it is disabled or already requested.</summary>
+    public async Task<IActionResult> OnPostRunNowAsync(CancellationToken cancellationToken)
+    {
+        if (!await IsReadyAsync(cancellationToken))
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+
+        if (Id is not { } id || await _store.FindAsync(id, cancellationToken) is not { } source)
+        {
+            return NotFound();
+        }
+
+        if (!source.Enabled)
+        {
+            LogRunNowRefused(logger, id, "source_disabled");
+            RunNowRefusal = localizer["RunNowSourceDisabled"];
+        }
+        else if (source.RunRequestedAt is null)
+        {
+            if (!await _store.RequestRunAsync(id, cancellationToken))
+            {
+                return NotFound();
+            }
+
+            LogRunRequested(logger, id);
+        }
+
+        ResetEditor();
+        return await BoardAsync(cancellationToken);
+    }
+
     public async Task<IActionResult> OnPostDeleteAsync(CancellationToken cancellationToken)
     {
         if (!await IsReadyAsync(cancellationToken))
@@ -807,6 +842,12 @@ public sealed partial class SourcesModel(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "source toggled: id {Id}, enabled {Enabled}")]
     private static partial void LogToggled(ILogger logger, long id, bool enabled);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "source run requested: id {Id}")]
+    private static partial void LogRunRequested(ILogger logger, long id);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "source run request refused: id {Id}, {Reason}")]
+    private static partial void LogRunNowRefused(ILogger logger, long id, string reason);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "source removed: id {Id}")]
     private static partial void LogRemoved(ILogger logger, long id);

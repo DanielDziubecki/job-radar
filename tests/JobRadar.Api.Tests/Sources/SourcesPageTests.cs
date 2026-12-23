@@ -466,10 +466,14 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
 
         using var staleRemove = await browser.PostFormAsync(action, fields);
         using var staleToggle = await browser.PostFormAsync("/sources?handler=Toggle", fields);
+        using var staleRunNow = await browser.PostFormAsync("/sources?handler=RunNow", fields);
+        using var runNowWithoutId = await browser.PostFormAsync("/sources?handler=RunNow", [new("__RequestVerificationToken", token)]);
         using var staleSave = await browser.PostFormAsync("/sources", Fields(token, "Fictional edit", "JustJoinIt", "", id: id));
         using var staleInvalidSave = await browser.PostFormAsync("/sources", Fields(token, "", "JustJoinIt", "", id: id));
         Assert.Equal(HttpStatusCode.NotFound, staleRemove.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, staleToggle.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, staleRunNow.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, runNowWithoutId.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, staleSave.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, staleInvalidSave.StatusCode);
         Assert.Empty(await RowsAsync(db));
@@ -761,8 +765,9 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
             using var save = await browser.PostFormAsync("/sources", Fields("", "Fictional unauthorized edit", "JustJoinIt", "", id: id));
             using var toggle = await browser.PostFormAsync("/sources?handler=Toggle", idField);
             using var remove = await browser.PostFormAsync("/sources?handler=Delete", idField);
+            using var runNow = await browser.PostFormAsync("/sources?handler=RunNow", idField);
             using var board = await browser.GetAsync("/sources?handler=Board");
-            foreach (var response in new[] { get, edit, check, save, toggle, remove, board })
+            foreach (var response in new[] { get, edit, check, save, toggle, remove, runNow, board })
             {
                 Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
                 Assert.Equal("/signin?ReturnUrl=%2Fsources", response.Headers.Location?.OriginalString);
@@ -808,14 +813,16 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         using var check = await browser.PostFormAsync("/sources?handler=Check", checkFields);
         using var toggle = await browser.PostFormAsync("/sources?handler=Toggle", idFields);
         using var delete = await browser.PostFormAsync("/sources?handler=Delete", idFields);
+        using var runNow = await browser.PostFormAsync("/sources?handler=RunNow", idFields);
 
-        foreach (var response in new[] { save, check, toggle, delete })
+        foreach (var response in new[] { save, check, toggle, delete, runNow })
         {
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         }
 
         var after = Assert.Single(await RowsAsync(db));
         Assert.Equal((before.Id, before.DisplayName, before.Enabled, before.UpdatedAt), (after.Id, after.DisplayName, after.Enabled, after.UpdatedAt));
+        Assert.Null(after.RunRequestedAt);
         Assert.Empty(model.Calls);
     }
 
@@ -839,8 +846,9 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         using var save = await browser.PostFormAsync("/sources", Fields(token, "Fictional new board", "JustJoinIt", ""));
         using var toggle = await browser.PostFormAsync("/sources?handler=Toggle", idFields);
         using var delete = await browser.PostFormAsync("/sources?handler=Delete", idFields);
+        using var runNow = await browser.PostFormAsync("/sources?handler=RunNow", idFields);
 
-        foreach (var response in new[] { list, board, check, save, toggle, delete })
+        foreach (var response in new[] { list, board, check, save, toggle, delete, runNow })
         {
             Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
         }
