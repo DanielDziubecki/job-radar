@@ -6,7 +6,8 @@
 # Needs Node 20+; locally also Docker, a .env (cp .env.example .env) and a built solution (make build).
 # Against staging no browser is installed: the smoke tests use Playwright's request fixture only. Against the local
 # stack Chromium is installed too (after npm ci, so it matches the pinned @playwright/test) for the browser test of
-# the /sources list script (e2e/tests/sources-board.spec.ts), which skips itself against staging.
+# the /sources list and Check scripts (e2e/tests/sources-board.spec.ts, sources-check.spec.ts), which skip
+# themselves against staging.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -20,23 +20,6 @@
   <data name="CheckAgain" xml:space="preserve"><value>Sprawdź ponownie</value></data>
   <data name="CheckHint" xml:space="preserve"><value>Jedno krótkie wywołanie modelu odczyta go jako kryteria. Nic jeszcze nie zostanie zapisane. Zostaw puste, by czytać cały portal.</value></data>
   <data name="CheckAgainHint" xml:space="preserve"><value>Nie do końca? Popraw zdanie i sprawdź ponownie.</value></data>
-  <data name="Reading_Zero" xml:space="preserve"><value>Radar odczytał &lt;em&gt;{0} kryteriów&lt;/em&gt;</value></data>
-  <data name="Reading_One" xml:space="preserve"><value>Radar odczytał &lt;em&gt;{0} kryterium&lt;/em&gt;</value></data>
-  <data name="Reading_Few" xml:space="preserve"><value>Radar odczytał &lt;em&gt;{0} kryteria&lt;/em&gt;</value></data>
-  <data name="Reading_Many" xml:space="preserve"><value>Radar odczytał &lt;em&gt;{0} kryteriów&lt;/em&gt;</value></data>
-  <data name="NotSavedYet" xml:space="preserve"><value>Jeszcze nie zapisano</value></data>
-  <data name="Aspect_Contract" xml:space="preserve"><value>Umowa</value></data>
-  <data name="Aspect_WorkMode" xml:space="preserve"><value>Tryb pracy</value></data>
-  <data name="Aspect_SalaryFloor" xml:space="preserve"><value>Minimalna stawka</value></data>
-  <data name="Aspect_Skill" xml:space="preserve"><value>Umiejętność</value></data>
-  <data name="Aspect_Location" xml:space="preserve"><value>Lokalizacja</value></data>
-  <data name="Aspect_Seniority" xml:space="preserve"><value>Poziom</value></data>
-  <data name="Aspect_Other" xml:space="preserve"><value>Inne</value></data>
-  <data name="Unusable_Zero" xml:space="preserve"><value>Nie do użycia · {0} fragmentów</value></data>
-  <data name="Unusable_One" xml:space="preserve"><value>Nie do użycia · {0} fragment</value></data>
-  <data name="Unusable_Few" xml:space="preserve"><value>Nie do użycia · {0} fragmenty</value></data>
-  <data name="Unusable_Many" xml:space="preserve"><value>Nie do użycia · {0} fragmentów</value></data>
-  <data name="UnusableHint" xml:space="preserve"><value>Ten fragment zostanie pominięty. Napisz go jako coś, co oferta może pokazać, albo go usuń.</value></data>
   <data name="Enabled" xml:space="preserve"><value>Włączone</value></data>
   <data name="EnabledHint" xml:space="preserve"><value>Codzienny przebieg czyta tylko włączone źródła.</value></data>
   <data name="RunNow" xml:space="preserve"><value>Uruchom teraz</value></data>
@@ -48,4 +31,12 @@
   <data name="ConfirmSave" xml:space="preserve"><value>Potwierdź i zapisz</value></data>
   <data name="SaveChanges" xml:space="preserve"><value>Zapisz zmiany</value></data>
   <data name="AddSource" xml:space="preserve"><value>Dodaj źródło</value></data>
+  <data name="MsgChecking" xml:space="preserve"><value>Sprawdzam filtr…</value></data>
+  <data name="MsgCheckingDetail" xml:space="preserve"><value>Jedno krótkie wywołanie modelu. Możesz czytać dalej; Twój tekst zostaje bez zmian i nic nie jest zapisywane.</value></data>
+  <data name="MsgFailed" xml:space="preserve"><value>Nie udało się sprawdzić filtra.</value></data>
+  <data name="MsgFailedDetail" xml:space="preserve"><value>Nic nie zostało zapisane. Twój tekst jest nadal w formularzu; spróbuj ponownie za chwilę.</value></data>
+  <data name="MsgTimeout" xml:space="preserve"><value>Sprawdzanie trwało za długo.</value></data>
+  <data name="MsgTimeoutDetail" xml:space="preserve"><value>Nic nie zostało zapisane. Twój tekst jest nadal w formularzu; spróbuj ponownie za chwilę.</value></data>
+  <data name="MsgChanged" xml:space="preserve"><value>Tekst zmienił się od sprawdzenia.</value></data>
+  <data name="MsgChangedDetail" xml:space="preserve"><value>Wcześniej odczytane kryteria już nie obowiązują. Sprawdź filtr ponownie, aby zobaczyć nowe.</value></data>
 </root>

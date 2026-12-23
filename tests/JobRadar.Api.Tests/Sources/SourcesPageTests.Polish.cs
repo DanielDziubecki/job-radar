@@ -342,5 +342,69 @@ public sealed partial class SourcesPageTests
     }
 
     /// <summary>The text a reader sees: the markup without its tags, so form field names like 'Enabled' don't count.</summary>
+    [Fact]
+    public async Task InPolishAScriptedCheckAndAFailedOneShowThePolishTextsAndNoEnglishOnes()
+    {
+        var db = await PolishDatabaseAsync();
+        var calls = 0;
+        var model = new ScriptedChatClient().Respond(_ => ++calls == 1
+            ? ScriptedAnswer.Reply("""
+                {"criteria":[{"kind":"WorkMode","description":"Remote only","salary":null,"board_field":null},
+                  {"kind":"Contract","description":"B2B contract","salary":null,"board_field":null},
+                  {"kind":"SalaryFloor","description":"At least 100 PLN per hour","salary":{"amount":100,"currency":"PLN","period":"Hour"},"board_field":null}],"unusable":[]}
+                """)
+            : ScriptedAnswer.Reply("not json"));
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: model);
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+
+        using var success = await PostFragmentCheckAsync(browser, Fields(token, "Fictional remote", "JustJoinIt", PolishFilter));
+        using var failed = await PostFragmentCheckAsync(browser, Fields(token, "Fictional remote", "JustJoinIt", PolishFilter));
+
+        var reading = WebUtility.HtmlDecode(await success.Content.ReadAsStringAsync());
+        foreach (var text in new[]
+        {
+            "Radar odczytał <em>3 kryteria</em>",
+            "<span class=\"aspect\">Tryb pracy</span>",
+            "<span class=\"aspect\">Umowa</span>",
+            "<span class=\"aspect\">Minimalna stawka</span>",
+            "Jeszcze nie zapisano",
+        })
+        {
+            Assert.Contains(text, reading, StringComparison.Ordinal);
+        }
+
+        var failure = WebUtility.HtmlDecode(await failed.Content.ReadAsStringAsync());
+        Assert.Contains("Nie udało się sprawdzić filtra.", failure, StringComparison.Ordinal);
+        foreach (var english in new[] { "The radar read", "criteria", "Work mode", "Contract", "Salary floor", "Not saved yet" })
+        {
+            Assert.DoesNotContain(english, VisibleText(reading), StringComparison.Ordinal);
+        }
+
+        foreach (var english in new[] { "could not be checked", "Nothing was saved", "try again" })
+        {
+            Assert.DoesNotContain(english, VisibleText(failure), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task InPolishTheEditorCarriesThePolishScriptMessages()
+    {
+        var db = await PolishDatabaseAsync();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = await SignInAsync(factory, google);
+
+        using var response = await browser.GetAsync("/sources");
+
+        var tag = WebUtility.HtmlDecode(EditorFormTag(await response.Content.ReadAsStringAsync()));
+        Assert.Contains("data-msg-checking=\"Sprawdzam filtr…\"", tag, StringComparison.Ordinal);
+        Assert.Contains("data-msg-failed=\"Nie udało się sprawdzić filtra.\"", tag, StringComparison.Ordinal);
+        Assert.Contains("data-msg-timeout=\"Sprawdzanie trwało za długo.\"", tag, StringComparison.Ordinal);
+        Assert.Contains("data-msg-changed=\"Tekst zmienił się od sprawdzenia.\"", tag, StringComparison.Ordinal);
+        Assert.DoesNotContain("Checking your filter", tag, StringComparison.Ordinal);
+    }
+
     private static string VisibleText(string html) => System.Text.RegularExpressions.Regex.Replace(html, "<[^>]+>", " ");
 }
