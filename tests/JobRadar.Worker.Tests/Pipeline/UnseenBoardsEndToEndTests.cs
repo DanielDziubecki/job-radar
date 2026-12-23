@@ -61,6 +61,9 @@ public sealed partial class UnseenBoardsEndToEndTests(PostgresContainerFixture p
             await new AppSettingsStore(settings).SetLanguageAsync(AppLanguage.En, CancellationToken.None);
         }
 
+        // Each check's filter sentence takes one use of the monthly source-filter allowance (#301).
+        await SourceFilterAllowanceSeeds.SeedApprovalAsync(database, SourceFilterAllowanceSeeds.Ample);
+
         var apiResolver = new StrictHostResolver().Map(ApiBoardHost, BoardAddress).Map(FeedBoardHost, BoardAddress).Map(HtmlBoardHost, BoardAddress);
         var apiConnector = new RecordingConnector();
         var setupModel = new ScriptedChatClient()
@@ -431,6 +434,7 @@ public sealed partial class UnseenBoardsEndToEndTests(PostgresContainerFixture p
             builder.UseSetting("ConnectionStrings:JobRadar", database);
             var settings = PrivateDataTestSettings.Open();
             settings["ConnectionStrings:JobRadar"] = database;
+            settings[CostApprovals.RailwayEnvironmentSetting] = SourceFilterAllowanceSeeds.Environment;
             builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings)));
             builder.ConfigureLogging(logging => logging.ClearProviders());
             builder.ConfigureTestServices(collection =>

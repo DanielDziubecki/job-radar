@@ -47,6 +47,8 @@
     <Compile Include="../JobRadar.Api.Tests/Support/TestNetwork.cs" Link="Support/TestNetwork.cs" />
     <!-- The fake Google sign-in and cookie-holding browser, for the owner's /sources requests in the round trip. -->
     <Compile Include="../JobRadar.Api.Tests/Support/FakeGoogle.cs" Link="Support/FakeGoogle.cs" />
+    <!-- The source-filter allowance seeds, for the /sources checks the unseen-boards end-to-end test makes. -->
+    <Compile Include="../JobRadar.Api.Tests/Support/SourceFilterAllowanceSeeds.cs" Link="Support/SourceFilterAllowanceSeeds.cs" />
   </ItemGroup>
   <ItemGroup>
     <!-- The synthetic fixture offers the worker image ships (src/JobRadar.Worker/Fixtures), at the path the tests read. -->
