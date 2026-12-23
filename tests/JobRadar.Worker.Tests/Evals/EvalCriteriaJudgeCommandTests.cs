@@ -68,6 +68,25 @@ public sealed class EvalCriteriaJudgeCommandTests : IDisposable
         Assert.Equal("status=passed", run.Lines[^1]);
     }
 
+    // ---- #305 AC11: the eval host has no database, so the parser asks for Polish descriptions -------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheParserRequestOfACaseAsksForPolishDescriptionsAndTheReportIsUnchanged()
+    {
+        var dataset = NewDataset(Case("case-a", "filter-a", "payload-a", Expect("Contract", "meets")));
+        var parser = Parser(("filter-a", [Criterion("Contract")]));
+        var judge = new FakeJudge().On("payload-a", (CriterionAnswer.Meets, 0.02));
+
+        var run = await RunAsync(dataset, parser, judge);
+
+        Assert.Equal(0, run.ExitCode);
+        Assert.Contains("accuracy=1", run.Lines);
+        Assert.Equal("status=passed", run.Lines[^1]);
+        var user = Assert.Single(Assert.Single(parser.Calls).Messages, m => m.Role == ChatRole.User).Text;
+        Assert.Equal("Polish", JsonNode.Parse(user)!["language"]!.GetValue<string>());
+    }
+
     // ---- AC3: a false drop fails the run whatever the accuracy ---------------------------------------------------------
 
     [Fact]
