@@ -5,6 +5,11 @@ The worker pulls raw offers from every **enabled** source and stores them in `ra
 feed, `NoFluffJobs` searches the No Fluff Jobs board, and `JustJoinIt` reads public job offers from the justjoin.it
 search API.
 
+> **Retired (#365):** managed `JustJoinIt` and `NoFluffJobs` rows on `/sources` are legacy rows. They stay stored with
+> their archived offers, but the scheduled run never reads them, a **Run now** on one is cleared without a fetch (its
+> last result stays), and a new sentence on `/filters` skips them. The justjoin.it and No Fluff Jobs sections below
+> describe the adapters until they are deleted.
+
 Live sources are **managed in the app** at `/sources` (owner only). The `Ingestion:Sources:<name>` settings are for
 synthetic `Fixture` setup only. The M0 source-selection gate is superseded (docs/PRODUCT_PLAN.md, D2): nothing waits
 for M0 or `docs/DATA_SOURCES.md` before a source is used.
