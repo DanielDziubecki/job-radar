@@ -47,6 +47,9 @@ criterion, edit the sentence and check again; otherwise **Confirm and save** sto
 criteria (JSON in `offer_sources.criteria`). A save with a filter that wasn't checked, or that changed after its
 check, is refused with "Nothing was saved.". If the step has no model configured or the call fails, the page says
 "The filter could not be checked." and saves nothing. An empty filter saves with no criteria and makes no call.
+The descriptions are written in the app's stored language (Polish when none is stored), whatever language the
+sentence is in; board field values stay in the board's own form. Criteria already saved are not rewritten when the
+language changes, and the confirm doesn't depend on it.
 
 **Board search and criteria:** the justjoin.it and No Fluff Jobs adapters always call their fixed search endpoint;
 they don't read the filter sentence itself. A managed board source's confirmed criteria narrow that search only where
