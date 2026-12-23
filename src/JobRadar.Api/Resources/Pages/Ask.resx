@@ -50,4 +50,20 @@
   <data name="FactNoGuessText" xml:space="preserve"><value>When the archive holds too little, the answer is &lt;strong&gt;Not enough data&lt;/strong&gt;.</value></data>
   <data name="FactPrivacy" xml:space="preserve"><value>Privacy</value></data>
   <data name="FactPrivacyText" xml:space="preserve"><value>Your question is not stored and never written to logs or traces.</value></data>
+  <data name="EyebrowAllowance" xml:space="preserve"><value>Ask · Allowance closed</value></data>
+  <data name="AllowancePanelLabel" xml:space="preserve"><value>Monthly question allowance</value></data>
+  <data name="AllowanceNotApprovedHeadline" xml:space="preserve"><value>Market questions are not approved.</value></data>
+  <data name="AllowanceNotApprovedText" xml:space="preserve"><value>No current cost approval for this environment includes questions on /ask, so the page stopped before calling any model. Your question was not sent and nothing was counted.</value></data>
+  <data name="AllowanceUsedUpHeadline" xml:space="preserve"><value>The monthly question limit is reached.</value></data>
+  <data name="AllowanceUsedUpText" xml:space="preserve"><value>The questions of the last 31 days used up the approved allowance, so the page stopped before calling any model. Your question was not sent and nothing was counted.</value></data>
+  <data name="AllowanceReceiptNoCall" xml:space="preserve"><value>No model call</value></data>
+  <data name="AllowanceReceiptNotCounted" xml:space="preserve"><value>Not counted</value></data>
+  <data name="AllowanceReceiptNotSent" xml:space="preserve"><value>Question not sent</value></data>
+  <data name="AllowanceAside" xml:space="preserve"><value>How the allowance works</value></data>
+  <data name="AllowanceFactApproved" xml:space="preserve"><value>Approved</value></data>
+  <data name="AllowanceFactApprovedText" xml:space="preserve"><value>The allowance comes from the newest &lt;strong&gt;cost approval&lt;/strong&gt; of this environment, written by &lt;code&gt;cost-project&lt;/code&gt;.</value></data>
+  <data name="AllowanceFactCounted" xml:space="preserve"><value>Counted</value></data>
+  <data name="AllowanceFactCountedText" xml:space="preserve"><value>Every question counts once its first model call is sent, even one that fails. Only the last &lt;strong&gt;31 days&lt;/strong&gt; are counted.</value></data>
+  <data name="AllowanceFactReopen" xml:space="preserve"><value>To reopen</value></data>
+  <data name="AllowanceFactReopenText" xml:space="preserve"><value>Run &lt;code&gt;cost-project&lt;/code&gt; again with a question allowance, or wait for older questions to leave the window.</value></data>
 </root>

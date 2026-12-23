@@ -10,6 +10,7 @@ using JobRadar.Core.Llm;
 using JobRadar.Core.Market;
 using JobRadar.Core.PrivateData;
 using JobRadar.Core.Storage;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -33,6 +34,9 @@ namespace JobRadar.Api.Tests.Market;
 public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
     private const string EmbeddingModel = "fake/embed";
+
+    /// <summary>The environment the test host binds approvals to (its RAILWAY_ENVIRONMENT_NAME setting).</summary>
+    private const string ApprovalEnvironment = "staging";
     private static readonly DateTimeOffset FetchedAt = new(2026, 12, 10, 6, 0, 0, TimeSpan.Zero);
 
     // ---- #130 AC1: the default registration is the real workflow, even with no LLM configured ---------------------
@@ -43,6 +47,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
+        await SeedQuestionApprovalAsync(db, allowance: 100);
         using var environment = AmbientLlmEnvironment.WithoutKey();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google);
@@ -63,6 +68,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
+        await SeedQuestionApprovalAsync(db, allowance: 100);
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google);
         var browser = new TestBrowser(CreateClient(factory));
@@ -91,6 +97,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
+        await SeedQuestionApprovalAsync(db, allowance: 100);
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, service: new NotEnoughDataMarketQuestionService());
         var browser = new TestBrowser(CreateClient(factory));
@@ -118,6 +125,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
+        await SeedQuestionApprovalAsync(db, allowance: 100);
         var counting = new CountingMarketQuestionService();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, service: counting);
@@ -156,6 +164,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
+        await SeedQuestionApprovalAsync(db, allowance: 100);
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, service: new NotEnoughDataMarketQuestionService());
         var browser = new TestBrowser(CreateClient(factory));
@@ -178,6 +187,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
+        await SeedQuestionApprovalAsync(db, allowance: 100);
         var stub = new CountingMarketQuestionService
         {
             Answer = new MarketAnswer(
@@ -238,6 +248,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
+        await SeedQuestionApprovalAsync(db, allowance: 100);
         var counting = new CountingMarketQuestionService();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, service: counting);
@@ -265,6 +276,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
         Assert.DoesNotContain("Write a question first.", tooLongForm, StringComparison.Ordinal);
         Assert.DoesNotContain("class=\"answer\"", tooLongPage, StringComparison.Ordinal);
         Assert.Equal(0, counting.Calls);
+        Assert.Empty(await UsesAsync(db));
     }
 
     // ---- AC5: a question sent only in the query string is not a form question ------------------------------------
@@ -275,6 +287,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
+        await SeedQuestionApprovalAsync(db, allowance: 100);
         var counting = new CountingMarketQuestionService();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, service: counting);
@@ -301,6 +314,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
+        await SeedQuestionApprovalAsync(db, allowance: 100);
         var canary = TelemetryCanary.Create();
         await using var otlp = new OtlpTestReceiver();
         await using var google = new FakeGoogle();
@@ -348,6 +362,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
+        await SeedQuestionApprovalAsync(db, allowance: 100);
         var first = await SeedOfferAsync(db, "Senior .NET Engineer, AI Platform");
         var second = await SeedOfferAsync(db, "LLM Backend Developer (.NET)");
         var steps = MarketSteps.Lookup(Claims(
@@ -380,6 +395,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
+        await SeedQuestionApprovalAsync(db, allowance: 100);
         for (var i = 0; i < 3; i++)
         {
             await SeedOfferAsync(db, $"Synthetic .NET offer {i}");
@@ -408,6 +424,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
+        await SeedQuestionApprovalAsync(db, allowance: 100);
         var steps = MarketSteps.Lookup(Claims(("Never shown.", ["https://jobs.example.test/never"])));
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, steps: steps);
@@ -435,6 +452,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
+        await SeedQuestionApprovalAsync(db, allowance: 100);
         var canary = TelemetryCanary.Create();
         var messageCanary = TelemetryCanary.Create();
         Exception exception = failure == nameof(TimeoutException)
@@ -501,6 +519,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
+        await SeedQuestionApprovalAsync(db, allowance: 100);
         var questionCanary = TelemetryCanary.Create();
         var offerCanary = TelemetryCanary.Create();
         var answerCanary = TelemetryCanary.Create();
@@ -558,14 +577,27 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     // ---- #130 AC8: the owner's own abort is not a failure ----------------------------------------------------------
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task ARequestAbortedByTheClientIsNeitherShownAsAFailureNorLoggedAsOne()
     {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        await SeedQuestionApprovalAsync(db, allowance: 10);
         using var aborted = new CancellationTokenSource();
-        await aborted.CancelAsync();
         var logs = new CollectingLoggerProvider();
         using var loggers = LoggerFactory.Create(logging => logging.AddProvider(logs).SetMinimumLevel(LogLevel.Trace));
         var localizers = new ResourceManagerStringLocalizerFactory(Options.Create(new LocalizationOptions { ResourcesPath = "Resources" }), loggers);
-        var model = new JobRadar.Api.Pages.AskModel(new CancelledMarketQuestionService(), localizers, loggers.CreateLogger<JobRadar.Api.Pages.AskModel>())
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection([new(CostApprovals.RailwayEnvironmentSetting, ApprovalEnvironment)])
+            .Build();
+        var model = new JobRadar.Api.Pages.AskModel(
+            new CancelledMarketQuestionService(aborted),
+            context,
+            configuration,
+            new Microsoft.Extensions.Hosting.Internal.HostingEnvironment { EnvironmentName = "Production" },
+            TimeProvider.System,
+            localizers,
+            loggers.CreateLogger<JobRadar.Api.Pages.AskModel>())
         {
             Question = "Which companies hire .NET engineers for AI work?",
         };
@@ -585,6 +617,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "pl");
+        await SeedQuestionApprovalAsync(db, allowance: 100);
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google);
         var browser = new TestBrowser(CreateClient(factory));
@@ -624,6 +657,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "pl");
+        await SeedQuestionApprovalAsync(db, allowance: 100);
         var stub = new CountingMarketQuestionService
         {
             Answer = new MarketAnswer(
@@ -698,6 +732,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "pl");
+        await SeedQuestionApprovalAsync(db, allowance: 100);
         IMarketQuestionService service = walkingSkeleton ? new NotEnoughDataMarketQuestionService() : new CountingMarketQuestionService();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, service: service);
@@ -722,6 +757,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "pl");
+        await SeedQuestionApprovalAsync(db, allowance: 100);
         var counting = new CountingMarketQuestionService();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, service: counting);
@@ -768,6 +804,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "pl");
+        await SeedQuestionApprovalAsync(db, allowance: 100);
         var messageCanary = TelemetryCanary.Create();
         Exception exception = failure == nameof(TimeoutException)
             ? new TimeoutException($"Synthetic timeout {messageCanary.Value}")
@@ -842,6 +879,12 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     /// <summary>One scripted fake chat client per market step, replacing the keyed OpenRouter clients.</summary>
     private sealed record MarketSteps(ScriptedChatClient Classify, ScriptedChatClient Filters, ScriptedChatClient Rerank, ScriptedChatClient Answer)
     {
+        /// <summary>The fake embedding generator the host's retriever uses.</summary>
+        public ScriptedEmbeddingGenerator Embeddings { get; init; } = new(OfferEmbedding.SearchDimensions);
+
+        /// <summary>Every chat call any market step received.</summary>
+        public int ChatCalls => Classify.Calls.Count + Filters.Calls.Count + Rerank.Calls.Count + Answer.Calls.Count;
+
         public static MarketSteps Lookup(string answer) => new(
             Always("""{"kind":"lookup"}"""),
             Always("{}"),
@@ -856,6 +899,32 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
     }
 
     private sealed record SeededOffer(long Id, string Url);
+
+    /// <summary>A cost approval for <paramref name="environment"/> (the test host's by default) with the given /ask question allowance.</summary>
+    private static async Task SeedQuestionApprovalAsync(string db, long? allowance, DateTimeOffset? createdAt = null, string environment = ApprovalEnvironment)
+    {
+        await using var context = PostgresContainerFixture.NewContext(db);
+        context.CostApprovals.Add(new CostApproval(environment, new string('a', 64), 1m, false, "[]", createdAt ?? DateTimeOffset.UtcNow.AddMinutes(-5))
+        {
+            MarketQuestionsPerMonth = allowance,
+            ApplicationHelperSubmitsPerMonth = 50,
+        });
+        await context.SaveChangesAsync();
+    }
+
+    private static async Task SeedUseAsync(string db, DateTimeOffset submittedAt, string kind)
+    {
+        await using var context = PostgresContainerFixture.NewContext(db);
+        context.ApplicationHelperSubmits.Add(new ApplicationHelperSubmit(submittedAt, kind));
+        await context.SaveChangesAsync();
+    }
+
+    private static async Task<List<(string Kind, DateTimeOffset At)>> UsesAsync(string db)
+    {
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var rows = await context.ApplicationHelperSubmits.AsNoTracking().OrderBy(s => s.Id).Select(s => new { s.Kind, s.SubmittedAt }).ToListAsync();
+        return rows.Select(r => (r.Kind, r.SubmittedAt)).ToList();
+    }
 
     /// <summary>Seeds a raw offer with a Succeeded extraction, its normalized offer and an embedding of the configured model.</summary>
     private static async Task<SeededOffer> SeedOfferAsync(string db, string title)
@@ -878,11 +947,12 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
         return new SeededOffer(offer.Id, url);
     }
 
-    /// <summary>A question service that throws the cancellation of the token it is given, as an aborted request does.</summary>
-    private sealed class CancelledMarketQuestionService : IMarketQuestionService
+    /// <summary>A question service that cancels the request's token source and throws its cancellation, as an aborted request does.</summary>
+    private sealed class CancelledMarketQuestionService(CancellationTokenSource request) : IMarketQuestionService
     {
-        public Task<MarketAnswer> AskAsync(string question, CancellationToken cancellationToken)
+        public async Task<MarketAnswer> AskAsync(string question, CancellationToken cancellationToken)
         {
+            await request.CancelAsync();
             cancellationToken.ThrowIfCancellationRequested();
             throw new InvalidOperationException("The token was not cancelled.");
         }
@@ -975,7 +1045,8 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
         FakeGoogle google,
         IMarketQuestionService? service = null,
         OtlpTestReceiver? otlp = null,
-        MarketSteps? steps = null) =>
+        MarketSteps? steps = null,
+        CollectingLoggerProvider? logs = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Production");
@@ -984,8 +1055,16 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
             settings["ConnectionStrings:JobRadar"] = connectionString;
             settings[TelemetryTestSettings.OtlpEndpoint] = otlp?.BaseUrl ?? string.Empty;
             settings[TelemetryTestSettings.LlmEmbeddingModel] = EmbeddingModel;
+            settings[CostApprovals.RailwayEnvironmentSetting] = ApprovalEnvironment;
             builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings)));
-            builder.ConfigureLogging(logging => logging.SetMinimumLevel(LogLevel.Information));
+            builder.ConfigureLogging(logging =>
+            {
+                logging.SetMinimumLevel(LogLevel.Information);
+                if (logs is not null)
+                {
+                    logging.AddProvider(logs);
+                }
+            });
             builder.ConfigureTestServices(services =>
             {
                 google.AttachTo(services);
@@ -1001,7 +1080,7 @@ public sealed partial class AskPageTests(PostgresContainerFixture postgres) : IC
                     services.AddKeyedSingleton<IChatClient>(LlmSteps.MarketFilters, steps.Filters);
                     services.AddKeyedSingleton<IChatClient>(LlmSteps.MarketRerank, steps.Rerank);
                     services.AddKeyedSingleton<IChatClient>(LlmSteps.MarketAnswer, steps.Answer);
-                    services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(new ScriptedEmbeddingGenerator(OfferEmbedding.SearchDimensions));
+                    services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(steps.Embeddings);
                 }
             });
         });

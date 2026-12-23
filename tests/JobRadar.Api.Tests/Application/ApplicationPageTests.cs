@@ -459,6 +459,38 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
         Assert.Equal(3, (await SubmitTimesAsync(db)).Count);
     }
 
+    // ---- #300 AC8: only application_helper uses count against the helper allowance --------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task MarketQuestionUsesDoNotCountAgainstTheHelperAllowanceAndASubmitAddsOneApplicationHelperUse()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
+        await SeedMaterialAsync(db);
+        await SeedLanguageAsync(db, "en");
+        await SeedApprovalAsync(db, allowance: 2);
+        await SeedSubmitAsync(db, DateTimeOffset.UtcNow.AddHours(-2), UsageKinds.MarketQuestion);
+        await SeedSubmitAsync(db, DateTimeOffset.UtcNow.AddHours(-1), UsageKinds.MarketQuestion);
+        await SeedSubmitAsync(db, DateTimeOffset.UtcNow.AddHours(-1));
+        using var chat = Answering();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, chat);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var post = await PrepareAsync(browser, offerId, coverLetter: false);
+        var page = await post.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+        Assert.DoesNotContain(AllowanceHeadlineEn, page, StringComparison.Ordinal);
+        Assert.Contains(FitText, Section(page, "fit-title"), StringComparison.Ordinal);
+        Assert.Single(chat.Calls);
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var kinds = await context.ApplicationHelperSubmits.AsNoTracking().OrderBy(s => s.Id).Select(s => s.Kind).ToListAsync();
+        Assert.Equal([UsageKinds.MarketQuestion, UsageKinds.MarketQuestion, UsageKinds.ApplicationHelper, UsageKinds.ApplicationHelper], kinds);
+    }
+
     [Theory]
     [Trait("Category", "Integration")]
     [InlineData("none")]
@@ -604,7 +636,7 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
         Assert.Contains(logs.Entries, e => e.Message == "application helper refused: no_approval");
         Assert.Empty(chat.Calls);
         Assert.Empty(await SubmitTimesAsync(db));
-        Assert.Equal(["id", "submitted_at"], await SubmitColumnsAsync(db));
+        Assert.Equal(["id", "submitted_at", "kind"], await SubmitColumnsAsync(db));
         Assert.DoesNotContain(logs.Entries, e => e.AllText().Any(t => t.Contains(canary.Value, StringComparison.Ordinal)));
         Assert.DoesNotContain(spans.Spans, s => SpanText(s.Activity).Any(t => t.Contains(canary.Value, StringComparison.Ordinal)));
     }
@@ -620,10 +652,10 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
         await context.SaveChangesAsync();
     }
 
-    private static async Task SeedSubmitAsync(string db, DateTimeOffset submittedAt)
+    private static async Task SeedSubmitAsync(string db, DateTimeOffset submittedAt, string kind = UsageKinds.ApplicationHelper)
     {
         await using var context = PostgresContainerFixture.NewContext(db);
-        context.ApplicationHelperSubmits.Add(new ApplicationHelperSubmit(submittedAt));
+        context.ApplicationHelperSubmits.Add(new ApplicationHelperSubmit(submittedAt, kind));
         await context.SaveChangesAsync();
     }
 

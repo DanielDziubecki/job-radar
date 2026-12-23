@@ -368,12 +368,18 @@ What it needs, all as worker variables in Railway:
   and `__MaxOutputTokens` for each of the four. The four models, their limits and the volume join the hash only while
   the volume is set; the embedding model is already in it. Without the volume, market models and limits change
   neither the projection nor the hash.
+  On each valid POST of `/ask` the api takes the question allowance of the newest unexpired approval of its
+  environment that has one and counts the `market_question` rows of `application_helper_submits` in the last 31 days
+  (helper submits don't count). With no such approval, or the allowance used up, it sends no chat or embedding request
+  and shows "Market questions are not approved" or "The monthly question limit is reached". Otherwise it records the
+  question before the first call, so a failed or timed-out question still counts. After deploying this change /ask
+  stays closed until `cost-project` records an approval with the volume set.
 - **Source-filter calls.** A set `CostProjection__Volumes__SourceFilterCallsPerMonth` (1 through 10,000,000) adds a
   `source-filter` step and records the monthly call allowance (`cost_approvals.source_filter_calls_per_month`). One
   call is one model call on the source-filter step: a Check filter on `/sources`, a sentence check on `/filters`, or
   one per-board call (once per source a shared filter is applied to). Each is priced at the full
   `Llm__Limits__SourceFilter__*` limits at `Llm__Steps__SourceFilter__Model`, never retried; the model, both limits and
-  the volume join the hash only while the volume is set. Nothing enforces either allowance yet (#300, #301).
+  the volume join the hash only while the volume is set. Nothing enforces this allowance yet (#301).
 - **Board setup.** Always on: a `board-setup` step prices `CostProjection__Volumes__BoardSetupsPerMonth` setups a
   month (default 4 when unset; 0 is allowed and lists the step at 0; `invalid_volume` when blank, malformed, negative
   or above 10,000,000), each at its full caps: `Llm__Limits__BoardSetup__MaxCalls` requests (default 30, a whole

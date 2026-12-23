@@ -60,16 +60,13 @@ public sealed partial class IndexModel(
     ILogger<IndexModel> logger) : PageModel
 {
     /// <summary>The refusal reason when no unexpired approval of this environment has a helper allowance.</summary>
-    public const string NoApprovalReason = "no_approval";
+    public const string NoApprovalReason = UsageAllowance.NoApprovalReason;
 
     /// <summary>The refusal reason when the submits of the last 31 days reached the allowance.</summary>
-    public const string AllowanceUsedUpReason = "allowance_used_up";
+    public const string AllowanceUsedUpReason = UsageAllowance.AllowanceUsedUpReason;
 
     /// <summary>The window the submits are counted in.</summary>
-    public static readonly TimeSpan AllowanceWindow = TimeSpan.FromDays(CostProjection.DaysPerMonth);
-
-    /// <summary>The advisory lock that serializes the count and the insert of a submit.</summary>
-    private const long SubmitLockKey = 7302551840718442031;
+    public static readonly TimeSpan AllowanceWindow = UsageAllowance.Window;
 
     /// <summary>What the page shows.</summary>
     public ApplicationPageState State { get; private set; }
@@ -195,31 +192,17 @@ public sealed partial class IndexModel(
             .ToList();
 
     /// <summary>
-    /// Under the submit lock: the newest unexpired approval of this environment with a helper allowance, and the submits
-    /// of the last 31 days. Returns the refusal reason, or null after committing one submit row.
+    /// The shared usage check (<see cref="UsageAllowance"/>) for the application_helper kind: the refusal reason, or
+    /// null after committing one submit row.
     /// </summary>
-    private async Task<string?> CountSubmitAsync(CancellationToken cancellationToken)
-    {
-        var environment = CostApprovals.EnvironmentOf(configuration, hostEnvironment.EnvironmentName);
-        var now = timeProvider.GetUtcNow().ToUniversalTime();
-        var since = now - AllowanceWindow;
-        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
-        await context.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({SubmitLockKey})", cancellationToken);
-        if (await CostApprovals.FindApplicationHelperAllowanceAsync(context, environment, now, cancellationToken) is not { } allowance)
-        {
-            return NoApprovalReason;
-        }
-
-        var used = await context.ApplicationHelperSubmits.LongCountAsync(s => s.SubmittedAt > since, cancellationToken);
-        if (used >= allowance)
-        {
-            return AllowanceUsedUpReason;
-        }
-
-        await context.Database.ExecuteSqlAsync($"INSERT INTO application_helper_submits (submitted_at) VALUES ({now})", cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        return null;
-    }
+    private Task<string?> CountSubmitAsync(CancellationToken cancellationToken) =>
+        UsageAllowance.TryTakeAsync(
+            context,
+            UsageKinds.ApplicationHelper,
+            CostApprovals.EnvironmentOf(configuration, hostEnvironment.EnvironmentName),
+            timeProvider.GetUtcNow(),
+            CostApprovals.FindApplicationHelperAllowanceAsync,
+            cancellationToken);
 
     private async Task<bool> LoadOfferAsync(long id, CancellationToken cancellationToken)
     {
