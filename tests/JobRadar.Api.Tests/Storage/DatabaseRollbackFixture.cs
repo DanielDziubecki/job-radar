@@ -187,7 +187,7 @@ public sealed class DatabaseRollbackFixture : IAsyncLifetime
         INSERT INTO app_settings (id, language, updated_at) VALUES (1, 'en', now());
         INSERT INTO source_filters (name, sentence, criteria, created_at, updated_at) VALUES ('Filter 1', E'Zdalnie\tB2B', '{"criteria": [{"id": "c1", "kind": "Contract", "description": "B2B"}]}', now(), now());
         UPDATE offer_sources SET filter_id = (SELECT min(id) FROM source_filters);
-        INSERT INTO application_helper_submits (submitted_at) VALUES (now());
+        INSERT INTO application_helper_submits (submitted_at, kind) VALUES (now(), 'market_question');
         UPDATE pipeline_scheduler SET paused = true, last_run_started_at = now()
         """;
 }

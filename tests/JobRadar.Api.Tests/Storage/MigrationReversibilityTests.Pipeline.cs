@@ -338,7 +338,7 @@ public sealed partial class MigrationReversibilityTests
         await MigrateToAsync(connectionString, "AddMarketAndSourceFilterAllowances");
 
         Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(27, await HistoryCountAsync(connectionString));
         var schemaAfter = await SchemaColumnsAsync(connectionString);
         Assert.Equal(schemaBefore, schemaAfter.Where(c => !MarketAndSourceFilterColumns.Contains(c)).ToList());
         Assert.Equal(MarketAndSourceFilterColumns.Order(StringComparer.Ordinal), schemaAfter.Except(schemaBefore).Order(StringComparer.Ordinal));
@@ -355,7 +355,7 @@ public sealed partial class MigrationReversibilityTests
 
         await MigrateToAsync(connectionString, "AddMarketAndSourceFilterAllowances");
 
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(27, await HistoryCountAsync(connectionString));
         Assert.Equal(schemaAfter, await SchemaColumnsAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryRowWithoutMarketAndSourceFilterAllowancesAsync(connectionString));
         Assert.Equal(["null null"], await RowsAsync(connectionString, AllowancesQuery));
@@ -370,6 +370,75 @@ public sealed partial class MigrationReversibilityTests
             + "AND table_name <> '__EFMigrationsHistory' ORDER BY table_name");
         Assert.Equal(LatestTables, tables);
         var queries = tables.Select(t => $"SELECT '{t} ' || (to_jsonb(x) - 'market_questions_per_month' - 'source_filter_calls_per_month')::text FROM {t} x");
+        var rows = await RowsAsync(connectionString, string.Join(" UNION ALL ", queries) + " ORDER BY 1");
+        Assert.True(rows.Count > tables.Count, "every table has a seeded row");
+        return rows;
+    }
+
+    // ---- #300: AddUsageKind adds and drops only application_helper_submits.kind ------------------------------------
+
+    private const string UsageKindColumn = "application_helper_submits.kind text NO 'application_helper'::text";
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddUsageKindDropsOnlyTheKindColumnAndExistingUsesBecomeApplicationHelperUses()
+    {
+        // Seed the predecessor (AddMarketAndSourceFilterAllowances) before Up so the snapshot also exposes any change Up made itself.
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddMarketAndSourceFilterAllowances");
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(27, await HistoryCountAsync(connectionString));
+        await SeedEveryTableBeforeSourceFiltersAsync(connectionString);
+        await InsertSourceAsync(connectionString, "JJ remote", "src-aaaaaaaaaaa1", "JustJoinIt", SameSentence, """{"criteria": []}""");
+        await ExecuteAsync(connectionString,
+            """INSERT INTO source_filters (name, sentence, criteria, created_at, updated_at) VALUES ('Filter 1', 'Remote', '{"criteria": []}', now(), now());""");
+        await ExecuteAsync(connectionString, "UPDATE offer_sources SET filter_id = (SELECT min(id) FROM source_filters);");
+        await ExecuteAsync(connectionString,
+            "UPDATE cost_approvals SET application_helper_submits_per_month = 40, market_questions_per_month = 30, source_filter_calls_per_month = 70;");
+        await ExecuteAsync(connectionString, "INSERT INTO application_helper_submits (submitted_at) VALUES (now()), (now() - interval '2 days');");
+        await ExecuteAsync(connectionString,
+            "INSERT INTO cv_tailoring_attempts (offer_id, upload_id, attempt, reserved_at) VALUES (1, '00000000-0000-0000-0000-000000000001', 1, now());");
+        var rowsBefore = await EveryRowWithoutUsageKindAsync(connectionString);
+        var schemaBefore = await SchemaColumnsAsync(connectionString);
+
+        await MigrateToAsync(connectionString, "AddUsageKind");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        var schemaAfter = await SchemaColumnsAsync(connectionString);
+        Assert.Equal(schemaBefore, schemaAfter.Where(c => c != UsageKindColumn).ToList());
+        Assert.Equal([UsageKindColumn], schemaAfter.Except(schemaBefore));
+        Assert.Equal(rowsBefore, await EveryRowWithoutUsageKindAsync(connectionString));
+        Assert.Equal(["application_helper", "application_helper"], await RowsAsync(connectionString, "SELECT kind FROM application_helper_submits ORDER BY id"));
+        await ExecuteAsync(connectionString, "INSERT INTO application_helper_submits (submitted_at, kind) VALUES (now(), 'market_question');");
+
+        await MigrateToAsync(connectionString, "AddMarketAndSourceFilterAllowances");
+
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(27, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(3, (await RowsAsync(connectionString, "SELECT id::text FROM application_helper_submits")).Count);
+        await ExecuteAsync(connectionString, "DELETE FROM application_helper_submits WHERE id = (SELECT max(id) FROM application_helper_submits);");
+        Assert.Equal(rowsBefore, await EveryRowWithoutUsageKindAsync(connectionString));
+
+        await MigrateToAsync(connectionString, "AddUsageKind");
+
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaAfter, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowWithoutUsageKindAsync(connectionString));
+        Assert.Equal(["application_helper", "application_helper"], await RowsAsync(connectionString, "SELECT kind FROM application_helper_submits ORDER BY id"));
+    }
+
+    /// <summary>Every column of every row of every table, minus application_helper_submits.kind.</summary>
+    private static async Task<List<string>> EveryRowWithoutUsageKindAsync(string connectionString)
+    {
+        var tables = await RowsAsync(
+            connectionString,
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' "
+            + "AND table_name <> '__EFMigrationsHistory' ORDER BY table_name");
+        Assert.Equal(LatestTables, tables);
+        var queries = tables.Select(t => t == "application_helper_submits"
+            ? $"SELECT '{t} ' || (to_jsonb(x) - 'kind')::text FROM {t} x"
+            : $"SELECT '{t} ' || to_jsonb(x)::text FROM {t} x");
         var rows = await RowsAsync(connectionString, string.Join(" UNION ALL ", queries) + " ORDER BY 1");
         Assert.True(rows.Count > tables.Count, "every table has a seeded row");
         return rows;
