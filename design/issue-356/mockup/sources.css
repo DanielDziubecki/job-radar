@@ -1,0 +1,165 @@
+/* /sources (#356): the source list with the two run-now failure reasons. Tokens only.
+   Everything above "New in #356" is the approved list style already in src/JobRadar.Api/Styles/sources.css, unchanged. */
+
+.board { margin-top: var(--space-xxl); }
+.board-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  margin: 0 0 var(--space-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  font-weight: var(--font-weight-regular);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+.board-head::after { content: ""; flex: 1; height: var(--space-hair); background: var(--color-line); }
+.board-head strong { color: var(--color-ink); font-weight: var(--font-weight-medium); }
+
+.source-list { list-style: none; margin: 0; padding: 0; }
+.source {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-sm) var(--space-md);
+  padding: var(--space-lg) 0;
+  border-bottom: var(--space-hair) solid var(--color-line);
+}
+
+.source-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
+.kind-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-hair) var(--space-sm);
+  border: var(--space-hair) solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-ink-soft);
+}
+.kind-tag svg { width: var(--space-md); height: var(--space-md); color: var(--color-muted); }
+
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+.state-on { color: var(--color-accent); }
+
+.source-name {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-family: var(--font-serif);
+  font-weight: var(--font-weight-regular);
+  font-size: var(--font-size-lead);
+  line-height: var(--line-height-tight);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.filter-quote {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding-left: var(--space-md);
+  border-left: var(--space-xs) solid var(--color-line-strong);
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-body);
+  color: var(--color-ink-soft);
+  overflow-wrap: anywhere;
+}
+.filter-none { grid-column: 1 / -1; margin: 0; font-size: var(--font-size-small); color: var(--color-muted); }
+
+.chips { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-sm); margin: 0; padding: 0; list-style: none; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-hair) var(--space-sm);
+  border-radius: var(--radius-pill);
+  border: var(--space-hair) solid var(--color-line-strong);
+  font-size: var(--font-size-small);
+  color: var(--color-ink);
+}
+.chip::before { content: ""; width: var(--space-xs); height: var(--space-xs); border-radius: var(--radius-pill); background: var(--color-accent); }
+
+.source .fetch {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-md);
+  margin: var(--space-sm) 0 0;
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-sm);
+  border: var(--space-hair) solid var(--color-line);
+  background: var(--color-field);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  color: var(--color-ink-soft);
+}
+.fetch-label { display: inline-flex; align-items: center; gap: var(--space-sm); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-ink); }
+.fetch strong { color: var(--color-ink); font-weight: var(--font-weight-medium); }
+.fetch-ok .fetch-label { color: var(--color-accent-strong); }
+.source .fetch-failed { border-color: var(--color-stop-soft); background: var(--color-stop-soft); }
+.fetch-failed .fetch-label { color: var(--color-stop); }
+.fetch-code { padding: 0 var(--space-xs); border-radius: var(--radius-sm); background: var(--color-paper); color: var(--color-ink); overflow-wrap: anywhere; }
+.source .fetch time, .source .fetch > span { white-space: nowrap; }
+
+.source-actions { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: var(--space-sm); }
+.source-actions form { margin: 0; }
+.link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-sm);
+  border: var(--space-hair) solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-ink-soft);
+  text-decoration: none;
+  cursor: pointer;
+}
+.link-btn svg { width: var(--space-md); height: var(--space-md); }
+.link-btn:hover { color: var(--color-ink); border-color: var(--color-line-strong); }
+.link-delete:hover { color: var(--color-stop); border-color: var(--color-stop-soft); background: var(--color-stop-soft); }
+
+/* ---------- New in #356: why a run-now failed ----------
+   The strip stays the ordinary .fetch-failed one (label, time, count, code). Only for run_now_timeout and
+   run_now_failed, one plain sentence follows on its own line: a hairline above it, sans instead of mono, so it
+   reads as an explanation rather than another data field. A small clock or bolt glyph tells the two apart. */
+.source .fetch .fetch-note {
+  flex-basis: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-sm);
+  margin: var(--space-xs) 0 0;
+  padding-top: var(--space-sm);
+  border-top: var(--space-hair) solid var(--color-stop-soft);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-body);
+  color: var(--color-ink);
+  white-space: normal;
+}
+.fetch-note svg { flex: none; width: var(--space-md); height: var(--space-md); margin-top: var(--space-xs); color: var(--color-stop); }
+
+@media (max-width: 720px) {
+  .board { margin-top: var(--space-xl); }
+  .source { grid-template-columns: minmax(0, 1fr); }
+  .source-actions { grid-column: 1; grid-row: auto; margin-left: calc(-1 * var(--space-sm)); }
+}
