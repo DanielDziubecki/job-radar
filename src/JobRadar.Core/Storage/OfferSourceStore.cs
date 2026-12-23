@@ -23,12 +23,16 @@ public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archi
     /// source needs a valid read plan (kept in its canonical JSON form), every other kind none. Throws an
     /// <see cref="ArgumentException"/> naming <c>readPlan</c> and inserts nothing otherwise.
     /// </summary>
-    public async Task<OfferSource> AddAsync(string displayName, string kind, string url, string? filter, string? criteria, string? readPlan, bool enabled, CancellationToken cancellationToken)
+    public Task<OfferSource> AddAsync(string displayName, string kind, string url, string? filter, string? criteria, string? readPlan, bool enabled, CancellationToken cancellationToken) =>
+        AddAsync(displayName, kind, url, filter, criteria, readPlan, filterId: null, enabled, cancellationToken);
+
+    /// <summary>Like the overload with a read plan, and the source uses the saved filter <paramref name="filterId"/> (null for none).</summary>
+    public async Task<OfferSource> AddAsync(string displayName, string kind, string url, string? filter, string? criteria, string? readPlan, long? filterId, bool enabled, CancellationToken cancellationToken)
     {
         OfferSource.ValidateSettings(displayName, kind, url);
         OfferSource.ValidateJson(criteria, nameof(criteria));
         OfferSource.CanonicalReadPlan(kind, readPlan);
-        var source = new OfferSource(displayName, await FreshArchiveKeyAsync(cancellationToken).ConfigureAwait(false), kind, url, filter, enabled, DateTimeOffset.UtcNow, criteria, readPlan);
+        var source = new OfferSource(displayName, await FreshArchiveKeyAsync(cancellationToken).ConfigureAwait(false), kind, url, filter, enabled, DateTimeOffset.UtcNow, criteria, readPlan, filterId);
         context.OfferSources.Add(source);
         await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         return source;
@@ -41,7 +45,7 @@ public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archi
     /// The stored criteria and read plan are kept.
     /// </summary>
     public Task<bool> EditAsync(long id, string displayName, string kind, string url, string? filter, bool enabled, CancellationToken cancellationToken) =>
-        EditAsync(id, displayName, kind, url, filter, keepCriteria: true, criteria: null, keepReadPlan: true, readPlan: null, enabled, cancellationToken);
+        EditAsync(id, displayName, kind, url, filter, keepCriteria: true, criteria: null, keepReadPlan: true, readPlan: null, keepFilterId: true, filterId: null, enabled, cancellationToken);
 
     /// <summary>
     /// Like the overload without criteria, but also saves <paramref name="criteria"/> (null or JSON text). A change of
@@ -49,7 +53,7 @@ public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archi
     /// A pending run request is kept either way. The stored read plan is kept.
     /// </summary>
     public Task<bool> EditAsync(long id, string displayName, string kind, string url, string? filter, string? criteria, bool enabled, CancellationToken cancellationToken) =>
-        EditAsync(id, displayName, kind, url, filter, keepCriteria: false, criteria, keepReadPlan: true, readPlan: null, enabled, cancellationToken);
+        EditAsync(id, displayName, kind, url, filter, keepCriteria: false, criteria, keepReadPlan: true, readPlan: null, keepFilterId: true, filterId: null, enabled, cancellationToken);
 
     /// <summary>
     /// Like the overload with criteria, but also saves <paramref name="readPlan"/>: a <see cref="OfferSource.BoardKind"/>
@@ -58,10 +62,19 @@ public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archi
     /// fresh archive key and the fetch status reset. The same plan with its keys in another order changes nothing.
     /// </summary>
     public Task<bool> EditAsync(long id, string displayName, string kind, string url, string? filter, string? criteria, string? readPlan, bool enabled, CancellationToken cancellationToken) =>
-        EditAsync(id, displayName, kind, url, filter, keepCriteria: false, criteria, keepReadPlan: false, readPlan, enabled, cancellationToken);
+        EditAsync(id, displayName, kind, url, filter, keepCriteria: false, criteria, keepReadPlan: false, readPlan, keepFilterId: true, filterId: null, enabled, cancellationToken);
+
+    /// <summary>
+    /// Like the overload with a read plan, but also points the source at the saved filter <paramref name="filterId"/>
+    /// (null for none). A change of the filter id alone is not a replace: the archive key and fetch status stay. The
+    /// overloads without it keep the stored filter id.
+    /// </summary>
+    public Task<bool> EditAsync(long id, string displayName, string kind, string url, string? filter, string? criteria, string? readPlan, long? filterId, bool enabled, CancellationToken cancellationToken) =>
+        EditAsync(id, displayName, kind, url, filter, keepCriteria: false, criteria, keepReadPlan: false, readPlan, keepFilterId: false, filterId, enabled, cancellationToken);
 
     private async Task<bool> EditAsync(
-        long id, string displayName, string kind, string url, string? filter, bool keepCriteria, string? criteria, bool keepReadPlan, string? readPlan, bool enabled, CancellationToken cancellationToken)
+        long id, string displayName, string kind, string url, string? filter, bool keepCriteria, string? criteria, bool keepReadPlan, string? readPlan,
+        bool keepFilterId, long? filterId, bool enabled, CancellationToken cancellationToken)
     {
         OfferSource.ValidateSettings(displayName, kind, url);
         OfferSource.ValidateJson(criteria, nameof(criteria));
@@ -87,6 +100,11 @@ public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archi
         var now = DateTimeOffset.UtcNow;
         source.Rename(displayName, now);
         source.SetEnabled(enabled, now);
+        if (!keepFilterId)
+        {
+            source.UseFilter(filterId, now);
+        }
+
         var replaced = !string.Equals(source.Kind, OfferSource.CanonicalKind(kind), StringComparison.Ordinal)
             || !string.Equals(source.Url, url, StringComparison.Ordinal)
             || !string.Equals(source.Filter, filter, StringComparison.Ordinal)

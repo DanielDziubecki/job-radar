@@ -970,4 +970,85 @@ public sealed class OfferSourceStorageTests(PostgresContainerFixture postgres) :
         Assert.Null(row.FailureReason);
         Assert.True(SameJson(PlanA, row.ReadPlan));
     }
+
+    /// <summary>#293: a saved filter's id for the filter_id overloads.</summary>
+    private static async Task<long> SeedSavedFilterAsync(OfferDbContext context, string name) =>
+        (await new SourceFilterStore(context).AddAsync(name, "remote ok", """{"criteria":[{"id":"c1","kind":"Skill","description":".NET"}]}""", CancellationToken.None)).Id;
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AddingAndEditingWithAFilterIdStoresItAndAFilterIdChangeAloneKeepsTheKeyAndStatus()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        long id;
+        long filterA;
+        long filterB;
+        string key;
+        var runAt = new DateTimeOffset(2026, 12, 26, 9, 0, 0, TimeSpan.Zero);
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            filterA = await SeedSavedFilterAsync(context, "A");
+            filterB = await SeedSavedFilterAsync(context, "B");
+            var store = new OfferSourceStore(context);
+            var added = await store.AddAsync("Board", OfferSource.JustJoinItKind, "https://example.test/api", "remote ok", CriteriaA, null, filterA, enabled: true, CancellationToken.None);
+            (id, key) = (added.Id, added.ArchiveKey);
+            await store.RecordFetchResultAsync(key, new OfferSourceFetchResult(runAt, OfferSourceFetchStatus.Succeeded, 4, null), CancellationToken.None);
+        }
+
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            Assert.Equal(filterA, (await new OfferSourceStore(fresh).FindAsync(id, CancellationToken.None))!.FilterId);
+        }
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            Assert.True(await new OfferSourceStore(context).EditAsync(id, "Board", OfferSource.JustJoinItKind, "https://example.test/api", "remote ok", CriteriaA, null, filterB, enabled: true, CancellationToken.None));
+        }
+
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var row = Assert.Single(await new OfferSourceStore(fresh).ListAsync(CancellationToken.None));
+            Assert.Equal((filterB, key, (DateTimeOffset?)runAt), (row.FilterId, row.ArchiveKey, row.LastRunAt));
+        }
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            Assert.True(await new OfferSourceStore(context).EditAsync(id, "Board", OfferSource.JustJoinItKind, "https://example.test/api", "remote ok", CriteriaB, null, null, enabled: true, CancellationToken.None));
+        }
+
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var row = Assert.Single(await new OfferSourceStore(fresh).ListAsync(CancellationToken.None));
+            Assert.Null(row.FilterId);
+            Assert.NotEqual(key, row.ArchiveKey);
+            Assert.Null(row.LastRunAt);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task TheEditOverloadsWithoutAFilterIdKeepTheStoredFilterId()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        long id;
+        long filter;
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            filter = await SeedSavedFilterAsync(context, "A");
+            id = (await new OfferSourceStore(context).AddAsync("Board", OfferSource.JustJoinItKind, "https://example.test/api", "remote ok", CriteriaA, null, filter, enabled: true, CancellationToken.None)).Id;
+        }
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var store = new OfferSourceStore(context);
+            Assert.True(await store.EditAsync(id, "Renamed", OfferSource.JustJoinItKind, "https://example.test/api", "remote ok", enabled: false, CancellationToken.None));
+            Assert.True(await store.EditAsync(id, "Renamed", OfferSource.JustJoinItKind, "https://example.test/api", "remote ok", CriteriaB, enabled: false, CancellationToken.None));
+            Assert.True(await store.EditAsync(id, "Renamed", OfferSource.JustJoinItKind, "https://example.test/api", "other", CriteriaA, null, enabled: true, CancellationToken.None));
+        }
+
+        await using (var fresh = PostgresContainerFixture.NewContext(connectionString))
+        {
+            Assert.Equal(filter, Assert.Single(await new OfferSourceStore(fresh).ListAsync(CancellationToken.None)).FilterId);
+        }
+    }
 }
