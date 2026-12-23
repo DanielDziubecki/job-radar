@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Title" xml:space="preserve"><value>Filtry</value></data>
+  <data name="TitleRejected" xml:space="preserve"><value>Nic nie zapisano · Filtry</value></data>
+  <data name="TitleRefused" xml:space="preserve"><value>Nie usunięto · Filtry</value></data>
+  <data name="TitleRenaming" xml:space="preserve"><value>Zmiana nazwy filtra</value></data>
+  <data name="FiltersLabel" xml:space="preserve"><value>Filtry</value></data>
+  <data name="EyebrowRejected" xml:space="preserve"><value>nic nie zapisano</value></data>
+  <data name="EyebrowRefused" xml:space="preserve"><value>nie usunięto</value></data>
+  <data name="EyebrowRenaming" xml:space="preserve"><value>zmiana nazwy</value></data>
+  <data name="EyebrowEmpty" xml:space="preserve"><value>brak zapisanych</value></data>
+  <data name="EyebrowCounts" xml:space="preserve"><value>{0} zapisane · {1} w użyciu</value></data>
+  <data name="Headline" xml:space="preserve"><value>Jedno zdanie, &lt;em&gt;wiele źródeł.&lt;/em&gt;</value></data>
+  <data name="Lead" xml:space="preserve"><value>Każdy zapisany filtr i źródła, które go używają. Nowe filtry tworzysz na stronie &lt;a href="/sources"&gt;Źródła&lt;/a&gt;.</value></data>
+  <data name="NoticeRenamed" xml:space="preserve"><value>&lt;strong&gt;Zapisano nazwę.&lt;/strong&gt; Zdanie, kryteria i źródła zostają takie, jak były.</value></data>
+  <data name="NoticeRemoved" xml:space="preserve"><value>&lt;strong&gt;Usunięto filtr.&lt;/strong&gt; Żadne źródło go nie używało, więc nic więcej się nie zmieniło.</value></data>
+  <data name="NoticeRejected" xml:space="preserve"><value>&lt;strong&gt;Nic nie zapisano.&lt;/strong&gt; Filtr ma nadal swoją dotychczasową nazwę.</value></data>
+  <data name="RefusedTitle" xml:space="preserve"><value>Nie usunięto filtra „{0}”.</value></data>
+  <data name="RefusedUsedBy_Zero" xml:space="preserve"><value>Nie używa go żadne źródło:</value></data>
+  <data name="RefusedUsedBy_One" xml:space="preserve"><value>Używa go {0} źródło:</value></data>
+  <data name="RefusedUsedBy_Few" xml:space="preserve"><value>Używają go {0} źródła:</value></data>
+  <data name="RefusedUsedBy_Many" xml:space="preserve"><value>Używa go {0} źródeł:</value></data>
+  <data name="RefusedThen" xml:space="preserve"><value>Przypisz tym źródłom inny filtr na stronie &lt;a href="/sources"&gt;Źródła&lt;/a&gt;, a potem usuń ten.</value></data>
+  <data name="EmptyTitle" xml:space="preserve"><value>Nie masz jeszcze zapisanych filtrów.</value></data>
+  <data name="EmptyText" xml:space="preserve"><value>Filtr powstaje na stronie Źródła: opisz zdaniem, czego szukasz, potwierdź kryteria, a zapisze się do ponownego użycia.</value></data>
+  <data name="EmptyAction" xml:space="preserve"><value>Przejdź do źródeł</value></data>
+  <data name="BoardTitle" xml:space="preserve"><value>Twoje filtry</value></data>
+  <data name="StateUnused" xml:space="preserve"><value>Nieużywany</value></data>
+  <data name="StateSources_Zero" xml:space="preserve"><value>{0} źródeł</value></data>
+  <data name="StateSources_One" xml:space="preserve"><value>{0} źródło</value></data>
+  <data name="StateSources_Few" xml:space="preserve"><value>{0} źródła</value></data>
+  <data name="StateSources_Many" xml:space="preserve"><value>{0} źródeł</value></data>
+  <data name="StateInUse_Zero" xml:space="preserve"><value>W użyciu · {0} źródeł</value></data>
+  <data name="StateInUse_One" xml:space="preserve"><value>W użyciu · {0} źródło</value></data>
+  <data name="StateInUse_Few" xml:space="preserve"><value>W użyciu · {0} źródła</value></data>
+  <data name="StateInUse_Many" xml:space="preserve"><value>W użyciu · {0} źródeł</value></data>
+  <data name="RenameLabel" xml:space="preserve"><value>Nazwa filtra</value></data>
+  <data name="RenameHint" xml:space="preserve"><value>Zmienia się tylko nazwa. Zdanie, kryteria i źródła zostają bez zmian.</value></data>
+  <data name="RenameLimit" xml:space="preserve"><value>najwyżej &lt;strong&gt;{0}&lt;/strong&gt; znaków</value></data>
+  <data name="RenameSave" xml:space="preserve"><value>Zapisz nazwę</value></data>
+  <data name="RenameCancel" xml:space="preserve"><value>Anuluj</value></data>
+  <data name="CriteriaLabel" xml:space="preserve"><value>Potwierdzone kryteria</value></data>
+  <data name="UsedBy" xml:space="preserve"><value>Używają</value></data>
+  <data name="UsedByNone" xml:space="preserve"><value>Żadne źródło nie używa tego filtra.</value></data>
+  <data name="Rename" xml:space="preserve"><value>Zmień nazwę</value></data>
+  <data name="RenameAria" xml:space="preserve"><value>Zmień nazwę filtra: {0}</value></data>
+  <data name="Remove" xml:space="preserve"><value>Usuń</value></data>
+  <data name="RemoveAria" xml:space="preserve"><value>Usuń filtr: {0}</value></data>
+  <data name="UsageTitle" xml:space="preserve"><value>Jak działa filtr</value></data>
+  <data name="UsageFilterTerm" xml:space="preserve"><value>Filtr</value></data>
+  <data name="UsageFilter" xml:space="preserve"><value>Twoje zdanie i potwierdzone z niego kryteria, zapisane raz i wspólne dla wielu źródeł.</value></data>
+  <data name="UsageRenameTerm" xml:space="preserve"><value>Zmiana nazwy</value></data>
+  <data name="UsageRename" xml:space="preserve"><value>Zmienia &lt;strong&gt;tylko nazwę&lt;/strong&gt;. Zdanie, kryteria i źródła zostają takie, jak były.</value></data>
+  <data name="UsageRemoveTerm" xml:space="preserve"><value>Usuwanie</value></data>
+  <data name="UsageRemove" xml:space="preserve"><value>Usunąć można tylko filtr, którego nie używa żadne źródło.</value></data>
+  <data name="UsageNewTerm" xml:space="preserve"><value>Nowy filtr</value></data>
+  <data name="UsageNew" xml:space="preserve"><value>Powstaje na stronie &lt;a href="/sources"&gt;Źródła&lt;/a&gt;, gdy opisujesz źródło zdaniem.</value></data>
+</root>
