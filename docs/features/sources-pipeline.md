@@ -29,7 +29,7 @@ manages the sources on `/sources`: a website (justjoin.it, No Fluff Jobs, or a j
 | Configured sources (`Ingestion:Sources`) | read | **not read** | read; only `Fixture` is accepted |
 | Offers judged, extracted, ranked; digest | every due one; published | only the source's own; none (preview) | every due one; per flags |
 | Scheduler paused | skipped | request ends Failed, `scheduler_paused` | runs anyway |
-| Another run in progress | waits for the lock, no time limit | the same | the same |
+| Another run in progress; time limit | waits for the lock, no time limit | the same; after the lock the pipeline gets `Pipeline:RunNow:Timeout` (10 min), then Failed, `run_now_timeout`; a throw: Failed, `run_now_failed`; shutdown keeps the request | the same |
 
 ## How to verify
 - `SourcesRoundTripTests` goes from an RSS source seeded through `OfferSourceStore` to an archived offer and the result shown on `/sources` on reload. `UnseenBoardsEndToEndTests` goes from a typed board address (three invented boards: JSON API, feed, HTML with offer pages, one `LoopbackHttpServer` answering by `Host`) through the real setup, test read and confirm to the scheduled run's archive; both hosts need `StrictHostResolver` and `RecordingConnector`, and the worker's fake clock must keep advancing (the fetcher paces on it). `SourcesPageTests` covers the form with a keyed fake `source-filter` chat client; the pending-run list refresh

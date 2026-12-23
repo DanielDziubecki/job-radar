@@ -157,6 +157,24 @@
   background: var(--color-accent);
 }
 
+/* #356: why a run-now failed (run_now_timeout, run_now_failed): one plain sentence on its own line under the strip. */
+.source .fetch .fetch-note {
+  flex-basis: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-sm);
+  margin: var(--space-xs) 0 0;
+  padding-top: var(--space-sm);
+  border-top: var(--space-hair) solid var(--color-stop-soft);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-body);
+  color: var(--color-ink);
+  white-space: normal;
+}
+
+.fetch-note svg { flex: none; width: var(--space-md); height: var(--space-md); margin-top: var(--space-xs); color: var(--color-stop); }
+
 /* #267: a board that can't be read any more. A solid stop edge and bar, no offer count; .fetch-redo is M1-T7's link. */
 .source-unreadable::before {
   content: "";

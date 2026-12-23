@@ -554,6 +554,48 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         Assert.DoesNotContain("Can't be read any more", tooLarge, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task RunNowTimeoutAndRunNowFailedRowsExplainTheReasonWhileASourceFailedRowRendersAsToday()
+    {
+        var db = await EnglishDatabaseAsync();
+        var at = new DateTimeOffset(2031, 1, 2, 3, 4, 0, TimeSpan.Zero);
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            var store = new OfferSourceStore(context);
+            var timedOut = await store.AddAsync("Fictional timed-out feed", OfferSource.RssKind, FeedUrl, null, true, default);
+            var crashed = await store.AddAsync("Fictional crashed feed", OfferSource.RssKind, "https://feeds.example.test/crashed.xml", null, true, default);
+            var failed = await store.AddAsync("Fictional failed feed", OfferSource.RssKind, "https://feeds.example.test/failed.xml", null, true, default);
+            await store.RecordFetchResultAsync(timedOut.ArchiveKey, new(at, OfferSourceFetchStatus.Failed, 0, "run_now_timeout"), default);
+            await store.RecordFetchResultAsync(crashed.ArchiveKey, new(at, OfferSourceFetchStatus.Failed, 0, "run_now_failed"), default);
+            await store.RecordFetchResultAsync(failed.ArchiveKey, new(at, OfferSourceFetchStatus.Failed, 0, "source_failed"), default);
+        }
+
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = await SignInAsync(factory, google);
+        using var response = await browser.GetAsync("/sources");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = await response.Content.ReadAsStringAsync();
+
+        const string timeoutSentence = "The run took longer than the run-now time limit and was stopped. Ask for a new run to try again.";
+        const string failedSentence = "The run stopped on an unexpected error before it finished. Ask for a new run to try again.";
+        var timeout = WebUtility.HtmlDecode(SourceRow(page, "Fictional timed-out feed"));
+        Assert.Contains("Last fetch failed", timeout, StringComparison.Ordinal);
+        Assert.Contains("<code class=\"fetch-code\">run_now_timeout</code>", timeout, StringComparison.Ordinal);
+        Assert.Contains(timeoutSentence, timeout, StringComparison.Ordinal);
+        Assert.DoesNotContain(failedSentence, timeout, StringComparison.Ordinal);
+        var crash = WebUtility.HtmlDecode(SourceRow(page, "Fictional crashed feed"));
+        Assert.Contains("Last fetch failed", crash, StringComparison.Ordinal);
+        Assert.Contains("<code class=\"fetch-code\">run_now_failed</code>", crash, StringComparison.Ordinal);
+        Assert.Contains(failedSentence, crash, StringComparison.Ordinal);
+        Assert.DoesNotContain(timeoutSentence, crash, StringComparison.Ordinal);
+        var other = WebUtility.HtmlDecode(SourceRow(page, "Fictional failed feed"));
+        Assert.Contains("<code class=\"fetch-code\">source_failed</code>", other, StringComparison.Ordinal);
+        Assert.DoesNotContain(timeoutSentence, other, StringComparison.Ordinal);
+        Assert.DoesNotContain(failedSentence, other, StringComparison.Ordinal);
+        Assert.DoesNotContain("fetch-note", other, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("blank_name", "Write a name.")]
     [InlineData("name_too_long", "The name is longer than 100 characters.")]

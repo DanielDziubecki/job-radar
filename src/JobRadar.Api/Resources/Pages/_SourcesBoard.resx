@@ -24,6 +24,8 @@
   <data name="OffersRead_Many" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; offers read</value></data>
   <data name="CantBeRead" xml:space="preserve"><value>Can't be read any more</value></data>
   <data name="Reason" xml:space="preserve"><value>Reason</value></data>
+  <data name="ReasonRunNowTimeout" xml:space="preserve"><value>The run took longer than the run-now time limit and was stopped. Ask for a new run to try again.</value></data>
+  <data name="ReasonRunNowFailed" xml:space="preserve"><value>The run stopped on an unexpected error before it finished. Ask for a new run to try again.</value></data>
   <data name="NeverFetched" xml:space="preserve"><value>Never fetched</value></data>
   <data name="NextRun" xml:space="preserve"><value>Read on the next daily run</value></data>
   <data name="Enable" xml:space="preserve"><value>Enable</value></data>
