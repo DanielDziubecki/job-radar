@@ -176,6 +176,8 @@ public sealed class DatabaseRollbackFixture : IAsyncLifetime
         INSERT INTO profile_embeddings (profile_version, model, text_hash, embedding, embedded_at) VALUES (repeat('d', 64), 'test/model', repeat('a', 64), '[0.1,0.2,0.3]', now());
         INSERT INTO offer_sources (display_name, archive_key, kind, url, filter, enabled, created_at, updated_at, last_run_at, last_status, offers_read, failure_reason, criteria, run_requested_at)
           VALUES ('Feed', 'src-0123456789ab', 'Rss', 'https://example.com/rss', 'dotnet', true, now(), now(), now(), 'Failed', 0, 'http_error', '{"criteria": [{"id": "c1", "text": "Zdalnie\tB2B"}]}', now());
+        INSERT INTO offer_sources (display_name, archive_key, kind, url, filter, enabled, created_at, updated_at, criteria, read_plan)
+          VALUES ('Board', 'src-0123456789ac', 'Board', 'https://board.example.com/', NULL, true, now(), now(), '{"criteria": []}', '{"method": "Feed", "boardHost": "board.example.com", "listingUrlTemplate": "https://board.example.com/feed.xml", "paging": {"start": 1, "step": 1, "maxPages": 1}, "searchOptions": []}');
         INSERT INTO material_chunks (source_kind, source_id, ordinal, text, text_hash, model, embedding, embedded_at)
           VALUES ('Cv', 1, 0, E'Synthetic\tCV', repeat('a', 64), 'test/model', '{0.1,0.2}', now()), ('Material', 1, 0, E'Line 1\nLine 2', repeat('b', 64), 'test/model', '{0.3}', now());
         INSERT INTO offer_criteria_checks (raw_offer_id, content_hash, outcome, verdicts, reason_code, cost_usd, checked_at)

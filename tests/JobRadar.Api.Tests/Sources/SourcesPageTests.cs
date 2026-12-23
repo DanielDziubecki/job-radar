@@ -352,6 +352,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [Theory]
     [InlineData("Rss")]
     [InlineData("Fixture")]
+    [InlineData("Board")]
     public async Task ASaveOrCheckForAWebsiteOtherThanTheTwoBoardsIsRefusedAndCreatesNoRow(string website)
     {
         var db = await EnglishDatabaseAsync();

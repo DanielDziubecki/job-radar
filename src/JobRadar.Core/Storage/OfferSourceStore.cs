@@ -15,11 +15,20 @@ public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archi
         AddAsync(displayName, kind, url, filter, criteria: null, enabled, cancellationToken);
 
     /// <summary>Stores a new source with <paramref name="criteria"/> (null or JSON text), a fresh archive key and no fetch result yet.</summary>
-    public async Task<OfferSource> AddAsync(string displayName, string kind, string url, string? filter, string? criteria, bool enabled, CancellationToken cancellationToken)
+    public Task<OfferSource> AddAsync(string displayName, string kind, string url, string? filter, string? criteria, bool enabled, CancellationToken cancellationToken) =>
+        AddAsync(displayName, kind, url, filter, criteria, readPlan: null, enabled, cancellationToken);
+
+    /// <summary>
+    /// Stores a new source with <paramref name="criteria"/> and <paramref name="readPlan"/>: a <see cref="OfferSource.BoardKind"/>
+    /// source needs a valid read plan (kept in its canonical JSON form), every other kind none. Throws an
+    /// <see cref="ArgumentException"/> naming <c>readPlan</c> and inserts nothing otherwise.
+    /// </summary>
+    public async Task<OfferSource> AddAsync(string displayName, string kind, string url, string? filter, string? criteria, string? readPlan, bool enabled, CancellationToken cancellationToken)
     {
         OfferSource.ValidateSettings(displayName, kind, url);
         OfferSource.ValidateJson(criteria, nameof(criteria));
-        var source = new OfferSource(displayName, await FreshArchiveKeyAsync(cancellationToken).ConfigureAwait(false), kind, url, filter, enabled, DateTimeOffset.UtcNow, criteria);
+        OfferSource.CanonicalReadPlan(kind, readPlan);
+        var source = new OfferSource(displayName, await FreshArchiveKeyAsync(cancellationToken).ConfigureAwait(false), kind, url, filter, enabled, DateTimeOffset.UtcNow, criteria, readPlan);
         context.OfferSources.Add(source);
         await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         return source;
@@ -29,20 +38,30 @@ public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archi
     /// Saves the settings of the source with <paramref name="id"/>; false when no such row exists. A rename or an
     /// enabled toggle keeps the archive key and every fetch-status value; replacing the kind, URL or filter gets a
     /// fresh archive key and resets all four fetch-status fields in the same update, without touching archived offers.
-    /// The stored criteria are kept.
+    /// The stored criteria and read plan are kept.
     /// </summary>
     public Task<bool> EditAsync(long id, string displayName, string kind, string url, string? filter, bool enabled, CancellationToken cancellationToken) =>
-        EditAsync(id, displayName, kind, url, filter, keepCriteria: true, criteria: null, enabled, cancellationToken);
+        EditAsync(id, displayName, kind, url, filter, keepCriteria: true, criteria: null, keepReadPlan: true, readPlan: null, enabled, cancellationToken);
 
     /// <summary>
     /// Like the overload without criteria, but also saves <paramref name="criteria"/> (null or JSON text). A change of
     /// criteria, compared as JSON values (whitespace and key order don't count), is a replace like a filter change.
-    /// A pending run request is kept either way.
+    /// A pending run request is kept either way. The stored read plan is kept.
     /// </summary>
     public Task<bool> EditAsync(long id, string displayName, string kind, string url, string? filter, string? criteria, bool enabled, CancellationToken cancellationToken) =>
-        EditAsync(id, displayName, kind, url, filter, keepCriteria: false, criteria, enabled, cancellationToken);
+        EditAsync(id, displayName, kind, url, filter, keepCriteria: false, criteria, keepReadPlan: true, readPlan: null, enabled, cancellationToken);
 
-    private async Task<bool> EditAsync(long id, string displayName, string kind, string url, string? filter, bool keepCriteria, string? criteria, bool enabled, CancellationToken cancellationToken)
+    /// <summary>
+    /// Like the overload with criteria, but also saves <paramref name="readPlan"/>: a <see cref="OfferSource.BoardKind"/>
+    /// source needs a valid read plan, every other kind none (else an <see cref="ArgumentException"/> naming
+    /// <c>readPlan</c>, and nothing changes). A plan whose canonical JSON differs from the stored one is a replace: a
+    /// fresh archive key and the fetch status reset. The same plan with its keys in another order changes nothing.
+    /// </summary>
+    public Task<bool> EditAsync(long id, string displayName, string kind, string url, string? filter, string? criteria, string? readPlan, bool enabled, CancellationToken cancellationToken) =>
+        EditAsync(id, displayName, kind, url, filter, keepCriteria: false, criteria, keepReadPlan: false, readPlan, enabled, cancellationToken);
+
+    private async Task<bool> EditAsync(
+        long id, string displayName, string kind, string url, string? filter, bool keepCriteria, string? criteria, bool keepReadPlan, string? readPlan, bool enabled, CancellationToken cancellationToken)
     {
         OfferSource.ValidateSettings(displayName, kind, url);
         OfferSource.ValidateJson(criteria, nameof(criteria));
@@ -57,16 +76,25 @@ public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archi
             criteria = source.Criteria;
         }
 
+        if (keepReadPlan)
+        {
+            readPlan = source.ReadPlan;
+        }
+
+        // Validated before anything on the tracked row changes, so a refused plan leaves the row as it was.
+        var plan = OfferSource.CanonicalReadPlan(kind, readPlan);
+
         var now = DateTimeOffset.UtcNow;
         source.Rename(displayName, now);
         source.SetEnabled(enabled, now);
         var replaced = !string.Equals(source.Kind, OfferSource.CanonicalKind(kind), StringComparison.Ordinal)
             || !string.Equals(source.Url, url, StringComparison.Ordinal)
             || !string.Equals(source.Filter, filter, StringComparison.Ordinal)
-            || !OfferSource.SameJson(source.Criteria, criteria);
+            || !OfferSource.SameJson(source.Criteria, criteria)
+            || !OfferSource.SameJson(source.ReadPlan, plan);
         if (replaced)
         {
-            source.Replace(kind, url, filter, criteria, await FreshArchiveKeyAsync(cancellationToken).ConfigureAwait(false), now);
+            source.Replace(kind, url, filter, criteria, plan, await FreshArchiveKeyAsync(cancellationToken).ConfigureAwait(false), now);
             // Force the four status columns into the same UPDATE as the new key: a result recorded between the read
             // and this save is reset too, even when the tracked values were already null.
             var entry = context.Entry(source);
