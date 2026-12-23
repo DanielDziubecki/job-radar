@@ -86,7 +86,7 @@ public sealed partial class BoardSetupAnalyzer
             "plan": {
               "type": ["object", "null"],
               "additionalProperties": false,
-              "required": ["method", "listingUrlTemplate", "paging", "items", "searchOptions", "detail"],
+              "required": ["method", "listingUrlTemplate", "paging", "items", "searchOptions", "detail", "listing"],
               "properties": {
                 "method": { "type": "string", "enum": ["JsonApi", "Feed", "HtmlListing"] },
                 "listingUrlTemplate": { "type": "string" },
@@ -130,6 +130,18 @@ public sealed partial class BoardSetupAnalyzer
                       "required": ["kind", "value"],
                       "properties": { "kind": { "type": "string", "enum": ["JsonPath", "CssSelector"] }, "value": { "type": "string" } }
                     }
+                  }
+                },
+                "listing": {
+                  "type": ["object", "null"],
+                  "additionalProperties": false,
+                  "required": ["itemSelector", "linkSelector", "titleSelector", "contentSelector", "nextPageSelector"],
+                  "properties": {
+                    "itemSelector": { "type": "string" },
+                    "linkSelector": { "type": "string" },
+                    "titleSelector": { "type": ["string", "null"] },
+                    "contentSelector": { "type": ["string", "null"] },
+                    "nextPageSelector": { "type": ["string", "null"] }
                   }
                 }
               }
@@ -461,11 +473,12 @@ public sealed partial class BoardSetupAnalyzer
         static bool Exact(JsonNode? node, params string[] keys) =>
             node is JsonObject obj && obj.Count == keys.Length && keys.All(obj.ContainsKey);
 
-        return Exact(plan, "method", "listingUrlTemplate", "paging", "items", "searchOptions", "detail")
+        return Exact(plan, "method", "listingUrlTemplate", "paging", "items", "searchOptions", "detail", "listing")
             && Exact(plan["paging"], "start", "step", "maxPages")
             && (plan["items"] is null || Exact(plan["items"], "itemsPath", "idPath", "urlPath", "titlePath", "contentPath"))
             && plan["searchOptions"] is JsonArray options && options.All(o => Exact(o, "parameter", "value", "criterionId"))
-            && (plan["detail"] is null || (Exact(plan["detail"], "urlPath", "urlTemplate", "content") && Exact(plan["detail"]!["content"], "kind", "value")));
+            && (plan["detail"] is null || (Exact(plan["detail"], "urlPath", "urlTemplate", "content") && Exact(plan["detail"]!["content"], "kind", "value")))
+            && (plan["listing"] is null || Exact(plan["listing"], "itemSelector", "linkSelector", "titleSelector", "contentSelector", "nextPageSelector"));
     }
 
     private List<BoardSetupWarning> Warnings(ReadPlan plan, Uri? sample, RobotsTxt robots)
