@@ -206,7 +206,8 @@ public sealed class ReadPlanJsonTests
             ReadMethod.Feed => new ReadPlan(method, Host, "https://board.example.test/feed?page={page}", new ReadPaging(1, 1, 2), null, options,
                 withDetail ? new DetailPart(null, "https://jobs.board.example.test/o/{id}", new ContentLocator(ContentLocatorKind.CssSelector, "#description")) : null),
             _ => new ReadPlan(method, Host, "https://board.example.test/jobs/{page}", new ReadPaging(1, 1, 5), null, [],
-                withDetail ? new DetailPart("$.href", null, new ContentLocator(ContentLocatorKind.JsonPath, "$.description")) : null),
+                withDetail ? new DetailPart("$.href", null, new ContentLocator(ContentLocatorKind.JsonPath, "$.description")) : null,
+                new ListingSelectors("li.offer", "a", "h3", null, null)),
         };
     }
 
