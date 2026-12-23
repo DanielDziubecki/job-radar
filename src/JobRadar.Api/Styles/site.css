@@ -1864,6 +1864,43 @@ h1 { overflow-wrap: break-word; hyphens: manual; }
   border-radius: var(--radius-pill);
   background: var(--color-accent);
 }
+/* #267: a board that can't be read any more. A solid stop edge and bar, no offer count; .fetch-redo is M1-T7's link. */
+.source-unreadable::before {
+  content: "";
+  position: absolute;
+  left: calc(-1 * var(--space-md));
+  top: var(--space-lg);
+  bottom: var(--space-lg);
+  width: var(--space-xs);
+  border-radius: var(--radius-pill);
+  background: var(--color-stop);
+}
+.source .fetch-unreadable {
+  border-color: var(--color-stop);
+  background: var(--color-stop-soft);
+  padding: var(--space-md);
+  gap: var(--space-sm) var(--space-md);
+}
+.fetch-unreadable .fetch-label { color: var(--color-stop); }
+.fetch-unreadable .fetch-label svg { flex: none; width: var(--space-md); height: var(--space-md); }
+.fetch-unreadable .fetch-redo { margin-left: auto; }
+.fetch-redo {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-md);
+  border: var(--space-hair) solid var(--color-line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--color-paper);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-small);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--line-height-tight);
+  color: var(--color-ink);
+  text-decoration: none;
+}
+.fetch-redo svg { width: var(--space-md); height: var(--space-md); color: var(--color-accent); }
+.fetch-redo:hover { border-color: var(--color-accent); color: var(--color-accent-strong); }
 .board-empty {
   display: grid;
   grid-template-columns: var(--space-xxl) minmax(0, 1fr);
@@ -1990,6 +2027,8 @@ h1 { overflow-wrap: break-word; hyphens: manual; }
   .source-actions { grid-column: 1; grid-row: auto; margin-left: calc(-1 * var(--space-sm)); }
   .source .settings div { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .source-editing::before { left: calc(-1 * var(--space-sm)); }
+  .source-unreadable::before { left: calc(-1 * var(--space-sm)); }
+  .fetch-unreadable .fetch-redo { margin-left: 0; width: 100%; justify-content: center; padding: var(--space-sm) var(--space-md); }
   .board-empty { grid-template-columns: minmax(0, 1fr); padding: var(--space-lg) var(--space-md); }
   .board-empty svg { width: var(--space-xl); height: var(--space-xl); }
   .source-form .form-title { font-size: var(--font-size-lead); }
