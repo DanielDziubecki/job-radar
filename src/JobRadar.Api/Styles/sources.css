@@ -447,6 +447,34 @@
 .source-form:has(input[name="Website"][value="Board"]:checked) .btn-add,
 .source-form:has(input[name="Website"][value="Board"]:checked) .count-site { display: none; }
 
+/* #352: Board is the default, and its setup button in .form-actions is the form's primary action. It is never inside
+   .new-filter, so a saved filter or "No filter" keeps it; it is hidden only while justjoin.it or No Fluff Jobs is
+   checked, and then .btn-add is the one primary button. */
+.source-form:has(input[name="Website"]:not([value="Board"]):checked) .btn-setup,
+.source-form:has(input[name="Website"]:not([value="Board"]):checked) .setup-hint { display: none; }
+
+/* While Board is checked, the per-filter "Check filter" row gives way to the setup button below. */
+.source-form:has(input[name="Website"][value="Board"]:checked) .new-filter .check-row { display: none; }
+
+/* The setup button carries a small radar sweep, the one icon on a primary button in the app */
+.btn-setup svg { color: var(--color-on-accent); }
+
+/* The setup hint sits on its own line above the footer, joined to the button by aria-describedby */
+.setup-hint {
+  flex: 1 1 100%;
+  display: flex;
+  gap: var(--space-sm);
+  align-items: flex-start;
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-sm);
+  border: var(--space-hair) dashed var(--color-line-strong);
+  font-size: var(--font-size-small);
+}
+
+.setup-hint svg { flex: none; width: var(--space-md); height: var(--space-md); margin-top: var(--space-xs); color: var(--color-accent); }
+
+.panel .setup-hint p { color: var(--color-ink-soft); }
+
 /* The board's test read: the same accent-edged well as the filter reading, with a "listing" of real offers inside */
 .preview {
   margin-top: var(--space-lg);

@@ -67,6 +67,8 @@ public sealed partial class SourcesPageTests
         Assert.Contains("No filter</span>", form, StringComparison.Ordinal);
         Assert.Contains("name=\"FilterName\"", form, StringComparison.Ordinal);
         Assert.Matches("<textarea[^>]*name=\"Filter\"", form);
+        Assert.Contains("value=\"Board\" checked=\"checked\"", form, StringComparison.Ordinal);
+        Assert.Contains("Set up and test-read</button>", FormActions(form), StringComparison.Ordinal);
     }
 
     [Fact]
