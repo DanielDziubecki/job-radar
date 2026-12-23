@@ -121,9 +121,8 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
 
     [Theory]
     [Trait("Category", "Integration")]
-    [InlineData(OfferSource.JustJoinItKind, SourceFetchFailedException.Reasons.ResponseTooLarge)]
-    [InlineData(OfferSource.NoFluffJobsKind, SourceFetchFailedException.Reasons.ResponseTooLarge)]
-    [InlineData(OfferSource.JustJoinItKind, SourceFetchFailedException.Reasons.Timeout)]
+    [InlineData(OfferSource.RssKind, SourceFetchFailedException.Reasons.ResponseTooLarge)]
+    [InlineData(OfferSource.RssKind, SourceFetchFailedException.Reasons.Timeout)]
     public async Task AFetcherFailureRecordsTheFetchersReasonCodeOnTheRowAndLogsOnlyTheAliasAndReason(string kind, string reason)
     {
         var database = await ShortTimeoutDatabaseAsync();
@@ -413,7 +412,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         OfferSource a;
         await using (var context = PostgresContainerFixture.NewContext(database))
         {
-            a = await new OfferSourceStore(context).AddAsync("Board A display canary", OfferSource.JustJoinItKind, "https://a.example.test/", "filter-a-canary", true, CancellationToken.None);
+            a = await new OfferSourceStore(context).AddAsync("Board A display canary", OfferSource.RssKind, "https://a.example.test/", "filter-a-canary", true, CancellationToken.None);
             Assert.True(await new OfferSourceStore(context).RequestRunAsync(a.Id, CancellationToken.None));
         }
 
@@ -475,7 +474,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         OfferSource a;
         await using (var context = PostgresContainerFixture.NewContext(database))
         {
-            a = await new OfferSourceStore(context).AddAsync("Board A display canary", OfferSource.JustJoinItKind, "https://a.example.test/", "filter-a-canary", true, CancellationToken.None);
+            a = await new OfferSourceStore(context).AddAsync("Board A display canary", OfferSource.RssKind, "https://a.example.test/", "filter-a-canary", true, CancellationToken.None);
             Assert.True(await new OfferSourceStore(context).RequestRunAsync(a.Id, CancellationToken.None));
         }
 

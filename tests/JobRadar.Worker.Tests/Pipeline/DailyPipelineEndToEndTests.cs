@@ -209,8 +209,7 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
 
     [Theory]
     [Trait("Category", "Integration")]
-    [InlineData(OfferSource.JustJoinItKind)]
-    [InlineData(OfferSource.NoFluffJobsKind)]
+    [InlineData(OfferSource.RssKind)]
     public async Task AScheduledManagedSourceWhoseFetchIsTooLargeRecordsResponseTooLargeAndStopsThePipeline(string kind)
     {
         var time = NewScheduleClock();
