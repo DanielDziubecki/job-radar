@@ -23,4 +23,8 @@
   <data name="Refusal_test_read_failed" xml:space="preserve"><value>Odczyt próbny tego portalu się nie udał. Nic nie zostało zapisane; spróbuj za chwilę.</value></data>
   <data name="Refusal_not_configured" xml:space="preserve"><value>Radar nie mógł ustawić tego portalu: krok filtra nie jest skonfigurowany. Nic nie zostało zapisane.</value></data>
   <data name="RefusalUnknown" xml:space="preserve"><value>Radar nie mógł ustawić tego portalu. Nic nie zostało zapisane.</value></data>
+  <data name="EmptySentence" xml:space="preserve"><value>Napisz, czego szukasz, albo wybierz Bez filtra.</value></data>
+  <data name="BlankFilterName" xml:space="preserve"><value>Nadaj filtrowi nazwę, do 100 znaków.</value></data>
+  <data name="FilterNameTooLong" xml:space="preserve"><value>Nazwa filtra ma więcej niż {0} znaków.</value></data>
+  <data name="UnknownFilter" xml:space="preserve"><value>Ten zapisany filtr już nie istnieje. Wybierz inny.</value></data>
 </root>

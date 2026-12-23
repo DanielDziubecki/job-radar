@@ -27,7 +27,23 @@
   }
   <p class="lead">@L["Lead"]</p>
 
-  @if (Model.Saved || Model.Removed || Model.Toggled)
+  @if (Model.SavedBoardFieldsFailed)
+  {
+    <div class="notice notice-split" role="status">
+      <div class="notice-row">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <p>@L[Model.SavedRunNow ? "NoticeRunNow" : Model.SavedEnabled ? "NoticeSavedEnabled" : "NoticeSavedDisabled"]</p>
+      </div>
+      <div class="notice-row">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 7v6M12 16.5v.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+        <div>
+          <p>@L["NoticeBoardFieldsFailed"]</p>
+          <p class="detail">@L["NoticeBoardFieldsFailedDetail"]</p>
+        </div>
+      </div>
+    </div>
+  }
+  else if (Model.Saved || Model.Removed || Model.Toggled)
   {
     <div class="notice" role="status">
       <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>

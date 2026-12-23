@@ -465,4 +465,39 @@ public sealed partial class SourcesPageTests
     }
 
     private static string VisibleText(string html) => System.Text.RegularExpressions.Regex.Replace(html, "<[^>]+>", " ");
+
+    [Fact]
+    public async Task InPolishTheFilterChoiceTheFilterNameAndTheJudgedAfterTheFetchMessageArePolish()
+    {
+        var db = await PolishDatabaseAsync();
+        var used = await SeedSavedFilterAsync(db, "Fictional A");
+        await SeedFilteredSourceAsync(db, "Fictional JJIT", used);
+        await SeedSavedFilterAsync(db, "Fictional B");
+        var model = SavedFilterModel(ScriptedAnswer.Throw(new LlmRequestFailedException(503, "made-up failure")));
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: model);
+        var browser = await SignInAsync(factory, google);
+
+        using var response = await browser.GetAsync("/sources");
+        var form = WebUtility.HtmlDecode(EditorForm(await response.Content.ReadAsStringAsync()));
+        using var save = await browser.PostFormAsync("/sources", PickFields(Token(form), "Fictional NFJ", "NoFluffJobs", used));
+        var saved = WebUtility.HtmlDecode(MainContent(await save.Content.ReadAsStringAsync()));
+
+        foreach (var text in new[]
+        {
+            "<legend>Filtr</legend>", "Zapisane filtry · 2", "Używa: <strong>Fictional JJIT</strong>", "Nie używa go żadne źródło",
+            "Nowy filtr</span>", "Napisz go tutaj; zostanie zapisany do ponownego użycia.", "Bez filtra</span>", "Czytaj cały portal.",
+            ">Nazwa filtra</label>", "Wzięta z nazwy źródła. Możesz ją zmienić.",
+        })
+        {
+            Assert.Contains(text, form, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("Nie udało się ustalić pól wyszukiwania portalu dla tego źródła.", saved, StringComparison.Ordinal);
+        Assert.Contains("jego oferty są oceniane po pobraniu", saved, StringComparison.Ordinal);
+        foreach (var english in new[] { "Saved filters", "New filter", "No filter", "Filter name", "Used by", "judged after the fetch" })
+        {
+            Assert.DoesNotContain(english, form + saved, StringComparison.Ordinal);
+        }
+    }
 }

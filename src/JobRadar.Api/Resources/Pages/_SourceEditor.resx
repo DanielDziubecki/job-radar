@@ -75,4 +75,17 @@
   <data name="FootBoardNew" xml:space="preserve"><value>A board is saved only after its test read</value></data>
   <data name="FootBoardEditing" xml:space="preserve"><value>Changes save from the new test read</value></data>
   <data name="FootNothingSaved" xml:space="preserve"><value>Nothing saved</value></data>
+  <data name="FilterChoice" xml:space="preserve"><value>Filter</value></data>
+  <data name="SavedFilters" xml:space="preserve"><value>Saved filters · {0}</value></data>
+  <data name="UsedBy" xml:space="preserve"><value>Used by</value></data>
+  <data name="NotUsed" xml:space="preserve"><value>Not used by any source</value></data>
+  <data name="FilterCriteria" xml:space="preserve"><value>Criteria of this filter</value></data>
+  <data name="NewFilter" xml:space="preserve"><value>New filter</value></data>
+  <data name="NewFilterHint" xml:space="preserve"><value>Write it here; it is saved for reuse.</value></data>
+  <data name="NoFilterChoice" xml:space="preserve"><value>No filter</value></data>
+  <data name="NoFilterHint" xml:space="preserve"><value>Read the whole board.</value></data>
+  <data name="FilterName" xml:space="preserve"><value>Filter name</value></data>
+  <data name="FilterNameHint" xml:space="preserve"><value>Taken from the source's name. Change it if you like.</value></data>
+  <data name="PickedNote" xml:space="preserve"><value>Already checked, nothing to check again. On save this source adds its board's own search fields to its copy; the saved filter itself stays as it is.</value></data>
+  <data name="PickedNoteEditing" xml:space="preserve"><value>Same filter and board: the source keeps its criteria and fetch history. Another filter or board resets the fetch history.</value></data>
 </root>
