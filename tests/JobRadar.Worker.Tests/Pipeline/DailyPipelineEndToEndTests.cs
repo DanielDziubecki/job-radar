@@ -69,16 +69,16 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
     {
         var time = NewScheduleClock();
         var rss = new ManagedFactory(OfferSource.RssKind);
-        var board = new ManagedFactory(OfferSource.JustJoinItKind);
+        var board = new ManagedFactory(OfferSource.BoardKind);
         var run = await ArrangeManagedAsync(time, rss, board);
         await using var context = PostgresContainerFixture.NewContext(run.Database);
         var store = new OfferSourceStore(context);
         var first = await store.AddAsync("First feed", rss.Kind, "https://first.example.test/feed", "backend", true, CancellationToken.None);
         var criteria = new SourceCriteria([new SourceCriterion("c1", SourceCriterionKind.WorkMode, "Fully remote work",
             boardField: new BoardField("workplaceType", "remote", coversFully: true))]).ToJson();
-        var second = await store.AddAsync("Second feed", board.Kind, "https://second.example.test/feed", "remote", criteria, true, CancellationToken.None);
+        var second = await store.AddAsync("Second feed", board.Kind, "https://second.example.test/feed", "remote", criteria, BoardPlan, true, CancellationToken.None);
         var disabled = await store.AddAsync("Disabled feed", rss.Kind, "https://disabled.example.test/feed", null, false, CancellationToken.None);
-        var removed = await store.AddAsync("Removed feed", board.Kind, "https://removed.example.test/feed", null, true, CancellationToken.None);
+        var removed = await store.AddAsync("Removed feed", rss.Kind, "https://removed.example.test/feed", null, true, CancellationToken.None);
         var previous = new OfferSourceFetchResult(time.GetUtcNow(), OfferSourceFetchStatus.Failed, 5, "source_failed");
         await store.RecordFetchResultAsync(disabled.ArchiveKey, previous, CancellationToken.None);
         var archived = await SeedManagedOfferAsync(context, removed.ArchiveKey, "old", "{}", time.GetUtcNow());
@@ -102,34 +102,6 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         var untouched = await context.RawOffers.AsNoTracking().SingleAsync(r => r.Source == removed.ArchiveKey);
         Assert.Equal((archived.Id, archived.ExternalId, archived.Payload, archived.FetchedAt, archived.ContentHash),
             (untouched.Id, untouched.ExternalId, untouched.Payload, untouched.FetchedAt, untouched.ContentHash));
-    }
-
-    [Fact]
-    [Trait("Category", "Integration")]
-    public async Task ScheduledRunSendsOnlyFullCoverCriteriaOfManagedBoardSourcesInTheirSearchRequests()
-    {
-        var time = NewScheduleClock();
-        using var justJoinIt = new RecordingPublicSourceFetcher(_ => """{"data":[],"meta":{"page":1,"pageSize":100,"totalPages":0}}""");
-        var noFluffJobs = new FakeNoFluffJobsFetcher(_ => Task.FromResult("""{"totalCount":0,"postings":[]}"""));
-        var run = await ArrangeManagedAsync(time,
-            new JustJoinItOfferSourceFactory(_ => justJoinIt), new NoFluffJobsOfferSourceFactory(noFluffJobs.FetchAsync));
-        await using var context = PostgresContainerFixture.NewContext(run.Database);
-        var store = new OfferSourceStore(context);
-        var salary = new SourceCriterion("c3", SourceCriterionKind.SalaryFloor, "At least 200 PLN an hour", new JobRadar.Core.Ingestion.SalaryFloor(200, "PLN", SalaryPeriod.Hour));
-        await store.AddAsync("Board one", OfferSource.JustJoinItKind, "https://justjoin.it/", null, new SourceCriteria([
-            new SourceCriterion("c1", SourceCriterionKind.WorkMode, "Fully remote work", boardField: new BoardField("workplaceType", "remote", coversFully: true)),
-            new SourceCriterion("c2", SourceCriterionKind.Location, "Based in Warsaw", boardField: new BoardField("cities", "Warszawa", coversFully: true)),
-            salary]).ToJson(), true, CancellationToken.None);
-        await store.AddAsync("Board two", OfferSource.NoFluffJobsKind, "https://nofluffjobs.com/", null, new SourceCriteria([
-            new SourceCriterion("c1", SourceCriterionKind.WorkMode, "Fully remote work", boardField: new BoardField("city", "remote", coversFully: true)),
-            new SourceCriterion("c2", SourceCriterionKind.Contract, "A B2B contract"),
-            salary]).ToJson(), true, CancellationToken.None);
-
-        await RunScheduledAsync(run, time);
-
-        Assert.Equal("https://justjoin.it/api/offers/search?page=1&pageSize=100&cities=Warszawa&workplaceType=remote",
-            Assert.Single(justJoinIt.Requests).AbsoluteUri);
-        Assert.Equal("https://nofluffjobs.com/api/posting?page=1&criteria=city%3Dremote", Assert.Single(noFluffJobs.Requests).AbsoluteUri);
     }
 
     [Fact]
@@ -348,6 +320,87 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         }
     }
 
+    // ---- #365 AC2 / AC3: legacy JustJoinIt and NoFluffJobs rows are never read and stay untouched -------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AScheduledRunReadsOnlyTheBoardRowLeavesLegacyRowsAndTheirArchivedOffersUntouchedAndPublishesTheDigest()
+    {
+        var justJoinIt = new ManagedFactory(OfferSource.JustJoinItKind, _ => [ManagedItem("j01")]);
+        var noFluffJobs = new ManagedFactory(OfferSource.NoFluffJobsKind, _ => [ManagedItem("n01")]);
+        var board = new ManagedFactory(OfferSource.BoardKind, _ => [ManagedItem("001")]);
+        var run = await ArrangeAsync(sourceEnabled: false, sourceFactories: [justJoinIt, noFluffJobs, board],
+            lastSettings: new() { ["Ingestion:UserAgent"] = "JobRadarScheduledTest/1.0" });
+        await using var context = PostgresContainerFixture.NewContext(run.Database);
+        var store = new OfferSourceStore(context);
+        var criteria = new SourceCriteria([new SourceCriterion("c1", SourceCriterionKind.Contract, "A B2B contract")]).ToJson();
+        var legacyJustJoinIt = await store.AddAsync("Legacy JustJoinIt", OfferSource.JustJoinItKind, "https://justjoin.example.test/", "backend", criteria, true, CancellationToken.None);
+        var legacyNoFluffJobs = await store.AddAsync("Legacy NoFluffJobs", OfferSource.NoFluffJobsKind, "https://nofluff.example.test/", "remote", criteria, true, CancellationToken.None);
+        var boardRow = await store.AddAsync("Board", OfferSource.BoardKind, "https://board.example.test/", null, null, BoardPlan, true, CancellationToken.None);
+        var earlier = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero);
+        var previous = new Dictionary<string, OfferSourceFetchResult>
+        {
+            [legacyJustJoinIt.ArchiveKey] = new(earlier, OfferSourceFetchStatus.Succeeded, 7, null),
+            [legacyNoFluffJobs.ArchiveKey] = new(earlier, OfferSourceFetchStatus.Failed, 2, "source_failed"),
+            [boardRow.ArchiveKey] = new(earlier, OfferSourceFetchStatus.Succeeded, 1, null),
+        };
+        foreach (var (key, result) in previous)
+        {
+            await store.RecordFetchResultAsync(key, result, CancellationToken.None);
+        }
+
+        var archived = new[]
+        {
+            await SeedManagedOfferAsync(context, legacyJustJoinIt.ArchiveKey, "j-old", "{\"content\":\"synthetic-j-old\"}", earlier),
+            await SeedManagedOfferAsync(context, legacyNoFluffJobs.ArchiveKey, "n-old", "{\"content\":\"synthetic-n-old\"}", earlier),
+        };
+        // An earlier run extracted them, so they are not due again in this run.
+        foreach (var raw in archived)
+        {
+            context.OfferExtractions.Add(new OfferExtraction(raw.Id, raw.ContentHash, ExtractionStatus.Failed, 2, "invalid_output", null, earlier));
+        }
+
+        await context.SaveChangesAsync();
+        var legacyBefore = new List<OfferSource>();
+        foreach (var row in new[] { legacyJustJoinIt, legacyNoFluffJobs })
+        {
+            legacyBefore.Add(Assert.IsType<OfferSource>(await store.FindAsync(row.Id, CancellationToken.None)));
+        }
+
+        var summary = await run.Pipeline.RunAsync(DateTimeOffset.UtcNow.AddHours(1), new PipelineRunOptions { IncludeManagedSources = true }, CancellationToken.None);
+
+        // AC2: only the Board row is created and fetched; Ingestion succeeds and the digest is published.
+        Assert.Empty(justJoinIt.Creates);
+        Assert.Empty(justJoinIt.Fetches);
+        Assert.Empty(noFluffJobs.Creates);
+        Assert.Empty(noFluffJobs.Fetches);
+        Assert.Equal("https://board.example.test/", Assert.Single(board.Fetches).Url);
+        Assert.Equal(PipelineStageStatus.Succeeded, summary[PipelineStage.Ingestion].Status);
+        Assert.All(summary.Stages.Take(5), stage => Assert.Equal((stage.Stage, PipelineStageStatus.Succeeded), (stage.Stage, stage.Status)));
+        Assert.IsType<long>(summary.DigestId);
+        var boardAfter = Assert.IsType<OfferSource>(await store.FindAsync(boardRow.Id, CancellationToken.None));
+        Assert.Equal((OfferSourceFetchStatus.Succeeded, 1, (string?)null), (boardAfter.LastStatus.GetValueOrDefault(), boardAfter.OffersRead.GetValueOrDefault(), boardAfter.FailureReason));
+        Assert.NotEqual(earlier, boardAfter.LastRunAt);
+
+        // AC3: the legacy rows keep their key, filter, criteria, enabled state and earlier result; their offers stay.
+        await using var readBack = PostgresContainerFixture.NewContext(run.Database);
+        var readStore = new OfferSourceStore(readBack);
+        foreach (var before in legacyBefore)
+        {
+            var after = Assert.IsType<OfferSource>(await readStore.FindAsync(before.Id, CancellationToken.None));
+            Assert.Equal((before.ArchiveKey, before.Filter, before.Enabled), (after.ArchiveKey, after.Filter, after.Enabled));
+            Assert.True(OfferSource.SameJson(before.Criteria, after.Criteria));
+            Assert.Equal(previous[before.ArchiveKey], new OfferSourceFetchResult(after.LastRunAt.GetValueOrDefault(), after.LastStatus.GetValueOrDefault(), after.OffersRead.GetValueOrDefault(), after.FailureReason));
+        }
+
+        foreach (var raw in archived)
+        {
+            var untouched = await readBack.RawOffers.AsNoTracking().SingleAsync(r => r.Source == raw.Source);
+            Assert.Equal((raw.Id, raw.ExternalId, raw.Payload, raw.FetchedAt, raw.ContentHash),
+                (untouched.Id, untouched.ExternalId, untouched.Payload, untouched.FetchedAt, untouched.ContentHash));
+        }
+    }
+
     // ---- #271 AC8: an offer already in a digest is re-extracted once its page is read, and not listed again ----
 
     private const string DetailBoardPlan = """{"method":"JsonApi","boardHost":"board.example.test","listingUrlTemplate":"https://board.example.test/api?page={page}","paging":{"start":1,"step":1,"maxPages":1},"items":{"itemsPath":"$.data","idPath":"$.id","urlPath":"$.url","titlePath":"$.title","contentPath":"$.body"},"searchOptions":[],"detail":{"urlTemplate":"https://board.example.test/offers/{id}","content":{"kind":"JsonPath","value":"$.description"}}}""";
@@ -434,10 +487,10 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             throw new InvalidOperationException(error);
         }
 
-        var run = await ArrangeManagedAsync(time, new ManagedFactory(OfferSource.JustJoinItKind, Fetch));
+        var run = await ArrangeManagedAsync(time, new ManagedFactory(OfferSource.BoardKind, Fetch));
         await using var context = PostgresContainerFixture.NewContext(run.Database);
         var store = new OfferSourceStore(context);
-        var fake = await store.AddAsync(name, OfferSource.JustJoinItKind, url, slug, true, CancellationToken.None);
+        var fake = await store.AddAsync(name, OfferSource.BoardKind, url, slug, null, BoardPlan, true, CancellationToken.None);
         // The real fetcher rejects the synthetic loopback URL before connecting.
         var real = await store.AddAsync("Other Display Name Canary", OfferSource.RssKind, refusedUrl, null, true, CancellationToken.None);
 

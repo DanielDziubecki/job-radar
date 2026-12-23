@@ -14,7 +14,8 @@ namespace JobRadar.Worker.Pipeline;
 /// Every <see cref="PollInterval"/> it lists the pending requests, oldest first, and handles each under the run lock
 /// (<see cref="IPipelineRunGate"/>, shared with the daily schedule and <c>run-pipeline</c>), waiting as long as another
 /// run holds it. While the scheduler is paused the request ends as a Failed fetch with <see cref="SchedulerPausedReason"/>;
-/// a disabled source is only cleared; otherwise <see cref="IDailyPipeline"/> runs as a preview limited to that source
+/// a request on a retired kind (<see cref="OfferSource.IsRetiredKind"/>) is only cleared, before the paused check, and a
+/// disabled source is only cleared; otherwise <see cref="IDailyPipeline"/> runs as a preview limited to that source
 /// (<see cref="PipelineRunOptions.ManagedSourceKey"/>), so no digest is recorded and Ingestion records the fetch result.
 /// The request is then cleared for the archive key that was handled, so a request for a source replaced meanwhile stays
 /// for the next poll. Once the lock is taken the pipeline runs for at most <see cref="PipelineOptions.RunNowTimeout"/>
@@ -101,6 +102,14 @@ public sealed partial class RunNowService(
         await using (lease.ConfigureAwait(false))
         {
             var archiveKey = request.ArchiveKey;
+            if (OfferSource.IsRetiredKind(request.Kind))
+            {
+                // A retired kind (#365) is never read: the request is only cleared and the last result stays, even while paused.
+                await ClearAsync(request, stoppingToken).ConfigureAwait(false);
+                LogSkippedRetired(logger, request.Id);
+                return;
+            }
+
             if (await gate.IsPausedAsync(stoppingToken).ConfigureAwait(false))
             {
                 // Recorded before the request is cleared, so the row never shows its old result after 'Running…'.
@@ -187,6 +196,9 @@ public sealed partial class RunNowService(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Run-now of source {SourceId} skipped: the source is disabled")]
     private static partial void LogSkippedDisabled(ILogger logger, long sourceId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Run-now of source {SourceId} skipped: the source's kind is retired")]
+    private static partial void LogSkippedRetired(ILogger logger, long sourceId);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Run-now of source {SourceId} started")]
     private static partial void LogRunStarted(ILogger logger, long sourceId);
