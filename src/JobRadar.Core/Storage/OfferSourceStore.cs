@@ -139,6 +139,13 @@ public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archi
     public async Task<IReadOnlyList<OfferSource>> ListAsync(CancellationToken cancellationToken) =>
         await context.OfferSources.AsNoTracking().OrderBy(s => s.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
 
+    /// <summary>Whether any raw offer is archived under <paramref name="archiveKey"/>.</summary>
+    public async Task<bool> HasArchivedOffersAsync(string archiveKey, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(archiveKey);
+        return await context.RawOffers.AnyAsync(r => r.Source == archiveKey, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>
     /// Records a fetch result against the archive key that was fetched: the UPDATE itself matches the row's current
     /// <see cref="OfferSource.ArchiveKey"/>, so a result for a replaced or unknown key is a silent no-op.

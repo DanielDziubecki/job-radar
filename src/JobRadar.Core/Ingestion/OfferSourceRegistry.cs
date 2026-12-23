@@ -25,6 +25,9 @@ public sealed class ConfiguredSource
     /// <summary>The configured source name or managed archive key, stored as the raw offer's source.</summary>
     public string Name { get; }
 
+    /// <summary>The kind as stored or configured (may name no known kind).</summary>
+    internal string? Kind => _kind;
+
     // Managed source names are private. Only this run-local alias may reach adapters, summaries and logs.
     internal string? ManagedLogName { get; }
 

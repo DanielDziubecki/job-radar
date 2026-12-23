@@ -45,14 +45,17 @@ public sealed record IngestionRunSummary(IReadOnlyList<SourceRunSummary> Sources
 /// <see cref="SourceFailed"/> is true when the source threw; the counts then
 /// hold what was processed before it did (all zero when it threw before yielding anything). <see cref="SkipReason"/>
 /// is the reason code of a source that read nothing on purpose (all counts zero; not a failure), else null.
+/// <see cref="FailureReason"/> is <see cref="OfferSource.BoardUnreadableReason"/> for a managed Board source that can't be
+/// read: recorded as failed, but not a <see cref="SourceFailed"/> that stops the run (#267); else null.
 /// </summary>
-public sealed record SourceRunSummary(string Source, int New, int Updated, int Unchanged, int Failed, bool SourceFailed, string? SkipReason = null);
+public sealed record SourceRunSummary(string Source, int New, int Updated, int Unchanged, int Failed, bool SourceFailed, string? SkipReason = null, string? FailureReason = null);
 
 /// <summary>
 /// Pulls every enabled source from the <see cref="OfferSourceRegistry"/> and saves each offer through the
 /// <see cref="IRawOfferStore"/>, resolved in a new DI scope per source: new offers are inserted, offers with a new
 /// content hash are updated and the rest are left unchanged. A source that throws is logged and marked failed;
-/// the others still run. Only scheduled runs and run-now runs read or record results in the managed source store.
+/// the others still run. A managed Board source that throws, yields only unparsable entries, or yields nothing although
+/// offers were archived under its key before is <see cref="OfferSource.BoardUnreadableReason"/> instead. Only scheduled runs and run-now runs read or record results in the managed source store.
 /// </summary>
 public sealed partial class IngestionJob(
     OfferSourceRegistry registry,
@@ -110,10 +113,11 @@ public sealed partial class IngestionJob(
         {
             var summary = await RunSourceAsync(source, cancellationToken).ConfigureAwait(false);
             var completed = timeProvider.GetUtcNow().ToUniversalTime();
+            var reason = summary.FailureReason ?? (summary.SourceFailed ? ManagedFailureReason : null);
             var result = new OfferSourceFetchResult(completed,
-                summary.SourceFailed ? OfferSourceFetchStatus.Failed : OfferSourceFetchStatus.Succeeded,
+                reason is null ? OfferSourceFetchStatus.Succeeded : OfferSourceFetchStatus.Failed,
                 summary.New + summary.Updated + summary.Unchanged,
-                summary.SourceFailed ? ManagedFailureReason : null);
+                reason);
             var scope = scopes.CreateAsyncScope();
             await using var lifetime = scope.ConfigureAwait(false);
             await scope.ServiceProvider.GetRequiredService<OfferSourceStore>()
@@ -127,6 +131,7 @@ public sealed partial class IngestionJob(
     private async Task<SourceRunSummary> RunSourceAsync(ConfiguredSource configured, CancellationToken cancellationToken)
     {
         var managed = configured.ManagedLogName is not null;
+        var board = managed && string.Equals(configured.Kind, OfferSource.BoardKind, StringComparison.Ordinal);
         var name = configured.ManagedLogName ?? configured.Name;
         int inserted = 0, updated = 0, unchanged = 0, failed = 0, ordinal = 0;
         try
@@ -175,9 +180,22 @@ public sealed partial class IngestionJob(
                         break;
                 }
             }
+
+            // A board that read offers before and now matches nothing, or whose every entry failed, changed its layout.
+            if (board && inserted + updated + unchanged == 0
+                && (ordinal > 0 || await scope.ServiceProvider.GetRequiredService<OfferSourceStore>()
+                    .HasArchivedOffersAsync(configured.Name, cancellationToken).ConfigureAwait(false)))
+            {
+                return BoardUnreadable(name, 0, 0, 0, failed);
+            }
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
+            if (board)
+            {
+                return BoardUnreadable(name, inserted, updated, unchanged, failed);
+            }
+
             if (managed)
             {
                 LogManagedSourceFailed(logger, name, ManagedFailureReason);
@@ -196,6 +214,13 @@ public sealed partial class IngestionJob(
         return new SourceRunSummary(name, inserted, updated, unchanged, failed, SourceFailed: false);
     }
 
+    private SourceRunSummary BoardUnreadable(string name, int inserted, int updated, int unchanged, int failed)
+    {
+        LogBoardUnreadable(logger, name, OfferSource.BoardUnreadableReason);
+        LogSourceSummary(logger, name, inserted, updated, unchanged, failed);
+        return new SourceRunSummary(name, inserted, updated, unchanged, failed, SourceFailed: false, FailureReason: OfferSource.BoardUnreadableReason);
+    }
+
     /// <summary>The lowercase SHA-256 hex of the payload's UTF-8 bytes.</summary>
     private static string ContentHash(string payload) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
@@ -208,6 +233,9 @@ public sealed partial class IngestionJob(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Ingestion source {Source} failed: {Reason}")]
     private static partial void LogManagedSourceFailed(ILogger logger, string source, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Ingestion source {Source} can't be read any more: {Reason}")]
+    private static partial void LogBoardUnreadable(ILogger logger, string source, string reason);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Ingestion source {Source} skipped: {SkipReason}")]
     private static partial void LogSourceSkipped(ILogger logger, string source, string skipReason);
