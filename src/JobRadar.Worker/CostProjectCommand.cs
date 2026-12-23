@@ -48,7 +48,10 @@ internal static partial class CostProjectCommand
             var environment = CostApprovals.EnvironmentOf(configuration, services.GetRequiredService<IHostEnvironment>().EnvironmentName);
             var now = services.GetRequiredService<TimeProvider>().GetUtcNow().ToUniversalTime();
             var breakdown = JsonSerializer.Serialize(projection.Steps.Select(s => new { step = s.Step, requests = s.Requests, usd = s.Usd }));
-            var approval = new CostApproval(environment, assumptionsHash, projection.MonthlyUsd, projection.Warning, breakdown, now);
+            var approval = new CostApproval(environment, assumptionsHash, projection.MonthlyUsd, projection.Warning, breakdown, now)
+            {
+                ApplicationHelperSubmitsPerMonth = projection.ApplicationHelperSubmitsPerMonth,
+            };
             await using (var scope = services.CreateAsyncScope())
             {
                 var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();

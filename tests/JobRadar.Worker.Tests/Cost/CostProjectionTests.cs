@@ -1215,4 +1215,153 @@ public sealed class CostProjectionTests
         Assert.Equal(23.78973m, result.MonthlyUsd);
         Assert.DoesNotContain(result.Steps, s => s.Step == "criteria-judge");
     }
+
+    // ---- M1-T1 (#297): the application-helper step ----------------------------------------------------------------
+
+    private const string HelperModel = "vendor-g/helper-1";
+    private const string HelperModelSetting = "Llm:Steps:ApplicationHelper:Model";
+    private const string HelperInputSetting = "Llm:Limits:ApplicationHelper:MaxInputTokens";
+    private const string HelperOutputSetting = "Llm:Limits:ApplicationHelper:MaxOutputTokens";
+    private const string HelperVolumeSetting = "CostProjection:Volumes:ApplicationHelperSubmitsPerMonth";
+
+    /// <summary>The baseline plus a priced helper: 50 submits at 8000 input and 1000 output tokens.</summary>
+    private static Dictionary<string, string?> WithApplicationHelper() => With(
+        (HelperModelSetting, HelperModel),
+        (HelperInputSetting, "8000"),
+        (HelperOutputSetting, "1000"),
+        (HelperVolumeSetting, "50"),
+        ("CostProjection:Prices:5:Model", HelperModel),
+        ("CostProjection:Prices:5:InputUsdPerMillionTokens", "1"),
+        ("CostProjection:Prices:5:OutputUsdPerMillionTokens", "2"),
+        ("CostProjection:Prices:5:RequestOverheadTokens", "200"),
+        ("CostProjection:Prices:5:RequestUsd", "0.001"),
+        ("CostProjection:Prices:5:TokenBound", "utf8-bytes"),
+        ("CostProjection:Prices:5:Coverage", "all-charges"));
+
+    [Fact]
+    public void ApplicationHelperPricesEverySubmitAtTheFullCapsAndRecordsTheAllowance()
+    {
+        var settings = WithApplicationHelper();
+        settings["CostProjection:Prices:6:Model"] = HelperModel;
+        settings["CostProjection:Prices:6:InputUsdPerMillionTokens"] = "0.5";
+        settings["CostProjection:Prices:6:OutputUsdPerMillionTokens"] = "4";
+        settings["CostProjection:Prices:6:RequestOverheadTokens"] = "100";
+        settings["CostProjection:Prices:6:RequestUsd"] = "0";
+        settings["CostProjection:Prices:6:TokenBound"] = "utf8-bytes";
+        settings["CostProjection:Prices:6:Coverage"] = "all-charges";
+
+        var result = Evaluate(settings);
+
+        Assert.True(result.Approved, result.Reason);
+        // 50 × ((8000 + 200) × 1/1e6 + 1000 × 4/1e6 + 0.001) = 50 × 0.0132 = 0.66.
+        Assert.Equal(new CostStepProjection("application-helper", 50, 0.66m), Step(result, "application-helper"));
+        Assert.Equal(23.78973m + 0.66m, result.MonthlyUsd);
+        Assert.Equal(50, result.ApplicationHelperSubmitsPerMonth);
+    }
+
+    [Fact]
+    public void ApplicationHelperAloneByItsVolumeOptsInAndNeedsTheModel()
+    {
+        var settings = WithApplicationHelper();
+        settings.Remove(HelperModelSetting);
+
+        var result = Evaluate(settings);
+
+        Assert.Equal(CostRejection.UnpinnedModel, result.Reason);
+        Assert.Equal(HelperModelSetting, result.Setting);
+    }
+
+    [Theory]
+    [InlineData(HelperModelSetting, " ", CostRejection.UnpinnedModel)]
+    [InlineData(HelperModelSetting, "@preset/helper", CostRejection.UnpinnedModel)]
+    [InlineData(HelperModelSetting, "vendor-g/helper-1:online", CostRejection.UnsupportedRoute)]
+    [InlineData(HelperModelSetting, "vendor-g/unpriced", CostRejection.MissingPrice)]
+    [InlineData(HelperInputSetting, null, CostRejection.InvalidLimit)]
+    [InlineData(HelperInputSetting, "0", CostRejection.InvalidLimit)]
+    [InlineData(HelperOutputSetting, null, CostRejection.InvalidLimit)]
+    [InlineData(HelperOutputSetting, "0", CostRejection.InvalidLimit)]
+    [InlineData(HelperVolumeSetting, null, CostRejection.InvalidVolume)]
+    [InlineData(HelperVolumeSetting, "", CostRejection.InvalidVolume)]
+    [InlineData(HelperVolumeSetting, "0", CostRejection.InvalidVolume)]
+    [InlineData(HelperVolumeSetting, "10000001", CostRejection.InvalidVolume)]
+    public void OptingIntoTheApplicationHelperRequiresEveryValidAssumption(string key, string? value, string reason)
+    {
+        var settings = WithApplicationHelper();
+        settings[key] = value;
+
+        var result = Evaluate(settings);
+
+        Assert.Equal(reason, result.Reason);
+        Assert.Equal(reason == CostRejection.MissingPrice ? CostProjection.PricesSection : key, result.Setting);
+        Assert.Null(result.AssumptionsHash);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(" ")]
+    public void ApplicationHelperOffPreservesThePreChangeHashEvenWithStrayLimits(string? model)
+    {
+        // The same pinned constant as TailoringOffPreservesThePreChangeHashEvenWithStrayLimits.
+        const string BaselineHashOnMain = "5f4ba194380abd04f8445c9828cf1d451191236fc8f14142b8aca71b6b509c57";
+
+        var result = Evaluate(With((HelperModelSetting, model), (HelperInputSetting, "8000"), (HelperOutputSetting, "not-needed")));
+
+        Assert.Equal(BaselineHashOnMain, result.AssumptionsHash);
+        Assert.Equal(Evaluate(Baseline()).Steps, result.Steps);
+        Assert.Equal(23.78973m, result.MonthlyUsd);
+        Assert.Null(result.ApplicationHelperSubmitsPerMonth);
+    }
+
+    [Fact]
+    public void ApplicationHelperOffPreservesThePreChangeTailoringHash()
+    {
+        // Captured by running WithTailoring() on main before #297.
+        const string TailoringHashOnMain = "073c9eb250bb62b34f68b7569e05e00e0377214eeb6abdb2c43736153c0d719b";
+
+        var settings = WithTailoring();
+        settings[HelperInputSetting] = "8000";
+
+        var result = Evaluate(settings);
+
+        Assert.Equal(TailoringHashOnMain, result.AssumptionsHash);
+        Assert.Equal(26.95973m, result.MonthlyUsd);
+        Assert.DoesNotContain(result.Steps, s => s.Step == "application-helper");
+        Assert.Null(result.ApplicationHelperSubmitsPerMonth);
+    }
+
+    [Theory]
+    [InlineData(HelperInputSetting, "8001")]
+    [InlineData(HelperOutputSetting, "1001")]
+    [InlineData(HelperVolumeSetting, "51")]
+    public void EachHashedApplicationHelperAssumptionChangesTheHash(string key, string value)
+    {
+        var first = Evaluate(WithApplicationHelper());
+        var second = Evaluate(Changed(WithApplicationHelper(), key, value));
+
+        Assert.True(first.Approved && second.Approved);
+        Assert.NotEqual(first.AssumptionsHash, second.AssumptionsHash);
+    }
+
+    [Fact]
+    public void TheApplicationHelperModelChangesTheHash()
+    {
+        var other = Changed(Changed(WithApplicationHelper(), HelperModelSetting, "vendor-g/helper-2"), "CostProjection:Prices:6:Model", "vendor-g/helper-2");
+        foreach (var field in new[] { "InputUsdPerMillionTokens", "OutputUsdPerMillionTokens", "RequestOverheadTokens", "RequestUsd", "TokenBound", "Coverage" })
+        {
+            other[$"CostProjection:Prices:6:{field}"] = other[$"CostProjection:Prices:5:{field}"];
+        }
+
+        // Both configurations declare both price entries, so only the helper model differs.
+        var first = WithApplicationHelper();
+        foreach (var (key, value) in other.Where(kv => kv.Key.StartsWith("CostProjection:Prices:6:", StringComparison.Ordinal)))
+        {
+            first[key] = value;
+        }
+
+        var a = Evaluate(first);
+        var b = Evaluate(other);
+
+        Assert.True(a.Approved && b.Approved, a.Reason ?? b.Reason);
+        Assert.NotEqual(a.AssumptionsHash, b.AssumptionsHash);
+    }
 }

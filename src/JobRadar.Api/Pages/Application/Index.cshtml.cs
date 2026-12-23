@@ -1,3 +1,4 @@
+using JobRadar.Core.Cost;
 using JobRadar.Core.Database;
 using JobRadar.Core.Digest;
 using JobRadar.Core.Grounding;
@@ -25,6 +26,9 @@ public enum ApplicationPageState
 
     /// <summary>The private-data guard is closed: no form, no claims and no chunk text.</summary>
     Locked,
+
+    /// <summary>No approved helper allowance, or the 31-day submits reached it: no model call, no form.</summary>
+    AllowanceUnavailable,
 }
 
 /// <summary>One cited source of a claim: its short label and the chunk text it rests on.</summary>
@@ -38,8 +42,11 @@ public sealed record ApplicationClaim(string Text, IReadOnlyList<ApplicationSour
 /// for one offer. Every handler checks, in order, the private-data guard (closed: the locked page, 503 on GET, 403 on
 /// POST, no query and no model call), schema readiness (not ready: 503) and then the offer (unknown: 404). GET shows
 /// the form; POST runs <see cref="ApplicationHelper.GenerateAsync"/> and shows the kept claims, the removed count, or
-/// the not-enough-material state. Nothing is sent or stored. Logs one content-free event per POST: the status and
-/// the counts, never claim or chunk text.
+/// the not-enough-material state. Before the call, under a transaction advisory lock, POST takes the helper allowance
+/// of the newest unexpired cost approval of this environment and counts the submits of the last 31 days: with no
+/// allowance, or none left, it shows the allowance-unavailable state and calls no model; otherwise it commits one
+/// submit row before the call, so a failed call still counts. Nothing else is stored. Logs one content-free event per
+/// POST: the status and the counts, or the refusal reason, never claim or chunk text.
 /// </summary>
 public sealed partial class IndexModel(
     PrivateDataGuard guard,
@@ -47,8 +54,23 @@ public sealed partial class IndexModel(
     OfferDbContext context,
     ApplicationHelper helper,
     IStringLocalizer<IndexModel> localizer,
+    IConfiguration configuration,
+    IHostEnvironment hostEnvironment,
+    TimeProvider timeProvider,
     ILogger<IndexModel> logger) : PageModel
 {
+    /// <summary>The refusal reason when no unexpired approval of this environment has a helper allowance.</summary>
+    public const string NoApprovalReason = "no_approval";
+
+    /// <summary>The refusal reason when the submits of the last 31 days reached the allowance.</summary>
+    public const string AllowanceUsedUpReason = "allowance_used_up";
+
+    /// <summary>The window the submits are counted in.</summary>
+    public static readonly TimeSpan AllowanceWindow = TimeSpan.FromDays(CostProjection.DaysPerMonth);
+
+    /// <summary>The advisory lock that serializes the count and the insert of a submit.</summary>
+    private const long SubmitLockKey = 7302551840718442031;
+
     /// <summary>What the page shows.</summary>
     public ApplicationPageState State { get; private set; }
 
@@ -117,6 +139,13 @@ public sealed partial class IndexModel(
             return NotFound();
         }
 
+        if (await CountSubmitAsync(cancellationToken) is { } refusal)
+        {
+            LogAllowanceRefused(logger, refusal);
+            State = ApplicationPageState.AllowanceUnavailable;
+            return Page();
+        }
+
         var result = await helper.GenerateAsync(id, CoverLetter, cancellationToken);
         var status = result.Status.ToString();
         var kept = result.FitClaims.Count + result.TalkingPoints.Count + result.CoverLetter.Count;
@@ -164,6 +193,33 @@ public sealed partial class IndexModel(
                         chunk.SourceLabel.StartsWith(nameof(OwnerMaterialKind.Note) + ":", StringComparison.Ordinal)))
                     .ToList()))
             .ToList();
+
+    /// <summary>
+    /// Under the submit lock: the newest unexpired approval of this environment with a helper allowance, and the submits
+    /// of the last 31 days. Returns the refusal reason, or null after committing one submit row.
+    /// </summary>
+    private async Task<string?> CountSubmitAsync(CancellationToken cancellationToken)
+    {
+        var environment = CostApprovals.EnvironmentOf(configuration, hostEnvironment.EnvironmentName);
+        var now = timeProvider.GetUtcNow().ToUniversalTime();
+        var since = now - AllowanceWindow;
+        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+        await context.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({SubmitLockKey})", cancellationToken);
+        if (await CostApprovals.FindApplicationHelperAllowanceAsync(context, environment, now, cancellationToken) is not { } allowance)
+        {
+            return NoApprovalReason;
+        }
+
+        var used = await context.ApplicationHelperSubmits.LongCountAsync(s => s.SubmittedAt > since, cancellationToken);
+        if (used >= allowance)
+        {
+            return AllowanceUsedUpReason;
+        }
+
+        await context.Database.ExecuteSqlAsync($"INSERT INTO application_helper_submits (submitted_at) VALUES ({now})", cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return null;
+    }
 
     private async Task<bool> LoadOfferAsync(long id, CancellationToken cancellationToken)
     {
@@ -225,6 +281,9 @@ public sealed partial class IndexModel(
         Response.StatusCode = status;
         return Page();
     }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "application helper refused: {Reason}")]
+    private static partial void LogAllowanceRefused(ILogger logger, string reason);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "application prepared: status {Status}, cover letter {CoverLetter}, kept {KeptCount}, removed {RemovedCount}")]
     private static partial void LogPrepared(ILogger logger, string status, bool coverLetter, int keptCount, int removedCount);

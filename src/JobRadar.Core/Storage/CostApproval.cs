@@ -68,6 +68,9 @@ public sealed class CostApproval
 
     /// <summary>The end of validity (<see cref="CreatedAt"/> + 30 days), exclusive.</summary>
     public DateTimeOffset ExpiresAt { get; private set; }
+
+    /// <summary>The approved application helper submits a month, or null when the projection had no helper step.</summary>
+    public long? ApplicationHelperSubmitsPerMonth { get; init; }
 }
 
 /// <summary>The approved monthly tailoring allowance, not a balance, and the approval that authorized it.</summary>
@@ -124,6 +127,24 @@ public static class CostApprovals
 
         var approval = await FindValidByHashAsync(context, hash, environment, now, cancellationToken).ConfigureAwait(false);
         return approval is null ? null : new ApprovedTailoringAllowance(attempts, approval);
+    }
+
+    /// <summary>
+    /// The application helper allowance of the newest approval for <paramref name="environment"/> (by creation time,
+    /// then id) that is still valid at <paramref name="now"/> and has a helper allowance, or null. The hash is not
+    /// matched: the api does not hold the worker's cost settings.
+    /// </summary>
+    public static Task<long?> FindApplicationHelperAllowanceAsync(
+        OfferDbContext context, string environment, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var utcNow = now.ToUniversalTime();
+        return context.CostApprovals.AsNoTracking()
+            .Where(a => a.Environment == environment && a.ExpiresAt > utcNow && a.ApplicationHelperSubmitsPerMonth != null)
+            .OrderByDescending(a => a.CreatedAt)
+            .ThenByDescending(a => a.Id)
+            .Select(a => a.ApplicationHelperSubmitsPerMonth)
+            .FirstOrDefaultAsync(cancellationToken);
     }
 
     internal static Task<CostApproval?> FindValidByHashAsync(
