@@ -24,7 +24,7 @@ backup, `Down` and restore is in [runbooks/database-rollback.md](runbooks/databa
 | `material_chunks` | The embedded chunks of the CV and of each project or note, derived from `owner_cv` and `owner_material` (`source_kind`, `source_id`, `ordinal`, unique together). No foreign key; `MaterialIndexer` replaces stale chunks and removes orphans. Private data: never logged. |
 | `cv_versions` | One tailored CV version per offer and CV upload. Private data: never logged. |
 | `cv_tailoring_attempts` | One row per committed paid tailoring attempt (offer, upload, attempt 1–3, `reserved_at`); the monthly allowance counts these. No foreign key. |
-| `offer_sources` | The offer sources the owner manages in the app, with each one's last fetch result (null until the first), optional confirmed `criteria` (jsonb), a `Board` source's `read_plan` (jsonb, canonical `ReadPlan` JSON; null for every other kind) and a pending run-now request (`run_requested_at`, null when none) and the saved filter it uses (`filter_id`, nullable, restricting foreign key to `source_filters`). No foreign key to `raw_offers`. |
+| `offer_sources` | The offer sources the owner manages in the app, with each one's last fetch result (null until the first), optional confirmed `criteria` (jsonb), a `Board` source's `read_plan` (jsonb, canonical `ReadPlan` JSON; null for every other kind) and a pending run-now request (`run_requested_at`, null when none) the saved filter it uses (`filter_id`, nullable, restricting foreign key to `source_filters`) and the run progress (`run_stage`, `run_started_at`, `progress_updated_at`, `pages_scanned`, `pages_total`, `offers_scanned`, `offers_saved`; all nullable, #368). No foreign key to `raw_offers`. |
 | `source_filters` | The saved filters (#290): a `name` (not unique, at most 100 characters), the owner's `sentence` and its confirmed `criteria` (jsonb, `SourceCriteria` without any `boardField` key), and created and updated times. A filter a source's `filter_id` points to can't be deleted. |
 | `offer_criteria_checks` | The last criteria check of a raw offer from a source with criteria, keyed by `raw_offer_id` (foreign key to `raw_offers`, restrict): the content hash it was judged on, `outcome` (`Checked`, `Dropped` or `NotChecked`), `verdicts` (jsonb: criterion id, meets/fails/unclear, probability), a fixed reason code, cost and `checked_at`. |
 | `pipeline_scheduler` | One row: `paused` (set by `scheduler pause` / `resume`; due runs are then skipped) and `last_run_started_at`, set when a due scheduled run starts, even one then skipped while paused. Manual `run-pipeline` runs never change it. A missing row means not paused. |
@@ -233,7 +233,7 @@ and records each fetch result. The display name is never the archive key: offers
 
 - **Rename or enable/disable** keeps the archive key and the last fetch result.
 - **Replacing the kind, URL, filter or criteria** keeps the row's `id` but gives it a fresh archive key and resets the
-  four fetch-status columns to null, in the same update. Criteria are compared as JSON values (whitespace and key order
+  four fetch-status columns and the seven run-progress columns to null, in the same update. Criteria are compared as JSON values (whitespace and key order
   don't count). The edit overload without criteria keeps the stored criteria.
 - A **`Board` source** (a job board added by its address, #263) needs a valid `ReadPlan` in `read_plan`, stored in its
   canonical JSON form; every other kind has none. Saving a Board without a valid plan, or a plan on another kind, throws
@@ -253,6 +253,14 @@ and records each fetch result. The display name is never the archive key: offers
   `ListRunRequestsAsync()` (oldest request first) and cleared by `ClearRunRequestAsync(id, archiveKey)`, one `UPDATE`
   matching both the id and the current archive key. A replace keeps the request, so clearing it with the old key
   changes nothing and the request runs the new settings.
+- **Run progress** (#368): `StartRunAsync(archiveKey, at)` sets `run_stage` to `ingestion`, zeroes pages, offers
+  scanned and offers saved, nulls `pages_total` and sets both times. `ReportProgressAsync(archiveKey, stage, pages,
+  pagesTotal, offers, at)` changes only a row whose `run_stage` is not null. `RecordFetchResultAsync` also writes
+  `offers_saved` (from `OfferSourceFetchResult.OffersSaved`) and clears `run_stage`, or with a `nextStage` moves a
+  running row to it; it keeps the scan counters. `EndRunAsync(archiveKey)` clears only `run_stage`;
+  `ResetRunAsync(id)` clears `run_stage` and `run_requested_at`. Every write but the reset matches the current archive
+  key, and returns false when no row changed. Times must be UTC. `AddSourceRunProgress` adds only these columns; Down
+  drops them.
 
 The owner can recreate source settings in the app after a rollback.
 
