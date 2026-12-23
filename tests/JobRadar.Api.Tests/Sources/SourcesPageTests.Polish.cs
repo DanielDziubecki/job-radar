@@ -44,6 +44,9 @@ public sealed partial class SourcesPageTests
             "placeholder=\"np. Zdalnie .NET, B2B\"",
             "placeholder=\"np. tylko zdalnie, B2B od 150 zł za godzinę, senior .NET z odrobiną AI\"",
             "Sprawdź filtr</button>",
+            "Ustaw i odczytaj próbnie</button>",
+            "Nowy filtr",
+            "Bez filtra",
             "Jedno krótkie wywołanie modelu odczyta go jako kryteria.",
             ">Włączone</strong>",
             "Codzienny przebieg czyta tylko włączone źródła.",
@@ -58,7 +61,7 @@ public sealed partial class SourcesPageTests
             Assert.Contains(text, main, StringComparison.Ordinal);
         }
 
-        foreach (var english in new[] { "No sources yet.", "Add a source", "Check filter", "Add source", "Enabled", "Run now", "How a source works", "characters" })
+        foreach (var english in new[] { "No sources yet.", "Add a source", "Check filter", "Add source", "Enabled", "Run now", "How a source works", "characters", "Set up and test-read", "New filter", "No filter" })
         {
             Assert.DoesNotContain(english, VisibleText(main), StringComparison.Ordinal);
         }
