@@ -15,6 +15,9 @@
     var preview = board ? Model.Preview : null;
     var refusal = board ? Model.BoardRefusal : null;
     var editingBoard = Model.Editing is { Kind: OfferSource.BoardKind };
+    // A pending preview and a saved board being edited keep the Board markup of #266; every other state renders the
+    // filter choice, with the Board setup button next to 'Add source' (the Website radio picks which one shows).
+    var boardOnly = board && (preview is not null || (editingBoard && refusal is null));
     static string MarkClass(FieldMark mark) => mark switch { FieldMark.Found => "mark-found", FieldMark.NotFound => "mark-missing", _ => "mark-unchecked" };
     static string MarkKey(FieldMark mark) => mark switch { FieldMark.Found => "MarkFound", FieldMark.NotFound => "MarkNotFound", _ => "MarkNotChecked" };
     static string ReasonKey(string code) => code switch
@@ -112,7 +115,7 @@
       }
     </div>
 
-    @if (board)
+    @if (boardOnly)
     {
     <div class="input-row">
       <label class="input-label" for="filter">@L["FilterLabel"]</label>
@@ -155,18 +158,6 @@
         </div>
       }
     </div>
-
-    @if (refusal is not null)
-    {
-      <section class="refusal" aria-labelledby="refusal-title" role="alert">
-        <div class="refusal-head">
-          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 7.5v5.5M12 16v.25" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
-          <h3 class="reading-title" id="refusal-title">@L["RefusalTitle"]</h3>
-        </div>
-        <p>@Model.BoardRefusalMessage</p>
-        <p class="hint">@L["RefusalReason"] <code>@refusal</code></p>
-      </section>
-    }
 
     @if (preview is not null)
     {
@@ -410,6 +401,18 @@
     </fieldset>
     }
 
+    @if (refusal is not null)
+    {
+      <section class="refusal" aria-labelledby="refusal-title" role="alert">
+        <div class="refusal-head">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 7.5v5.5M12 16v.25" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+          <h3 class="reading-title" id="refusal-title">@L["RefusalTitle"]</h3>
+        </div>
+        <p>@Model.BoardRefusalMessage</p>
+        <p class="hint">@L["RefusalReason"] <code>@refusal</code></p>
+      </section>
+    }
+
     <div class="switches">
       <div class="switch-row">
         <div class="switch-text">
@@ -438,22 +441,28 @@
     </div>
 
     <div class="editor-foot">
-      @if (board)
+      @if (boardOnly)
       {
-        <span class="count">@if (preview is not null) { @(preview.Criteria.Criteria.Count == 0 ? L["FootBoardNoFilter"] : L["FootBoard", Count(preview.Criteria.Criteria.Count)]) } else if (refusal is not null || Model.SetupExpired) { @L["FootNothingSaved"] } else if (editingBoard) { @L["FootBoardEditing"] } else { @L["FootBoardNew"] }</span>
+        <span class="count">@if (preview is not null) { @(preview.Criteria.Criteria.Count == 0 ? L["FootBoardNoFilter"] : L["FootBoard", Count(preview.Criteria.Criteria.Count)]) } else { @L["FootBoardEditing"] }</span>
       }
       else
       {
+        <div class="setup-hint" id="setup-hint">
+          <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 7.25v3.5M8 5.25v.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <p>@L[refusal is not null ? "SetUpAgainHint" : "SetUpHint"]</p>
+        </div>
         <span class="count count-site">@if (reading is not null) { @L["FootCriteria", Count(criteriaCount)] } else if (Model.Editing is not null) { @L["FootEditing"] } else { @L["FootNew"] }</span>
-        <span class="count count-board">@L["FootBoardNew"]</span>
+        <span class="count count-board">@L[refusal is not null || Model.SetupExpired ? "FootNothingSaved" : editingBoard ? "FootBoardEditing" : "FootBoardNew"]</span>
       }
       <div class="form-actions">
-        @if (Model.Editing is not null || reading is not null || board)
+        @if (Model.Editing is not null || reading is not null || preview is not null || refusal is not null)
         {
           <a class="btn btn-quiet" href="/sources">@L["Cancel"]</a>
         }
-        @if (!board)
+        @if (!boardOnly)
         {
+          @* The setup button comes first, so Enter on a Board form starts the setup. *@
+          <button class="btn btn-primary btn-setup" type="submit" formaction="/sources?handler=Check" aria-describedby="setup-hint">@if (refusal is not null) {<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13 8a5 5 0 1 1-1.5-3.55M13 2.5v2.5h-2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>} else {<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 8l3.5-2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="8" r="1.25" fill="currentColor"/></svg>}@L[refusal is not null ? "SetUpAgain" : "SetUpBoard"]</button>
           <button class="btn btn-primary btn-add" type="submit">@L[reading is not null ? "ConfirmSave" : Model.Editing is not null ? "SaveChanges" : "AddSource"]</button>
         }
         else if (preview is not null)

@@ -37,6 +37,28 @@ public sealed partial class SourcesPageTests
     }
 
     [Fact]
+    public async Task ANewSourceDefaultsToTheJobBoardWithThePrimarySetupButtonInTheFormActionsOutsideTheNewFilter()
+    {
+        var db = await EnglishDatabaseAsync();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = await SignInAsync(factory, google);
+
+        using var response = await browser.GetAsync("/sources");
+
+        var form = EditorForm(await response.Content.ReadAsStringAsync());
+        Assert.Equal(["Board"], CheckedWebsites().Matches(form).Select(m => m.Groups["value"].Value));
+        var setup = Assert.Single(PrimaryButtons().Matches(FormActions(form)), m => m.Value.Contains("btn-setup", StringComparison.Ordinal)).Value;
+        Assert.Contains("type=\"submit\"", setup, StringComparison.Ordinal);
+        Assert.Contains("formaction=\"/sources?handler=Check\"", setup, StringComparison.Ordinal);
+        Assert.EndsWith("Set up and test-read</button>", setup, StringComparison.Ordinal);
+        Assert.DoesNotContain("btn-setup", NewFilterBlock(form), StringComparison.Ordinal);
+        Assert.Contains("value=\"new\" id=\"choice-new\" checked=\"checked\"", form, StringComparison.Ordinal);
+        Assert.Contains("No filter</span>", form, StringComparison.Ordinal);
+        Assert.Matches("<input[^>]*name=\"Address\"", form);
+    }
+
+    [Fact]
     public async Task ABoardCheckShowsTheSampleOffersBothCriteriaListsAndTheTermsReminderAndSavesNothing()
     {
         var db = await EnglishDatabaseAsync();
@@ -64,6 +86,7 @@ public sealed partial class SourcesPageTests
         Assert.DoesNotContain("name=\"CheckedFilter\"", form, StringComparison.Ordinal);
         Assert.DoesNotContain("listingUrlTemplate", form, StringComparison.Ordinal);
         Assert.Contains("Confirm and save</button>", form, StringComparison.Ordinal);
+        Assert.EndsWith("Confirm and save</button>", Assert.Single(PrimaryButtons().Matches(FormActions(form))).Value, StringComparison.Ordinal);
         Assert.Equal(BoardAddress, Assert.Single(setup.Calls).AbsoluteUri);
         Assert.Empty(await RowsAsync(db));
     }
@@ -142,6 +165,9 @@ public sealed partial class SourcesPageTests
         Assert.DoesNotContain("name=\"PendingSetup\"", form, StringComparison.Ordinal);
         Assert.DoesNotContain("class=\"preview\"", form, StringComparison.Ordinal);
         Assert.DoesNotContain("Confirm and save", form, StringComparison.Ordinal);
+        var again = Assert.Single(PrimaryButtons().Matches(FormActions(form)), m => m.Value.Contains("btn-setup", StringComparison.Ordinal)).Value;
+        Assert.Contains("formaction=\"/sources?handler=Check\"", again, StringComparison.Ordinal);
+        Assert.EndsWith("Set up again</button>", again, StringComparison.Ordinal);
         Assert.Empty(await RowsAsync(db));
         var refused = Assert.Single(logs.Entries, e => e.Message.StartsWith("board setup refused: " + code, StringComparison.Ordinal));
         Assert.Contains(refused.State, p => p.Key == "AddressLength" && (int?)p.Value == BoardAddress.Length);
@@ -682,4 +708,23 @@ public sealed partial class SourcesPageTests
         Assert.True(section.Success, $"No {side} list in the preview.");
         return Regex.Matches(section.Value, "<li>(?<text>[^<]*)</li>").Select(m => m.Groups["text"].Value).ToList();
     }
+
+    private static string FormActions(string form) => Assert.Single(FormActionsBlock().Matches(form)).Groups["body"].Value;
+
+    private static string NewFilterBlock(string form)
+    {
+        var start = form.IndexOf("<div class=\"new-filter\">", StringComparison.Ordinal);
+        Assert.True(start >= 0, "the form has no .new-filter block");
+        var end = form.IndexOf("<div class=\"picked-note\">", start, StringComparison.Ordinal);
+        return form[start..end];
+    }
+
+    [GeneratedRegex("<div class=\"form-actions\">(?<body>.*?)</div>", RegexOptions.Singleline)]
+    private static partial Regex FormActionsBlock();
+
+    [GeneratedRegex("<button class=\"btn btn-primary[^\"]*\"[^>]*>.*?</button>", RegexOptions.Singleline)]
+    private static partial Regex PrimaryButtons();
+
+    [GeneratedRegex("<input type=\"radio\" name=\"Website\" value=\"(?<value>[^\"]+)\" checked=\"checked\"")]
+    private static partial Regex CheckedWebsites();
 }

@@ -339,6 +339,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         Assert.Contains(PolishFilter + "</textarea>", WebUtility.HtmlDecode(editForm), StringComparison.Ordinal);
         Assert.Contains($"name=\"Id\" value=\"{id}\"", editForm, StringComparison.Ordinal);
         Assert.DoesNotContain("class=\"criteria\"", editForm, StringComparison.Ordinal);
+        Assert.Contains("<button class=\"btn btn-primary btn-add\" type=\"submit\">Save changes</button>", FormActions(editForm), StringComparison.Ordinal);
         Assert.Contains("No confirmed criteria yet", SourceRow(editPage, "Fictional older board"), StringComparison.Ordinal);
         var token = Token(editForm);
 
