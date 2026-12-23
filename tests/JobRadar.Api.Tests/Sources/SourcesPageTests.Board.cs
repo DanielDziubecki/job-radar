@@ -2,8 +2,13 @@ using System.Net;
 using System.Text.RegularExpressions;
 using JobRadar.Api.Sources;
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Criteria;
 using JobRadar.Core.Ingestion;
+using JobRadar.Core.Llm;
 using JobRadar.Core.Storage;
+using JobRadar.Worker.Tests.Ingestion;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace JobRadar.Api.Tests.Sources;
 
@@ -288,6 +293,88 @@ public sealed partial class SourcesPageTests
         Assert.Empty(model.Calls);
         Assert.Empty(setup.Calls);
         Assert.Empty(await RowsAsync(db));
+    }
+
+    [Fact]
+    public async Task EachBoardAddRunsWithItsOwnFreshCostBudgetAndOneOverTheCapStopsWithSetupCostLimitAndSavesNothing()
+    {
+        const string boardHost = "board.jobs.test";
+        var db = await EnglishDatabaseAsync();
+        await using var board = new LoopbackHttpServer(request => request.Path switch
+        {
+            "/jobs" => ServedResponse.Ok("<html><body>Offers</body></html>"),
+            "/api" => ServedResponse.Ok(request.Target.Contains("page=1", StringComparison.Ordinal)
+                ? "{\"items\":[" + string.Join(',', Enumerable.Range(1, 5).Select(i =>
+                    $$"""{"id":"o{{i}}","url":"http://{{boardHost}}/o/{{i}}","title":"Offer {{i}}","content":"remote"}""")) + "]}"
+                : "{\"items\":[]}"),
+            _ => new ServedResponse(404),
+        });
+        var address = $"http://{boardHost}:{board.Port}/jobs";
+        var setupModel = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply($$"""
+            {
+              "outcome": "plan",
+              "sample_offer_url": null,
+              "plan": {
+                "method": "JsonApi",
+                "listingUrlTemplate": "http://{{boardHost}}:{{board.Port}}/api?page={page}",
+                "paging": { "start": 1, "step": 1, "maxPages": 3 },
+                "items": { "itemsPath": "$.items", "idPath": "$.id", "urlPath": "$.url", "titlePath": "$.title", "contentPath": "$.content" },
+                "searchOptions": [ { "parameter": "remote", "value": "true", "criterionId": "c1" } ],
+                "detail": null,
+                "listing": null
+              }
+            }
+            """, 0.04));
+        var judge = new CostlyJudge(0.04m);
+        var settings = new Dictionary<string, string?>
+        {
+            [LlmLimits.BoardSetupMaxUsdSetting] = "0.10",
+            [LlmLimits.BoardSetupMaxCallsSetting] = "1000",
+        };
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: FilterModel(), extraSettings: settings, extraServices: services =>
+        {
+            services.AddKeyedSingleton<IChatClient>(LlmSteps.BoardSetup, setupModel);
+            services.AddSingleton<ICriteriaJudge>(judge);
+            services.AddSingleton<Core.Telemetry.TelemetryHostResolver>(new StrictHostResolver().Map(boardHost, "93.184.216.34"));
+            services.AddSingleton<ISourceConnector>(new RecordingConnector());
+        });
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+
+        using var first = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional board", address, BoardFilter));
+
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        var form = WebUtility.HtmlDecode(EditorForm(await first.Content.ReadAsStringAsync()));
+        Assert.Contains("<code>setup_cost_limit</code>", form, StringComparison.Ordinal);
+        Assert.Contains("reached its cost limit", form, StringComparison.Ordinal);
+        Assert.DoesNotContain("name=\"PendingSetup\"", form, StringComparison.Ordinal);
+        // 1 setup call + 2 judge calls = 0.12 USD ≥ 0.10: no third judge call.
+        Assert.Equal((1, 2), (setupModel.Calls.Count, judge.Calls));
+        Assert.Empty(await RowsAsync(db));
+
+        using var second = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional board", address, BoardFilter));
+
+        // A budget shared with the first add would refuse at once; a fresh one makes the same three calls again.
+        Assert.Contains("<code>setup_cost_limit</code>", WebUtility.HtmlDecode(EditorForm(await second.Content.ReadAsStringAsync())), StringComparison.Ordinal);
+        Assert.Equal((2, 4), (setupModel.Calls.Count, judge.Calls));
+        Assert.Empty(await RowsAsync(db));
+    }
+
+    /// <summary>Answers every criterion with Meets and reports <paramref name="cost"/> USD per call.</summary>
+    private sealed class CostlyJudge(decimal cost) : ICriteriaJudge
+    {
+        private int _calls;
+
+        public int Calls => Volatile.Read(ref _calls);
+
+        public Task<CriteriaJudgment> JudgeAsync(string offerText, SourceCriteria criteria, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _calls);
+            var verdicts = criteria.Criteria.Select(c => new CriterionVerdict(
+                c.Id, CriterionVerdictStatus.Answered, CriterionAnswer.Meets, new CriterionProbabilities(0.8, 0.1, 0.1))).ToList();
+            return Task.FromResult(new CriteriaJudgment(verdicts, cost, null));
+        }
     }
 
     /// <summary>A fake setup: the plan with one kept option (c1 applied, c2 and c3 judged after reading) and 3 samples.</summary>

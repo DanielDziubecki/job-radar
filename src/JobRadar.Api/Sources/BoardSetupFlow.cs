@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using JobRadar.Core.Ingestion;
+using JobRadar.Core.Llm;
 using JobRadar.Core.Telemetry;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -34,13 +35,17 @@ public interface IBoardSetupService
     Task<BoardSetupOutcome> SetUpAsync(Uri address, SourceCriteria criteria, CancellationToken cancellationToken);
 }
 
-/// <summary>The real setup: the model-backed analyzer, then the test read over the public fetcher.</summary>
-public sealed class BoardSetupService(BoardSetupAnalyzer analyzer, BoardTestRead testRead, IOptions<IngestionOptions> options) : IBoardSetupService
+/// <summary>
+/// The real setup: the model-backed analyzer, then the test read over the public fetcher. Each call gets its own fresh
+/// <see cref="BoardSetupBudget"/> from <c>Llm:Limits:BoardSetup</c>, shared by the analyzer and the test read.
+/// </summary>
+public sealed class BoardSetupService(BoardSetupAnalyzer analyzer, BoardTestRead testRead, IOptions<IngestionOptions> options, LlmOptions llmOptions) : IBoardSetupService
 {
     /// <inheritdoc />
     public async Task<BoardSetupOutcome> SetUpAsync(Uri address, SourceCriteria criteria, CancellationToken cancellationToken)
     {
-        var setup = await analyzer.AnalyzeAsync(address, criteria, cancellationToken).ConfigureAwait(false);
+        var budget = BoardSetupBudget.Create(llmOptions);
+        var setup = await analyzer.AnalyzeAsync(address, criteria, budget, cancellationToken).ConfigureAwait(false);
         if (setup.Plan is not { } plan)
         {
             return BoardSetupOutcome.Refuse(setup.RefusalCode ?? BoardSetupRefusals.SetupFailed);
@@ -52,16 +57,19 @@ public sealed class BoardSetupService(BoardSetupAnalyzer analyzer, BoardTestRead
         BoardTestReadResult read;
         try
         {
-            read = await testRead.RunAsync(settings, plan, criteria, cancellationToken).ConfigureAwait(false);
+            read = await testRead.RunAsync(settings, plan, criteria, budget, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is SourceFetchFailedException or InvalidDataException)
         {
             return BoardSetupOutcome.Refuse(BoardSetupPageCodes.TestReadFailed);
         }
 
-        return read.Status == BoardTestReadStatus.NoOffers
-            ? BoardSetupOutcome.Refuse(BoardSetupRefusals.NoOffers)
-            : new BoardSetupOutcome(null, setup.Warnings, read);
+        return read.Status switch
+        {
+            BoardTestReadStatus.NoOffers => BoardSetupOutcome.Refuse(BoardSetupRefusals.NoOffers),
+            BoardTestReadStatus.CostLimit => BoardSetupOutcome.Refuse(BoardSetupBudget.CostLimitCode),
+            _ => new BoardSetupOutcome(null, setup.Warnings, read),
+        };
     }
 }
 
@@ -130,7 +138,8 @@ public static class BoardSetupFlowServiceCollectionExtensions
             provider.GetRequiredService<Core.Criteria.ICriteriaJudge>(),
             provider.GetRequiredService<TelemetryHostResolver>(),
             provider.GetRequiredService<TimeProvider>(),
-            provider.GetRequiredService<ILogger<PublicSourceFetcher>>()));
+            provider.GetRequiredService<ILogger<PublicSourceFetcher>>(),
+            provider.GetService<ISourceConnector>()));
         services.TryAddSingleton<IBoardSetupService, BoardSetupService>();
         services.TryAddSingleton<PendingBoardSetups>();
         return services;
