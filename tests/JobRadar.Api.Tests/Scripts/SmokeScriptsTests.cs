@@ -185,6 +185,27 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
         }
     }
 
+    [Fact]
+    public void TheRailwayIaCKeepsTheApisBoardSetupModelSettingsInRailway()
+    {
+        var railway = File.ReadAllText(Path.Combine(ScriptLayout.FindRepoRoot(), ".railway", "railway.ts"));
+        var ignore = IgnoreList().Match(railway);
+        Assert.True(ignore.Success, "no ignore list in .railway/railway.ts");
+
+        // #351: the /sources board setup and its test read run on the api with models set by hand in Railway.
+        string[] names = ["Llm__Steps__BoardSetup__Model", "Llm__Steps__Extraction__Model", "Llm__Steps__CriteriaJudge__Model"];
+        foreach (var name in names)
+        {
+            Assert.Contains($"\"api/{name}\"", ignore.Value, StringComparison.Ordinal);
+        }
+
+        var managed = ManagedVariable().Matches(railway).Select(m => m.Groups[1].Value).ToList();
+        foreach (var name in names)
+        {
+            Assert.DoesNotContain(name, managed);
+        }
+    }
+
     /// <summary>The <c>const api = service("api", …);</c> call, up to its closing <c>});</c>.</summary>
     [GeneratedRegex(@"const api = service\(""api"",[\s\S]*?\n  \}\);")]
     private static partial Regex ApiServiceBlock();

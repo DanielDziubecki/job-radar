@@ -37,7 +37,7 @@ Every other variable on these services is owned by the file too, except the ones
 worker's secret `Llm__ApiKey` and `Digest__LinkSigningKey`, the api's Google sign-in settings `Auth__*` and
 its proxy networks `ForwardedHeaders__*` (see "Google sign-in" below), the optional
 `Telemetry__*` and `Profile__Path`, `PrivateData__*` (see "Private data" below), and the worker's LLM and cost settings `Llm__Steps__*`,
-`Llm__Embeddings__*`, `Llm__Limits__*`, `CostProjection__*` and `Ranking__Cascade__*` ("Cost approval" below), the worker's prompt settings `Prompts__*` ("Prompts" below), and the api's market and source-filter settings `Llm__Steps__Market{Classify,Filters,Rerank,Answer}__Model`, `Llm__Steps__SourceFilter__Model`, `Llm__Steps__ApplicationHelper__Model` ("Cost approval" below), `Llm__Embeddings__Model` and `Llm__Limits__*` ("/Ask on the api" below). Those live only in Railway. A variable added by hand in Railway and not ignored
+`Llm__Embeddings__*`, `Llm__Limits__*`, `CostProjection__*` and `Ranking__Cascade__*` ("Cost approval" below), the worker's prompt settings `Prompts__*` ("Prompts" below), and the api's market, source-filter, application-helper and `/sources` board-setup settings `Llm__Steps__Market{Classify,Filters,Rerank,Answer}__Model`, `Llm__Steps__SourceFilter__Model`, `Llm__Steps__ApplicationHelper__Model` ("Cost approval" below), `Llm__Steps__BoardSetup__Model`, `Llm__Steps__Extraction__Model`, `Llm__Steps__CriteriaJudge__Model`, `Llm__Embeddings__Model` and `Llm__Limits__*` ("/Ask on the api" below). Those live only in Railway. A variable added by hand in Railway and not ignored
 shows up in the next plan as a removal.
 
 Not in the file, because Railway's IaC does not cover them yet: the environments themselves, the
@@ -57,7 +57,9 @@ The market workflow behind `/Ask` runs in `api` and needs the same OpenRouter ac
 - Set by hand in Railway on `api`, kept by `ignore` (values never in the repo):
   `Llm__Steps__MarketClassify__Model`, `Llm__Steps__MarketFilters__Model`,
   `Llm__Steps__MarketRerank__Model`, `Llm__Steps__MarketAnswer__Model`, `Llm__Embeddings__Model`,
-  `Llm__Steps__SourceFilter__Model` (the `/sources` **Check filter** step, staging) and the optional
+  `Llm__Steps__SourceFilter__Model` (the `/sources` **Check filter** step, staging),
+  `Llm__Steps__BoardSetup__Model`, `Llm__Steps__Extraction__Model` and `Llm__Steps__CriteriaJudge__Model`
+  (the `/sources` board setup and its test read, staging) and the optional
   `Llm__Limits__*` (unset = code defaults), including `Llm__Limits__SourceFilter__MaxInputTokens` (16000) and
   `Llm__Limits__SourceFilter__MaxOutputTokens` (1024).
 - `Llm__Embeddings__Model` on `api` must equal the worker's: query vectors must match the archive's
