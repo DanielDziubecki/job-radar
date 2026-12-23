@@ -29,8 +29,11 @@ internal static partial class EvalCriteriaJudgeCommand
     /// <summary>The parsed invocation; an invalid one carries its refusal code and nothing else is read.</summary>
     internal sealed record Arguments(bool Valid, string RefusalReason, EvalCriteriaJudge Gate, IReadOnlyList<JudgeCase> Cases);
 
-    /// <summary>One dataset case: the filter, the offer payload, the expected verdict per criterion and the expected salary ranges.</summary>
-    internal sealed record JudgeCase(string Id, string Board, string Filter, string Payload, IReadOnlyList<ExpectedCriterion> Expected, IReadOnlyList<SalaryRange> SalaryRanges);
+    /// <summary>
+    /// One dataset case: the filter, the offer payload, the expected verdict per criterion, the expected salary ranges
+    /// and the owner's language the parser describes the criteria in (#306; Polish when the line has no <c>language</c>).
+    /// </summary>
+    internal sealed record JudgeCase(string Id, string Board, string Filter, string Payload, IReadOnlyList<ExpectedCriterion> Expected, IReadOnlyList<SalaryRange> SalaryRanges, AppLanguage Language);
 
     /// <summary>One expected criterion: its kind and the expected answer.</summary>
     internal sealed record ExpectedCriterion(SourceCriterionKind Kind, CriterionAnswer Verdict);
@@ -158,7 +161,7 @@ internal static partial class EvalCriteriaJudgeCommand
     private static async Task RunCaseAsync(SourceFilterParser parser, ICriteriaJudge judge, JudgeCase judgeCase, Tally tally, CancellationToken cancellationToken)
     {
         tally.Expected += judgeCase.Expected.Count;
-        var parsed = await parser.ParseAsync(judgeCase.Filter, judgeCase.Board, AppLanguage.Pl, cancellationToken).ConfigureAwait(false);
+        var parsed = await parser.ParseAsync(judgeCase.Filter, judgeCase.Board, judgeCase.Language, cancellationToken).ConfigureAwait(false);
         if (parsed.Criteria is not { } criteria)
         {
             tally.ParseFailures++;
@@ -358,7 +361,29 @@ internal static partial class EvalCriteriaJudgeCommand
             return null;
         }
 
-        return new JudgeCase(id, board, filter, payload, expected, ranges);
+        if (ReadLanguage(root) is not { } language)
+        {
+            return null;
+        }
+
+        return new JudgeCase(id, board, filter, payload, expected, ranges, language);
+    }
+
+    /// <summary>The optional <c>language</c>: missing is Polish, <c>"pl"</c> or <c>"en"</c> exactly; anything else is null.</summary>
+    private static AppLanguage? ReadLanguage(JsonElement root)
+    {
+        if (!root.TryGetProperty("language", out var element))
+        {
+            return AppLanguage.Pl;
+        }
+
+        if (element.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+
+        var code = element.GetString();
+        return code is "pl" or "en" ? AppSettingsStore.FromCode(code) : null;
     }
 
     /// <summary>One expected salary range in the extraction set's shape; the period is a lowercase word.</summary>
