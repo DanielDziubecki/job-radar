@@ -169,8 +169,8 @@ public sealed partial class SourcesPageTests
 
         Assert.Equal(HttpStatusCode.OK, check.StatusCode);
         var form = EditorForm(await check.Content.ReadAsStringAsync());
-        // Since #293 an empty new filter is answered by the form itself (choose No filter): still no model call.
-        Assert.Contains("Write what you want, or choose No filter.", form, StringComparison.Ordinal);
+        // An empty sentence sets the board up with no filter: no model call and no use.
+        Assert.Contains("Confirm and save</button>", form, StringComparison.Ordinal);
         Assert.DoesNotContain("<div class=\"check-status check-allowance\"", form, StringComparison.Ordinal);
         Assert.Empty(model.Calls);
         Assert.Equal(0, await SourceFilterAllowanceSeeds.UsesAsync(db, UsageKinds.SourceFilter));

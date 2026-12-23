@@ -45,7 +45,7 @@ public sealed partial class SourcesPageTests
         Assert.Equal([$"{used}", $"{unused}", "new", "none"], ChoiceRadios().Matches(form).Select(m => m.Groups["value"].Value));
         Assert.Contains("<legend>Filter</legend>", form, StringComparison.Ordinal);
         Assert.Contains("Saved filters · 2", form, StringComparison.Ordinal);
-        Assert.Matches($"value=\"{used}\".*?Senior \\.NET remote</span>\\s*<span class=\"choice-users\"[^>]*>Used by <strong>Fictional JJIT</strong>", Regex.Replace(form, "\\s+", " "));
+        Assert.Matches($"value=\"{used}\".*?Senior \\.NET remote</span>\\s*<span class=\"choice-users\"[^>]*>Used by <strong>Fictional board A</strong>", Regex.Replace(form, "\\s+", " "));
         Assert.Matches($"(?s)value=\"{unused}\".*?AI engineering in Kraków</span>\\s*<span class=\"choice-users\"[^>]*>\\s*<span class=\"unused\">Not used by any source</span>", WebUtility.HtmlDecode(form));
         Assert.Contains("value=\"new\" id=\"choice-new\" checked=\"checked\"", form, StringComparison.Ordinal);
         Assert.Contains("New filter</span>", form, StringComparison.Ordinal);
