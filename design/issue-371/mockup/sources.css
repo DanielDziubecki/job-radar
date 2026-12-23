@@ -1,0 +1,192 @@
+/* /sources (#371): the source list with a "Run again / Ponów" action per enabled, idle row. Tokens only.
+   Everything above "New in #371" is the approved list style already in src/JobRadar.Api/Styles/sources.css, unchanged. */
+
+.board { margin-top: var(--space-xxl); }
+.board-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  margin: 0 0 var(--space-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  font-weight: var(--font-weight-regular);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+.board-head::after { content: ""; flex: 1; height: var(--space-hair); background: var(--color-line); }
+.board-head strong { color: var(--color-ink); font-weight: var(--font-weight-medium); }
+
+.source-list { list-style: none; margin: 0; padding: 0; }
+.source {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-sm) var(--space-md);
+  padding: var(--space-lg) 0;
+  border-bottom: var(--space-hair) solid var(--color-line);
+}
+
+.source-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
+.kind-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-hair) var(--space-sm);
+  border: var(--space-hair) solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-ink-soft);
+}
+.kind-tag svg { width: var(--space-md); height: var(--space-md); color: var(--color-muted); }
+
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+.state-on { color: var(--color-accent); }
+.legacy-tag { font-family: var(--font-mono); font-size: var(--font-size-meta); letter-spacing: 0.08em; color: var(--color-muted); }
+
+.source-name {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-family: var(--font-serif);
+  font-weight: var(--font-weight-regular);
+  font-size: var(--font-size-lead);
+  line-height: var(--line-height-tight);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.settings { grid-column: 1 / -1; margin: 0; padding: 0; }
+.settings div { display: grid; grid-template-columns: var(--space-xxxl) minmax(0, 1fr); gap: var(--space-md); }
+.settings dt { font-family: var(--font-mono); font-size: var(--font-size-meta); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-muted); padding-top: var(--space-hair); }
+.settings dd { margin: 0; font-family: var(--font-mono); font-size: var(--font-size-meta); line-height: var(--line-height-body); color: var(--color-ink-soft); overflow-wrap: anywhere; }
+
+.filter-quote {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding-left: var(--space-md);
+  border-left: var(--space-xs) solid var(--color-line-strong);
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-body);
+  color: var(--color-ink-soft);
+  overflow-wrap: anywhere;
+}
+.filter-none { grid-column: 1 / -1; margin: 0; font-size: var(--font-size-small); color: var(--color-muted); }
+
+.chips { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-sm); margin: 0; padding: 0; list-style: none; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-hair) var(--space-sm);
+  border-radius: var(--radius-pill);
+  border: var(--space-hair) solid var(--color-line-strong);
+  font-size: var(--font-size-small);
+  color: var(--color-ink);
+}
+.chip::before { content: ""; width: var(--space-xs); height: var(--space-xs); border-radius: var(--radius-pill); background: var(--color-accent); }
+
+.source .fetch {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-md);
+  margin: var(--space-sm) 0 0;
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-sm);
+  border: var(--space-hair) solid var(--color-line);
+  background: var(--color-field);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  color: var(--color-ink-soft);
+}
+.fetch-label { display: inline-flex; align-items: center; gap: var(--space-sm); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-ink); }
+.fetch strong { color: var(--color-ink); font-weight: var(--font-weight-medium); }
+.fetch-ok .fetch-label { color: var(--color-accent-strong); }
+.source .fetch-failed { border-color: var(--color-stop-soft); background: var(--color-stop-soft); }
+.fetch-failed .fetch-label { color: var(--color-stop); }
+.fetch-code { padding: 0 var(--space-xs); border-radius: var(--radius-sm); background: var(--color-paper); color: var(--color-ink); overflow-wrap: anywhere; }
+.source .fetch-never { border-style: dashed; border-color: var(--color-line-strong); background: transparent; }
+.fetch-never .fetch-label { color: var(--color-muted); }
+.source .fetch time, .source .fetch > span, .source-actions .link-btn { white-space: nowrap; }
+
+.source .fetch-running { border-color: var(--color-accent); background: var(--color-accent-soft); }
+.fetch-running .fetch-label { color: var(--color-accent-strong); }
+.fetch-label .sweep {
+  position: relative;
+  flex: none;
+  width: var(--space-md);
+  height: var(--space-md);
+  border-radius: var(--radius-pill);
+  border: var(--space-hair) solid var(--color-accent);
+  background: conic-gradient(from 0deg, var(--color-accent) 0deg, transparent 90deg);
+  animation: sweep 1.6s linear infinite;
+}
+@keyframes sweep { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .fetch-label .sweep { animation: none; } }
+
+.source-unreadable::before {
+  content: "";
+  position: absolute;
+  left: calc(-1 * var(--space-md));
+  top: var(--space-lg);
+  bottom: var(--space-lg);
+  width: var(--space-xs);
+  border-radius: var(--radius-pill);
+  background: var(--color-stop);
+}
+.source .fetch-unreadable { border-color: var(--color-stop); background: var(--color-stop-soft); padding: var(--space-md); gap: var(--space-sm) var(--space-md); }
+.fetch-unreadable .fetch-label { color: var(--color-stop); }
+.fetch-unreadable .fetch-label svg { flex: none; width: var(--space-md); height: var(--space-md); }
+
+.source-off .source-name { color: var(--color-ink-soft); }
+.source-off .kind-tag { border-style: dashed; }
+
+.source-actions { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: var(--space-sm); }
+.source-actions form { margin: 0; }
+.link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-sm);
+  border: var(--space-hair) solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-ink-soft);
+  text-decoration: none;
+  cursor: pointer;
+}
+.link-btn svg { width: var(--space-md); height: var(--space-md); }
+.link-btn:hover { color: var(--color-ink); border-color: var(--color-line-strong); }
+.link-delete:hover { color: var(--color-stop); border-color: var(--color-stop-soft); background: var(--color-stop-soft); }
+
+/* ---------- New in #371: Run again / Ponów ----------
+   The same quiet link-btn as Edit and Remove, first in the row, so the actions read "run, edit, remove".
+   Only its circular-arrow glyph carries the accent; on hover it fills like Remove does, in green instead of red.
+   It is the mirror of .link-delete: two small rules, nothing else changes. */
+.link-run svg { color: var(--color-accent); }
+.link-run:hover { color: var(--color-accent-strong); border-color: var(--color-accent-soft); background: var(--color-accent-soft); }
+
+@media (max-width: 720px) {
+  .board { margin-top: var(--space-xl); }
+  .source { grid-template-columns: minmax(0, 1fr); }
+  .source-actions { grid-column: 1; grid-row: auto; flex-wrap: wrap; margin-left: calc(-1 * var(--space-sm)); }
+}
