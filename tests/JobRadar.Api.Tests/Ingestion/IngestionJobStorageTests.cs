@@ -1,6 +1,10 @@
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Criteria;
+using JobRadar.Core.Extraction;
 using JobRadar.Core.Ingestion;
 using JobRadar.Core.PrivateData;
 using JobRadar.Core.Storage;
@@ -98,7 +102,150 @@ public sealed class IngestionJobStorageTests(PostgresContainerFixture postgres) 
         Assert.All(warning.AllText(), text => Assert.DoesNotContain(marker, text, StringComparison.Ordinal));
     }
 
+    // ---- #271: a detail-plan Board source on Postgres ----
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ABoardOfferIsMarkedThenUpgradedInPlaceAndADroppedOneKeepsItsListingCheckForExtraction()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        string boardKey;
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            boardKey = (await new OfferSourceStore(context).AddAsync("Synthetic board", OfferSource.BoardKind, "https://board.example.test/", null,
+                new SourceCriteria([new SourceCriterion("c1", SourceCriterionKind.Contract, "B2B contract")]).ToJson(), BoardPlan, true, CancellationToken.None)).ArchiveKey;
+        }
+
+        var board = new PagedBoardFactory(["keep", "drop"]) { FailingPages = { "keep" } };
+        var judge = new DroppingJudge("Engineer drop");
+        await using var services = BuildBoardServices(connectionString, board, judge);
+        var job = services.GetRequiredService<IIngestionJob>();
+
+        // Run 1: the page of 'keep' fails; 'drop' is dropped on its listing and never opened.
+        await job.RunAsync(includeManagedSources: true, CancellationToken.None);
+        var first = await BoardRowsAsync(connectionString, boardKey);
+        Assert.Equal(["keep"], board.PageRequests);
+        Assert.NotNull(first["keep"].NotFullyReadSince);
+        Assert.Contains("Listing snippet of keep", first["keep"].Payload, StringComparison.Ordinal);
+        Assert.Null(first["drop"].NotFullyReadSince);
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var check = await context.OfferCriteriaChecks.AsNoTracking().SingleAsync(c => c.RawOfferId == first["drop"].Id);
+            Assert.Equal((CriteriaCheckOutcome.Dropped, first["drop"].ContentHash), (check.Outcome, check.ContentHash));
+        }
+
+        // Run 2: the page answers; the row is upgraded in place and the marker cleared.
+        board.FailingPages.Clear();
+        var second = await job.RunAsync(includeManagedSources: true, CancellationToken.None);
+        var upgraded = (await BoardRowsAsync(connectionString, boardKey))["keep"];
+        Assert.Equal(first["keep"].Id, upgraded.Id);
+        Assert.Null(upgraded.NotFullyReadSince);
+        using (var payload = JsonDocument.Parse(upgraded.Payload))
+        {
+            Assert.Equal("Full page of keep", payload.RootElement.GetProperty("content").GetString());
+        }
+
+        Assert.Equal(Sha256Hex(upgraded.Payload), upgraded.ContentHash);
+        Assert.Equal((0, 1, 1), (second.Sources[0].New, second.Sources[0].Updated, second.Sources[0].Unchanged));
+        Assert.Equal(["keep", "keep"], board.PageRequests);
+
+        // Extraction reuses the listing check of 'drop': Failed/criteria_failed with no further judge call.
+        var judgedBefore = judge.CallsFor("Engineer drop");
+        await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+        Assert.Equal(1, judgedBefore);
+        Assert.Equal(1, judge.CallsFor("Engineer drop"));
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var extraction = await context.OfferExtractions.AsNoTracking().SingleAsync(e => e.RawOfferId == first["drop"].Id);
+            Assert.Equal((ExtractionStatus.Failed, OfferExtraction.CriteriaFailedReason), (extraction.Status, extraction.FailureReason));
+        }
+    }
+
     public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    private const string BoardPlan = """{"method":"JsonApi","boardHost":"board.example.test","listingUrlTemplate":"https://board.example.test/api?page={page}","paging":{"start":1,"step":1,"maxPages":1},"items":{"itemsPath":"$.data","idPath":"$.id","urlPath":"$.url"},"searchOptions":[],"detail":{"urlTemplate":"https://board.example.test/offers/{id}","content":{"kind":"JsonPath","value":"$.description"}}}""";
+
+    private static ServiceProvider BuildBoardServices(string connectionString, PagedBoardFactory board, ICriteriaJudge judge)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging(logging => logging.ClearProviders());
+        services.AddDbContext<OfferDbContext>(options => options.UseNpgsql(connectionString));
+        services.AddScoped<IRawOfferStore, RawOfferStore>();
+        services.AddScoped<OfferSourceStore>();
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(Options.Create(new IngestionOptions { UserAgent = "JobRadarTest/1.0 (+https://example.test/bot)" }));
+        services.AddSingleton<IOfferSourceFactory>(board);
+        services.AddSingleton<OfferSourceRegistry>();
+        services.AddSingleton<IIngestionJob, IngestionJob>();
+        services.AddSingleton(judge);
+        services.AddKeyedSingleton<Microsoft.Extensions.AI.IChatClient>(JobRadar.Core.Llm.LlmSteps.Extraction, new FakeChatClient());
+        services.AddJobRadarExtraction(new ConfigurationBuilder().Build());
+        return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+    }
+
+    private static async Task<Dictionary<string, RawOffer>> BoardRowsAsync(string connectionString, string boardKey)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        return await context.RawOffers.AsNoTracking().Where(r => r.Source == boardKey).ToDictionaryAsync(r => r.ExternalId, StringComparer.Ordinal);
+    }
+
+    /// <summary>A Board-like source with a detail part: a fixed listing with criteria, and one synthetic page per offer.</summary>
+    private sealed class PagedBoardFactory(string[] ids) : IOfferSourceFactory
+    {
+        public string Kind => OfferSource.BoardKind;
+
+        public List<string> PageRequests { get; } = [];
+
+        public HashSet<string> FailingPages { get; } = [];
+
+        public IOfferSource Create(OfferSourceSettings settings) => new Source(settings, this, ids);
+
+        private sealed class Source(OfferSourceSettings settings, PagedBoardFactory owner, string[] ids) : IOfferSource, IOfferPageSource
+        {
+            public OfferSourceSettings Settings { get; } = settings;
+
+            public bool HasDetailPart => true;
+
+            public async IAsyncEnumerable<SourceItem> FetchAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+            {
+                foreach (var id in ids)
+                {
+                    await Task.Yield();
+                    yield return SourceItem.Fetched(new SourceOffer(id, JsonSerializer.Serialize(new { externalId = id, url = $"https://board.example.test/o/{id}", title = $"Engineer {id}", content = $"Listing snippet of {id}" })));
+                }
+            }
+
+            public Task<OfferPageResult> ReadPageAsync(SourceOffer offer, CancellationToken cancellationToken)
+            {
+                owner.PageRequests.Add(offer.ExternalId);
+                return owner.FailingPages.Contains(offer.ExternalId)
+                    ? throw new SourceFetchFailedException(SourceFetchFailedException.Reasons.HttpStatus, 503)
+                    : Task.FromResult(OfferPageResultFor($"Full page of {offer.ExternalId}"));
+            }
+        }
+    }
+
+    private static OfferPageResult OfferPageResultFor(string content) => OfferPageResult.Found(content);
+
+    /// <summary>Answers 'fails' with high probability for offers containing <paramref name="marker"/>, 'meets' otherwise.</summary>
+    private sealed class DroppingJudge(string marker) : ICriteriaJudge
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _texts = new();
+
+        public int CallsFor(string text) => _texts.Count(t => t.Contains(text, StringComparison.Ordinal));
+
+        public Task<CriteriaJudgment> JudgeAsync(string offerText, SourceCriteria criteria, CancellationToken cancellationToken)
+        {
+            _texts.Enqueue(offerText);
+            var fails = offerText.Contains(marker, StringComparison.Ordinal);
+            return Task.FromResult(new CriteriaJudgment(
+                [.. criteria.Criteria.Select(c => new CriterionVerdict(c.Id, CriterionVerdictStatus.Answered,
+                    fails ? CriterionAnswer.Fails : CriterionAnswer.Meets,
+                    fails ? new CriterionProbabilities(0.01, 0.98, 0.01) : new CriterionProbabilities(0.98, 0.01, 0.01)))],
+                0m,
+                null));
+        }
+    }
 
     private ServiceProvider BuildServices(string connectionString, CollectingLoggerProvider logs)
     {
