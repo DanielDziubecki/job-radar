@@ -68,6 +68,36 @@ public sealed partial class SourcesPageTests
     }
 
     [Fact]
+    public async Task InPolishTheRunAgainButtonReadsPonowAndARefusedOneShowsThePolishMessage()
+    {
+        var db = await PolishDatabaseAsync();
+        long disabledId;
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            var store = new OfferSourceStore(context);
+            await store.AddAsync("Fikcyjne wlaczone zrodlo", OfferSource.JustJoinItKind, "https://justjoin.it/api/offers/search", null, true, default);
+            disabledId = (await store.AddAsync("Fikcyjne wylaczone zrodlo", OfferSource.JustJoinItKind, "https://justjoin.it/api/offers/search", null, false, default)).Id;
+        }
+
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = await SignInAsync(factory, google);
+        using var list = await browser.GetAsync("/sources");
+        var page = WebUtility.HtmlDecode(await list.Content.ReadAsStringAsync());
+        var form = Assert.Single(Forms().Matches(SourceRow(page, "Fikcyjne wlaczone zrodlo")), m => m.Groups["action"].Value == RunNowAction).Groups["body"].Value;
+        Assert.Contains("aria-label=\"Ponów źródło: Fikcyjne wlaczone zrodlo\"", form, StringComparison.Ordinal);
+        Assert.Contains("Ponów</button>", form, StringComparison.Ordinal);
+        Assert.DoesNotContain("Run again", form, StringComparison.Ordinal);
+
+        using var refused = await browser.PostFormAsync(RunNowAction, [new("__RequestVerificationToken", Token(form)), new("Id", disabledId.ToString(CultureInfo.InvariantCulture))]);
+
+        Assert.Equal(HttpStatusCode.OK, refused.StatusCode);
+        var refusedPage = WebUtility.HtmlDecode(await refused.Content.ReadAsStringAsync());
+        Assert.Contains("To źródło jest wyłączone, więc nie zlecono uruchomienia. Najpierw je włącz, potem ponów.", refusedPage, StringComparison.Ordinal);
+        Assert.DoesNotContain("This source is disabled", refusedPage, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task InPolishRunNowTimeoutAndRunNowFailedRowsExplainTheReasonInPolish()
     {
         var db = await PolishDatabaseAsync();
