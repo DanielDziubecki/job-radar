@@ -2,8 +2,8 @@ import { defineConfig } from "@playwright/test";
 
 // The smoke suite runs against an API that is already running: the local stack (scripts/e2e.sh) or
 // staging (the factory's deploy step). The smoke tests use Playwright's request fixture only; the browser test of
-// the /sources list script (tests/sources-board.spec.ts) runs Chromium against the local stack only, where
-// scripts/e2e.sh installs it, and skips itself against staging.
+// the /sources list and Check scripts (tests/sources-board.spec.ts, tests/sources-check.spec.ts) run Chromium against
+// the local stack only, where scripts/e2e.sh installs it, and skip themselves against staging.
 // The factory's sandbox reaches staging only through its allowlist proxy (HTTPS_PROXY); elsewhere there is none.
 const proxyServer = process.env.HTTPS_PROXY ?? process.env.https_proxy;
 

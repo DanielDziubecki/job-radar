@@ -1,0 +1,78 @@
+@model SourcesModel
+@using JobRadar.Core.Storage
+@using System.Globalization
+@using JobRadar.Api.Pages.Digests
+@inject Microsoft.AspNetCore.Mvc.Localization.IViewLocalizer L
+@{
+    // The check region: inside the editor on the full page, and alone as the reply to a scripted check
+    // (Scripts/sources-check.js swaps it in). Only the fragment shows the failed strip and the field errors; the full
+    // page shows those as its notice and next to each field.
+    var reading = Model.CheckedCriteria;
+    var fragment = Model.CheckFragment;
+    var errors = fragment ? new[] { ("website", Model.WebsiteError, (int?)null), ("name", Model.NameError, (int?)OfferSource.MaxDisplayNameLength), ("filter", Model.FilterError, (int?)(Model.FilterError?.Reason == "filter_too_long" ? SourcesModel.MaxSettingLength : null)) }
+        .Where(e => e.Item2 is not null).ToList() : [];
+    var failed = fragment && Model.CheckFailed;
+    var criteriaCount = reading?.Criteria.Count ?? 0;
+    var culture = CultureInfo.CurrentCulture;
+    string Count(int n) => n.ToString("N0", culture);
+    string Plural(string name, int n) => name + "_" + DigestCountFormat.Category(n, culture);
+}
+@if (reading is null && errors.Count == 0 && !failed)
+{
+<div class="check-region" id="check-region" aria-live="polite"></div>
+}
+else
+{
+<div class="check-region" id="check-region" aria-live="polite">
+  @if (reading is not null)
+  {
+    <input type="hidden" name="CheckedFilter" value="@Model.CheckedFilter">
+    <input type="hidden" name="Criteria" value="@Model.Criteria">
+    <section class="reading" aria-labelledby="reading-title">
+      <div class="reading-head">
+        <h3 class="reading-title" id="reading-title">@L[Plural("Reading", criteriaCount), Count(criteriaCount)]</h3>
+        <span class="panel-label">@L["NotSavedYet"]</span>
+      </div>
+      @if (criteriaCount > 0)
+      {
+        <ol class="criteria">
+          @foreach (var criterion in reading.Criteria)
+          {
+            <li><span class="desc">@criterion.Description</span><span class="aspect">@L["Aspect_" + criterion.Kind]</span></li>
+          }
+        </ol>
+      }
+      @if (Model.Unusable.Count > 0)
+      {
+        <div class="unusable">
+          <p class="unusable-label"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 5v3.5M8 10.75v.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>@L[Plural("Unusable", Model.Unusable.Count), Count(Model.Unusable.Count)]</p>
+          <ul>
+            @foreach (var part in Model.Unusable)
+            {
+              <li>@part</li>
+            }
+          </ul>
+          <p class="hint">@L["UnusableHint"]</p>
+        </div>
+      }
+    </section>
+  }
+  @if (errors.Count > 0)
+  {
+    <div class="check-errors">
+      @foreach (var (field, error, limit) in errors)
+      {
+        <partial name="_SourceFieldError" model='(field, error!, limit)' />
+      }
+    </div>
+  }
+  @if (failed)
+  {
+    <div class="check-status check-failed" role="alert">
+      <span class="check-status-icon"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 4.5V9M8 11.4v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
+      <p class="check-status-title">@L["FailedTitle"]</p>
+      <p class="check-status-detail">@L["FailedDetail"]</p>
+    </div>
+  }
+</div>
+}
