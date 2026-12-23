@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Reading_Zero" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criteria&lt;/em&gt;</value></data>
+  <data name="Reading_One" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criterion&lt;/em&gt;</value></data>
+  <data name="Reading_Few" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criteria&lt;/em&gt;</value></data>
+  <data name="Reading_Many" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criteria&lt;/em&gt;</value></data>
+  <data name="NotSavedYet" xml:space="preserve"><value>Not saved yet</value></data>
+  <data name="Aspect_Contract" xml:space="preserve"><value>Contract</value></data>
+  <data name="Aspect_WorkMode" xml:space="preserve"><value>Work mode</value></data>
+  <data name="Aspect_SalaryFloor" xml:space="preserve"><value>Salary floor</value></data>
+  <data name="Aspect_Skill" xml:space="preserve"><value>Skill</value></data>
+  <data name="Aspect_Location" xml:space="preserve"><value>Location</value></data>
+  <data name="Aspect_Seniority" xml:space="preserve"><value>Seniority</value></data>
+  <data name="Aspect_Other" xml:space="preserve"><value>Other</value></data>
+  <data name="Unusable_Zero" xml:space="preserve"><value>Couldn't use · {0} parts</value></data>
+  <data name="Unusable_One" xml:space="preserve"><value>Couldn't use · {0} part</value></data>
+  <data name="Unusable_Few" xml:space="preserve"><value>Couldn't use · {0} parts</value></data>
+  <data name="Unusable_Many" xml:space="preserve"><value>Couldn't use · {0} parts</value></data>
+  <data name="UnusableHint" xml:space="preserve"><value>This part is ignored. Rephrase it as something an offer can show, or leave it out.</value></data>
+  <data name="FailedTitle" xml:space="preserve"><value>The filter could not be checked.</value></data>
+  <data name="FailedDetail" xml:space="preserve"><value>Nothing was saved. Your text is still in the form; try again in a moment.</value></data>
+</root>

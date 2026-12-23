@@ -20,23 +20,6 @@
   <data name="CheckAgain" xml:space="preserve"><value>Check again</value></data>
   <data name="CheckHint" xml:space="preserve"><value>One short model call reads it as criteria. Nothing is saved yet. Leave it empty to read the whole board.</value></data>
   <data name="CheckAgainHint" xml:space="preserve"><value>Not quite right? Edit the sentence and check again.</value></data>
-  <data name="Reading_Zero" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criteria&lt;/em&gt;</value></data>
-  <data name="Reading_One" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criterion&lt;/em&gt;</value></data>
-  <data name="Reading_Few" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criteria&lt;/em&gt;</value></data>
-  <data name="Reading_Many" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criteria&lt;/em&gt;</value></data>
-  <data name="NotSavedYet" xml:space="preserve"><value>Not saved yet</value></data>
-  <data name="Aspect_Contract" xml:space="preserve"><value>Contract</value></data>
-  <data name="Aspect_WorkMode" xml:space="preserve"><value>Work mode</value></data>
-  <data name="Aspect_SalaryFloor" xml:space="preserve"><value>Salary floor</value></data>
-  <data name="Aspect_Skill" xml:space="preserve"><value>Skill</value></data>
-  <data name="Aspect_Location" xml:space="preserve"><value>Location</value></data>
-  <data name="Aspect_Seniority" xml:space="preserve"><value>Seniority</value></data>
-  <data name="Aspect_Other" xml:space="preserve"><value>Other</value></data>
-  <data name="Unusable_Zero" xml:space="preserve"><value>Couldn't use · {0} parts</value></data>
-  <data name="Unusable_One" xml:space="preserve"><value>Couldn't use · {0} part</value></data>
-  <data name="Unusable_Few" xml:space="preserve"><value>Couldn't use · {0} parts</value></data>
-  <data name="Unusable_Many" xml:space="preserve"><value>Couldn't use · {0} parts</value></data>
-  <data name="UnusableHint" xml:space="preserve"><value>This part is ignored. Rephrase it as something an offer can show, or leave it out.</value></data>
   <data name="Enabled" xml:space="preserve"><value>Enabled</value></data>
   <data name="EnabledHint" xml:space="preserve"><value>The daily run reads only enabled sources.</value></data>
   <data name="RunNow" xml:space="preserve"><value>Run now</value></data>
@@ -48,4 +31,12 @@
   <data name="ConfirmSave" xml:space="preserve"><value>Confirm and save</value></data>
   <data name="SaveChanges" xml:space="preserve"><value>Save changes</value></data>
   <data name="AddSource" xml:space="preserve"><value>Add source</value></data>
+  <data name="MsgChecking" xml:space="preserve"><value>Checking your filter…</value></data>
+  <data name="MsgCheckingDetail" xml:space="preserve"><value>One short model call. You can keep reading; your text stays as it is and nothing is saved.</value></data>
+  <data name="MsgFailed" xml:space="preserve"><value>The filter could not be checked.</value></data>
+  <data name="MsgFailedDetail" xml:space="preserve"><value>Nothing was saved. Your text is still in the form; try again in a moment.</value></data>
+  <data name="MsgTimeout" xml:space="preserve"><value>The check took too long.</value></data>
+  <data name="MsgTimeoutDetail" xml:space="preserve"><value>Nothing was saved. Your text is still in the form; try again in a moment.</value></data>
+  <data name="MsgChanged" xml:space="preserve"><value>The text changed since the check.</value></data>
+  <data name="MsgChangedDetail" xml:space="preserve"><value>The criteria read before no longer apply. Check the filter again to see the new ones.</value></data>
 </root>

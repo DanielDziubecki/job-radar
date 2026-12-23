@@ -25,6 +25,15 @@ public sealed partial class SourcesModel(
 
     public const int MaxSettingLength = 2000;
 
+    /// <summary>The request header Scripts/sources-check.js sends to get only the check region back.</summary>
+    public const string FragmentHeader = "JobRadar-Fragment";
+
+    /// <summary>How long the script waits for a check before it shows the timed-out message.</summary>
+    public const int CheckTimeoutMs = 30_000;
+
+    /// <summary>Whether this Check post asked for the check region alone (<see cref="FragmentHeader"/>: check).</summary>
+    public bool CheckFragment { get; private set; }
+
     /// <summary>The websites a new source can read, in the order the form shows them.</summary>
     public static IReadOnlyList<string> Websites { get; } = [OfferSource.JustJoinItKind, OfferSource.NoFluffJobsKind];
 
@@ -151,6 +160,7 @@ public sealed partial class SourcesModel(
             return NotFound();
         }
 
+        CheckFragment = string.Equals(Request.Headers[FragmentHeader], "check", StringComparison.Ordinal);
         var name = Name ?? string.Empty;
         var filter = Filter ?? string.Empty;
         var website = CanonicalWebsite(Website);
@@ -160,7 +170,7 @@ public sealed partial class SourcesModel(
         if (RejectedError() is { } error)
         {
             LogCheckRejected(logger, error.Reason, name.Length, (Website ?? string.Empty).Length, filter.Length);
-            return await RefusedAsync(cancellationToken);
+            return CheckFragment ? Partial("_SourceCheck", this) : await RefusedAsync(cancellationToken);
         }
 
         var board = website ?? throw new InvalidOperationException("The website has not been validated.");
@@ -170,7 +180,7 @@ public sealed partial class SourcesModel(
             CheckedCriteria = new SourceCriteria([]);
             CheckedFilter = string.Empty;
             LogChecked(logger, name.Length, 0, 0, 0);
-            return await BoardAsync(cancellationToken);
+            return await CheckResultAsync(cancellationToken);
         }
 
         var language = await new AppSettingsStore(context).GetLanguageAsync(cancellationToken) ?? AppLanguage.Pl;
@@ -179,7 +189,7 @@ public sealed partial class SourcesModel(
         {
             LogCheckFailed(logger, result.FailureReason ?? SourceFilterFailures.AnswerInvalid, name.Length, filter.Length);
             CheckFailed = true;
-            return await BoardAsync(cancellationToken);
+            return await CheckResultAsync(cancellationToken);
         }
 
         CheckedCriteria = criteria;
@@ -187,7 +197,7 @@ public sealed partial class SourcesModel(
         CheckedFilter = filter;
         Criteria = criteria.ToJson();
         LogChecked(logger, name.Length, filter.Length, criteria.Criteria.Count, result.Unusable.Count);
-        return await BoardAsync(cancellationToken);
+        return await CheckResultAsync(cancellationToken);
     }
 
     public async Task<IActionResult> OnPostAsync(CancellationToken cancellationToken)
@@ -412,6 +422,10 @@ public sealed partial class SourcesModel(
 
     private async Task<bool> IsReadyAsync(CancellationToken cancellationToken) =>
         (await schema.CheckHealthAsync(new HealthCheckContext(), cancellationToken)).Status == HealthStatus.Healthy;
+
+    /// <summary>The check region alone for a scripted check, otherwise the full page.</summary>
+    private async Task<IActionResult> CheckResultAsync(CancellationToken cancellationToken) =>
+        CheckFragment ? Partial("_SourceCheck", this) : await BoardAsync(cancellationToken);
 
     private async Task<PageResult> BoardAsync(CancellationToken cancellationToken)
     {

@@ -8,6 +8,11 @@ public static class Scripts
     /// <summary>The /sources list refresh: polls the board fragment while a run is pending.</summary>
     public static string SourcesBoard => Board.Value;
 
+    private static readonly Lazy<string> Check = new(() => Read("sources-check.js"));
+
+    /// <summary>The /sources 'Check filter' script: updates only the check region.</summary>
+    public static string SourcesCheck => Check.Value;
+
     private static string Read(string name)
     {
         using var stream = typeof(Scripts).Assembly.GetManifestResourceStream($"JobRadar.Api.Scripts.{name}")
