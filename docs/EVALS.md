@@ -105,16 +105,25 @@ One JSON object per line in `job-radar-evals/criteria-judge/*.jsonl`:
   set (`contractType`, `min`, `max`, `currency`, `period` as `hour`/`day`/`month`/`year`). The floor fails when at least
   one range has its currency and every such range, converted to the floor's period, is below it; it is unclear when no
   range has its currency, and meets otherwise.
+- `language`: optional, `pl` or `en` (lowercase, exactly), default `pl`. It is passed to `SourceFilterParser` as the
+  owner's language, so the criteria descriptions the judge sees come out in that language, whatever the language of
+  the filter or the payload. Any other value (another code, an empty string, `null`, a number, a list) refuses the run.
 
-A line that is not JSON, lacks a field, has an unknown board, kind or verdict, repeats an id, or expects a
-`SalaryFloor` without `extraction.salaryRanges` refuses the run with `refused=dataset_invalid` before any model call.
+A line that is not JSON, lacks a field, has an unknown board, kind or verdict, has an invalid `language`, repeats an
+id, or expects a `SalaryFloor` without `extraction.salaryRanges` refuses the run with `refused=dataset_invalid` before any model call.
 
 ### Cases the set must hold
 
 At least one case each for: a Polish sentence; an English sentence; the same wish repeated in both languages; a B2B
 contract; remote work; a salary floor (one below the ranges, one with no comparable range); a skill; a location; an
 offer silent on a criterion (expected `unclear`); and wordings that are not in the 2026-12-22 test, the prompts or the
-code. The cases live only in `job-radar-evals`, never in this repository; tests build temporary synthetic ones.
+code. Across languages, where the offer is in a different language from the filter: at least one Polish filter
+judged against an English offer, one English filter judged against a Polish offer, and one filter that mixes both
+languages; set `language` on each to the owner's language being measured. The cases live only in `job-radar-evals`, never in this repository; tests build temporary synthetic ones.
+
+Note: since #306 a line without `language` is parsed with Polish criteria descriptions, so the descriptions the judge
+sees changed for an existing set written with English filters. Results from runs before and after that change are not
+strictly comparable.
 
 ### Manual run
 

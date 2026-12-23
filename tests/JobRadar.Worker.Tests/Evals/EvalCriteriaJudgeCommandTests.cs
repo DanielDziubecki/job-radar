@@ -87,6 +87,40 @@ public sealed class EvalCriteriaJudgeCommandTests : IDisposable
         Assert.Equal("Polish", JsonNode.Parse(user)!["language"]!.GetValue<string>());
     }
 
+    // ---- #306: each case's language is the owner's language the parser is asked for --------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task EachCaseAsksTheParserForItsOwnLanguageAndAMissingFieldMeansPolish()
+    {
+        var dataset = NewDataset(
+            CaseWith("pl-filter", "umowa B2B filter-pl", "English offer payload-pl", [Expect("Contract", "meets")], language: "pl"),
+            CaseWith("en-filter", "B2B contract filter-en", "polska oferta payload-en", [Expect("Contract", "meets")], language: "en"),
+            Case("no-field", "filter-none", "payload-none", Expect("Contract", "meets")));
+        var parser = Parser(("filter-pl", [Criterion("Contract")]), ("filter-en", [Criterion("Contract")]), ("filter-none", [Criterion("Contract")]));
+        var judge = new FakeJudge()
+            .On("payload-pl", (CriterionAnswer.Meets, 0.02))
+            .On("payload-en", (CriterionAnswer.Meets, 0.02))
+            .On("payload-none", (CriterionAnswer.Meets, 0.02));
+
+        var run = await RunAsync(dataset, parser, judge);
+
+        Assert.Equal(0, run.ExitCode);
+        Assert.DoesNotContain(run.Lines, l => l.StartsWith("refused=", StringComparison.Ordinal));
+        Assert.Contains("cases=3", run.Lines);
+        Assert.Contains("correct=3", run.Lines);
+        Assert.Equal("status=passed", run.Lines[^1]);
+        Assert.Equal("Polish", RequestedLanguage(parser, "filter-pl"));
+        Assert.Equal("English", RequestedLanguage(parser, "filter-en"));
+        Assert.Equal("Polish", RequestedLanguage(parser, "filter-none"));
+    }
+
+    private static string RequestedLanguage(ScriptedChatClient parser, string marker)
+    {
+        var user = Assert.Single(Assert.Single(parser.CallsFor(marker)).Messages, m => m.Role == ChatRole.User).Text;
+        return JsonNode.Parse(user)!["language"]!.GetValue<string>();
+    }
+
     // ---- AC3: a false drop fails the run whatever the accuracy ---------------------------------------------------------
 
     [Fact]
@@ -161,7 +195,18 @@ public sealed class EvalCriteriaJudgeCommandTests : IDisposable
         Case("x", "f", "p", Expect("Hobby", "meets")).ToJsonString(),
         Case("x", "f", "p", Expect("Skill", "maybe")).ToJsonString(),
         Case("x", "f", "p", Expect("SalaryFloor", "fails")).ToJsonString(),
+        CaseWith("x", "f", "p", [Expect("Skill", "meets")], language: "de").ToJsonString(),
+        CaseWith("x", "f", "p", [Expect("Skill", "meets")], language: "").ToJsonString(),
+        WithLanguage(Case("x", "f", "p", Expect("Skill", "meets")), null),
+        WithLanguage(Case("x", "f", "p", Expect("Skill", "meets")), 1),
+        WithLanguage(Case("x", "f", "p", Expect("Skill", "meets")), new JsonArray("pl")),
     ];
+
+    private static string WithLanguage(JsonObject node, JsonNode? language)
+    {
+        node["language"] = language;
+        return node.ToJsonString();
+    }
 
     [Theory]
     [Trait("Category", "Integration")]
@@ -451,7 +496,7 @@ public sealed class EvalCriteriaJudgeCommandTests : IDisposable
     private static JsonObject Case(string id, string filter, string payload, params JsonObject[] expected) =>
         CaseWith(id, filter, payload, expected);
 
-    private static JsonObject CaseWith(string id, string filter, string payload, JsonObject[] expected, JsonArray? ranges = null, string board = JustJoinItOfferSource.KindName)
+    private static JsonObject CaseWith(string id, string filter, string payload, JsonObject[] expected, JsonArray? ranges = null, string board = JustJoinItOfferSource.KindName, string? language = null)
     {
         var node = new JsonObject
         {
@@ -464,6 +509,11 @@ public sealed class EvalCriteriaJudgeCommandTests : IDisposable
         if (ranges is not null)
         {
             node["extraction"] = new JsonObject { ["salaryRanges"] = ranges };
+        }
+
+        if (language is not null)
+        {
+            node["language"] = language;
         }
 
         return node;
