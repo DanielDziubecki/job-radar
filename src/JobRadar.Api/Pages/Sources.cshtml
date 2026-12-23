@@ -5,14 +5,15 @@
 @{
     var rejected = Model.Rejected;
     var failed = Model.CheckFailed;
-    var checkedFilter = Model.CheckedCriteria is not null && !rejected;
-    var empty = Model.Sources.Count == 0 && !rejected && !failed && !checkedFilter;
+    var checkedFilter = (Model.CheckedCriteria is not null || Model.Preview is not null) && !rejected;
+    var boardStopped = Model.BoardRefusal is not null || Model.SetupExpired;
+    var empty = Model.Sources.Count == 0 && !rejected && !failed && !checkedFilter && !boardStopped;
     var editing = Model.Editing is not null;
     ViewData["Title"] = L[rejected ? "TitleRejected" : failed ? "TitleFailed" : checkedFilter ? "TitleChecked" : editing ? "TitleEditing" : "Title"].Value;
     var eyebrow = rejected ? L["EyebrowRejected"] : failed ? L["EyebrowFailed"] : editing ? L["EyebrowEditing"] : empty ? L["EyebrowEmpty"]
         : L["EyebrowEnabled", Model.Sources.Count(s => s.Enabled).ToString("N0", System.Globalization.CultureInfo.CurrentCulture), Model.Sources.Count.ToString("N0", System.Globalization.CultureInfo.CurrentCulture)];
     ViewData["Nav"] = DigestNav.Sources;
-    var editorFirst = rejected || failed || checkedFilter;
+    var editorFirst = rejected || failed || checkedFilter || boardStopped;
 }
 <div class="sources-page">
   <p class="eyebrow"><span class="dot @(rejected || failed ? "dot-stop" : empty ? null : "dot-on")" aria-hidden="true"></span>@L["SourcesLabel"] · @eyebrow</p>

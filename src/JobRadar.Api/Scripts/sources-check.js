@@ -150,6 +150,8 @@
 
   form.addEventListener('submit', function (event) {
     if (event.submitter !== button) { return; }
+    // A job board by address (#266) is set up and test-read by a full post: its preview is the whole editor.
+    if (form.querySelector('input[name="Website"][value="Board"]:checked')) { return; }
     event.preventDefault();
     check();
   });

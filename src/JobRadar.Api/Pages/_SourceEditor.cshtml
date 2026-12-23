@@ -9,12 +9,24 @@
     var criteriaCount = reading?.Criteria.Count ?? 0;
     var culture = CultureInfo.CurrentCulture;
     string Count(int n) => n.ToString("N0", culture);
+    string Plural(string name, int n) => name + "_" + DigestCountFormat.Category(n, culture);
     var maxName = Count(OfferSource.MaxDisplayNameLength);
+    var board = Model.IsBoardKind;
+    var preview = board ? Model.Preview : null;
+    var refusal = board ? Model.BoardRefusal : null;
+    var editingBoard = Model.Editing is { Kind: OfferSource.BoardKind };
+    string Describe(string id) => preview?.Criteria.Criteria.FirstOrDefault(c => c.Id == id)?.Description ?? id;
+    static string Shown(string url) => url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? url[8..] : url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ? url[7..] : url;
+    static bool Linkable(string url) => Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp);
 }
 <form class="source-form" id="editor" method="post" action="/sources" asp-antiforgery="true" data-timeout-ms="@SourcesModel.CheckTimeoutMs" data-msg-checking="@L["MsgChecking"]" data-msg-checking-detail="@L["MsgCheckingDetail"]" data-msg-failed="@L["MsgFailed"]" data-msg-failed-detail="@L["MsgFailedDetail"]" data-msg-timeout="@L["MsgTimeout"]" data-msg-timeout-detail="@L["MsgTimeoutDetail"]" data-msg-changed="@L["MsgChanged"]" data-msg-changed-detail="@L["MsgChangedDetail"]">
   @if (Model.Editing is { } source)
   {
     <input type="hidden" name="Id" value="@source.Id">
+  }
+  @if (preview is not null)
+  {
+    <input type="hidden" name="PendingSetup" value="@Model.PendingSetup">
   }
   <div class="panel">
     <div class="form-head">
@@ -26,9 +38,16 @@
       else
       {
         <h2 class="form-title">@L["AddTitle"]</h2>
-        <span class="panel-label">@L[reading is null ? "NewSource" : "StepConfirm"]</span>
+        <span class="panel-label">@L[reading is null && preview is null ? "NewSource" : "StepConfirm"]</span>
       }
     </div>
+    @if (Model.SetupExpired)
+    {
+      <div class="notice notice-stop" role="alert">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 7.5v5.5M12 16v.25" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+        <p>@L["SetupExpired"]</p>
+      </div>
+    }
 
     <fieldset class="kind" aria-invalid="@(Model.WebsiteError is null ? null : "true")" aria-describedby="@(Model.WebsiteError is null ? null : "website-error")">
       <legend>@L["Website"]</legend>
@@ -57,6 +76,19 @@
       }
     </div>
 
+    <div class="input-row address-row">
+      <label class="input-label" for="address">@L["AddressLabel"]</label>
+      <input class="field input-address" id="address" name="Address" type="url" inputmode="url" maxlength="@SourcesModel.MaxSettingLength" value="@Model.Address" placeholder="@(Model.Address is null ? L["AddressPlaceholder"].Value : null)" aria-invalid="@(Model.AddressError is null ? null : "true")" aria-describedby="@(Model.AddressError is null ? "address-hint" : "address-error")">
+      @if (Model.AddressError is { } addressError)
+      {
+        <partial name="_SourceFieldError" model='("address", addressError, (int?)(addressError.Reason == "address_too_long" ? SourcesModel.MaxSettingLength : null))' />
+      }
+      else
+      {
+        <p class="hint" id="address-hint">@L["AddressHint"]</p>
+      }
+    </div>
+
     <div class="input-row">
       <label class="input-label" for="filter">@L["FilterLabel"]</label>
       <textarea class="field input-filter" id="filter" name="Filter" rows="3" maxlength="@SourcesModel.MaxSettingLength" placeholder="@(Model.FilterError is null && Model.Filter is null ? L["FilterPlaceholder"].Value : null)" aria-invalid="@(Model.FilterError is null ? null : "true")" aria-describedby="@(Model.FilterError is null ? "filter-hint" : "filter-error")">@Model.Filter</textarea>
@@ -64,16 +96,139 @@
       {
         <partial name="_SourceFieldError" model='("filter", filterError, (int?)(filterError.Reason == "filter_too_long" ? SourcesModel.MaxSettingLength : null))' />
       }
-      <div class="check-row">
-        <button class="btn btn-quiet" type="submit" formaction="/sources?handler=Check" data-check aria-describedby="check-region"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>@L[reading is null ? "CheckFilter" : "CheckAgain"]</button>
-        @if (Model.FilterError is null)
-        {
-          <p class="hint" id="filter-hint">@L[reading is null ? "CheckHint" : "CheckAgainHint"]</p>
-        }
-      </div>
+      @if (board && editingBoard && preview is null && refusal is null)
+      {
+        <div class="saved-setup">
+          <span class="fetch-label">@L["SavedSetup"]</span>
+          <button class="btn btn-quiet btn-redo" type="submit" formaction="/sources?handler=Check"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13 8a5 5 0 1 1-1.5-3.55M13 2.5v2.5h-2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>@L["WorkItOutAgain"]</button>
+          <p id="filter-hint">@L["WorkItOutAgainHint"]</p>
+        </div>
+      }
+      else if (board)
+      {
+        var again = preview is not null || refusal is not null;
+        <div class="check-row">
+          <button class="btn btn-quiet" type="submit" formaction="/sources?handler=Check"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>@L[again ? "SetUpAgain" : "SetUpBoard"]</button>
+          @if (Model.FilterError is null)
+          {
+            <p class="hint" id="filter-hint">@L[again ? "SetUpAgainHint" : "SetUpHint"]</p>
+          }
+        </div>
+      }
+      else
+      {
+        <div class="check-row">
+          <button class="btn btn-quiet" type="submit" formaction="/sources?handler=Check" data-check aria-describedby="check-region"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>@L[reading is null ? "CheckFilter" : "CheckAgain"]</button>
+          @if (Model.FilterError is null)
+          {
+            <p class="hint" id="filter-hint">@L[reading is null ? "CheckHint" : "CheckAgainHint"]</p>
+          }
+        </div>
+      }
     </div>
 
-    <partial name="_SourceCheck" model="Model" />
+    @if (refusal is not null)
+    {
+      <section class="refusal" aria-labelledby="refusal-title" role="alert">
+        <div class="refusal-head">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 7.5v5.5M12 16v.25" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+          <h3 class="reading-title" id="refusal-title">@L["RefusalTitle"]</h3>
+        </div>
+        <p>@Model.BoardRefusalMessage</p>
+        <p class="hint">@L["RefusalReason"] <code>@refusal</code></p>
+      </section>
+    }
+
+    @if (preview is not null)
+    {
+      var host = Uri.TryCreate(preview.Address, UriKind.Absolute, out var previewUri) ? previewUri.Host : preview.Address;
+      <section class="preview" aria-labelledby="preview-title" role="status">
+        <div class="reading-head">
+          <h3 class="reading-title" id="preview-title">@L[Plural("PreviewFound", preview.Samples.Count), Count(preview.Samples.Count)]</h3>
+          <span class="panel-label">@L["NotSavedYet"]</span>
+        </div>
+        <p class="preview-sub">@L["PreviewFrom", host]</p>
+        @foreach (var warning in preview.Warnings.Select(w => w.Code).Distinct())
+        {
+          <div class="robots" role="note">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.5L21 19.5H3z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M12 10v4.5M12 17v.25" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+            <div>
+              <strong class="robots-title">@L[warning == BoardSetupWarning.RobotsDisallowsDetail ? "RobotsDetailTitle" : "RobotsListingTitle"]</strong>
+              <p>@L["RobotsText"]</p>
+            </div>
+          </div>
+        }
+        <h4 class="part-label">@L["SampleOffers"]</h4>
+        <ol class="samples">
+          @foreach (var sample in preview.Samples)
+          {
+            <li>
+              @if (string.IsNullOrWhiteSpace(sample.Title))
+              {
+                <span class="sample-title sample-untitled">@L["Untitled"]</span>
+              }
+              else
+              {
+                <span class="sample-title">@sample.Title</span>
+              }
+              @if (Linkable(sample.Url))
+              {
+                <a class="sample-url" href="@sample.Url" rel="noopener noreferrer">@Shown(sample.Url)</a>
+              }
+              else
+              {
+                <span class="sample-url">@sample.Url</span>
+              }
+            </li>
+          }
+        </ol>
+        <div class="split">
+          <section class="side side-applied" aria-labelledby="applied-title">
+            <h4 class="side-title" id="applied-title"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 3.5h11L9.5 8.5V13l-3-1.5v-3z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>@L["Applied"] <strong>@Count(preview.Applied.Count)</strong></h4>
+            <p class="side-hint">@L["AppliedHint"]</p>
+            @if (preview.Applied.Count > 0)
+            {
+              <ul>
+                @foreach (var id in preview.Applied)
+                {
+                  <li>@Describe(id)</li>
+                }
+              </ul>
+            }
+            else
+            {
+              <p class="side-none">@L[preview.Criteria.Criteria.Count == 0 ? "AppliedNoneNoFilter" : "AppliedNone"]</p>
+            }
+          </section>
+          <section class="side side-judged" aria-labelledby="judged-title">
+            <h4 class="side-title" id="judged-title"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>@L["Judged"] <strong>@Count(preview.JudgedAfterReading.Count)</strong></h4>
+            <p class="side-hint">@L["JudgedHint"]</p>
+            @if (preview.JudgedAfterReading.Count > 0)
+            {
+              <ul>
+                @foreach (var id in preview.JudgedAfterReading)
+                {
+                  <li>@Describe(id)</li>
+                }
+              </ul>
+            }
+            else
+            {
+              <p class="side-none">@L["JudgedNone"]</p>
+            }
+          </section>
+        </div>
+        <div class="terms">
+          <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 2.5h6l2.5 2.5v8.5H4z M10 2.5V5h2.5M6 8h4.5M6 10.5h4.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>
+          <p>@L["Terms"]</p>
+        </div>
+      </section>
+    }
+
+    @if (!board)
+    {
+      <partial name="_SourceCheck" model="Model" />
+    }
 
     <div class="switches">
       <div class="switch-row">
@@ -103,13 +258,28 @@
     </div>
 
     <div class="editor-foot">
-      <span class="count">@if (reading is not null) { @L["FootCriteria", Count(criteriaCount)] } else if (Model.Editing is not null) { @L["FootEditing"] } else { @L["FootNew"] }</span>
+      @if (board)
+      {
+        <span class="count">@if (preview is not null) { @(preview.Criteria.Criteria.Count == 0 ? L["FootBoardNoFilter"] : L["FootBoard", Count(preview.Criteria.Criteria.Count)]) } else if (refusal is not null || Model.SetupExpired) { @L["FootNothingSaved"] } else if (editingBoard) { @L["FootBoardEditing"] } else { @L["FootBoardNew"] }</span>
+      }
+      else
+      {
+        <span class="count count-site">@if (reading is not null) { @L["FootCriteria", Count(criteriaCount)] } else if (Model.Editing is not null) { @L["FootEditing"] } else { @L["FootNew"] }</span>
+        <span class="count count-board">@L["FootBoardNew"]</span>
+      }
       <div class="form-actions">
-        @if (Model.Editing is not null || reading is not null)
+        @if (Model.Editing is not null || reading is not null || board)
         {
           <a class="btn btn-quiet" href="/sources">@L["Cancel"]</a>
         }
-        <button class="btn btn-primary" type="submit">@L[reading is not null ? "ConfirmSave" : Model.Editing is not null ? "SaveChanges" : "AddSource"]</button>
+        @if (!board)
+        {
+          <button class="btn btn-primary btn-add" type="submit">@L[reading is not null ? "ConfirmSave" : Model.Editing is not null ? "SaveChanges" : "AddSource"]</button>
+        }
+        else if (preview is not null)
+        {
+          <button class="btn btn-primary" type="submit">@L["ConfirmSave"]</button>
+        }
       </div>
     </div>
   </div>

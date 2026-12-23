@@ -39,4 +39,40 @@
   <data name="MsgTimeoutDetail" xml:space="preserve"><value>Nic nie zostało zapisane. Twój tekst jest nadal w formularzu; spróbuj ponownie za chwilę.</value></data>
   <data name="MsgChanged" xml:space="preserve"><value>Tekst zmienił się od sprawdzenia.</value></data>
   <data name="MsgChangedDetail" xml:space="preserve"><value>Wcześniej odczytane kryteria już nie obowiązują. Sprawdź filtr ponownie, aby zobaczyć nowe.</value></data>
+  <data name="AddressLabel" xml:space="preserve"><value>Adres portalu</value></data>
+  <data name="AddressPlaceholder" xml:space="preserve"><value>https://kariera.example.test/oferty</value></data>
+  <data name="AddressHint" xml:space="preserve"><value>Strona, na której portal wyświetla oferty. Tylko publiczne portale, bez logowania.</value></data>
+  <data name="SetUpBoard" xml:space="preserve"><value>Ustaw i odczytaj próbnie</value></data>
+  <data name="SetUpHint" xml:space="preserve"><value>Radar ustala, jak czytać portal, odczytuje kilka ofert i je pokazuje. Nic nie jest jeszcze zapisane.</value></data>
+  <data name="SetUpAgain" xml:space="preserve"><value>Spróbuj ponownie</value></data>
+  <data name="SetUpAgainHint" xml:space="preserve"><value>Zmieniony adres lub zdanie? Ustaw ponownie; „Potwierdź” zapisuje tylko to, co widać poniżej.</value></data>
+  <data name="SavedSetup" xml:space="preserve"><value>Plan odczytu zapisany</value></data>
+  <data name="WorkItOutAgain" xml:space="preserve"><value>Ustal od nowa</value></data>
+  <data name="WorkItOutAgainHint" xml:space="preserve"><value>Ustawia portal od nowa z tego adresu i zdania i pokazuje nowy odczyt próbny. Zapisany plan zostaje do potwierdzenia.</value></data>
+  <data name="SetupExpired" xml:space="preserve"><value>&lt;strong&gt;To ustawienie wygasło.&lt;/strong&gt; Ustawienia są trzymane przez 30 minut i nic nie zostało zapisane. Ustaw portal ponownie, aby zobaczyć nowy odczyt próbny.</value></data>
+  <data name="RefusalTitle" xml:space="preserve"><value>Nie da się dodać tego portalu</value></data>
+  <data name="RefusalReason" xml:space="preserve"><value>Powód:</value></data>
+  <data name="PreviewFound_Zero" xml:space="preserve"><value>Odczyt próbny znalazł &lt;em&gt;{0} ofert&lt;/em&gt;</value></data>
+  <data name="PreviewFound_One" xml:space="preserve"><value>Odczyt próbny znalazł &lt;em&gt;{0} ofertę&lt;/em&gt;</value></data>
+  <data name="PreviewFound_Few" xml:space="preserve"><value>Odczyt próbny znalazł &lt;em&gt;{0} oferty&lt;/em&gt;</value></data>
+  <data name="PreviewFound_Many" xml:space="preserve"><value>Odczyt próbny znalazł &lt;em&gt;{0} ofert&lt;/em&gt;</value></data>
+  <data name="PreviewFrom" xml:space="preserve"><value>Z &lt;strong&gt;{0}&lt;/strong&gt;, według planu, który ustalił radar</value></data>
+  <data name="RobotsListingTitle" xml:space="preserve"><value>robots.txt zabrania czytania listy ofert tego portalu</value></data>
+  <data name="RobotsDetailTitle" xml:space="preserve"><value>robots.txt zabrania czytania stron ofert tego portalu</value></data>
+  <data name="RobotsText" xml:space="preserve"><value>Portal prosi automaty, by nie czytały stron, które czytałby radar. Możesz go zapisać, ale tylko jeśli regulamin portalu daje ci na to zgodę w inny sposób.</value></data>
+  <data name="SampleOffers" xml:space="preserve"><value>Przykładowe oferty</value></data>
+  <data name="Untitled" xml:space="preserve"><value>Brak tytułu na liście</value></data>
+  <data name="Applied" xml:space="preserve"><value>Stosuje portal</value></data>
+  <data name="AppliedHint" xml:space="preserve"><value>Wyszukiwarka portalu sama zawęża do tych kryteriów.</value></data>
+  <data name="AppliedNone" xml:space="preserve"><value>Brak. Wyszukiwarka portalu nie zawęża tego filtra.</value></data>
+  <data name="AppliedNoneNoFilter" xml:space="preserve"><value>Brak. Bez filtra: czytany jest cały portal.</value></data>
+  <data name="Judged" xml:space="preserve"><value>Oceniane po odczycie</value></data>
+  <data name="JudgedHint" xml:space="preserve"><value>Radar sprawdza je w każdej odczytanej ofercie.</value></data>
+  <data name="JudgedNone" xml:space="preserve"><value>Brak. Każda oferta trafia do rankingu.</value></data>
+  <data name="Terms" xml:space="preserve"><value>&lt;strong&gt;Zanim potwierdzisz:&lt;/strong&gt; sprawdź regulamin portalu i jego robots.txt. Zapisz go tylko wtedy, gdy pozwalają na automatyczne czytanie i przechowywanie ofert.</value></data>
+  <data name="FootBoard" xml:space="preserve"><value>Zapisuje ten portal, jego plan odczytu i &lt;strong&gt;{0}&lt;/strong&gt; kryteria</value></data>
+  <data name="FootBoardNoFilter" xml:space="preserve"><value>Zapisuje ten portal i jego plan odczytu, bez filtra</value></data>
+  <data name="FootBoardNew" xml:space="preserve"><value>Portal zapisuje się dopiero po odczycie próbnym</value></data>
+  <data name="FootBoardEditing" xml:space="preserve"><value>Zmiany zapisują się z nowego odczytu próbnego</value></data>
+  <data name="FootNothingSaved" xml:space="preserve"><value>Nic nie zapisano</value></data>
 </root>
