@@ -19,7 +19,7 @@ public sealed partial class SourcesPageTests
     private const string BoardFilter = "remote B2B from 100 PLN an hour";
 
     [Fact]
-    public async Task TheWebsiteChoiceOffersAJobBoardByAddressWithAnAddressFieldNextToNameAndFilter()
+    public async Task TheEditorAddsOnlyAJobBoardByItsAddressWithNoWebsiteSwitcherAndNamesNoOtherBoard()
     {
         var db = await EnglishDatabaseAsync();
         await using var google = new FakeGoogle();
@@ -28,12 +28,45 @@ public sealed partial class SourcesPageTests
 
         using var response = await browser.GetAsync("/sources");
 
-        var form = EditorForm(await response.Content.ReadAsStringAsync());
-        Assert.Equal(["JustJoinIt", "NoFluffJobs", "Board"], WebsiteRadios().Matches(form).Select(m => m.Groups["value"].Value));
-        Assert.Contains("Job board (by address)", form, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = await response.Content.ReadAsStringAsync();
+        var form = EditorForm(page);
+        Assert.Empty(WebsiteRadios().Matches(form));
+        Assert.Contains("<input type=\"hidden\" name=\"Website\" value=\"Board\">", form, StringComparison.Ordinal);
+        Assert.DoesNotContain("<legend>Website</legend>", form, StringComparison.Ordinal);
+        Assert.Matches("<input[^>]*name=\"Name\"", form);
         Assert.Matches("<input[^>]*name=\"Address\"", form);
-        Assert.Contains("justjoin.it", form, StringComparison.Ordinal);
-        Assert.Contains("No Fluff Jobs", form, StringComparison.Ordinal);
+        Assert.Matches("<textarea[^>]*name=\"Filter\"", form);
+        Assert.Contains("Set up and test-read</button>", form, StringComparison.Ordinal);
+        Assert.DoesNotContain("justjoin.it", page, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("No Fluff Jobs", page, StringComparison.Ordinal);
+        var decoded = WebUtility.HtmlDecode(page);
+        Assert.Contains("Add a job board by its address below. The daily run reads each enabled source and its status appears here.", decoded, StringComparison.Ordinal);
+        Assert.Contains("Any public job board by its address: the radar works out how to read it and shows a test read before anything is saved.", decoded, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ABoardConfirmWithAnEmptySentenceSavesTheBoardWithNoFilterNoCriteriaAndNoModelCall()
+    {
+        var db = await EnglishDatabaseAsync();
+        var model = FilterModel();
+        var setup = new FakeBoardSetup();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: setup);
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional whole board", BoardAddress, ""));
+        var pending = Hidden(EditorForm(await check.Content.ReadAsStringAsync()), "PendingSetup");
+
+        using var confirm = await browser.PostFormAsync("/sources", BoardFields(token, "Fictional whole board", BoardAddress, "", pending: pending));
+
+        Assert.Equal(HttpStatusCode.OK, confirm.StatusCode);
+        var stored = Assert.Single(await RowsAsync(db));
+        Assert.Equal(("Board", BoardAddress, (string?)null, (string?)null, (long?)null), (stored.Kind, stored.Url, stored.Filter, stored.Criteria, stored.FilterId));
+        Assert.NotNull(stored.ReadPlan);
+        Assert.Empty(Assert.Single(setup.Criteria).Criteria);
+        Assert.Empty(model.Calls);
+        Assert.Empty(await SavedFiltersAsync(db));
     }
 
     [Fact]
@@ -301,7 +334,7 @@ public sealed partial class SourcesPageTests
         Assert.Contains(BoardFilter + "</textarea>", form, StringComparison.Ordinal);
         Assert.Contains($"<input type=\"hidden\" name=\"Id\" value=\"{id}\">", form, StringComparison.Ordinal);
         Assert.Matches("<button[^>]*formaction=\"/sources\\?handler=Check\"[^>]*>.*Work it out again</button>", form);
-        Assert.Contains("value=\"Board\" checked=\"checked\"", form, StringComparison.Ordinal);
+        Assert.Contains("<input type=\"hidden\" name=\"Website\" value=\"Board\">", form, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -679,9 +712,9 @@ public sealed partial class SourcesPageTests
 
     private static List<KeyValuePair<string, string>> BoardFields(
         string token, string name, string address, string filter, long? id = null, string? pending = null,
-        string? choice = null, string? filterName = null)
+        string? choice = null, string? filterName = null, bool enabled = true, bool runNow = false, string website = "Board")
     {
-        var fields = Fields(token, name, "Board", filter, id: id);
+        var fields = Fields(token, name, website, filter, enabled, runNow, id);
         fields.Add(new("Address", address));
         if (choice is not null)
         {
