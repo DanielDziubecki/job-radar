@@ -17,7 +17,7 @@ backup, `Down` and restore is in [runbooks/database-rollback.md](runbooks/databa
 | `digest_items` | One row per offer a digest listed, with its publication snapshot and optional `criteria_marks` (jsonb: an array of the marks shown, such as `uncertain: B2B` or `not checked`; `[]` when none; null for items recorded before the marks). The 👍/👎 link tokens carry its `id`. An offer listed in a digest cannot be deleted. |
 | `digest_feedback` | The current 👍/👎 vote of a digest item. Personal data: never logged. |
 | `cost_approvals` | One row per approval `cost-project` recorded, valid for 30 days, with the application helper's monthly submit allowance (`application_helper_submits_per_month`, null when the projection had no helper step), and the /ask question and source-filter call allowances (`market_questions_per_month`, `source_filter_calls_per_month`, null when their block was off). Nothing private. |
-| `application_helper_submits` | One row per counted use of a paid action with a monthly allowance: an `id`, its UTC `submitted_at` (indexed) and its `kind` (`application_helper`, the default, or `market_question` for /ask, #300), nothing else. Nothing private. |
+| `application_helper_submits` | One row per counted use of a paid action with a monthly allowance: an `id`, its UTC `submitted_at` (indexed) and its `kind` (`application_helper`, the default, `market_question` for /ask, #300, or `source_filter` for one source-filter model call, #301), nothing else. Nothing private. |
 | `owner_profile` | The owner's profile, at most one row. Personal data: never logged. |
 | `owner_cv` | The owner's current CV, at most one row: the file and its extracted text. `upload_id` is fresh for every accepted upload, even of identical bytes. Private data: never logged. |
 | `owner_material` | The owner's projects and notes, one row per item. Private data: never logged. |
@@ -137,7 +137,7 @@ Rows are never updated or deleted by the app. They hold no personal data and can
 `AddApplicationHelperSubmits` keep null. A POST of `/offers/{id}/application`, once the guard, schema and offer checks
 pass, takes in one transaction under a `pg_advisory_xact_lock` the allowance of the newest unexpired approval of its
 environment with a non-null allowance (`CostApprovals.FindApplicationHelperAllowanceAsync`, the hash is not matched)
-and counts the rows whose `submitted_at` is later than now minus 31 days. Below the allowance it inserts one row and
+and counts the `application_helper` rows whose `submitted_at` is later than now minus 31 days. Below the allowance it inserts one row and
 commits before the model call, so a failed call still counts; otherwise it inserts nothing and calls no model. Rows are
 never updated or deleted by the app; older rows just stop counting. Down of `AddApplicationHelperSubmits` drops only the
 table and the column.
@@ -145,7 +145,9 @@ table and the column.
 The check lives in `UsageAllowance.TryTakeAsync` and counts only the rows of its own `kind`: the helper counts and
 writes `application_helper`, /ask counts and writes `market_question` against `market_questions_per_month`
 (`CostApprovals.FindMarketQuestionAllowanceAsync`). /ask runs it after its own blank and length checks and before the
-first model or embedding call. `AddUsageKind` adds the non-null `kind` column with default `application_helper`, so
+first model or embedding call. /sources Check filter, /filters CheckSentence and each /filters ConfirmSentence
+board-fields call count and write `source_filter` against `source_filter_calls_per_month`
+(`CostApprovals.FindSourceFilterAllowanceAsync`, #301), one use per model call they would send. `AddUsageKind` adds the non-null `kind` column with default `application_helper`, so
 earlier rows stay helper uses; its Down drops only the column.
 
 ### Market and source-filter allowances: `cost_approvals.market_questions_per_month` and `source_filter_calls_per_month`

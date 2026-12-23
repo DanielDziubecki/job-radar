@@ -1,0 +1,263 @@
+/* /filters: the approved #292/#294 rules this mockup shows, unchanged, plus #301's allowance states, marked "#301".
+   Fold into src/JobRadar.Api/Styles/site.css. Tokens only. */
+
+.board { margin-top: var(--space-xxl); }
+.board-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  margin: 0 0 var(--space-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  font-weight: var(--font-weight-regular);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+.board-head::after { content: ""; flex: 1; height: var(--space-hair); background: var(--color-line); }
+.board-head strong { color: var(--color-ink); font-weight: var(--font-weight-medium); }
+
+.filters { list-style: none; margin: 0; padding: 0; counter-reset: filter; }
+.filter {
+  counter-increment: filter;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-sm) var(--space-md);
+  padding: var(--space-lg) 0;
+  border-bottom: var(--space-hair) solid var(--color-line);
+}
+.filter-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-md); }
+.filter-top::before {
+  content: "F" counter(filter, decimal-leading-zero);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.08em;
+  color: var(--color-muted);
+}
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+.state-on { color: var(--color-accent); }
+
+.filter-name {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-family: var(--font-serif);
+  font-weight: var(--font-weight-regular);
+  font-size: var(--font-size-lead);
+  line-height: var(--line-height-tight);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+.filter-quote {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding-left: var(--space-md);
+  border-left: var(--space-xs) solid var(--color-line-strong);
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-body);
+  color: var(--color-ink-soft);
+  overflow-wrap: anywhere;
+}
+.chips { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-sm); margin: 0; padding: 0; list-style: none; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-hair) var(--space-sm);
+  border-radius: var(--radius-pill);
+  border: var(--space-hair) solid var(--color-line-strong);
+  font-size: var(--font-size-small);
+  color: var(--color-ink);
+}
+.chip::before { content: ""; width: var(--space-xs); height: var(--space-xs); border-radius: var(--radius-pill); background: var(--color-accent); }
+
+.used-by {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-xs) var(--space-md);
+  margin: var(--space-sm) 0 0;
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-sm);
+  border: var(--space-hair) solid var(--color-line);
+  background: var(--color-field);
+}
+.used-label {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-accent-strong);
+}
+.used-list { display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-md); margin: 0; padding: 0; list-style: none; }
+.used-list li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-size: var(--font-size-small);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+.used-list li::before {
+  content: "";
+  flex: none;
+  width: var(--space-sm);
+  height: var(--space-sm);
+  border: var(--space-hair) solid var(--color-accent);
+  border-radius: var(--radius-pill);
+}
+.used-none { border-style: dashed; border-color: var(--color-line-strong); background: transparent; }
+.used-none .used-label { color: var(--color-muted); }
+.used-none p { margin: 0; font-size: var(--font-size-small); color: var(--color-ink-soft); }
+
+.filter-actions { grid-column: 2; grid-row: 1; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--space-sm); }
+.filter-actions form { margin: 0; }
+.link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-sm);
+  border: var(--space-hair) solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-ink-soft);
+  text-decoration: none;
+  cursor: pointer;
+}
+.link-btn svg { width: var(--space-md); height: var(--space-md); }
+.link-btn:hover { color: var(--color-ink); border-color: var(--color-line-strong); }
+.link-delete:hover { color: var(--color-stop); border-color: var(--color-stop-soft); background: var(--color-stop-soft); }
+
+.filter-editing {
+  margin: var(--space-sm) calc(-1 * var(--space-lg));
+  padding: var(--space-lg);
+  background: var(--color-surface);
+  border: var(--space-hair) solid var(--color-line-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-panel);
+}
+
+.sentence { grid-column: 1 / -1; margin: 0; }
+.input-label {
+  display: block;
+  margin-bottom: var(--space-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+.was { margin: 0 0 var(--space-md); font-size: var(--font-size-small); color: var(--color-muted); overflow-wrap: anywhere; }
+.was q { font-family: var(--font-serif); font-style: italic; color: var(--color-ink-soft); }
+.input-filter {
+  min-height: calc(var(--space-xxxl) + var(--space-lg));
+  font-family: var(--font-serif);
+  font-size: var(--font-size-lead);
+  line-height: var(--line-height-body);
+  resize: vertical;
+}
+.check-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm) var(--space-md); margin-top: var(--space-md); }
+
+.notice ul { margin: var(--space-sm) 0 0; padding-left: var(--space-lg); }
+.notice li { overflow-wrap: anywhere; }
+.notice .then { margin-top: var(--space-sm); color: var(--color-ink-soft); font-size: var(--font-size-small); }
+
+.applied { grid-column: 1 / -1; margin: var(--space-sm) 0 0; padding: 0; list-style: none; border-top: var(--space-hair) solid var(--color-line); }
+.applied li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--space-xs) var(--space-md);
+  padding: var(--space-sm) 0;
+  border-bottom: var(--space-hair) solid var(--color-line);
+}
+.reach-name { display: flex; align-items: center; gap: var(--space-sm); color: var(--color-ink); overflow-wrap: anywhere; min-width: 0; }
+.reach-name::before {
+  content: "";
+  flex: none;
+  width: var(--space-sm);
+  height: var(--space-sm);
+  border: var(--space-hair) solid var(--color-accent);
+  border-radius: var(--radius-pill);
+}
+.applied .reach-name { font-size: var(--font-size-small); }
+.applied-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+  white-space: nowrap;
+}
+.applied-note { grid-column: 1 / -1; margin: 0; font-size: var(--font-size-small); color: var(--color-ink-soft); }
+.applied-note strong { color: var(--color-ink); font-weight: var(--font-weight-medium); }
+
+.notice-split { flex-direction: column; gap: 0; padding: 0; overflow: hidden; }
+.notice-split .notice-row { display: flex; gap: var(--space-md); align-items: flex-start; padding: var(--space-md) var(--space-lg); }
+
+/* ---------- #301: allowance states on /filters ---------- */
+/* A refused sentence check: a page notice with the gauge glyph and a stop rule on the left. Not an alert: the filter
+   is untouched, so it is role="status", on the field background rather than stop-soft. */
+.notice-allowance {
+  border-color: var(--color-line-strong);
+  border-left: var(--space-xs) solid var(--color-stop);
+  background: var(--color-field);
+}
+.notice-allowance > svg { color: var(--color-stop); }
+.notice-allowance .ring { stroke: var(--color-line-strong); }
+.notice-allowance .notice-label {
+  margin: 0 0 var(--space-xs);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-stop);
+}
+/* The edit form while refused: the textarea keeps the sentence, but there is no confirm. */
+.sentence .refused-note { margin: var(--space-sm) 0 0; font-size: var(--font-size-small); color: var(--color-ink-soft); }
+
+/* A confirm that ran out of allowance part-way: the split notice gets a third row type, distinct from #294's
+   board-step failure (stop-soft fill). This row is dashed and on field, with the gauge glyph. */
+.notice-split .notice-row-allowance {
+  border-top: var(--space-hair) dashed var(--color-line-strong);
+  border-left: var(--space-xs) solid var(--color-stop);
+  background: var(--color-field);
+}
+.notice-split .notice-row-allowance > svg { color: var(--color-stop); }
+.notice-split .notice-row-allowance .ring { stroke: var(--color-line-strong); }
+/* Per-source line in the list: same gauge-square bullet, note in ink-soft so it never reads as a failure. */
+.applied .held .reach-name::before { border-radius: 0; border-color: var(--color-stop); background: var(--color-stop); width: var(--space-xs); height: var(--space-xs); margin: 0 var(--space-xs); }
+.applied .held .applied-note { color: var(--color-ink-soft); }
+.applied .held .applied-note em { font-style: normal; color: var(--color-stop); }
+
+@media (max-width: 720px) {
+  .board { margin-top: var(--space-xl); }
+  .filter { grid-template-columns: minmax(0, 1fr); }
+  .filter-actions { grid-column: 1; grid-row: auto; justify-content: flex-start; margin-left: calc(-1 * var(--space-sm)); }
+  .filter-editing { margin-left: calc(-1 * var(--space-sm)); margin-right: calc(-1 * var(--space-sm)); padding: var(--space-md); }
+  .used-by { flex-direction: column; gap: var(--space-xs); }
+  .input-filter { font-size: var(--font-size-body); }
+  .applied li { grid-template-columns: minmax(0, 1fr); gap: var(--space-xs); }
+  .notice-split .notice-row { padding: var(--space-md); }
+  .notice { padding: var(--space-md); }
+  .check-row .btn { flex: 1; justify-content: center; }
+}

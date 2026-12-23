@@ -12,14 +12,16 @@
     var rejected = Model.NameError is not null;
     var refused = Model.Refused is not null;
     var sentenceRefused = Model.SentenceError is not null;
+    var allowance = Model.AllowanceRefusal;
     var reading = Model.CheckedCriteria;
     var empty = Model.Filters.Count == 0;
     var inUse = Model.Filters.Count(f => f.Sources.Count > 0);
     var failedSources = Model.AppliedSources.Where(s => s.BoardFields == FiltersModel.AppliedBoardFields.Failed).ToList();
-    ViewData["Title"] = L[rejected || sentenceRefused ? "TitleRejected" : refused ? "TitleRefused" : Model.Renaming is not null ? "TitleRenaming"
+    var heldSources = Model.AppliedSources.Where(s => s.BoardFields == FiltersModel.AppliedBoardFields.Held).ToList();
+    ViewData["Title"] = L[rejected || sentenceRefused || allowance is not null ? "TitleRejected" : refused ? "TitleRefused" : Model.Renaming is not null ? "TitleRenaming"
         : Model.EditingSentence is not null ? "TitleEditing" : "Title"].Value;
     ViewData["Nav"] = DigestNav.Filters;
-    var eyebrow = rejected ? L["EyebrowRejected"] : refused ? L["EyebrowRefused"] : sentenceRefused ? L["EyebrowNotChecked"]
+    var eyebrow = rejected ? L["EyebrowRejected"] : refused ? L["EyebrowRefused"] : sentenceRefused || allowance is not null ? L["EyebrowNotChecked"]
         : Model.Renaming is not null ? L["EyebrowRenaming"] : reading is not null ? L["EyebrowChecked"] : Model.EditingSentence is not null ? L["EyebrowEditing"]
         : empty ? L["EyebrowEmpty"] : L["EyebrowCounts", Count(Model.Filters.Count), Count(inUse)];
     var maxName = Count(SourceFilter.MaxNameLength);
@@ -59,7 +61,7 @@
     var count = Model.AppliedSources.Count;
     var savedTitle = count == 0 ? L["AppliedNone"] : L[Plural("AppliedTitle", count), Count(count)];
     var savedThen = count == 0 ? L["AppliedNoneThen"] : L["AppliedThen"];
-    if (failedSources.Count == 0)
+    if (failedSources.Count == 0 && heldSources.Count == 0)
     {
       <div class="notice" role="status">
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -79,6 +81,8 @@
             <p class="then">@savedThen</p>
           </div>
         </div>
+        @if (failedSources.Count > 0)
+        {
         <div class="notice-row notice-row-stop">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 7v6M12 16.5v.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
           <div>
@@ -92,6 +96,24 @@
             <p class="then">@L["FallbackThen"]</p>
           </div>
         </div>
+        }
+        @if (heldSources.Count > 0)
+        {
+        <div class="notice-row notice-row-allowance">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle class="ring" cx="12" cy="12" r="10.5" fill="none" stroke-width="1.25"/><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2.5"/><rect x="9.5" y="9.5" width="5" height="5" fill="currentColor"/></svg>
+          <div>
+            <p class="notice-label">@L["HeldLabel"]</p>
+            <p><strong>@L[Plural("HeldTitle", heldSources.Count), Count(heldSources.Count)]</strong></p>
+            <ul>
+              @foreach (var source in heldSources)
+              {
+                <li>@source.DisplayName</li>
+              }
+            </ul>
+            <p class="then">@L["HeldThen"]</p>
+          </div>
+        </div>
+        }
       </div>
     }
   }
@@ -102,6 +124,22 @@
       <div>
         <p>@L[Model.CheckFailed ? "NoticeCheckFailed" : "NoticeSentenceRejected"]</p>
         <p class="then">@L["NoticeSentenceThen"]</p>
+      </div>
+    </div>
+  }
+  @if (allowance is not null)
+  {
+    <div class="notice notice-allowance" role="status">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle class="ring" cx="12" cy="12" r="10.5" fill="none" stroke-width="1.25"/><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2.5"/><rect x="9.5" y="9.5" width="5" height="5" fill="currentColor"/></svg>
+      <div>
+        <p class="notice-label">@L["AllowanceLabel_" + allowance]</p>
+        <p><strong>@L["AllowanceTitle_" + allowance]</strong></p>
+        <p class="then">@L["AllowanceThen"]</p>
+        <ul class="receipt" aria-label="@L["ReceiptLabel"]">
+          <li>@L["ReceiptNoCall"]</li>
+          <li>@L["ReceiptNotCounted"]</li>
+          <li>@L["ReceiptNothingSaved"]</li>
+        </ul>
       </div>
     </div>
   }
@@ -211,7 +249,11 @@
                 }
                 <label class="input-label" for="Sentence">@L["SentenceLabel"]</label>
                 <p class="was">@L[checkedHere ? "WasBefore" : "WasNow"] <q>@filter.Sentence</q></p>
-                <textarea class="field input-filter" id="Sentence" name="Sentence" rows="3" maxlength="@FiltersModel.MaxSentenceLength" required aria-invalid="@(sentenceError is not null ? "true" : null)" aria-describedby="@(sentenceError is not null ? "sentence-error" : "sentence-hint")">@Model.Sentence</textarea>
+                <textarea class="field input-filter" id="Sentence" name="Sentence" rows="3" maxlength="@FiltersModel.MaxSentenceLength" required aria-invalid="@(sentenceError is not null ? "true" : null)" aria-describedby="@(sentenceError is not null ? "sentence-error" : allowance is not null ? "refused-note" : "sentence-hint")">@Model.Sentence</textarea>
+                @if (allowance is not null)
+                {
+                  <p class="refused-note" id="refused-note">@L["RefusedNote"]</p>
+                }
                 @if (sentenceError is not null)
                 {
                   <p class="field-error" id="sentence-error"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 5v3.5M8 10.75v.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>@sentenceError</p>
@@ -291,10 +333,10 @@
                 else
                 {
                   <div class="check-row">
-                    <button class="btn btn-primary" type="submit"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 3v2.5h-2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>@L[sentenceError is not null ? "CheckAgain" : "CheckSentence"]</button>
+                    <button class="btn btn-primary" type="submit"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 3v2.5h-2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>@L[sentenceError is not null || allowance is not null ? "CheckAgain" : "CheckSentence"]</button>
                     <a class="btn btn-quiet" href="/filters">@L["RenameCancel"]</a>
                   </div>
-                  @if (sentenceError is null)
+                  @if (sentenceError is null && allowance is null)
                   {
                     <p class="hint" id="sentence-hint">@L["SentenceHint"]</p>
                   }
@@ -317,13 +359,15 @@
                 @foreach (var source in Model.AppliedSources)
                 {
                   var failed = source.BoardFields == FiltersModel.AppliedBoardFields.Failed;
-                  <li class="@(failed ? "fallback" : null)">
+                  var held = source.BoardFields == FiltersModel.AppliedBoardFields.Held;
+                  <li class="@(failed ? "fallback" : held ? "held" : null)">
                     <span class="reach-name">@source.DisplayName</span>
                     <span class="applied-state"><span class="dot" aria-hidden="true"></span>@L["NeverFetched"]</span>
                     <p class="applied-note">@(source.BoardFields switch
                     {
                         FiltersModel.AppliedBoardFields.Added => L["AppliedAdded", KindLabel(source.Kind)],
                         FiltersModel.AppliedBoardFields.None => L["AppliedNoFields"],
+                        FiltersModel.AppliedBoardFields.Held => L["AppliedHeld"],
                         _ => L["AppliedFailed"],
                     })</p>
                   </li>
@@ -378,6 +422,7 @@
   <dl class="facts">
     <div><dt>@L["UsageFilterTerm"]</dt><dd>@L["UsageFilter"]</dd></div>
     <div><dt>@L["UsageSentenceTerm"]</dt><dd>@L["UsageSentence"]</dd></div>
+    <div><dt>@L["UsageAllowanceTerm"]</dt><dd>@L["UsageAllowance"]</dd></div>
     <div><dt>@L["UsageRenameTerm"]</dt><dd>@L["UsageRename"]</dd></div>
     <div><dt>@L["UsageRemoveTerm"]</dt><dd>@L["UsageRemove"]</dd></div>
     <div><dt>@L["UsageNewTerm"]</dt><dd>@L["UsageNew"]</dd></div>

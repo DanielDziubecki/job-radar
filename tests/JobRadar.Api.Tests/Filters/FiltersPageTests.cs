@@ -419,6 +419,7 @@ public sealed partial class FiltersPageTests(PostgresContainerFixture postgres) 
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
+        await SourceFilterAllowanceSeeds.SeedApprovalAsync(db, SourceFilterAllowanceSeeds.Ample);
         return db;
     }
 
@@ -527,6 +528,7 @@ public sealed partial class FiltersPageTests(PostgresContainerFixture postgres) 
             var settings = PrivateDataTestSettings.Open();
             settings["ConnectionStrings:JobRadar"] = db;
             settings[TelemetryTestSettings.OtlpEndpoint] = otlp?.BaseUrl ?? string.Empty;
+            settings[CostApprovals.RailwayEnvironmentSetting] = SourceFilterAllowanceSeeds.Environment;
             builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings)));
             builder.ConfigureLogging(logging =>
             {
