@@ -28,7 +28,7 @@
   <data name="NoticeFailed" xml:space="preserve"><value>&lt;strong&gt;Nie udało się sprawdzić filtra.&lt;/strong&gt; Nic nie zostało zapisane. Twój tekst jest nadal w formularzu; spróbuj ponownie za chwilę.</value></data>
   <data name="UsageTitle" xml:space="preserve"><value>Jak działa źródło</value></data>
   <data name="UsageWebsiteTerm" xml:space="preserve"><value>Portal</value></data>
-  <data name="UsageWebsite" xml:space="preserve"><value>justjoin.it albo No Fluff Jobs, bez wpisywania adresu, albo dowolny publiczny portal po adresie: radar ustala, jak go czytać, i przed zapisem pokazuje odczyt próbny.</value></data>
+  <data name="UsageWebsite" xml:space="preserve"><value>Dowolny publiczny portal po adresie: radar ustala, jak go czytać, i przed zapisem pokazuje odczyt próbny.</value></data>
   <data name="UsageFilterTerm" xml:space="preserve"><value>Filtr</value></data>
   <data name="UsageFilter" xml:space="preserve"><value>Napisz go tak, jak byś to powiedział. &lt;strong&gt;Sprawdź filtr&lt;/strong&gt; pokaże, jak go odczytano; popraw zdanie i sprawdź ponownie, aż będzie dobrze.</value></data>
   <data name="UsageRunNowTerm" xml:space="preserve"><value>Uruchom teraz</value></data>

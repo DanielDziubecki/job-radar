@@ -9,7 +9,6 @@
   <data name="AddTitle" xml:space="preserve"><value>Dodaj źródło</value></data>
   <data name="NewSource" xml:space="preserve"><value>Nowe źródło</value></data>
   <data name="StepConfirm" xml:space="preserve"><value>Krok 2 z 2 · potwierdź</value></data>
-  <data name="Website" xml:space="preserve"><value>Portal</value></data>
   <data name="Name" xml:space="preserve"><value>Nazwa</value></data>
   <data name="NamePlaceholder" xml:space="preserve"><value>np. Zdalnie .NET, B2B</value></data>
   <data name="NameCount" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; z {1} znaków</value></data>
