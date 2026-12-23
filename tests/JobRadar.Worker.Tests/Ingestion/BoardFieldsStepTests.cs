@@ -9,7 +9,10 @@ namespace JobRadar.Worker.Tests.Ingestion;
 /// <summary><see cref="BoardFieldsStep"/> over a scripted chat client (#291 AC1–AC6). No network.</summary>
 public sealed class BoardFieldsStepTests
 {
-    private const string Board = JustJoinItOfferSource.KindName;
+    // A synthetic board kind with search fields: no product kind has any since #366.
+    private const string Board = "SyntheticBoard";
+
+    private static readonly string[] BoardFieldNames = ["categories", "cities", "workplaceType"];
 
     private static SourceCriteria Confirmed(BoardField? onFirst = null) => new(
     [
@@ -60,7 +63,7 @@ public sealed class BoardFieldsStepTests
             Assert.Contains(expected, user, StringComparison.Ordinal);
         }
 
-        Assert.All(SourceFilterParser.FieldsOf(Board), field => Assert.Contains($"\"{field}\"", user, StringComparison.Ordinal));
+        Assert.All(BoardFieldNames, field => Assert.Contains($"\"{field}\"", user, StringComparison.Ordinal));
     }
 
     // ---- AC2 ------------------------------------------------------------------------------------------------
@@ -209,6 +212,20 @@ public sealed class BoardFieldsStepTests
         Assert.Empty(client.Calls);
     }
 
+    [Theory]
+    [InlineData(OfferSource.JustJoinItKind)]
+    [InlineData(OfferSource.NoFluffJobsKind)]
+    [InlineData(OfferSource.BoardKind)]
+    public async Task NoProductBoardKindHasAFieldListSoTheStepMakesNoCallAndFallsBackAsNoBoardFields(string kind)
+    {
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(TwoFields));
+
+        var result = await new BoardFieldsStep(client, new EmbeddedOnlyPrompts()).AddAsync(Confirmed(), kind, CancellationToken.None);
+
+        AssertFellBack(result, BoardFieldsFallbacks.NoBoardFields);
+        Assert.Empty(client.Calls);
+    }
+
     [Fact]
     public async Task EmptyConfirmedCriteriaMakeNoCallAndFallBackAsNoCriteria()
     {
@@ -260,7 +277,10 @@ public sealed class BoardFieldsStepTests
             expected.Criteria.Select(c => (c.Id, c.Kind, c.Description, c.Salary)),
             actual.Criteria.Select(c => (c.Id, c.Kind, c.Description, c.Salary)));
 
-    private static BoardFieldsStep Step(IChatClient client) => new(client, new EmbeddedOnlyPrompts());
+    private static BoardFieldsStep Step(IChatClient client) => new(client, new EmbeddedOnlyPrompts())
+    {
+        FieldLookup = kind => kind == Board ? BoardFieldNames : [],
+    };
 
     /// <summary>A prompt provider without Langfuse keys: always the embedded copy.</summary>
     private sealed class EmbeddedOnlyPrompts : IPromptProvider

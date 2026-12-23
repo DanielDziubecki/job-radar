@@ -65,7 +65,7 @@ public sealed class GenericBoardOfferSourceTests
             new ItemLocators("$.data.items", "$.id", "$.links.self", null, null),
             [new PlanSearchOption("category", "net & c#", "c1"), new PlanSearchOption("remote", "true", "c2")], null);
         var criteria = new SourceCriteria([new SourceCriterion("c1", SourceCriterionKind.Skill, ".NET", boardField: new BoardField("categories", "java", coversFully: true))]).ToJson();
-        var settings = Settings with { Technologies = "python", Cities = "Gdańsk", Criteria = criteria, Technology = "go", City = "Łódź" };
+        var settings = Settings with { Address = "https://other.example.test/search?skill=python", Filter = "Gdańsk", Criteria = criteria };
 
         await ReadAsync(new GenericBoardOfferSource(settings, plan, _ => fetcher));
 

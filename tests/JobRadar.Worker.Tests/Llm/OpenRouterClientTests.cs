@@ -1416,7 +1416,7 @@ public sealed class OpenRouterClientTests
         });
         host.Handler.Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.ChatJson("""{"criteria":[],"unusable":[]}""", null));
 
-        var result = await SourceFilterParserOf(host).ParseAsync(SourceFilterText, JustJoinItOfferSource.KindName, AppLanguage.Pl, CancellationToken.None);
+        var result = await SourceFilterParserOf(host).ParseAsync(SourceFilterText, OfferSource.BoardKind, AppLanguage.Pl, CancellationToken.None);
 
         Assert.True(result.Succeeded);
         var request = Assert.Single(host.Handler.Requests);
@@ -1459,7 +1459,7 @@ public sealed class OpenRouterClientTests
 
         var error = await Assert.ThrowsAsync<LlmNotConfiguredException>(() =>
             host.Chat(LlmSteps.SourceFilter).GetResponseAsync("hello", new ChatOptions().WithProfileData()));
-        var result = await SourceFilterParserOf(host).ParseAsync(SourceFilterText, JustJoinItOfferSource.KindName, AppLanguage.Pl, CancellationToken.None);
+        var result = await SourceFilterParserOf(host).ParseAsync(SourceFilterText, OfferSource.BoardKind, AppLanguage.Pl, CancellationToken.None);
 
         Assert.Equal("Llm:Steps:SourceFilter:Model", error.Setting);
         Assert.Contains("Llm:Steps:SourceFilter:Model", error.Message, StringComparison.Ordinal);
@@ -1479,7 +1479,7 @@ public sealed class OpenRouterClientTests
 
         var error = await Assert.ThrowsAsync<LlmInputTooLargeException>(() =>
             host.Chat(LlmSteps.SourceFilter).GetResponseAsync(SourceFilterText, new ChatOptions().WithProfileData()));
-        var result = await SourceFilterParserOf(host).ParseAsync(SourceFilterText, JustJoinItOfferSource.KindName, AppLanguage.Pl, CancellationToken.None);
+        var result = await SourceFilterParserOf(host).ParseAsync(SourceFilterText, OfferSource.BoardKind, AppLanguage.Pl, CancellationToken.None);
 
         Assert.Equal("Llm:Limits:SourceFilter:MaxInputTokens", error.Setting);
         Assert.Equal(SourceFilterFailures.InputTooLarge, result.FailureReason);
@@ -1492,7 +1492,7 @@ public sealed class OpenRouterClientTests
         await using var host = await LlmHost.StartAsync(new() { ["Llm:Steps:SourceFilter:Model"] = SourceFilterModel });
         host.Handler.Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.InternalServerError, "{}");
 
-        var result = await SourceFilterParserOf(host).ParseAsync(SourceFilterText, JustJoinItOfferSource.KindName, AppLanguage.Pl, CancellationToken.None);
+        var result = await SourceFilterParserOf(host).ParseAsync(SourceFilterText, OfferSource.BoardKind, AppLanguage.Pl, CancellationToken.None);
 
         Assert.Equal(SourceFilterFailures.RequestFailed, result.FailureReason);
         Assert.Single(host.Handler.Requests);
