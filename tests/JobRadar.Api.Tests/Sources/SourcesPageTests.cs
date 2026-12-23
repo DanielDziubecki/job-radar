@@ -462,6 +462,46 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         Assert.DoesNotContain("Stack trace", page, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task AnUnreadableBoardRowShowsCantBeReadAnyMoreWithoutAnOfferCountWhileOtherRowsRenderAsToday()
+    {
+        const string plan = """{"method":"JsonApi","boardHost":"board.example.test","listingUrlTemplate":"https://board.example.test/api?page={page}","paging":{"start":1,"step":1,"maxPages":2},"items":{"itemsPath":"$.data","idPath":"$.id","urlPath":"$.url"},"searchOptions":[]}""";
+        var db = await EnglishDatabaseAsync();
+        var at = new DateTimeOffset(2031, 1, 2, 3, 4, 0, TimeSpan.Zero);
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            var store = new OfferSourceStore(context);
+            var broken = await store.AddAsync("Fictional broken board", OfferSource.BoardKind, "https://board.example.test/jobs", null, null, plan, true, default);
+            var feed = await store.AddAsync("Fictional failed feed", OfferSource.RssKind, FeedUrl, null, true, default);
+            var empty = await store.AddAsync("Fictional empty board", OfferSource.BoardKind, "https://board.example.test/empty", null, null, plan, true, default);
+            await store.RecordFetchResultAsync(broken.ArchiveKey, new(at, OfferSourceFetchStatus.Failed, 0, OfferSource.BoardUnreadableReason), default);
+            await store.RecordFetchResultAsync(feed.ArchiveKey, new(at, OfferSourceFetchStatus.Failed, 0, "source_failed"), default);
+            await store.RecordFetchResultAsync(empty.ArchiveKey, new(at, OfferSourceFetchStatus.Succeeded, 0, null), default);
+        }
+
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = await SignInAsync(factory, google);
+        using var response = await browser.GetAsync("/sources");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = await response.Content.ReadAsStringAsync();
+
+        var unreadable = WebUtility.HtmlDecode(SourceRow(page, "Fictional broken board"));
+        Assert.Contains("Can't be read any more", unreadable, StringComparison.Ordinal);
+        Assert.Contains("2 Jan 2031, 03:04 UTC", unreadable, StringComparison.Ordinal);
+        Assert.Contains("<code class=\"fetch-code\">board_unreadable</code>", unreadable, StringComparison.Ordinal);
+        Assert.DoesNotContain("offers read", unreadable, StringComparison.Ordinal);
+        Assert.DoesNotContain("Last fetch failed", unreadable, StringComparison.Ordinal);
+        var failed = WebUtility.HtmlDecode(SourceRow(page, "Fictional failed feed"));
+        Assert.Contains("Last fetch failed", failed, StringComparison.Ordinal);
+        Assert.Contains("<code class=\"fetch-code\">source_failed</code>", failed, StringComparison.Ordinal);
+        Assert.DoesNotContain("Can't be read any more", failed, StringComparison.Ordinal);
+        var zero = WebUtility.HtmlDecode(SourceRow(page, "Fictional empty board"));
+        Assert.Contains("Last fetch", zero, StringComparison.Ordinal);
+        Assert.Contains("<strong>0</strong> offers read", zero, StringComparison.Ordinal);
+        Assert.DoesNotContain("Can't be read any more", zero, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("blank_name", "Write a name.")]
     [InlineData("name_too_long", "The name is longer than 100 characters.")]

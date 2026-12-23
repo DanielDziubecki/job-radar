@@ -22,6 +22,7 @@
   <data name="OffersRead_One" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; przeczytana oferta</value></data>
   <data name="OffersRead_Few" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; przeczytane oferty</value></data>
   <data name="OffersRead_Many" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; przeczytanych ofert</value></data>
+  <data name="CantBeRead" xml:space="preserve"><value>Nie da się już odczytać</value></data>
   <data name="Reason" xml:space="preserve"><value>Powód</value></data>
   <data name="NeverFetched" xml:space="preserve"><value>Jeszcze nie pobrano</value></data>
   <data name="NextRun" xml:space="preserve"><value>Odczyt przy najbliższym codziennym przebiegu</value></data>
