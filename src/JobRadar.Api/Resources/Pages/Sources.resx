@@ -37,4 +37,6 @@
   <data name="UsageRss" xml:space="preserve"><value>Older feeds stay listed. You can enable, disable or remove them, but not add new ones.</value></data>
   <data name="NoticeBoardFieldsFailed" xml:space="preserve"><value>&lt;strong&gt;The board's search fields could not be worked out for this source.&lt;/strong&gt;</value></data>
   <data name="NoticeBoardFieldsFailedDetail" xml:space="preserve"><value>It keeps the confirmed criteria without them, so its offers are judged after the fetch. The saved filter is unchanged.</value></data>
+  <data name="UsageAllowanceTerm" xml:space="preserve"><value>Allowance</value></data>
+  <data name="UsageAllowance" xml:space="preserve"><value>Every model call on a filter counts toward a &lt;strong&gt;monthly allowance&lt;/strong&gt; from the newest cost approval, even a call that fails. An empty filter makes no call.</value></data>
 </root>

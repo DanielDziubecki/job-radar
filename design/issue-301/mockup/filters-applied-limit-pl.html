@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zdanie zapisane, limit wyczerpany dla jednego źródła · Filtry · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="filters.css">
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, strona główna">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Główna">
+        <a href="/digests/latest">Najnowsze</a>
+        <a href="/digests">Archiwum</a>
+        <a href="/profile">Profil</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Materiały</a>
+        <a href="/sources">Źródła</a>
+        <a href="/filters" aria-current="page">Filtry</a>
+        <a href="/ask">Zapytaj</a>
+      </nav>
+      <div class="tools">
+        <form class="lang" method="post" action="/language" aria-label="Język">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <input type="hidden" name="returnUrl" value="/filters">
+          <button type="submit" name="language" value="pl" lang="pl" aria-pressed="true" title="Polski">PL<span class="visually-hidden"> Polski</span></button>
+          <button type="submit" name="language" value="en" lang="en" aria-pressed="false" title="English">EN<span class="visually-hidden"> English</span></button>
+        </form>
+        <div class="session">
+          <span class="who" title="Zalogowano jako">owner.demo@example.test</span>
+          <form method="post" action="/signout">
+            <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+            <button class="btn btn-quiet" type="submit">Wyloguj</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Filtry · 2 zapisane · 1 w użyciu</p>
+        <h1>Jedno zdanie, <em>wiele źródeł.</em></h1>
+        <p class="lead">Każdy zapisany filtr i źródła, które go używają. Nowe filtry tworzysz na stronie <a href="/sources">Źródła</a>.</p>
+
+        <div class="notice notice-split" role="status">
+          <div class="notice-row">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <div>
+              <p><strong>Nowe zdanie zapisane w filtrze i w 2 źródłach.</strong></p>
+              <p class="then">Najbliższy przebieg pobierze dla nich oferty i oceni je według nowych kryteriów. Wcześniejsze oferty zostają bez zmian.</p>
+            </div>
+          </div>
+          <div class="notice-row notice-row-allowance">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle class="ring" cx="12" cy="12" r="10.5" fill="none" stroke-width="1.25"/><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2.5"/><rect x="9.5" y="9.5" width="5" height="5" fill="currentColor"/></svg>
+            <div>
+              <p class="notice-label">Miesięczny limit · wyczerpany lub niezatwierdzony</p>
+              <p><strong>Miesięczny limit wyczerpany lub niezatwierdzony, więc 1 źródło zapisano bez pól tablicy:</strong></p>
+              <ul>
+                <li>Fictional NFJ, seniorzy .NET z doświadczeniem w modelach językowych, cała Polska zdalnie</li>
+              </ul>
+              <p class="then">To źródło ma nowe kryteria, ale bez pól wyszukiwania tablicy, więc pobierze szerszą listę ofert. Dla niego nie wywołano modelu.</p>
+            </div>
+          </div>
+        </div>
+
+        <section class="board" aria-labelledby="board-title">
+          <h2 class="board-head" id="board-title">Twoje filtry · <strong>2</strong></h2>
+          <ul class="filters">
+
+            <li class="filter">
+              <div class="filter-top"><span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>2 źródła</span></div>
+              <h3 class="filter-name">Fictional remote B2B</h3>
+              <p class="filter-quote">zdalnie albo hybrydowo w Krakowie, B2B od 120 zł/h, backend .NET</p>
+              <ul class="chips" aria-label="Potwierdzone kryteria">
+                <li class="chip">Zdalnie albo hybrydowo w Krakowie</li>
+                <li class="chip">Umowa B2B</li>
+                <li class="chip">Co najmniej 120 PLN za godzinę</li>
+                <li class="chip">Backend w .NET</li>
+              </ul>
+              <ul class="applied" aria-label="Co dostało każde źródło">
+                <li>
+                  <span class="reach-name">Fictional JJIT, backend zdalnie i w Krakowie</span>
+                  <span class="applied-state"><span class="dot" aria-hidden="true"></span>Jeszcze nie pobrano</span>
+                  <p class="applied-note">Nowe kryteria i <strong>pola wyszukiwania justjoin.it</strong>.</p>
+                </li>
+                <li class="held">
+                  <span class="reach-name">Fictional NFJ, seniorzy .NET z doświadczeniem w modelach językowych, cała Polska zdalnie</span>
+                  <span class="applied-state"><span class="dot" aria-hidden="true"></span>Jeszcze nie pobrano</span>
+                  <p class="applied-note">Nowe kryteria, bez pól tablicy: <em>miesięczny limit wyczerpany lub niezatwierdzony</em>.</p>
+                </li>
+              </ul>
+              <div class="filter-actions">
+                <a class="link-btn" href="/filters?edit=1#edit" aria-label="Zmień zdanie filtra: Fictional remote B2B"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 4.5h11M2.5 8h7M2.5 11.5h5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>Zmień zdanie</a>
+                <a class="link-btn" href="/filters?rename=1#rename" aria-label="Zmień nazwę filtra: Fictional remote B2B"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Zmień nazwę</a>
+              </div>
+            </li>
+
+            <li class="filter">
+              <div class="filter-top"><span class="state"><span class="dot" aria-hidden="true"></span>Nieużywany</span></div>
+              <h3 class="filter-name">Fictional unused</h3>
+              <p class="filter-quote">Warszawa hybrydowo, umowa o pracę, .NET i Azure</p>
+              <ul class="chips" aria-label="Potwierdzone kryteria">
+                <li class="chip">Warszawa, hybrydowo</li>
+                <li class="chip">Umowa o pracę</li>
+                <li class="chip">.NET i Azure</li>
+              </ul>
+              <div class="used-by used-none">
+                <span class="used-label">Używają</span>
+                <p>Żadne źródło nie używa tego filtra.</p>
+              </div>
+              <div class="filter-actions">
+                <a class="link-btn" href="/filters?edit=3#edit" aria-label="Zmień zdanie filtra: Fictional unused"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 4.5h11M2.5 8h7M2.5 11.5h5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>Zmień zdanie</a>
+                <a class="link-btn" href="/filters?rename=3#rename" aria-label="Zmień nazwę filtra: Fictional unused"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Zmień nazwę</a>
+              </div>
+            </li>
+          </ul>
+        </section>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/><line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/><circle class="blip" cx="24" cy="24" r="2.5"/></svg>
+          <span class="panel-label" id="usage-title">Jak działa filtr</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Filtr</dt><dd>Twoje zdanie i potwierdzone z niego kryteria, zapisane raz i wspólne dla wielu źródeł.</dd></div>
+          <div><dt>Pola tablicy</dt><dd>Dla każdego źródła radar dokłada pola wyszukiwania jego tablicy. Gdy się to nie uda albo limit jest wyczerpany, źródło i tak dostaje kryteria.</dd></div>
+          <div><dt>Limit</dt><dd>Sprawdzenie zdania to jedno wywołanie modelu, a pola tablicy każdego źródła to kolejne. Wszystkie liczą się do <strong>miesięcznego limitu</strong>, także nieudane.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · prywatny, jeden właściciel</div>
+  </footer>
+</body>
+</html>

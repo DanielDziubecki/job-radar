@@ -21,6 +21,7 @@ public sealed partial class SourcesPageTests
     public async Task ACheckAsksTheModelForDescriptionsInTheStoredLanguageOrPolishWhenNoneIsStored(string? stored, string expected)
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
+        await SourceFilterAllowanceSeeds.SeedApprovalAsync(db, SourceFilterAllowanceSeeds.Ample);
         if (stored is not null)
         {
             await ProfileTexts.StoreLanguageAsync(db, stored);

@@ -24,4 +24,14 @@
   <data name="FailedTitle" xml:space="preserve"><value>Nie udało się sprawdzić filtra.</value></data>
   <data name="FailedDetail" xml:space="preserve"><value>Nic nie zostało zapisane. Twój tekst jest nadal w formularzu; spróbuj ponownie za chwilę.</value></data>
   <data name="ReadingNote" xml:space="preserve"><value>Zostanie zapisany jako filtr do ponownego użycia. Przy zapisie to źródło dodaje do swojej kopii pola wyszukiwania swojego portalu; zapisany filtr nie ma żadnych.</value></data>
+  <data name="AllowanceLabel_no_approval" xml:space="preserve"><value>Miesięczny limit · brak zgody</value></data>
+  <data name="AllowanceLabel_allowance_used_up" xml:space="preserve"><value>Miesięczny limit · wyczerpany</value></data>
+  <data name="AllowanceTitle_no_approval" xml:space="preserve"><value>Sprawdzanie filtra nie ma zgody na ten miesiąc.</value></data>
+  <data name="AllowanceTitle_allowance_used_up" xml:space="preserve"><value>Miesięczny limit sprawdzeń filtra został wyczerpany.</value></data>
+  <data name="AllowanceDetail_no_approval" xml:space="preserve"><value>Żadna aktualna zgoda na koszty nie obejmuje tu sprawdzania filtra, więc radar nie odczytał filtra. Nic nie zapisano, a Twój tekst został w formularzu.</value></data>
+  <data name="AllowanceDetail_allowance_used_up" xml:space="preserve"><value>Radar nie odczytał filtra, bo w ostatnich 31 dniach wykorzystano cały zatwierdzony limit. Nic nie zapisano, a Twój tekst został w formularzu.</value></data>
+  <data name="ReceiptLabel" xml:space="preserve"><value>Co się stało</value></data>
+  <data name="ReceiptNoCall" xml:space="preserve"><value>Bez wywołania modelu</value></data>
+  <data name="ReceiptNotCounted" xml:space="preserve"><value>Nie policzono</value></data>
+  <data name="ReceiptNothingSaved" xml:space="preserve"><value>Nic nie zapisano</value></data>
 </root>

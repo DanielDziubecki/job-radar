@@ -404,6 +404,29 @@ public sealed partial class ApplicationPageTests(PostgresContainerFixture postgr
 
     [Fact]
     [Trait("Category", "Integration")]
+    public async Task SourceFilterUsesDoNotCountTowardTheHelperAllowance()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offerId = await SeedOfferAsync(db, "Fictional Senior AI Engineer");
+        await SeedMaterialAsync(db);
+        await SeedApprovalAsync(db, allowance: 1);
+        await SourceFilterAllowanceSeeds.SeedUsesAsync(db, UsageKinds.SourceFilter, 5);
+        using var chat = Answering();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, chat);
+        var browser = new TestBrowser(CreateClient(factory));
+        await GoogleSignIn.SignInOwnerAsync(browser, google);
+
+        using var post = await PrepareAsync(browser, offerId, coverLetter: false);
+
+        Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+        Assert.Single(chat.Calls);
+        Assert.Equal(1, await SourceFilterAllowanceSeeds.UsesAsync(db, UsageKinds.ApplicationHelper));
+        Assert.Equal(5, await SourceFilterAllowanceSeeds.UsesAsync(db, UsageKinds.SourceFilter));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
     public async Task ASubmitWhoseModelCallThrowsIsStillCounted()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();

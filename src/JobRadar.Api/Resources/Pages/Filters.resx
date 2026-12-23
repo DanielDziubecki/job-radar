@@ -134,4 +134,23 @@
   <data name="ChangeSentenceAria" xml:space="preserve"><value>Change the sentence of filter: {0}</value></data>
   <data name="UsageSentenceTerm" xml:space="preserve"><value>Change sentence</value></data>
   <data name="UsageSentence" xml:space="preserve"><value>First you &lt;strong&gt;check&lt;/strong&gt; what the radar read, then you confirm. The new criteria go to &lt;strong&gt;every source&lt;/strong&gt; that uses the filter.</value></data>
+  <data name="AllowanceLabel_no_approval" xml:space="preserve"><value>Monthly allowance · not approved</value></data>
+  <data name="AllowanceLabel_allowance_used_up" xml:space="preserve"><value>Monthly allowance · limit reached</value></data>
+  <data name="AllowanceTitle_no_approval" xml:space="preserve"><value>Checking a filter isn’t approved for this month.</value></data>
+  <data name="AllowanceTitle_allowance_used_up" xml:space="preserve"><value>The monthly limit for filter checks is reached.</value></data>
+  <data name="AllowanceThen" xml:space="preserve"><value>The radar didn’t read the new sentence, so there is nothing to confirm. The filter and its sources are unchanged.</value></data>
+  <data name="ReceiptLabel" xml:space="preserve"><value>What happened</value></data>
+  <data name="ReceiptNoCall" xml:space="preserve"><value>No model call</value></data>
+  <data name="ReceiptNotCounted" xml:space="preserve"><value>Not counted</value></data>
+  <data name="ReceiptNothingSaved" xml:space="preserve"><value>Nothing saved</value></data>
+  <data name="RefusedNote" xml:space="preserve"><value>Your sentence is kept here. Check it again when the allowance opens.</value></data>
+  <data name="HeldLabel" xml:space="preserve"><value>Monthly allowance · reached or not approved</value></data>
+  <data name="HeldTitle_Zero" xml:space="preserve"><value>Monthly limit reached or not approved, so {0} sources were saved without board fields:</value></data>
+  <data name="HeldTitle_One" xml:space="preserve"><value>Monthly limit reached or not approved, so {0} source was saved without board fields:</value></data>
+  <data name="HeldTitle_Few" xml:space="preserve"><value>Monthly limit reached or not approved, so {0} sources were saved without board fields:</value></data>
+  <data name="HeldTitle_Many" xml:space="preserve"><value>Monthly limit reached or not approved, so {0} sources were saved without board fields:</value></data>
+  <data name="HeldThen" xml:space="preserve"><value>It has the new criteria but no board search fields, so it fetches a wider list of offers. No model was called for it.</value></data>
+  <data name="AppliedHeld" xml:space="preserve"><value>New criteria, without board fields: &lt;em&gt;monthly limit reached or not approved&lt;/em&gt;.</value></data>
+  <data name="UsageAllowanceTerm" xml:space="preserve"><value>Allowance</value></data>
+  <data name="UsageAllowance" xml:space="preserve"><value>A check is one model call, and each source’s board fields is one more. All of them count toward the &lt;strong&gt;monthly allowance&lt;/strong&gt;, even a call that fails.</value></data>
 </root>

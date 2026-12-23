@@ -805,6 +805,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "en");
+        await SourceFilterAllowanceSeeds.SeedApprovalAsync(db, SourceFilterAllowanceSeeds.Ample);
         return db;
     }
 
@@ -813,6 +814,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
         await ProfileTexts.StoreLanguageAsync(db, "pl");
+        await SourceFilterAllowanceSeeds.SeedApprovalAsync(db, SourceFilterAllowanceSeeds.Ample);
         return db;
     }
 
@@ -958,6 +960,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
             var settings = PrivateDataTestSettings.Open();
             settings["ConnectionStrings:JobRadar"] = db;
             settings[TelemetryTestSettings.OtlpEndpoint] = otlp?.BaseUrl ?? string.Empty;
+            settings[CostApprovals.RailwayEnvironmentSetting] = SourceFilterAllowanceSeeds.Environment;
             foreach (var (key, value) in extraSettings ?? new Dictionary<string, string?>())
             {
                 settings[key] = value;

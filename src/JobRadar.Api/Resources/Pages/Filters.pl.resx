@@ -134,4 +134,23 @@
   <data name="ChangeSentenceAria" xml:space="preserve"><value>Zmień zdanie filtra: {0}</value></data>
   <data name="UsageSentenceTerm" xml:space="preserve"><value>Zmiana zdania</value></data>
   <data name="UsageSentence" xml:space="preserve"><value>Najpierw &lt;strong&gt;sprawdzasz&lt;/strong&gt;, co radar odczytał, potem zatwierdzasz. Nowe kryteria trafiają do &lt;strong&gt;każdego źródła&lt;/strong&gt;, które używa filtra.</value></data>
+  <data name="AllowanceLabel_no_approval" xml:space="preserve"><value>Miesięczny limit · brak zgody</value></data>
+  <data name="AllowanceLabel_allowance_used_up" xml:space="preserve"><value>Miesięczny limit · wyczerpany</value></data>
+  <data name="AllowanceTitle_no_approval" xml:space="preserve"><value>Sprawdzanie filtra nie ma zgody na ten miesiąc.</value></data>
+  <data name="AllowanceTitle_allowance_used_up" xml:space="preserve"><value>Miesięczny limit sprawdzeń filtra został wyczerpany.</value></data>
+  <data name="AllowanceThen" xml:space="preserve"><value>Radar nie odczytał nowego zdania, więc nie ma czego zatwierdzić. Filtr i jego źródła są bez zmian.</value></data>
+  <data name="ReceiptLabel" xml:space="preserve"><value>Co się stało</value></data>
+  <data name="ReceiptNoCall" xml:space="preserve"><value>Bez wywołania modelu</value></data>
+  <data name="ReceiptNotCounted" xml:space="preserve"><value>Nie policzono</value></data>
+  <data name="ReceiptNothingSaved" xml:space="preserve"><value>Nic nie zapisano</value></data>
+  <data name="RefusedNote" xml:space="preserve"><value>Twoje zdanie zostaje tutaj. Sprawdź je ponownie, gdy limit się otworzy.</value></data>
+  <data name="HeldLabel" xml:space="preserve"><value>Miesięczny limit · wyczerpany lub niezatwierdzony</value></data>
+  <data name="HeldTitle_Zero" xml:space="preserve"><value>Miesięczny limit wyczerpany lub niezatwierdzony, więc {0} źródeł zapisano bez pól tablicy:</value></data>
+  <data name="HeldTitle_One" xml:space="preserve"><value>Miesięczny limit wyczerpany lub niezatwierdzony, więc {0} źródło zapisano bez pól tablicy:</value></data>
+  <data name="HeldTitle_Few" xml:space="preserve"><value>Miesięczny limit wyczerpany lub niezatwierdzony, więc {0} źródła zapisano bez pól tablicy:</value></data>
+  <data name="HeldTitle_Many" xml:space="preserve"><value>Miesięczny limit wyczerpany lub niezatwierdzony, więc {0} źródeł zapisano bez pól tablicy:</value></data>
+  <data name="HeldThen" xml:space="preserve"><value>To źródło ma nowe kryteria, ale bez pól wyszukiwania tablicy, więc pobierze szerszą listę ofert. Dla niego nie wywołano modelu.</value></data>
+  <data name="AppliedHeld" xml:space="preserve"><value>Nowe kryteria, bez pól tablicy: &lt;em&gt;miesięczny limit wyczerpany lub niezatwierdzony&lt;/em&gt;.</value></data>
+  <data name="UsageAllowanceTerm" xml:space="preserve"><value>Limit</value></data>
+  <data name="UsageAllowance" xml:space="preserve"><value>Sprawdzenie zdania to jedno wywołanie modelu, a pola tablicy każdego źródła to kolejne. Wszystkie liczą się do &lt;strong&gt;miesięcznego limitu&lt;/strong&gt;, także nieudane.</value></data>
 </root>
