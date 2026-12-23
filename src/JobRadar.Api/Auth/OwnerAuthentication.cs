@@ -181,12 +181,13 @@ internal static class OwnerAuthentication
                     return Task.CompletedTask;
                 }
 
-                // After signing in, start at the sources board, not a stale edit or POST handler URL.
+                // After signing in, start at the sources or filters board, not a stale edit, rename or POST handler URL.
                 var request = context.Request;
-                if (request.Path.Equals("/sources"))
+                if (request.Path.Equals("/sources") || request.Path.Equals("/filters"))
                 {
                     var pathBase = request.PathBase.ToUriComponent();
-                    context.Response.Redirect(pathBase + SignInPath + QueryString.Create(context.Options.ReturnUrlParameter, pathBase + "/sources"));
+                    var board = request.Path.Equals("/sources") ? "/sources" : "/filters";
+                    context.Response.Redirect(pathBase + SignInPath + QueryString.Create(context.Options.ReturnUrlParameter, pathBase + board));
                 }
                 else
                 {
