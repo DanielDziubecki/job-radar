@@ -96,6 +96,11 @@ export default defineRailway(() => {
         "api/Llm__Steps__SourceFilter__Model",
         // the api's application helper model; must equal the worker's (docs/RAILWAY.md, "Cost approval")
         "api/Llm__Steps__ApplicationHelper__Model",
+        // the /sources board setup and its test read (src/JobRadar.Api/Sources/BoardSetupFlow.cs),
+        // set by hand in Railway (docs/RAILWAY.md, "/Ask on the api")
+        "api/Llm__Steps__BoardSetup__Model",
+        "api/Llm__Steps__Extraction__Model",
+        "api/Llm__Steps__CriteriaJudge__Model",
         "api/Llm__Embeddings__Model",
         "api/Llm__Limits__*",
         // prompt pins, labels and the Langfuse prompt API base, set by hand in Railway (docs/RAILWAY.md, "Prompts")
