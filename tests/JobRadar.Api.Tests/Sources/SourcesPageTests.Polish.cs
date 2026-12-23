@@ -65,6 +65,46 @@ public sealed partial class SourcesPageTests
     }
 
     [Fact]
+    public async Task InPolishRunNowTimeoutAndRunNowFailedRowsExplainTheReasonInPolish()
+    {
+        var db = await PolishDatabaseAsync();
+        var at = new DateTimeOffset(2031, 1, 2, 3, 4, 0, TimeSpan.Zero);
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            var store = new OfferSourceStore(context);
+            var timedOut = await store.AddAsync("Fikcyjny przerwany kanal", OfferSource.RssKind, FeedUrl, null, true, default);
+            var crashed = await store.AddAsync("Fikcyjny nieudany kanal", OfferSource.RssKind, "https://feeds.example.test/crashed.xml", null, true, default);
+            var failed = await store.AddAsync("Fikcyjny zwykly kanal", OfferSource.RssKind, "https://feeds.example.test/failed.xml", null, true, default);
+            await store.RecordFetchResultAsync(timedOut.ArchiveKey, new(at, OfferSourceFetchStatus.Failed, 0, "run_now_timeout"), default);
+            await store.RecordFetchResultAsync(crashed.ArchiveKey, new(at, OfferSourceFetchStatus.Failed, 0, "run_now_failed"), default);
+            await store.RecordFetchResultAsync(failed.ArchiveKey, new(at, OfferSourceFetchStatus.Failed, 0, "source_failed"), default);
+        }
+
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = await SignInAsync(factory, google);
+        using var response = await browser.GetAsync("/sources");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = await response.Content.ReadAsStringAsync();
+
+        const string timeoutSentence = "Uruchomienie trwało dłużej niż limit czasu dla „Uruchom teraz” i zostało przerwane. Zleć nowe uruchomienie, by spróbować ponownie.";
+        const string failedSentence = "Uruchomienie przerwał nieoczekiwany błąd, zanim się zakończyło. Zleć nowe uruchomienie, by spróbować ponownie.";
+        var timeout = WebUtility.HtmlDecode(SourceRow(page, "Fikcyjny przerwany kanal"));
+        Assert.Contains("Ostatnie pobranie nieudane", timeout, StringComparison.Ordinal);
+        Assert.Contains("<code class=\"fetch-code\">run_now_timeout</code>", timeout, StringComparison.Ordinal);
+        Assert.Contains(timeoutSentence, timeout, StringComparison.Ordinal);
+        Assert.DoesNotContain("run-now time limit", timeout, StringComparison.Ordinal);
+        var crash = WebUtility.HtmlDecode(SourceRow(page, "Fikcyjny nieudany kanal"));
+        Assert.Contains("Ostatnie pobranie nieudane", crash, StringComparison.Ordinal);
+        Assert.Contains("<code class=\"fetch-code\">run_now_failed</code>", crash, StringComparison.Ordinal);
+        Assert.Contains(failedSentence, crash, StringComparison.Ordinal);
+        var other = WebUtility.HtmlDecode(SourceRow(page, "Fikcyjny zwykly kanal"));
+        Assert.Contains("<code class=\"fetch-code\">source_failed</code>", other, StringComparison.Ordinal);
+        Assert.DoesNotContain(timeoutSentence, other, StringComparison.Ordinal);
+        Assert.DoesNotContain(failedSentence, other, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task InPolishTheBoardShowsPolishStatesAndDatesAndTheStoredNamesUrlsAndFiltersAsWritten()
     {
         var db = await PolishDatabaseAsync();
