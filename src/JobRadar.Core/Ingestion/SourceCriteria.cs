@@ -168,6 +168,13 @@ public sealed class SourceCriteria : IEquatable<SourceCriteria>
     /// <summary>The criteria, in order.</summary>
     public IReadOnlyList<SourceCriterion> Criteria { get; }
 
+    /// <summary>
+    /// The same criteria with every <see cref="SourceCriterion.BoardField"/> removed: what the criteria judge receives, so
+    /// sources on different boards with one filter compare equal.
+    /// </summary>
+    public SourceCriteria WithoutBoardFields() =>
+        new(Criteria.Select(c => new SourceCriterion(c.Id, c.Kind, c.Description, c.Salary)));
+
     /// <summary>The JSON form.</summary>
     public string ToJson() => JsonSerializer.Serialize(
         new CriteriaDto(Criteria.Select(c => (CriterionDto?)new CriterionDto(

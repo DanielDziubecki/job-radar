@@ -857,6 +857,212 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         Assert.Equal(0.0004m, state["CriteriaJudgeCostUsd"]);
     }
 
+    // ---- #295: one check per content hash for the sources of one saved filter -----------------------
+
+    public static TheoryData<string, string> SharedFilterBoards => new()
+    {
+        { OfferSource.JustJoinItKind, OfferSource.JustJoinItKind },
+        { OfferSource.JustJoinItKind, OfferSource.NoFluffJobsKind },
+    };
+
+    [Theory]
+    [MemberData(nameof(SharedFilterBoards))]
+    [Trait("Category", "Integration")]
+    public async Task TheSameOfferFromTwoSourcesOfOneFilterIsJudgedOnceAndTheCopyCostsNothing(string kindA, string kindB)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var filterId = await SeedFilterAsync(db);
+        var keyA = await SeedSourceAsync(db, B2BCriteria(), kindA, filterId, BoardFields(kindA));
+        var keyB = await SeedSourceAsync(db, B2BCriteria(), kindB, filterId, BoardFields(kindB));
+        var (offerA, offerB) = await SeedSameOfferAsync(db, keyA, keyB);
+        var judge = new FakeCriteriaJudge().On(offerA.Marker, _ => new CriteriaJudgment([Meets("c1", 0.9), Unclear("c2", 0.6)], 0.0004m, null));
+        var answer = ScriptedAnswer.Reply(Answer(offerA, "Engineer").ToJsonString());
+        var fake = new ScriptedChatClient().On(offerA.Marker, answer, answer);
+        await using var services = BuildServices(db, fake, judge: judge);
+
+        var summary = await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Single(judge.Calls);
+        var checkA = await CheckOfAsync(db, offerA.Id);
+        var checkB = await CheckOfAsync(db, offerB.Id);
+        Assert.NotNull(checkA);
+        Assert.NotNull(checkB);
+        Assert.Equal(CriteriaCheckOutcome.Checked, checkA.Outcome);
+        Assert.Equal((checkA.Outcome, checkA.Verdicts, checkA.ReasonCode), (checkB.Outcome, checkB.Verdicts, checkB.ReasonCode));
+        Assert.Equal(offerB.ContentHash, checkB.ContentHash);
+        Assert.Equal([0m, 0.0004m], new[] { checkA.CostUsd, checkB.CostUsd }.Order());
+        Assert.Equal(0.0004m, summary.CriteriaJudgeCostUsd);
+        Assert.Equal((2, 2, 0), (summary.Processed, summary.Succeeded, summary.CriteriaDropped));
+    }
+
+    [Theory]
+    [MemberData(nameof(SharedFilterBoards))]
+    [Trait("Category", "Integration")]
+    public async Task ADropOfTheSameOfferFromTwoSourcesOfOneFilterIsJudgedOnceAndDropsBoth(string kindA, string kindB)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var filterId = await SeedFilterAsync(db);
+        var keyA = await SeedSourceAsync(db, B2BCriteria(), kindA, filterId, BoardFields(kindA));
+        var keyB = await SeedSourceAsync(db, B2BCriteria(), kindB, filterId, BoardFields(kindB));
+        var (offerA, offerB) = await SeedSameOfferAsync(db, keyA, keyB);
+        var judge = new FakeCriteriaJudge().On(offerA.Marker, _ => new CriteriaJudgment([Fails("c1", 0.95), Meets("c2", 0.9)], 0.0004m, null));
+        var fake = new ScriptedChatClient();
+        await using var services = BuildServices(db, fake, judge: judge);
+
+        var summary = await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Single(judge.Calls);
+        Assert.Empty(fake.Calls);
+        Assert.Equal(2, summary.CriteriaDropped);
+        Assert.Equal(0.0004m, summary.CriteriaJudgeCostUsd);
+        await using var context = PostgresContainerFixture.NewContext(db);
+        foreach (var offer in new[] { offerA, offerB })
+        {
+            var check = await CheckOfAsync(db, offer.Id);
+            Assert.NotNull(check);
+            Assert.Equal((CriteriaCheckOutcome.Dropped, ExtractionJob.FailsHighProbabilityReason), (check.Outcome, check.ReasonCode));
+            var outcome = await context.OfferExtractions.AsNoTracking().SingleAsync(e => e.RawOfferId == offer.Id);
+            Assert.Equal((ExtractionStatus.Failed, "criteria_failed", 0), (outcome.Status, outcome.FailureReason, outcome.Attempts));
+            Assert.False(await context.Offers.AnyAsync(o => o.RawOfferId == offer.Id));
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnOfferArrivingLaterThroughAnotherSourceOfTheFilterCopiesTheEarlierCheckWithoutJudging()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var filterId = await SeedFilterAsync(db);
+        var keyA = await SeedSourceAsync(db, B2BCriteria(), OfferSource.JustJoinItKind, filterId);
+        var keyB = await SeedSourceAsync(db, B2BCriteria(), OfferSource.NoFluffJobsKind, filterId);
+        var offerA = await SeedAsync(db, "first", source: keyA);
+        var firstJudge = new FakeCriteriaJudge().On(offerA.Marker, _ => new CriteriaJudgment([Meets("c1", 0.9), Meets("c2", 0.9)], 0.0004m, null));
+        var answer = ScriptedAnswer.Reply(Answer(offerA, "Engineer").ToJsonString());
+        await using (var first = BuildServices(db, new ScriptedChatClient().On(offerA.Marker, answer), judge: firstJudge))
+        {
+            await first.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+        }
+
+        var offerB = await SaveAsync(db, offerA.ExternalId, offerA.Marker, offerA.Url, offerA.Payload, keyB);
+        var judge = new FakeCriteriaJudge().On(offerA.Marker, _ => new CriteriaJudgment([Fails("c1", 0.95)], 0.0004m, null));
+        await using var services = BuildServices(db, new ScriptedChatClient().On(offerA.Marker, answer), judge: judge);
+
+        var summary = await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Empty(judge.Calls);
+        var checkA = await CheckOfAsync(db, offerA.Id);
+        var checkB = await CheckOfAsync(db, offerB.Id);
+        Assert.NotNull(checkA);
+        Assert.NotNull(checkB);
+        Assert.Equal((checkA.Outcome, checkA.Verdicts, checkA.ReasonCode, 0m), (checkB.Outcome, checkB.Verdicts, checkB.ReasonCode, checkB.CostUsd));
+        Assert.Equal(0m, summary.CriteriaJudgeCostUsd);
+    }
+
+    public static TheoryData<string> UnsharedCases => new() { "different filters", "no filter", "different content", "different criteria" };
+
+    [Theory]
+    [MemberData(nameof(UnsharedCases))]
+    [Trait("Category", "Integration")]
+    public async Task OffersOfSourcesThatDontShareAFilterContentAndCriteriaAreEachJudged(string unshared)
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        long? filterA = unshared == "no filter" ? null : await SeedFilterAsync(db);
+        long? filterB = unshared switch
+        {
+            "no filter" => null,
+            "different filters" => await SeedFilterAsync(db),
+            _ => filterA,
+        };
+        var criteriaB = unshared == "different criteria"
+            ? new SourceCriteria([.. B2BCriteria().Criteria, new SourceCriterion("c4", SourceCriterionKind.Skill, "Python")])
+            : B2BCriteria();
+        var keyA = await SeedSourceAsync(db, B2BCriteria(), OfferSource.JustJoinItKind, filterA);
+        var keyB = await SeedSourceAsync(db, criteriaB, OfferSource.JustJoinItKind, filterB);
+        var (offerA, offerB) = await SeedSameOfferAsync(db, keyA, keyB);
+        if (unshared == "different content")
+        {
+            offerB = await ReingestAsync(db, offerB, "changed on the second board");
+        }
+
+        var verdict = new CriteriaJudgment([Meets("c1", 0.9), Meets("c2", 0.9)], 0.0004m, null);
+        var judge = new FakeCriteriaJudge().On(offerA.Marker, _ => verdict).On(offerB.Marker, _ => verdict);
+        var fake = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(Answer(offerA, "Engineer").ToJsonString()));
+        await using var services = BuildServices(db, fake, judge: judge);
+
+        var summary = await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Equal(2, judge.Calls.Count);
+        Assert.Equal(0.0004m, (await CheckOfAsync(db, offerA.Id))?.CostUsd);
+        Assert.Equal(0.0004m, (await CheckOfAsync(db, offerB.Id))?.CostUsd);
+        Assert.Equal(0.0008m, summary.CriteriaJudgeCostUsd);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ACheckMadeUnderTheCriteriaBeforeAnEditIsNotCopied()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var filterId = await SeedFilterAsync(db);
+        var keyA = await SeedSourceAsync(db, B2BCriteria(), OfferSource.JustJoinItKind, filterId);
+        var offerA = await SeedAsync(db, "before-edit", source: keyA);
+        var firstJudge = new FakeCriteriaJudge().On(offerA.Marker, _ => new CriteriaJudgment([Fails("c1", 0.95), Meets("c2", 0.9)], 0.0004m, null));
+        await using (var first = BuildServices(db, new ScriptedChatClient(), judge: firstJudge))
+        {
+            await first.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+        }
+
+        var criteriaY = B2BCriteria("B2B or contract of mandate");
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            var source = await context.OfferSources.SingleAsync(s => s.ArchiveKey == keyA);
+            source.Replace(source.Kind, source.Url, source.Filter, criteriaY.ToJson(), null, OfferSource.NewArchiveKey(), DateTimeOffset.UtcNow);
+            await context.SaveChangesAsync();
+        }
+
+        var keyB = await SeedSourceAsync(db, criteriaY, OfferSource.NoFluffJobsKind, filterId);
+        var offerB = await SaveAsync(db, offerA.ExternalId, offerA.Marker, offerA.Url, offerA.Payload, keyB);
+        var judge = new FakeCriteriaJudge().On(offerA.Marker, _ => new CriteriaJudgment([Meets("c1", 0.9), Meets("c2", 0.9)], 0.0004m, null));
+        var fake = new ScriptedChatClient().On(offerA.Marker, ScriptedAnswer.Reply(Answer(offerA, "Engineer").ToJsonString()));
+        await using var services = BuildServices(db, fake, judge: judge);
+
+        await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+
+        var (_, judged) = Assert.Single(judge.Calls);
+        Assert.Equal("B2B or contract of mandate", judged.Criteria[0].Description);
+        var checkB = await CheckOfAsync(db, offerB.Id);
+        Assert.NotNull(checkB);
+        Assert.Equal((CriteriaCheckOutcome.Checked, 0.0004m), (checkB.Outcome, checkB.CostUsd));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ANotCheckedCheckOfTheSameOfferIsNeverCopied()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var filterId = await SeedFilterAsync(db);
+        var keyA = await SeedSourceAsync(db, B2BCriteria(), OfferSource.JustJoinItKind, filterId);
+        var keyB = await SeedSourceAsync(db, B2BCriteria(), OfferSource.NoFluffJobsKind, filterId);
+        var offerA = await SeedAsync(db, "unreachable", source: keyA);
+        var answer = ScriptedAnswer.Reply(Answer(offerA, "Engineer").ToJsonString());
+        var firstJudge = new FakeCriteriaJudge().On(offerA.Marker, _ => new CriteriaJudgment([], 0m, CriteriaJudgeFailure.Unreachable));
+        await using (var first = BuildServices(db, new ScriptedChatClient().On(offerA.Marker, answer), judge: firstJudge))
+        {
+            await first.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+        }
+
+        Assert.Equal(CriteriaCheckOutcome.NotChecked, (await CheckOfAsync(db, offerA.Id))?.Outcome);
+        var offerB = await SaveAsync(db, offerA.ExternalId, offerA.Marker, offerA.Url, offerA.Payload, keyB);
+        var judge = new FakeCriteriaJudge().On(offerA.Marker, _ => new CriteriaJudgment([Meets("c1", 0.9), Meets("c2", 0.9)], 0.0004m, null));
+        await using var services = BuildServices(db, new ScriptedChatClient().On(offerA.Marker, answer), judge: judge);
+
+        await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Single(judge.Calls);
+        var checkB = await CheckOfAsync(db, offerB.Id);
+        Assert.NotNull(checkB);
+        Assert.Equal((CriteriaCheckOutcome.Checked, 0.0004m), (checkB.Outcome, checkB.CostUsd));
+    }
+
     [Fact]
     [Trait("Category", "Integration")]
     public async Task NoOfferOrCriterionTextAppearsInLogsOrSpansAndTheDroppedSpanCarriesTheCriteriaOutcome()
@@ -983,6 +1189,53 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
             "Test board", key, OfferSource.JustJoinItKind, "https://justjoin.it/", "made-up filter", enabled, DateTimeOffset.UtcNow, criteria?.ToJson()));
         await context.SaveChangesAsync();
         return key;
+    }
+
+    /// <summary>Saves a managed source of <paramref name="kind"/> with <paramref name="criteria"/>, pointed at the saved filter <paramref name="filterId"/> (null: none).</summary>
+    private static async Task<string> SeedSourceAsync(string connectionString, SourceCriteria criteria, string kind, long? filterId, SourceCriteria? withBoardFields = null)
+    {
+        var key = OfferSource.NewArchiveKey();
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        var source = new OfferSource("Test board", key, kind, "https://example.test/", "made-up filter", true, DateTimeOffset.UtcNow, (withBoardFields ?? criteria).ToJson());
+        context.OfferSources.Add(source);
+        await context.SaveChangesAsync();
+        if (filterId is { } id)
+        {
+            await context.Database.ExecuteSqlInterpolatedAsync($"UPDATE offer_sources SET filter_id = {id} WHERE id = {source.Id}");
+        }
+
+        return key;
+    }
+
+    /// <summary>A saved filter whose criteria are <see cref="B2BCriteria"/>; returns its id.</summary>
+    private static async Task<long> SeedFilterAsync(string connectionString)
+    {
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+        return (await new SourceFilterStore(context).AddAsync("B2B remote", "Made-up sentence", B2BCriteria().ToJson(), CancellationToken.None)).Id;
+    }
+
+    /// <summary><see cref="B2BCriteria"/> with board fields of the kind's board on c1 and c2; their names and values differ per board.</summary>
+    private static SourceCriteria BoardFields(string kind)
+    {
+        var plain = B2BCriteria();
+        var (contract, mode) = kind == OfferSource.NoFluffJobsKind
+            ? (new BoardField("employment", "b2b", false), new BoardField("remote", "true", true))
+            : (new BoardField("employmentTypes", "b2b", true), new BoardField("workplaceType", "remote", true));
+        return new SourceCriteria(
+        [
+            new SourceCriterion("c1", plain.Criteria[0].Kind, plain.Criteria[0].Description, boardField: contract),
+            new SourceCriterion("c2", plain.Criteria[1].Kind, plain.Criteria[1].Description, boardField: mode),
+            plain.Criteria[2],
+        ]);
+    }
+
+    /// <summary>Saves one synthetic payload under two archive keys: two raw offers with the same content hash.</summary>
+    private static async Task<(Seeded A, Seeded B)> SeedSameOfferAsync(string connectionString, string keyA, string keyB)
+    {
+        var a = await SeedAsync(connectionString, "shared", source: keyA);
+        var b = await SaveAsync(connectionString, a.ExternalId, a.Marker, a.Url, a.Payload, keyB);
+        Assert.Equal(a.ContentHash, b.ContentHash);
+        return (a, b);
     }
 
     private static async Task<OfferCriteriaCheck?> CheckOfAsync(string connectionString, long rawOfferId)
