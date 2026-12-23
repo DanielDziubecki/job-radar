@@ -3165,3 +3165,16 @@ h1.offer-title { font-size: var(--font-size-title); overflow-wrap: anywhere; }
   .new-filter { padding-left: var(--space-md); }
   .sources-page .notice-split .notice-row { padding: var(--space-md); }
 }
+
+/* ---------- #300: /ask allowance closed, from design/issue-300/mockup/ask.css ----------
+   The panel sits between the lead and the form, so it is read first; the form keeps the question below it.
+   Not approved: an open dashed ring with no gauge. Limit reached: the full stop-coloured gauge ring. */
+.ask-allowance { margin-top: var(--space-xl); }
+.allowance-mark .gauge-none { stroke: var(--color-stop); stroke-dasharray: 3 4; }
+.ask-allowance .allowance-text { margin-top: var(--space-md); }
+.ask-allowance + .ask .panel { box-shadow: none; }
+.ask-allowance + .ask .field-label { color: var(--color-ink-soft); }
+
+@media (max-width: 720px) {
+  .allowance-mark { margin-top: var(--space-xs); margin-bottom: var(--space-md); }
+}
