@@ -33,6 +33,7 @@ Run `make check` before every commit you intend to push. CI runs the same steps.
 - Logging via `ILogger<T>` with structured properties; never log secrets or personal data.
 - OpenTelemetry for traces/metrics/logs; every inbound request and outgoing call is traced.
 - EF Core migrations are `risk:high`: one migration per PR, reversible, no data loss.
+- CSS goes in the page's or feature's own file in `src/JobRadar.Api/Styles/`, never at the end of `base.css`: see `docs/UI.md#styles`.
 
 ## Work rules for agents
 1. Implement only the spec in the issue. Extra ideas go to the PR's "Proposals" section.

@@ -26,3 +26,35 @@ the header `JobRadar-Fragment: check`, and `SourcesModel.OnPostCheckAsync` answe
 hidden `CheckedFilter`/`Criteria` fields. While the call runs, the button is disabled and the region shows 'Checking
 your filter…'. Editing the filter afterwards removes the old criteria, so they can't be confirmed for new text; the
 save still compares the filter with `CheckedFilter`. Without the script the same post returns the full page.
+
+## Styles
+
+CSS lives in `src/JobRadar.Api/Styles/`. Every `Styles/*.css` file is an embedded resource, and
+`Pages/Shared/_Layout.cshtml` inlines all of it through `Stylesheets.All` (`Styles/Stylesheets.cs`). The load order is
+fixed: `tokens.css` first, then `base.css`, then every feature file in ordinal name order. A new file in Styles/ is
+picked up with no code change.
+
+| File | Holds |
+| --- | --- |
+| `tokens.css` | the design tokens (colours, type, spacing, radii) as custom properties |
+| `base.css` | the layout and the rules several pages share: reset, top bar, language switch, buttons, main, form fields, panels, notices, radar, footer, and the board head, filter quote and criteria chips that /sources and /filters both use |
+| `application.css` | /offers/{id}/application |
+| `ask.css` | /ask |
+| `cv.css` | /cv |
+| `digest.css` | the digest pages (latest, archive, details, feedback) |
+| `filters.css` | /filters |
+| `material.css` | /material |
+| `profile.css` | the hard filters on /profile |
+| `sources.css` | /sources: the board, the editor, the check region and the board setup |
+
+Where a UI ticket puts its CSS:
+
+- It edits the file of its page or feature, or creates a new one in Styles/ named after it (for example
+  `sources.css` for /sources). It never appends to the end of `base.css` or to another feature's file.
+- `base.css` takes only rules that several pages share. A rule moves there when a second page starts to use it; a
+  rule only one page uses stays in that page's file.
+- Values use tokens only: a colour, size, spacing, radius or font is a `var(--…)` from `tokens.css`, never a literal.
+- A design brief that says to "fold", "merge", "append" or "add" rules "into Styles/site.css" (or that a mockup's
+  CSS "goes into Styles/site.css") was written before the split: that file is gone. It means the feature file of the
+  page the brief is about (a /sources brief means `sources.css`, a digest brief `digest.css`), not `base.css` and not
+  a new file named site.css.
