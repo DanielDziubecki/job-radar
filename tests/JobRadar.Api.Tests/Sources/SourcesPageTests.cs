@@ -26,7 +26,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     private const string FeedUrl = "https://fictional.example.test/jobs.atom";
 
     [Fact]
-    public async Task TheOwnerSeesTheEmptyBoardAndAnAddFormWithWebsiteNameFilterEnabledAndRunNow()
+    public async Task TheOwnerSeesTheEmptyBoardAndAnAddFormWithNameAddressFilterEnabledAndRunNow()
     {
         var db = await EnglishDatabaseAsync();
         await using var google = new FakeGoogle();
@@ -42,14 +42,14 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         Assert.True(page.IndexOf("href=\"/material\"", StringComparison.Ordinal) < page.IndexOf("href=\"/sources\"", StringComparison.Ordinal));
         var form = EditorForm(page);
         Assert.NotEmpty(Token(form));
-        Assert.Contains("<legend>Website</legend>", form, StringComparison.Ordinal);
-        Assert.Equal(["JustJoinIt", "NoFluffJobs", "Board"], WebsiteRadios().Matches(form).Select(m => m.Groups["value"].Value));
+        Assert.Empty(WebsiteRadios().Matches(form));
         Assert.Contains("name=\"Name\"", form, StringComparison.Ordinal);
+        Assert.Contains("name=\"Address\"", form, StringComparison.Ordinal);
         Assert.Matches("<textarea[^>]*name=\"Filter\"", form);
         Assert.Contains("name=\"Enabled\"", form, StringComparison.Ordinal);
         Assert.Contains("name=\"RunNow\"", form, StringComparison.Ordinal);
         Assert.Contains("formaction=\"/sources?handler=Check\"", form, StringComparison.Ordinal);
-        Assert.Contains("Check filter</button>", form, StringComparison.Ordinal);
+        Assert.Contains("Set up and test-read</button>", form, StringComparison.Ordinal);
         Assert.DoesNotContain("name=\"Kind\"", form, StringComparison.Ordinal);
         Assert.DoesNotContain("name=\"Url\"", form, StringComparison.Ordinal);
         Assert.DoesNotContain("RSS / Atom", form, StringComparison.Ordinal);
@@ -57,170 +57,19 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     }
 
     [Fact]
-    public async Task CheckingThePolishSentenceListsRemoteB2BAndTheSalaryFloorAndSavesNothing()
-    {
-        var db = await EnglishDatabaseAsync();
-        var model = FilterModel();
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
-        var browser = await SignInAsync(factory, google);
-        var token = await EditorTokenAsync(browser, "/sources");
-
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Remote B2B", "JustJoinIt", PolishFilter));
-
-        Assert.Equal(HttpStatusCode.OK, check.StatusCode);
-        var form = EditorForm(await check.Content.ReadAsStringAsync());
-        foreach (var description in new[] { "Remote only", "B2B contract", "At least 100 PLN per hour" })
-        {
-            Assert.Contains($"<span class=\"desc\">{description}</span>", form, StringComparison.Ordinal);
-        }
-
-        Assert.Contains("value=\"Remote B2B\"", form, StringComparison.Ordinal);
-        Assert.Contains("value=\"JustJoinIt\" checked=\"checked\"", form, StringComparison.Ordinal);
-        Assert.Contains(PolishFilter + "</textarea>", WebUtility.HtmlDecode(form), StringComparison.Ordinal);
-        Assert.Contains("Confirm and save</button>", form, StringComparison.Ordinal);
-        Assert.DoesNotContain("Couldn't use", form, StringComparison.Ordinal);
-        Assert.Single(model.Calls);
-        Assert.Empty(await RowsAsync(db));
-    }
-
-    [Fact]
-    public async Task APartTheModelCouldNotUseIsNamedNextToTheCriteriaAndNothingIsSaved()
-    {
-        var db = await EnglishDatabaseAsync();
-        const string filter = "only remote, nice team";
-        var model = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("""
-            {"criteria":[{"kind":"WorkMode","description":"Remote only","salary":null,"board_field":null}],"unusable":["nice team"]}
-            """));
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
-        var browser = await SignInAsync(factory, google);
-        var token = await EditorTokenAsync(browser, "/sources");
-
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Remote", "NoFluffJobs", filter));
-
-        Assert.Equal(HttpStatusCode.OK, check.StatusCode);
-        var form = EditorForm(await check.Content.ReadAsStringAsync());
-        Assert.Contains("<span class=\"desc\">Remote only</span>", form, StringComparison.Ordinal);
-        Assert.Contains("Couldn't use · 1 part", form, StringComparison.Ordinal);
-        Assert.Contains("<li>nice team</li>", form, StringComparison.Ordinal);
-        Assert.Empty(await RowsAsync(db));
-    }
-
-    [Theory]
-    [InlineData("JustJoinIt", "justjoin.it", "https://justjoin.it/api/offers/search")]
-    [InlineData("NoFluffJobs", "No Fluff Jobs", "https://nofluffjobs.com/api/posting")]
-    public async Task AConfirmedCheckStoresTheWebsiteItsFixedUrlTheFilterAndTheCriteria(string website, string label, string url)
-    {
-        var db = await EnglishDatabaseAsync();
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: FilterModel());
-        var browser = await SignInAsync(factory, google);
-        var token = await EditorTokenAsync(browser, "/sources");
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional remote B2B", website, PolishFilter));
-        var checkedForm = EditorForm(await check.Content.ReadAsStringAsync());
-
-        using var confirm = await browser.PostFormAsync("/sources", ConfirmFields(checkedForm, "Fictional remote B2B", website, PolishFilter));
-
-        Assert.Equal(HttpStatusCode.OK, confirm.StatusCode);
-        var stored = Assert.Single(await RowsAsync(db));
-        Assert.Equal(("Fictional remote B2B", website, url, PolishFilter, true, (DateTimeOffset?)null),
-            (stored.DisplayName, stored.Kind, stored.Url, stored.Filter, stored.Enabled, stored.RunRequestedAt));
-        var criteria = SourceCriteria.FromJson(Assert.IsType<string>(stored.Criteria));
-        Assert.Equal(["Remote only", "B2B contract", "At least 100 PLN per hour"], criteria.Criteria.Select(c => c.Description));
-        Assert.Equal(new SalaryFloor(100, "PLN", SalaryPeriod.Hour), criteria.Criteria[2].Salary);
-        using var reload = await browser.GetAsync("/sources");
-        foreach (var response in new[] { confirm, reload })
-        {
-            var row = WebUtility.HtmlDecode(SourceRow(await response.Content.ReadAsStringAsync(), "Fictional remote B2B"));
-            foreach (var text in new[] { label, PolishFilter, "Remote only", "B2B contract", "At least 100 PLN per hour", "Enabled", "Never fetched" })
-            {
-                Assert.Contains(text, row, StringComparison.Ordinal);
-            }
-        }
-    }
-
-    [Theory]
-    [InlineData("unchecked_filter")]
-    [InlineData("invalid_criteria")]
-    [InlineData("filter_changed")]
-    public async Task ASaveWithoutAValidCheckOfTheSameFilterIsRefusedAndStoresNothing(string reason)
-    {
-        var db = await EnglishDatabaseAsync();
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: FilterModel());
-        var browser = await SignInAsync(factory, google);
-        var token = await EditorTokenAsync(browser, "/sources");
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional remote", "JustJoinIt", PolishFilter));
-        var checkedForm = EditorForm(await check.Content.ReadAsStringAsync());
-        var fields = reason switch
-        {
-            "unchecked_filter" => Fields(token, "Fictional remote", "JustJoinIt", PolishFilter),
-            "invalid_criteria" => Fields(token, "Fictional remote", "JustJoinIt", PolishFilter, checkedFilter: PolishFilter, criteria: "{\"criteria\":[{\"id\":\"c1\"}]}"),
-            _ => ConfirmFields(checkedForm, "Fictional remote", "JustJoinIt", PolishFilter + " i senior"),
-        };
-
-        using var save = await browser.PostFormAsync("/sources", fields);
-
-        Assert.Equal(HttpStatusCode.OK, save.StatusCode);
-        var page = await save.Content.ReadAsStringAsync();
-        Assert.Contains("Nothing was saved.", page, StringComparison.Ordinal);
-        Assert.Contains("Check the filter and confirm its criteria before saving.", page, StringComparison.Ordinal);
-        Assert.Contains("id=\"filter-error\"", page, StringComparison.Ordinal);
-        Assert.Empty(await RowsAsync(db));
-    }
-
-    [Theory]
-    [InlineData("not-configured")]
-    [InlineData("request-failed")]
-    [InlineData("invalid-answer")]
-    public async Task AFailedCheckShowsAFixedMessageKeepsTheValuesAndSavesNothing(string failure)
-    {
-        var db = await EnglishDatabaseAsync();
-        var canary = TelemetryCanary.Create();
-        // not-configured uses the real OpenRouter client with no key or model configured.
-        var model = failure switch
-        {
-            "request-failed" => new ScriptedChatClient().Respond(_ => ScriptedAnswer.Throw(new LlmRequestFailedException(503, canary.Value))),
-            "invalid-answer" => new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("not json " + canary.Value)),
-            _ => null,
-        };
-        using var environment = AmbientLlmEnvironment.WithoutKey();
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
-        var browser = await SignInAsync(factory, google);
-        var token = await EditorTokenAsync(browser, "/sources");
-
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional failing", "NoFluffJobs", PolishFilter));
-
-        Assert.Equal(HttpStatusCode.OK, check.StatusCode);
-        var page = await check.Content.ReadAsStringAsync();
-        Assert.Contains("The filter could not be checked.", page, StringComparison.Ordinal);
-        var form = EditorForm(page);
-        Assert.Contains("value=\"Fictional failing\"", form, StringComparison.Ordinal);
-        Assert.Contains("value=\"NoFluffJobs\" checked=\"checked\"", form, StringComparison.Ordinal);
-        Assert.Contains(PolishFilter + "</textarea>", WebUtility.HtmlDecode(form), StringComparison.Ordinal);
-        Assert.DoesNotContain("class=\"criteria\"", form, StringComparison.Ordinal);
-        Assert.DoesNotContain("name=\"Criteria\"", form, StringComparison.Ordinal);
-        Assert.DoesNotContain(canary.Value, page, StringComparison.Ordinal);
-        Assert.DoesNotContain("Exception", page, StringComparison.Ordinal);
-        Assert.Empty(await RowsAsync(db));
-    }
-
-    [Fact]
     public async Task SavingWithRunNowShowsTheRowAsRunningAndRefreshesOnlyTheListUntilTheRequestClears()
     {
         var db = await EnglishDatabaseAsync();
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: FilterModel());
+        await using var factory = CreateFactory(db, google, model: FilterModel(), boardSetup: new FakeBoardSetup());
         var browser = await SignInAsync(factory, google);
         var token = await EditorTokenAsync(browser, "/sources");
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional run now", "JustJoinIt", PolishFilter, runNow: true));
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional run now", BoardAddress, PolishFilter, runNow: true));
         var checkedForm = EditorForm(await check.Content.ReadAsStringAsync());
         Assert.Contains("name=\"RunNow\" value=\"true\" checked=\"checked\"", checkedForm, StringComparison.Ordinal);
         var before = DateTimeOffset.UtcNow.AddSeconds(-1);
 
-        using var save = await browser.PostFormAsync("/sources", ConfirmFields(checkedForm, "Fictional run now", "JustJoinIt", PolishFilter, runNow: true));
+        using var save = await browser.PostFormAsync("/sources", BoardFields(token, "Fictional run now", BoardAddress, PolishFilter, runNow: true, pending: Hidden(checkedForm, "PendingSetup")));
 
         Assert.Equal(HttpStatusCode.OK, save.StatusCode);
         var stored = Assert.Single(await RowsAsync(db));
@@ -279,7 +128,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         await using (var context = PostgresContainerFixture.NewContext(db))
         {
             var store = new OfferSourceStore(context);
-            id = (await store.AddAsync("Fictional edited board", "JustJoinIt", "https://justjoin.it/api/offers/search", null, null, true, default)).Id;
+            id = (await store.AddAsync("Fictional edited board", OfferSource.BoardKind, BoardAddress, null, null, VerifiedPlan("remote").ToJson(), true, default)).Id;
             await store.RequestRunAsync(id, default);
         }
 
@@ -300,13 +149,13 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     {
         var db = await EnglishDatabaseAsync();
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: FilterModel());
+        await using var factory = CreateFactory(db, google, model: FilterModel(), boardSetup: new FakeBoardSetup());
         var browser = await SignInAsync(factory, google);
         var token = await EditorTokenAsync(browser, "/sources");
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional off", "JustJoinIt", PolishFilter, enabled: false, runNow: true));
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional off", BoardAddress, PolishFilter, enabled: false, runNow: true));
         var checkedForm = EditorForm(await check.Content.ReadAsStringAsync());
 
-        using var save = await browser.PostFormAsync("/sources", ConfirmFields(checkedForm, "Fictional off", "JustJoinIt", PolishFilter, enabled: false, runNow: true));
+        using var save = await browser.PostFormAsync("/sources", BoardFields(token, "Fictional off", BoardAddress, PolishFilter, enabled: false, runNow: true, pending: Hidden(checkedForm, "PendingSetup")));
 
         Assert.Equal(HttpStatusCode.OK, save.StatusCode);
         var page = await save.Content.ReadAsStringAsync();
@@ -314,53 +163,6 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         Assert.Contains("id=\"runnow-error\"", page, StringComparison.Ordinal);
         Assert.Contains("Run now needs Enabled on.", page, StringComparison.Ordinal);
         Assert.Empty(await RowsAsync(db));
-    }
-
-    [Fact]
-    public async Task EditingAnOlderBoardSourceNeedsAFreshCheckAndConfirmationAndKeepsItsId()
-    {
-        var db = await EnglishDatabaseAsync();
-        long id;
-        await using (var context = PostgresContainerFixture.NewContext(db))
-        {
-            id = (await new OfferSourceStore(context).AddAsync("Fictional older board", "JustJoinIt", "https://justjoin.it/api/offers/search", PolishFilter, true, default)).Id;
-        }
-
-        var before = Assert.Single(await RowsAsync(db));
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: FilterModel());
-        var browser = await SignInAsync(factory, google);
-        using var edit = await browser.GetAsync($"/sources?edit={id}");
-        Assert.Equal(HttpStatusCode.OK, edit.StatusCode);
-        var editPage = await edit.Content.ReadAsStringAsync();
-        var editForm = EditorForm(editPage);
-        Assert.Contains("value=\"Fictional older board\"", editForm, StringComparison.Ordinal);
-        Assert.Contains("value=\"JustJoinIt\" checked=\"checked\"", editForm, StringComparison.Ordinal);
-        Assert.Contains(PolishFilter + "</textarea>", WebUtility.HtmlDecode(editForm), StringComparison.Ordinal);
-        Assert.Contains($"name=\"Id\" value=\"{id}\"", editForm, StringComparison.Ordinal);
-        Assert.DoesNotContain("class=\"criteria\"", editForm, StringComparison.Ordinal);
-        Assert.Contains("<button class=\"btn btn-primary btn-add\" type=\"submit\">Save changes</button>", FormActions(editForm), StringComparison.Ordinal);
-        Assert.Contains("No confirmed criteria yet", SourceRow(editPage, "Fictional older board"), StringComparison.Ordinal);
-        var token = Token(editForm);
-
-        using var refused = await browser.PostFormAsync("/sources", Fields(token, "Fictional renamed board", "JustJoinIt", PolishFilter, id: id));
-        Assert.Contains("Nothing was saved.", await refused.Content.ReadAsStringAsync(), StringComparison.Ordinal);
-        var unchanged = Assert.Single(await RowsAsync(db));
-        Assert.Equal((before.DisplayName, before.UpdatedAt, before.Criteria), (unchanged.DisplayName, unchanged.UpdatedAt, unchanged.Criteria));
-
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional renamed board", "JustJoinIt", PolishFilter, id: id));
-        var checkedForm = EditorForm(await check.Content.ReadAsStringAsync());
-        Assert.Contains($"name=\"Id\" value=\"{id}\"", checkedForm, StringComparison.Ordinal);
-        using var confirm = await browser.PostFormAsync("/sources", ConfirmFields(checkedForm, "Fictional renamed board", "JustJoinIt", PolishFilter, id: id));
-
-        Assert.Equal(HttpStatusCode.OK, confirm.StatusCode);
-        var stored = Assert.Single(await RowsAsync(db));
-        Assert.Equal((id, "Fictional renamed board"), (stored.Id, stored.DisplayName));
-        Assert.Equal(3, SourceCriteria.FromJson(Assert.IsType<string>(stored.Criteria)).Criteria.Count);
-        Assert.NotEqual(before.ArchiveKey, stored.ArchiveKey);
-
-        using var unknown = await browser.GetAsync("/sources?edit=99999");
-        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
     }
 
     [Fact]
@@ -418,29 +220,11 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         {
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var page = await response.Content.ReadAsStringAsync();
-            Assert.Contains("Choose justjoin.it, No Fluff Jobs or a job board by its address.", page, StringComparison.Ordinal);
+            Assert.Contains("Add a job board by its address.", page, StringComparison.Ordinal);
         }
 
         Assert.Empty(model.Calls);
         Assert.Empty(await RowsAsync(db));
-    }
-
-    [Fact]
-    public async Task AnEmptyFilterSavesTheWholeBoardWithoutAModelCall()
-    {
-        var db = await EnglishDatabaseAsync();
-        var model = FilterModel();
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
-        var browser = await SignInAsync(factory, google);
-        var token = await EditorTokenAsync(browser, "/sources");
-
-        using var save = await browser.PostFormAsync("/sources", Fields(token, "Fictional whole board", "NoFluffJobs", ""));
-
-        Assert.Equal(HttpStatusCode.OK, save.StatusCode);
-        var stored = Assert.Single(await RowsAsync(db));
-        Assert.Equal(("NoFluffJobs", (string?)null, (string?)null), (stored.Kind, stored.Filter, stored.Criteria));
-        Assert.Empty(model.Calls);
     }
 
     [Fact]
@@ -468,8 +252,8 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         using var staleToggle = await browser.PostFormAsync("/sources?handler=Toggle", fields);
         using var staleRunNow = await browser.PostFormAsync("/sources?handler=RunNow", fields);
         using var runNowWithoutId = await browser.PostFormAsync("/sources?handler=RunNow", [new("__RequestVerificationToken", token)]);
-        using var staleSave = await browser.PostFormAsync("/sources", Fields(token, "Fictional edit", "JustJoinIt", "", id: id));
-        using var staleInvalidSave = await browser.PostFormAsync("/sources", Fields(token, "", "JustJoinIt", "", id: id));
+        using var staleSave = await browser.PostFormAsync("/sources", Fields(token, "Fictional edit", "Board", "", id: id));
+        using var staleInvalidSave = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "", BoardAddress, "", id: id));
         Assert.Equal(HttpStatusCode.NotFound, staleRemove.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, staleToggle.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, staleRunNow.StatusCode);
@@ -604,47 +388,42 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [Theory]
     [InlineData("blank_name", "Write a name.")]
     [InlineData("name_too_long", "The name is longer than 100 characters.")]
-    [InlineData("unknown_website", "Choose justjoin.it, No Fluff Jobs or a job board by its address.")]
+    [InlineData("unknown_website", "Add a job board by its address.")]
     [InlineData("blank_filter", "Write what you want, or leave the filter empty.")]
     [InlineData("filter_too_long", "The filter is longer than 2,000 characters.")]
-    [InlineData("unchecked_filter", "Check this filter and confirm its criteria before saving.")]
     public async Task ARejectedEditKeepsTheRowAndReportsOnlySafeMessagesAndLengths(string reason, string message)
     {
         var db = await EnglishDatabaseAsync();
-        long id;
-        await using (var context = PostgresContainerFixture.NewContext(db))
-        {
-            id = (await new OfferSourceStore(context).AddAsync("Fictional stored board", "JustJoinIt", "https://justjoin.it/api/offers/search", null, true, default)).Id;
-        }
+        var id = await SeedBoardAsync(db, VerifiedPlan("remote"));
 
         var before = Assert.Single(await RowsAsync(db));
         var canary = TelemetryCanary.Create();
         var name = reason switch { "blank_name" => "   ", "name_too_long" => canary.Value + new string('n', 101), _ => "Fictional edit" };
-        var website = reason == "unknown_website" ? canary.Value : "JustJoinIt";
+        var website = reason == "unknown_website" ? canary.Value : "Board";
         var filter = reason switch
         {
             "blank_filter" => "   ",
             "filter_too_long" => canary.Value + new string('f', 2001),
-            "unchecked_filter" => "remote " + canary.Value,
             _ => "",
         };
         var logs = new CollectingLoggerProvider();
         await using var otlp = new OtlpTestReceiver();
         await using var google = new FakeGoogle();
         using var output = new CapturedConsole();
-        await using (var factory = CreateFactory(db, google, otlp: otlp, logs: logs))
+        var setup = new FakeBoardSetup();
+        await using (var factory = CreateFactory(db, google, otlp: otlp, logs: logs, boardSetup: setup))
         {
             var browser = await SignInAsync(factory, google);
             var token = await EditorTokenAsync(browser, $"/sources?edit={id}");
 
-            using var save = await browser.PostFormAsync("/sources", Fields(token, name, website, filter, enabled: false, id: id));
+            using var save = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, name, BoardAddress, filter, enabled: false, id: id, website: website));
             Assert.Equal(HttpStatusCode.OK, save.StatusCode);
             var page = await save.Content.ReadAsStringAsync();
             Assert.Contains(message, page, StringComparison.Ordinal);
             Assert.Contains("Nothing was saved.", page, StringComparison.Ordinal);
             Assert.Contains("aria-invalid=\"true\"", page, StringComparison.Ordinal);
             Assert.Contains($"name=\"Id\" value=\"{id}\"", page, StringComparison.Ordinal);
-            Assert.Contains("Save changes", page, StringComparison.Ordinal);
+            Assert.Contains("Edit source", page, StringComparison.Ordinal);
             if (reason is "name_too_long" or "unknown_website" or "filter_too_long")
             {
                 Assert.DoesNotContain(canary.Value, page, StringComparison.Ordinal);
@@ -656,16 +435,17 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
                 s.Kind == Otlp.SpanKindServer && s.Attributes.GetValueOrDefault("http.route") == "sources" && s.Attributes.GetValueOrDefault("http.request.method") == "POST")));
         }
 
+        Assert.Empty(setup.Calls);
         var after = Assert.Single(await RowsAsync(db));
         Assert.Equal((before.Id, before.DisplayName, before.Kind, before.Url, before.Filter, before.Enabled, before.UpdatedAt),
             (after.Id, after.DisplayName, after.Kind, after.Url, after.Filter, after.Enabled, after.UpdatedAt));
-        var rejection = Assert.Single(logs.Entries, e => e.Message.StartsWith("source save rejected:", StringComparison.Ordinal));
+        var rejection = Assert.Single(logs.Entries, e => e.Message.StartsWith("source check rejected:", StringComparison.Ordinal));
         Assert.Equal(
             [("FilterLength", (object?)filter.Length), ("NameLength", name.Length), ("Reason", reason), ("WebsiteLength", website.Length)],
             rejection.State.Where(p => p.Key != "{OriginalFormat}").OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => (p.Key, p.Value)));
         Assert.DoesNotContain(logs.Entries, e => e.Message.Contains(canary.Value, StringComparison.Ordinal));
         static IEnumerable<Otlp.DetailedLog> Rejections(IEnumerable<OtlpRequest> requests) =>
-            Otlp.DetailedLogs(requests.Where(r => r.Path == "/v1/logs")).Where(l => l.Body.StartsWith("source save rejected:", StringComparison.Ordinal));
+            Otlp.DetailedLogs(requests.Where(r => r.Path == "/v1/logs")).Where(l => l.Body.StartsWith("source check rejected:", StringComparison.Ordinal));
         Assert.True(await otlp.WaitUntilAsync(r => Rejections(r).Any()));
         Assert.Single(Rejections(otlp.Requests));
         canary.AssertAbsentFrom(otlp);
@@ -688,21 +468,20 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         await using var otlp = new OtlpTestReceiver();
         await using var google = new FakeGoogle();
         using var output = new CapturedConsole();
-        await using (var factory = CreateFactory(db, google, otlp: otlp, logs: logs, model: model))
+        await using (var factory = CreateFactory(db, google, otlp: otlp, logs: logs, model: model, boardSetup: new FakeBoardSetup()))
         {
             var browser = await SignInAsync(factory, google);
             var token = await EditorTokenAsync(browser, "/sources");
-            using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, name, "JustJoinIt", filter));
-            var checkedForm = EditorForm(await check.Content.ReadAsStringAsync());
-            Assert.Contains($"<li>{canary.Value}</li>", checkedForm, StringComparison.Ordinal);
-            using var confirm = await browser.PostFormAsync("/sources", ConfirmFields(checkedForm, name, "JustJoinIt", filter));
+            using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, name, BoardAddress, filter));
+            var pending = Hidden(EditorForm(await check.Content.ReadAsStringAsync()), "PendingSetup");
+            using var confirm = await browser.PostFormAsync("/sources", BoardFields(token, name, BoardAddress, filter, pending: pending));
             Assert.Equal(HttpStatusCode.OK, confirm.StatusCode);
         }
 
         Assert.Single(await RowsAsync(db));
-        var checkedEntry = Assert.Single(logs.Entries, e => e.Message.StartsWith("source filter checked:", StringComparison.Ordinal));
+        var checkedEntry = Assert.Single(logs.Entries, e => e.Message.StartsWith("board set up:", StringComparison.Ordinal));
         Assert.Equal(
-            [("CriteriaCount", (object?)1), ("FilterLength", filter.Length), ("NameLength", name.Length), ("UnusableCount", 1)],
+            [("AddressLength", (object?)BoardAddress.Length), ("AppliedCount", 1), ("CriteriaCount", 1), ("FilterLength", filter.Length), ("SampleCount", 3), ("WarningCount", 0)],
             checkedEntry.State.Where(p => p.Key != "{OriginalFormat}").OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => (p.Key, p.Value)));
         var saved = Assert.Single(logs.Entries, e => e.Message.StartsWith("source saved:", StringComparison.Ordinal));
         Assert.Equal(
@@ -725,11 +504,11 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         await using var otlp = new OtlpTestReceiver();
         await using var google = new FakeGoogle();
         using var output = new CapturedConsole();
-        await using (var factory = CreateFactory(db, google, otlp: otlp, logs: logs, model: model))
+        await using (var factory = CreateFactory(db, google, otlp: otlp, logs: logs, model: model, boardSetup: new FakeBoardSetup()))
         {
             var browser = await SignInAsync(factory, google);
             var token = await EditorTokenAsync(browser, "/sources");
-            using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional " + canary.Value, "JustJoinIt", "remote " + canary.Value));
+            using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional " + canary.Value, BoardAddress, "remote " + canary.Value));
             Assert.Equal(HttpStatusCode.OK, check.StatusCode);
         }
 
@@ -761,8 +540,8 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         {
             using var get = await browser.GetAsync("/sources");
             using var edit = await browser.GetAsync($"/sources?edit={id}");
-            using var check = await browser.PostFormAsync("/sources?handler=Check", Fields("", "Fictional unauthorized edit", "JustJoinIt", PolishFilter, id: id));
-            using var save = await browser.PostFormAsync("/sources", Fields("", "Fictional unauthorized edit", "JustJoinIt", "", id: id));
+            using var check = await browser.PostFormAsync("/sources?handler=Check", Fields("", "Fictional unauthorized edit", "Board", PolishFilter, id: id));
+            using var save = await browser.PostFormAsync("/sources", Fields("", "Fictional unauthorized edit", "Board", "", id: id));
             using var toggle = await browser.PostFormAsync("/sources?handler=Toggle", idField);
             using var remove = await browser.PostFormAsync("/sources?handler=Delete", idField);
             using var runNow = await browser.PostFormAsync("/sources?handler=RunNow", idField);
@@ -796,8 +575,8 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         var browser = await SignInAsync(factory, google);
         var token = await EditorTokenAsync(browser, "/sources");
         var invalid = token + "-invalid";
-        var saveFields = Fields(invalid, "Fictional unauthorized edit", "JustJoinIt", "", enabled: false);
-        var checkFields = Fields(invalid, "Fictional unauthorized edit", "JustJoinIt", PolishFilter);
+        var saveFields = Fields(invalid, "Fictional unauthorized edit", "Board", "", enabled: false);
+        var checkFields = Fields(invalid, "Fictional unauthorized edit", "Board", PolishFilter);
         List<KeyValuePair<string, string>> idFields = [new("Id", id.ToString(CultureInfo.InvariantCulture))];
         if (sendInvalidToken)
         {
@@ -842,8 +621,8 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
 
         using var list = await browser.GetAsync("/sources");
         using var board = await browser.GetAsync("/sources?handler=Board");
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional new board", "JustJoinIt", PolishFilter));
-        using var save = await browser.PostFormAsync("/sources", Fields(token, "Fictional new board", "JustJoinIt", ""));
+        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional new board", "Board", PolishFilter));
+        using var save = await browser.PostFormAsync("/sources", Fields(token, "Fictional new board", "Board", ""));
         using var toggle = await browser.PostFormAsync("/sources?handler=Toggle", idFields);
         using var delete = await browser.PostFormAsync("/sources?handler=Delete", idFields);
         using var runNow = await browser.PostFormAsync("/sources?handler=RunNow", idFields);
@@ -932,11 +711,6 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
 
         return fields;
     }
-
-    /// <summary>The confirm a browser sends from <paramref name="checkedForm"/>: its token and hidden check fields, and the given values.</summary>
-    private static List<KeyValuePair<string, string>> ConfirmFields(
-        string checkedForm, string name, string website, string filter, bool enabled = true, bool runNow = false, long? id = null) =>
-        Fields(Token(checkedForm), name, website, filter, enabled, runNow, id, Hidden(checkedForm, "CheckedFilter"), Hidden(checkedForm, "Criteria"));
 
     private static string Hidden(string form, string name)
     {

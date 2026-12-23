@@ -29,47 +29,15 @@ public sealed partial class SourcesPageTests
 
         var model = FilterModel();
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: new FakeBoardSetup());
         var browser = await SignInAsync(factory, google);
         var token = await EditorTokenAsync(browser, "/sources");
 
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional language", "JustJoinIt", PolishFilter));
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional language", BoardAddress, PolishFilter));
 
         Assert.Equal(HttpStatusCode.OK, check.StatusCode);
         var call = Assert.Single(model.Calls);
         Assert.Equal(expected, UserJson(call).GetProperty("language").GetString());
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AConfirmOfAPolishCheckSavesItsCriteriaUnchangedEvenAfterTheLanguageSwitchesToEnglish(bool switchToEnglish)
-    {
-        var db = await PolishDatabaseAsync();
-        var model = PolishFilterModel();
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
-        var browser = await SignInAsync(factory, google);
-        var token = await EditorTokenAsync(browser, "/sources");
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional zdalnie", "JustJoinIt", PolishFilter));
-        var checkedForm = EditorForm(await check.Content.ReadAsStringAsync());
-        var checkedCriteria = Hidden(checkedForm, "Criteria");
-        if (switchToEnglish)
-        {
-            await ProfileTexts.StoreLanguageAsync(db, "en");
-        }
-
-        using var confirm = await browser.PostFormAsync("/sources", ConfirmFields(checkedForm, "Fictional zdalnie", "JustJoinIt", PolishFilter));
-
-        Assert.Equal(HttpStatusCode.OK, confirm.StatusCode);
-        var page = await confirm.Content.ReadAsStringAsync();
-        Assert.DoesNotContain("id=\"filter-error\"", page, StringComparison.Ordinal);
-        var stored = Assert.Single(await RowsAsync(db));
-        Assert.Equal(PolishFilter, stored.Filter);
-        var criteria = SourceCriteria.FromJson(Assert.IsType<string>(stored.Criteria));
-        Assert.Equal(SourceCriteria.FromJson(checkedCriteria).ToJson(), criteria.ToJson());
-        Assert.Equal(["Praca wyłącznie zdalna", "Umowa B2B", "Co najmniej 100 PLN za godzinę"], criteria.Criteria.Select(c => c.Description));
-        Assert.Equal(1, SourceFilterCalls(model));
     }
 
     [Fact]
@@ -81,14 +49,14 @@ public sealed partial class SourcesPageTests
         await using (var context = PostgresContainerFixture.NewContext(db))
         {
             id = (await new OfferSourceStore(context).AddAsync(
-                "Fictional english board", "JustJoinIt", "https://justjoin.it/api/offers/search", "remote only", englishCriteria, true, default)).Id;
+                "Fictional english board", OfferSource.BoardKind, BoardAddress, "remote only", englishCriteria, VerifiedPlan("remote").ToJson(), true, default)).Id;
         }
 
         var before = Assert.Single(await RowsAsync(db));
         await ProfileTexts.StoreLanguageAsync(db, "pl");
         var model = FilterModel();
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: new FakeBoardSetup());
         var browser = await SignInAsync(factory, google);
 
         using var list = await browser.GetAsync("/sources");
