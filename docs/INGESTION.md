@@ -98,8 +98,8 @@ The api's settings for the check (configuration keys; on Railway use `__` for `:
 The check, save and refusal logs carry only lengths, counts and fixed reason codes, never the name or the sentence.
 
 Saving without **Run now** is **not** a fetch: the page says the source "will be read on the next daily run", and its
-row shows **Never fetched** until then. With **Run now** the row shows **Running…** and the page refreshes itself
-every 5 seconds until the worker clears the request. Changing the website, filter or criteria gives the source a new
+row shows **Never fetched** until then. With **Run now** the row shows **Running…** and the source list updates itself
+every 5 seconds until the worker clears the request (without JavaScript, a reload shows the current state). Changing the website, filter or criteria gives the source a new
 archive key and resets its fetch status to **Never fetched**. The next fetch stores the listing under the new key, so
 its offers are judged and extracted again, at the cost of a first fetch: one judge call and at most one extraction per
 offer read. Renaming or enabling/disabling keeps both. Removing a source keeps its archived offers.
@@ -132,7 +132,7 @@ Each source row shows one of:
 
 | What you see | Meaning |
 | --- | --- |
-| **Running…** with the request time | A run was requested with **Run now** and the worker hasn't finished it yet. The page refreshes itself. |
+| **Running…** with the request time | A run was requested with **Run now** and the worker hasn't finished it yet. The source list updates itself while a run is pending; without JavaScript a reload shows the current state. |
 | **Never fetched** ("Read on the next daily run" when enabled) | No result yet: no scheduled run has fetched it since it was added or its kind, address, filter or criteria changed. |
 | **Last fetch** with a time (UTC) and **N offers read**, N > 0 | The run at that time read the source successfully. N counts the offers it stored as new, updated or unchanged (entries it could not parse are not counted). |
 | **Last fetch** with **0 offers read** | A successful fetch that returned no offers. Not an error, but no evidence that the source works either. |

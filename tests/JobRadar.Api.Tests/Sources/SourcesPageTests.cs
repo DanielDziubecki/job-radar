@@ -208,7 +208,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     }
 
     [Fact]
-    public async Task SavingWithRunNowShowsTheRowAsRunningAndRefreshesUntilTheRequestClears()
+    public async Task SavingWithRunNowShowsTheRowAsRunningAndRefreshesOnlyTheListUntilTheRequestClears()
     {
         var db = await EnglishDatabaseAsync();
         await using var google = new FakeGoogle();
@@ -232,20 +232,67 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
             var row = SourceRow(page, "Fictional run now");
             Assert.Contains("Running…", row, StringComparison.Ordinal);
             Assert.DoesNotContain("Never fetched", row, StringComparison.Ordinal);
-            Assert.Contains("<meta http-equiv=\"refresh\" content=\"5;url=/sources\">", page, StringComparison.Ordinal);
+            Assert.DoesNotContain("http-equiv=\"refresh\"", page, StringComparison.Ordinal);
+            Assert.Contains("<section class=\"board\" aria-labelledby=\"board-title\" data-run-pending=\"true\"", page, StringComparison.Ordinal);
+            Assert.Contains("data-board-url=\"/sources?handler=Board\"", page, StringComparison.Ordinal);
+            Assert.Contains("<script>", page, StringComparison.Ordinal);
+            Assert.Contains("data-run-pending", page[page.IndexOf("<script>", StringComparison.Ordinal)..], StringComparison.Ordinal);
         }
+
+        using var board = await browser.GetAsync("/sources?handler=Board");
+
+        Assert.Equal(HttpStatusCode.OK, board.StatusCode);
+        Assert.Equal("text/html", board.Content.Headers.ContentType?.MediaType);
+        Assert.True(board.Headers.CacheControl?.NoStore, "the fragment must not be cached");
+        var fragment = await board.Content.ReadAsStringAsync();
+        Assert.StartsWith("<section class=\"board\"", fragment.Trim(), StringComparison.Ordinal);
+        Assert.EndsWith("</section>", fragment.Trim(), StringComparison.Ordinal);
+        Assert.Contains("data-run-pending=\"true\"", fragment, StringComparison.Ordinal);
+        Assert.Contains("Running…", SourceRow(fragment, "Fictional run now"), StringComparison.Ordinal);
+        Assert.DoesNotContain("<html", fragment, StringComparison.Ordinal);
+        Assert.DoesNotContain("<main", fragment, StringComparison.Ordinal);
+        Assert.DoesNotContain("class=\"topbar\"", fragment, StringComparison.Ordinal);
+        Assert.DoesNotContain(Forms().Matches(fragment), m => m.Groups["action"].Value == "/sources");
 
         await using (var context = PostgresContainerFixture.NewContext(db))
         {
             Assert.True(await new OfferSourceStore(context).ClearRunRequestAsync(stored.Id, stored.ArchiveKey, default));
         }
 
-        using var done = await browser.GetAsync("/sources");
-        var donePage = await done.Content.ReadAsStringAsync();
-        var doneRow = SourceRow(donePage, "Fictional run now");
+        using var doneBoard = await browser.GetAsync("/sources?handler=Board");
+        var doneFragment = await doneBoard.Content.ReadAsStringAsync();
+        var doneRow = SourceRow(doneFragment, "Fictional run now");
         Assert.Contains("Never fetched", doneRow, StringComparison.Ordinal);
         Assert.DoesNotContain("Running…", doneRow, StringComparison.Ordinal);
+        Assert.Contains("data-run-pending=\"false\"", doneFragment, StringComparison.Ordinal);
+        using var done = await browser.GetAsync("/sources");
+        var donePage = await done.Content.ReadAsStringAsync();
+        Assert.Contains("Never fetched", SourceRow(donePage, "Fictional run now"), StringComparison.Ordinal);
         Assert.DoesNotContain("http-equiv=\"refresh\"", donePage, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TheBoardFragmentOfAnEditedSourceKeepsItsHighlightAndBoardUrl()
+    {
+        var db = await EnglishDatabaseAsync();
+        long id;
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            var store = new OfferSourceStore(context);
+            id = (await store.AddAsync("Fictional edited board", "JustJoinIt", "https://justjoin.it/api/offers/search", null, null, true, default)).Id;
+            await store.RequestRunAsync(id, default);
+        }
+
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = await SignInAsync(factory, google);
+
+        using var board = await browser.GetAsync($"/sources?handler=Board&edit={id}");
+
+        Assert.Equal(HttpStatusCode.OK, board.StatusCode);
+        var fragment = await board.Content.ReadAsStringAsync();
+        Assert.Contains($"data-board-url=\"/sources?handler=Board&amp;edit={id}\"", fragment, StringComparison.Ordinal);
+        Assert.Contains("aria-current=\"true\"", SourceRow(fragment, "Fictional edited board"), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -666,7 +713,8 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
             using var save = await browser.PostFormAsync("/sources", Fields("", "Fictional unauthorized edit", "JustJoinIt", "", id: id));
             using var toggle = await browser.PostFormAsync("/sources?handler=Toggle", idField);
             using var remove = await browser.PostFormAsync("/sources?handler=Delete", idField);
-            foreach (var response in new[] { get, edit, check, save, toggle, remove })
+            using var board = await browser.GetAsync("/sources?handler=Board");
+            foreach (var response in new[] { get, edit, check, save, toggle, remove, board })
             {
                 Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
                 Assert.Equal("/signin?ReturnUrl=%2Fsources", response.Headers.Location?.OriginalString);
@@ -738,12 +786,13 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         KeyValuePair<string, string>[] idFields = [new("__RequestVerificationToken", token), new("Id", "1")];
 
         using var list = await browser.GetAsync("/sources");
+        using var board = await browser.GetAsync("/sources?handler=Board");
         using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional new board", "JustJoinIt", PolishFilter));
         using var save = await browser.PostFormAsync("/sources", Fields(token, "Fictional new board", "JustJoinIt", ""));
         using var toggle = await browser.PostFormAsync("/sources?handler=Toggle", idFields);
         using var delete = await browser.PostFormAsync("/sources?handler=Delete", idFields);
 
-        foreach (var response in new[] { list, check, save, toggle, delete })
+        foreach (var response in new[] { list, board, check, save, toggle, delete })
         {
             Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
         }

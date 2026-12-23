@@ -50,7 +50,7 @@ public sealed partial class SourcesModel(
     public SourceInputError? RunNowError { get; private set; }
     public bool Rejected => (NameError ?? WebsiteError ?? FilterError ?? RunNowError) is not null;
 
-    /// <summary>Whether some row waits for its requested run, so the page refreshes itself.</summary>
+    /// <summary>Whether some row waits for its requested run, so the page script refreshes the list (?handler=Board).</summary>
     public bool RunPending => Sources.Any(s => s.RunRequestedAt is not null);
 
     public sealed record SourceInputError(string Reason, string Message, int Length);
@@ -114,6 +114,24 @@ public sealed partial class SourcesModel(
         }
 
         return await BoardAsync(cancellationToken);
+    }
+
+    /// <summary>Only the source list (_SourcesBoard), for the page script to swap in while a run is pending.</summary>
+    public async Task<IActionResult> OnGetBoardAsync(long? edit, CancellationToken cancellationToken)
+    {
+        if (!await IsReadyAsync(cancellationToken))
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+
+        if (!ModelState.IsValid)
+        {
+            return NotFound();
+        }
+
+        Sources = await _store.ListAsync(cancellationToken);
+        Editing = edit is { } id ? Sources.FirstOrDefault(s => s.Id == id && IsBoard(s.Kind)) : null;
+        return Partial("_SourcesBoard", this);
     }
 
     public async Task<IActionResult> OnPostCheckAsync(CancellationToken cancellationToken)
