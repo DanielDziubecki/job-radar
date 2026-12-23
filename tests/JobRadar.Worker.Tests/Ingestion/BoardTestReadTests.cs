@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using JobRadar.Core.Criteria;
 using JobRadar.Core.Ingestion;
+using JobRadar.Core.Llm;
 
 namespace JobRadar.Worker.Tests.Ingestion;
 
@@ -39,7 +40,7 @@ public sealed class BoardTestReadTests
         var result = await Run(board, judge, Option("skill", "c1"));
 
         Assert.Equal(BoardTestReadStatus.Read, result.Status);
-        Assert.Equal(["skill"], result.VerifiedPlan.SearchOptions.Select(o => o.Parameter));
+        Assert.Equal(["skill"], Assert.IsType<ReadPlan>(result.VerifiedPlan).SearchOptions.Select(o => o.Parameter));
         Assert.Contains("c1", result.AppliedCriteria);
         Assert.DoesNotContain("c1", result.JudgedAfterReading);
         Assert.Empty(result.DroppedOptions);
@@ -167,7 +168,7 @@ public sealed class BoardTestReadTests
         var result = await Run(server, judge, Option("skill", "c1"));
 
         Assert.Equal(BoardTestReadStatus.NoOffers, result.Status);
-        Assert.Empty(result.VerifiedPlan.SearchOptions);
+        Assert.Empty(Assert.IsType<ReadPlan>(result.VerifiedPlan).SearchOptions);
         Assert.Empty(result.AppliedCriteria);
         Assert.Empty(judge.Calls);
         Assert.Equal(0m, result.CostSpent);
@@ -180,8 +181,8 @@ public sealed class BoardTestReadTests
 
         var result = await Run(board, new FakeJudge(), Option("skill", "c1"), Option("ignored", "c2"));
 
-        Assert.Equal(["skill"], result.VerifiedPlan.SearchOptions.Select(o => o.Parameter));
-        Assert.Equal(5, result.VerifiedPlan.Paging.MaxPages);
+        Assert.Equal(["skill"], Assert.IsType<ReadPlan>(result.VerifiedPlan).SearchOptions.Select(o => o.Parameter));
+        Assert.Equal(5, Assert.IsType<ReadPlan>(result.VerifiedPlan).Paging.MaxPages);
         Assert.Equal(
             [new BoardTestSample("Offer o1", $"http://{BoardHost}/o/o1"), new BoardTestSample("Offer o2", $"http://{BoardHost}/o/o2")],
             result.Samples);
@@ -216,9 +217,9 @@ public sealed class BoardTestReadTests
         var result = await RunHtml(server, listing, Option("skill", "c1"));
 
         Assert.Equal(BoardTestReadStatus.Read, result.Status);
-        Assert.Equal(ReadMethod.HtmlListing, result.VerifiedPlan.Method);
-        Assert.Equal(listing, result.VerifiedPlan.Listing);
-        Assert.Equal(["skill"], result.VerifiedPlan.SearchOptions.Select(o => o.Parameter));
+        Assert.Equal(ReadMethod.HtmlListing, Assert.IsType<ReadPlan>(result.VerifiedPlan).Method);
+        Assert.Equal(listing, Assert.IsType<ReadPlan>(result.VerifiedPlan).Listing);
+        Assert.Equal(["skill"], Assert.IsType<ReadPlan>(result.VerifiedPlan).SearchOptions.Select(o => o.Parameter));
         Assert.Equal(["c1"], result.AppliedCriteria);
     }
 
@@ -258,13 +259,13 @@ public sealed class BoardTestReadTests
             ReadMethod.HtmlListing, BoardHost, $"http://{BoardHost}:{server.Port}/jobs", new ReadPaging(1, 1, 5),
             null, options, null, listing);
         var settings = new OfferSourceSettings("board", "Board", "JobRadarTest/1.0", 60_000, TimeSpan.FromDays(1), null);
-        return await testRead.RunAsync(settings, plan, Criteria, CancellationToken.None);
+        return await testRead.RunAsync(settings, plan, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
     }
 
     private static void AssertDropped(BoardTestReadResult result, string parameter, string criterionId, string reason)
     {
         Assert.Equal(BoardTestReadStatus.Read, result.Status);
-        Assert.DoesNotContain(result.VerifiedPlan.SearchOptions, o => o.Parameter == parameter);
+        Assert.DoesNotContain(Assert.IsType<ReadPlan>(result.VerifiedPlan).SearchOptions, o => o.Parameter == parameter);
         var dropped = Assert.Single(result.DroppedOptions);
         Assert.Equal(parameter, dropped.Option.Parameter);
         Assert.Equal(reason, dropped.Reason);
@@ -308,7 +309,7 @@ public sealed class BoardTestReadTests
             ReadMethod.JsonApi, BoardHost, $"http://{BoardHost}:{server.Port}/api?page={{page}}", new ReadPaging(1, 1, 5),
             new ItemLocators("$.items", "$.id", "$.url", "$.title", "$.content"), options, null);
         var settings = new OfferSourceSettings("board", "Board", "JobRadarTest/1.0", 60_000, TimeSpan.FromDays(1), null);
-        return await testRead.RunAsync(settings, plan, Criteria, CancellationToken.None);
+        return await testRead.RunAsync(settings, plan, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
     }
 
     private static string? QueryValue(string target, string name) => target.Split('?', 2) is [_, var query]

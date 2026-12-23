@@ -13,6 +13,12 @@ public enum BoardTestReadStatus
 
     /// <summary>The read without options returned no offers; nothing was tested or judged.</summary>
     NoOffers,
+
+    /// <summary>
+    /// The setup's <see cref="BoardSetupBudget"/> refused the next judge call: the read stopped with
+    /// <see cref="BoardSetupBudget.CostLimitCode"/>, with no verified plan and no samples.
+    /// </summary>
+    CostLimit,
 }
 
 /// <summary>One sample offer of a test read: its title (if any) and URL.</summary>
@@ -24,16 +30,21 @@ public sealed record DroppedSearchOption(PlanSearchOption Option, string Reason)
 /// <summary>
 /// The outcome of <see cref="BoardTestRead.RunAsync"/>: the verified plan (the candidate with only the kept options),
 /// up to <see cref="BoardTestRead.MaxSamples"/> sample offers, the criterion ids the board applies and those judged after
-/// reading, the dropped options and the judge cost spent in USD.
+/// reading, the dropped options and the judge cost spent in USD. On <see cref="BoardTestReadStatus.CostLimit"/>
+/// <see cref="VerifiedPlan"/> is null and <see cref="StopCode"/> is <see cref="BoardSetupBudget.CostLimitCode"/>.
 /// </summary>
 public sealed record BoardTestReadResult(
     BoardTestReadStatus Status,
-    ReadPlan VerifiedPlan,
+    ReadPlan? VerifiedPlan,
     IReadOnlyList<BoardTestSample> Samples,
     IReadOnlyList<string> AppliedCriteria,
     IReadOnlyList<string> JudgedAfterReading,
     IReadOnlyList<DroppedSearchOption> DroppedOptions,
-    decimal CostSpent);
+    decimal CostSpent)
+{
+    /// <summary>The fixed code the read stopped with, or null when it ran to the end.</summary>
+    public string? StopCode => Status == BoardTestReadStatus.CostLimit ? BoardSetupBudget.CostLimitCode : null;
+}
 
 /// <summary>
 /// Test-reads a candidate <see cref="ReadPlan"/>: once without search options and once with each option alone, at most
@@ -85,13 +96,48 @@ public sealed class BoardTestRead
         Unknown,
     }
 
-    /// <summary>Runs the test read of <paramref name="plan"/> against <paramref name="criteria"/>.</summary>
-    public async Task<BoardTestReadResult> RunAsync(OfferSourceSettings settings, ReadPlan plan, SourceCriteria criteria, CancellationToken cancellationToken)
+    /// <summary>The name of the test read's span.</summary>
+    public const string SpanName = "board-test-read";
+
+    /// <summary>
+    /// Runs the test read of <paramref name="plan"/> against <paramref name="criteria"/>, asking
+    /// <paramref name="budget"/> (the setup's, shared with <see cref="BoardSetupAnalyzer"/>) before each judge call. At
+    /// its cap the read stops with <see cref="BoardTestReadStatus.CostLimit"/>. Its span carries the outcome code and
+    /// counts only.
+    /// </summary>
+    public async Task<BoardTestReadResult> RunAsync(
+        OfferSourceSettings settings, ReadPlan plan, SourceCriteria criteria, BoardSetupBudget budget, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(criteria);
-        var cost = new CostCounter();
+        ArgumentNullException.ThrowIfNull(budget);
+        using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
+        var cost = new CostCounter(budget);
+        BoardTestReadResult result;
+        try
+        {
+            result = await RunCoreAsync(settings, plan, criteria, cost, cancellationToken).ConfigureAwait(false);
+        }
+        catch (CostLimitReachedException)
+        {
+            result = new BoardTestReadResult(BoardTestReadStatus.CostLimit, null, [], [], [], [], cost.Total);
+        }
+
+        activity?.SetTag("jobradar.board_test_read.outcome", result.StopCode ?? result.Status.ToString());
+        activity?.SetTag("jobradar.board_test_read.calls", budget.Calls);
+        activity?.SetTag("jobradar.board_test_read.usd", (double)budget.RoundedSpentUsd);
+        if (result.StopCode is { } code)
+        {
+            activity?.SetStatus(System.Diagnostics.ActivityStatusCode.Error, code);
+        }
+
+        return result;
+    }
+
+    private async Task<BoardTestReadResult> RunCoreAsync(
+        OfferSourceSettings settings, ReadPlan plan, SourceCriteria criteria, CostCounter cost, CancellationToken cancellationToken)
+    {
 
         var baseRead = await ReadAsync(settings, WithOptions(plan, [], PageCap), cancellationToken).ConfigureAwait(false);
         var allIds = criteria.Criteria.Select(c => c.Id).ToList();
@@ -209,11 +255,20 @@ public sealed class BoardTestRead
         return null;
     }
 
-    /// <summary>The one place every judge call goes through; its reported cost is added to the run's total.</summary>
+    /// <summary>
+    /// The one place every judge call goes through: the budget is asked first, and the call's reported cost is added to
+    /// the run's total and to the budget.
+    /// </summary>
     private async Task<IReadOnlyDictionary<string, Match>> JudgeAsync(SourceOffer offer, SourceCriteria criteria, CostCounter cost, CancellationToken cancellationToken)
     {
+        if (!cost.Budget.TryStartCall())
+        {
+            throw new CostLimitReachedException();
+        }
+
         var judgment = await _judge.JudgeAsync(offer.Payload, criteria, cancellationToken).ConfigureAwait(false);
         cost.Total += judgment.Cost;
+        cost.Budget.Record(judgment.Cost);
         if (!judgment.Succeeded)
         {
             return new Dictionary<string, Match>(StringComparer.Ordinal);
@@ -300,9 +355,15 @@ public sealed class BoardTestRead
     /// <summary>The distinct offers of one read, and whether its last allowed page still had entries (more may follow).</summary>
     private sealed record ReadResult(IReadOnlyList<SourceOffer> Offers, bool FilledCap);
 
-    private sealed class CostCounter
+    private sealed class CostCounter(BoardSetupBudget budget)
     {
+        public BoardSetupBudget Budget { get; } = budget;
+
         public decimal Total { get; set; }
+    }
+
+    private sealed class CostLimitReachedException : Exception
+    {
     }
 
     private sealed class CountingFetcher(IPublicSourceFetcher inner) : IPublicSourceFetcher

@@ -143,6 +143,35 @@ public sealed class LlmOptions
     private static int Effective(string? raw, string setting, int fallback) => ParseLimit(raw, setting) ?? fallback;
 
     /// <summary>
+    /// The effective caps of one board setup (<see cref="LlmLimits.BoardSetupMaxCallsSetting"/>, default 30, and
+    /// <see cref="LlmLimits.BoardSetupMaxUsdSetting"/>, default 0.20); throws like <see cref="ChatLimits"/>.
+    /// </summary>
+    public LlmBoardSetupCaps BoardSetupCaps() => new(
+        Effective(Limits.BoardSetup.MaxCalls, LlmLimits.BoardSetupMaxCallsSetting, LlmLimits.BoardSetupMaxCalls),
+        ParseUsd(Limits.BoardSetup.MaxUsd, LlmLimits.BoardSetupMaxUsdSetting) ?? LlmLimits.BoardSetupMaxUsd);
+
+    /// <summary>
+    /// Parses a USD cap: an invariant decimal above 0 with no sign or exponent. Returns null only when the setting is
+    /// absent; a blank, malformed or non-positive value throws <see cref="LlmNotConfiguredException"/> naming
+    /// <paramref name="setting"/>. The message never holds the raw value.
+    /// </summary>
+    public static decimal? ParseUsd(string? raw, string setting)
+    {
+        if (raw is null)
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(raw)
+            || !decimal.TryParse(raw.Trim(), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var value) || value <= 0m)
+        {
+            throw new LlmNotConfiguredException(setting, "must be a decimal above 0");
+        }
+
+        return value;
+    }
+
+    /// <summary>
     /// Validates <see cref="BaseUrl"/> (blank means <see cref="DefaultBaseUrl"/>): an absolute HTTPS URL with no
     /// userinfo, query or fragment. Returns null and the cleaned URL (no trailing slash), or a reason that
     /// never contains the raw value.
@@ -250,8 +279,8 @@ public sealed class LlmLimitsOptions
     /// <summary>The source-filter step's chat limits.</summary>
     public LlmChatLimitsOptions SourceFilter { get; set; } = new();
 
-    /// <summary>The board-setup step's chat limits.</summary>
-    public LlmChatLimitsOptions BoardSetup { get; set; } = new();
+    /// <summary>The board-setup step's chat limits and its per-setup cost caps.</summary>
+    public LlmBoardSetupLimitsOptions BoardSetup { get; set; } = new();
 
     /// <summary>The criteria judge's input limit (the Decisions API takes no output cap).</summary>
     public LlmInputLimitOptions CriteriaJudge { get; set; } = new();
@@ -261,7 +290,7 @@ public sealed class LlmLimitsOptions
 }
 
 /// <summary>Raw limits of one chat step.</summary>
-public sealed class LlmChatLimitsOptions
+public class LlmChatLimitsOptions
 {
     /// <summary>The largest complete request body, in UTF-8 bytes (an upper bound on input tokens).</summary>
     public string? MaxInputTokens { get; set; }
@@ -269,6 +298,22 @@ public sealed class LlmChatLimitsOptions
     /// <summary>The output cap sent as <c>max_tokens</c>.</summary>
     public string? MaxOutputTokens { get; set; }
 }
+
+/// <summary>
+/// The raw board-setup limits: the chat limits of the setup call, plus the caps of one whole setup (the setup calls and
+/// the test read's judge calls together): <c>MaxCalls</c> model calls and <c>MaxUsd</c> reported USD.
+/// </summary>
+public sealed class LlmBoardSetupLimitsOptions : LlmChatLimitsOptions
+{
+    /// <summary>The most model calls one setup makes.</summary>
+    public string? MaxCalls { get; set; }
+
+    /// <summary>The reported USD at or above which one setup makes no further call.</summary>
+    public string? MaxUsd { get; set; }
+}
+
+/// <summary>The effective caps of one board setup.</summary>
+public sealed record LlmBoardSetupCaps(int MaxCalls, decimal MaxUsd);
 
 /// <summary>The raw input limit of a step that has no output cap.</summary>
 public sealed class LlmInputLimitOptions
@@ -337,6 +382,18 @@ public static class LlmLimits
 
     /// <summary>The board-setup defaults: up to six capped pages in, one JSON read plan out.</summary>
     public static LlmChatLimits BoardSetup { get; } = new(400000, 2048);
+
+    /// <summary>The setting of the most model calls one board setup makes.</summary>
+    public const string BoardSetupMaxCallsSetting = "Llm:Limits:BoardSetup:MaxCalls";
+
+    /// <summary>The setting of the reported USD at which one board setup stops.</summary>
+    public const string BoardSetupMaxUsdSetting = "Llm:Limits:BoardSetup:MaxUsd";
+
+    /// <summary>The default of <see cref="BoardSetupMaxCallsSetting"/>.</summary>
+    public const int BoardSetupMaxCalls = 30;
+
+    /// <summary>The default of <see cref="BoardSetupMaxUsdSetting"/>.</summary>
+    public const decimal BoardSetupMaxUsd = 0.20m;
 
     /// <summary>The criteria judge default: one offer and a few short questions, in UTF-8 bytes.</summary>
     public const int CriteriaJudgeMaxInputBytes = 16000;
