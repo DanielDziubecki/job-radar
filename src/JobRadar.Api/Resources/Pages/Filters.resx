@@ -59,4 +59,79 @@
   <data name="UsageRemove" xml:space="preserve"><value>Only a filter that no source uses can be removed.</value></data>
   <data name="UsageNewTerm" xml:space="preserve"><value>New filter</value></data>
   <data name="UsageNew" xml:space="preserve"><value>Made on &lt;a href="/sources"&gt;Sources&lt;/a&gt; when you describe a source in a sentence.</value></data>
+  <data name="TitleEditing" xml:space="preserve"><value>Change sentence · Filters</value></data>
+  <data name="EyebrowNotChecked" xml:space="preserve"><value>not checked</value></data>
+  <data name="EyebrowChecked" xml:space="preserve"><value>new sentence · step 2 of 2</value></data>
+  <data name="EyebrowEditing" xml:space="preserve"><value>new sentence · step 1 of 2</value></data>
+  <data name="KindBoard" xml:space="preserve"><value>Job board</value></data>
+  <data name="AppliedNone" xml:space="preserve"><value>New sentence saved in the filter.</value></data>
+  <data name="AppliedNoneThen" xml:space="preserve"><value>No source uses it, so nothing is judged again.</value></data>
+  <data name="AppliedTitle_Zero" xml:space="preserve"><value>New sentence saved in the filter and in {0} sources.</value></data>
+  <data name="AppliedTitle_One" xml:space="preserve"><value>New sentence saved in the filter and in {0} source.</value></data>
+  <data name="AppliedTitle_Few" xml:space="preserve"><value>New sentence saved in the filter and in {0} sources.</value></data>
+  <data name="AppliedTitle_Many" xml:space="preserve"><value>New sentence saved in the filter and in {0} sources.</value></data>
+  <data name="AppliedThen" xml:space="preserve"><value>The next run fetches offers for them and judges those with the new criteria. Earlier offers stay as they were.</value></data>
+  <data name="FallbackTitle_Zero" xml:space="preserve"><value>Board search fields could not be worked out for {0} sources:</value></data>
+  <data name="FallbackTitle_One" xml:space="preserve"><value>Board search fields could not be worked out for {0} source:</value></data>
+  <data name="FallbackTitle_Few" xml:space="preserve"><value>Board search fields could not be worked out for {0} sources:</value></data>
+  <data name="FallbackTitle_Many" xml:space="preserve"><value>Board search fields could not be worked out for {0} sources:</value></data>
+  <data name="FallbackThen" xml:space="preserve"><value>It has the new criteria but no board fields, so it fetches a wider list of offers. To try again, confirm the sentence once more.</value></data>
+  <data name="NoticeCheckFailed" xml:space="preserve"><value>&lt;strong&gt;Nothing was saved.&lt;/strong&gt; The sentence couldn't be checked right now.</value></data>
+  <data name="NoticeSentenceRejected" xml:space="preserve"><value>&lt;strong&gt;Nothing was saved.&lt;/strong&gt; The sentence wasn't checked.</value></data>
+  <data name="NoticeSentenceThen" xml:space="preserve"><value>The filter and its sources stay as they were. Your sentence is below.</value></data>
+  <data name="NotSaved" xml:space="preserve"><value>Not saved</value></data>
+  <data name="SentenceLabel" xml:space="preserve"><value>Filter sentence</value></data>
+  <data name="WasNow" xml:space="preserve"><value>Now:</value></data>
+  <data name="WasBefore" xml:space="preserve"><value>Was:</value></data>
+  <data name="CheckSentence" xml:space="preserve"><value>Check sentence</value></data>
+  <data name="CheckAgain" xml:space="preserve"><value>Check again</value></data>
+  <data name="CheckAgainHint" xml:space="preserve"><value>Not quite right? Edit the sentence and check again.</value></data>
+  <data name="SentenceHint" xml:space="preserve"><value>Checking saves nothing. You see the criteria read and the sources the change reaches before you confirm anything.</value></data>
+  <data name="Reading_Zero" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criteria&lt;/em&gt;</value></data>
+  <data name="Reading_One" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criterion&lt;/em&gt;</value></data>
+  <data name="Reading_Few" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criteria&lt;/em&gt;</value></data>
+  <data name="Reading_Many" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criteria&lt;/em&gt;</value></data>
+  <data name="NotSavedYet" xml:space="preserve"><value>Not saved yet</value></data>
+  <data name="Aspect_Contract" xml:space="preserve"><value>Contract</value></data>
+  <data name="Aspect_WorkMode" xml:space="preserve"><value>Work mode</value></data>
+  <data name="Aspect_SalaryFloor" xml:space="preserve"><value>Salary floor</value></data>
+  <data name="Aspect_Skill" xml:space="preserve"><value>Skill</value></data>
+  <data name="Aspect_Location" xml:space="preserve"><value>Location</value></data>
+  <data name="Aspect_Seniority" xml:space="preserve"><value>Seniority</value></data>
+  <data name="Aspect_Other" xml:space="preserve"><value>Other</value></data>
+  <data name="ImpactNoneTitle" xml:space="preserve"><value>No source uses &lt;em&gt;this filter&lt;/em&gt;</value></data>
+  <data name="ImpactNoneText" xml:space="preserve"><value>Only the filter's sentence and criteria change. Nothing is judged again and nothing costs money.</value></data>
+  <data name="ReachNone" xml:space="preserve"><value>When you pick this filter for a source on the Sources page, it gets these criteria then.</value></data>
+  <data name="ImpactTitle_Zero" xml:space="preserve"><value>This change reaches &lt;em&gt;{0} sources&lt;/em&gt;</value></data>
+  <data name="ImpactTitle_One" xml:space="preserve"><value>This change reaches &lt;em&gt;{0} source&lt;/em&gt;</value></data>
+  <data name="ImpactTitle_Few" xml:space="preserve"><value>This change reaches &lt;em&gt;{0} sources&lt;/em&gt;</value></data>
+  <data name="ImpactTitle_Many" xml:space="preserve"><value>This change reaches &lt;em&gt;{0} sources&lt;/em&gt;</value></data>
+  <data name="ImpactText" xml:space="preserve"><value>These sources use this filter and get the new criteria with it.</value></data>
+  <data name="ReachLabel" xml:space="preserve"><value>Sources that use the filter</value></data>
+  <data name="EffectCostTerm" xml:space="preserve"><value>Judged anew</value></data>
+  <data name="EffectCost" xml:space="preserve"><value>Offers that &lt;strong&gt;the next run fetches&lt;/strong&gt; for these sources are judged with the new criteria.</value></data>
+  <data name="CostTag" xml:space="preserve"><value>costs money · model calls</value></data>
+  <data name="EffectSameTerm" xml:space="preserve"><value>Unchanged</value></data>
+  <data name="EffectSame" xml:space="preserve"><value>Offers stored earlier &lt;strong&gt;are not judged again&lt;/strong&gt;. They stay in the archive with their earlier verdicts.</value></data>
+  <data name="EffectAfterTerm" xml:space="preserve"><value>After saving</value></data>
+  <data name="EffectAfter" xml:space="preserve"><value>Each source gets these criteria plus its own board's search fields, then shows &lt;strong&gt;'Never fetched'&lt;/strong&gt;.</value></data>
+  <data name="FootCriteria_Zero" xml:space="preserve"><value>Saves the sentence and &lt;strong&gt;{0}&lt;/strong&gt; criteria</value></data>
+  <data name="FootCriteria_One" xml:space="preserve"><value>Saves the sentence and &lt;strong&gt;{0}&lt;/strong&gt; criterion</value></data>
+  <data name="FootCriteria_Few" xml:space="preserve"><value>Saves the sentence and &lt;strong&gt;{0}&lt;/strong&gt; criteria</value></data>
+  <data name="FootCriteria_Many" xml:space="preserve"><value>Saves the sentence and &lt;strong&gt;{0}&lt;/strong&gt; criteria</value></data>
+  <data name="FootSources_Zero" xml:space="preserve"><value> in &lt;strong&gt;{0}&lt;/strong&gt; sources</value></data>
+  <data name="FootSources_One" xml:space="preserve"><value> in &lt;strong&gt;{0}&lt;/strong&gt; source</value></data>
+  <data name="FootSources_Few" xml:space="preserve"><value> in &lt;strong&gt;{0}&lt;/strong&gt; sources</value></data>
+  <data name="FootSources_Many" xml:space="preserve"><value> in &lt;strong&gt;{0}&lt;/strong&gt; sources</value></data>
+  <data name="ConfirmSave" xml:space="preserve"><value>Confirm and save</value></data>
+  <data name="ConfirmApply" xml:space="preserve"><value>Confirm and apply</value></data>
+  <data name="AppliedLabel" xml:space="preserve"><value>What each source got</value></data>
+  <data name="NeverFetched" xml:space="preserve"><value>Never fetched</value></data>
+  <data name="AppliedAdded" xml:space="preserve"><value>New criteria and &lt;strong&gt;{0} search fields&lt;/strong&gt;.</value></data>
+  <data name="AppliedNoFields" xml:space="preserve"><value>New criteria; this board has no search fields.</value></data>
+  <data name="AppliedFailed" xml:space="preserve"><value>New criteria, without board search fields.</value></data>
+  <data name="ChangeSentence" xml:space="preserve"><value>Change sentence</value></data>
+  <data name="ChangeSentenceAria" xml:space="preserve"><value>Change the sentence of filter: {0}</value></data>
+  <data name="UsageSentenceTerm" xml:space="preserve"><value>Change sentence</value></data>
+  <data name="UsageSentence" xml:space="preserve"><value>First you &lt;strong&gt;check&lt;/strong&gt; what the radar read, then you confirm. The new criteria go to &lt;strong&gt;every source&lt;/strong&gt; that uses the filter.</value></data>
 </root>

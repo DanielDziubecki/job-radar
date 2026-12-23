@@ -85,6 +85,18 @@ board works in this order:
    offer's full content, it opens each new offer's own page once, within a cap per run; offers not fully read in one
    run are retried in a later one.
 
+   For a plan with a detail part, each offer that is new or marked not fully read is first stored with its listing
+   payload and `raw_offers.not_fully_read_since` set. When the source's criteria have a non-salary criterion, the
+   criteria judge rates that listing payload (the drop rule of `Criteria:DropProbability`); a clear fail is saved as the
+   offer's `Dropped` check, its page is never opened and extraction reuses the check. Otherwise, while
+   `Ingestion:OfferPages:MaxPerRun` (default 100, 0–1000, shared by every board in one run, run-now included) lasts,
+   its page is read in listing order through the same paced fetcher as the listing, and the row is upgraded in place
+   with the page's content and the marker cleared. An offer over the cap or whose page fails stays marked and is tried
+   again when a later run lists it; a page failure never fails the source. A fully read offer is not opened again,
+   even when its listing text changes. At the default pacing of 10 requests a minute, 100 pages take about 10 minutes.
+   A kept offer is judged twice (on its listing, then by extraction on its full content), so
+   `CostProjection:Volumes:JudgedOffersPerDay` must count the listing pre-check of every new board offer too.
+
 The api's settings for the check (configuration keys; on Railway use `__` for `:`):
 
 | Key | Default | Meaning |
@@ -238,6 +250,7 @@ described below as adapter inputs, but configuration is not a supported way to s
 | `Ingestion:Sources:<name>:City` | board slug | none | Optional No Fluff Jobs city filter, e.g. `warszawa`. |
 | `Ingestion:Sources:<name>:Technologies` | comma-separated category slugs | none | Optional for `JustJoinIt`, for example `net,python`. |
 | `Ingestion:Sources:<name>:Cities` | comma-separated city names | none | Optional for `JustJoinIt`, for example `Warszawa,Łódź`. |
+| `Ingestion:OfferPages:MaxPerRun` | offer pages per run | `100` | 0 to 1000. The most offer pages one run opens over all Board sources with a detail part; 0 opens none (every new offer is stored not fully read). |
 
 `<name>` is stored as `raw_offers.source`, so an enabled source's name may be at most 100 characters. No source
 name, enabled or not, may start with `src-` (in any case): that prefix is reserved for the generated archive keys of

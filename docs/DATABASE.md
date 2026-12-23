@@ -7,7 +7,7 @@ backup, `Down` and restore is in [runbooks/database-rollback.md](runbooks/databa
 
 | Table | Holds |
 | --- | --- |
-| `raw_offers` | Each offer as fetched, payload verbatim. Unique on `(source, external_id)`. |
+| `raw_offers` | Each offer as fetched, payload verbatim. Unique on `(source, external_id)`. `not_fully_read_since` (timestamptz, nullable, #271): when a Board offer of a plan with a detail part was stored with its listing content only; null when fully read or for any other source. Once its page is read the row is upgraded in place (payload `content` replaced, other listing fields kept, new `content_hash` and `fetched_at`, marker cleared), so extraction and the criteria check run again on the new hash. `AddRawOfferNotFullyRead` adds only this column; Down drops it and keeps every row. |
 | `offers` | The normalized record, one per raw offer, with a nullable `dedup_group_id` and the generated `search_vector`. |
 | `offer_salary_ranges` | An offer's salary ranges, in order. |
 | `offer_extractions` | The extraction state, one row per extracted raw offer. A raw offer with no row, or a row for another content hash, is extracted (at LLM cost) on the next run. `cost_usd` is null when no cost was reported. A `Failed` row with reason `criteria_failed` and 0 attempts is an offer its source's criteria dropped before extraction, not an extraction failure. |

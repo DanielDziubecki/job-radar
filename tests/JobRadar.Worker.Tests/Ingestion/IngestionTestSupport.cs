@@ -13,29 +13,76 @@ using Microsoft.Extensions.Options;
 
 namespace JobRadar.Worker.Tests.Ingestion;
 
-/// <summary>An in-memory raw offer store with the same insert / update / unchanged rules as the real one.</summary>
+/// <summary>
+/// An in-memory raw offer store with the same insert / update / unchanged rules as the real one, the not-fully-read
+/// marker, in-place upgrades and one criteria check per row.
+/// </summary>
 public sealed class InMemoryRawOfferStore : IRawOfferStore
 {
     private readonly ConcurrentDictionary<(string Source, string ExternalId), RawOffer> _rows = new();
+    private readonly ConcurrentDictionary<long, OfferCriteriaCheck> _checks = new();
+    private long _nextId;
 
     public IReadOnlyCollection<RawOffer> Rows => _rows.Values.ToArray();
 
-    public Task<RawOfferSaveResult> SaveAsync(RawOffer offer, CancellationToken cancellationToken)
+    public IReadOnlyCollection<OfferCriteriaCheck> Checks => _checks.Values.ToArray();
+
+    public Task<RawOfferSaveResult> SaveAsync(RawOffer offer, CancellationToken cancellationToken) =>
+        Task.FromResult(Save(offer, keepMarker: false));
+
+    public Task<StoredRawOffer?> FindAsync(string source, string externalId, CancellationToken cancellationToken) =>
+        Task.FromResult(_rows.TryGetValue((source, externalId), out var row)
+            ? new StoredRawOffer(row.Id, row.ContentHash, row.NotFullyReadSince is not null)
+            : null);
+
+    public Task<RawOfferSaveResult> SaveListingAsync(RawOffer offer, CancellationToken cancellationToken) =>
+        Task.FromResult(Save(offer, keepMarker: true));
+
+    public Task UpgradeAsync(long id, string payload, string contentHash, DateTimeOffset fetchedAt, CancellationToken cancellationToken)
+    {
+        var (key, row) = _rows.Single(p => p.Value.Id == id);
+        _rows[key] = new RawOffer(row.Source, row.ExternalId, fetchedAt, payload, contentHash) { Id = id };
+        return Task.CompletedTask;
+    }
+
+    public Task ClearMarkerAsync(long id, CancellationToken cancellationToken)
+    {
+        _rows.Values.Single(r => r.Id == id).NotFullyReadSince = null;
+        return Task.CompletedTask;
+    }
+
+    public Task<CriteriaCheckOutcome?> FindCheckAsync(long id, string contentHash, CancellationToken cancellationToken) =>
+        Task.FromResult(_checks.TryGetValue(id, out var check) && check.ContentHash == contentHash ? check.Outcome : (CriteriaCheckOutcome?)null);
+
+    public Task SaveCheckAsync(OfferCriteriaCheck check, CancellationToken cancellationToken)
+    {
+        _checks[check.RawOfferId] = check;
+        return Task.CompletedTask;
+    }
+
+    private RawOfferSaveResult Save(RawOffer offer, bool keepMarker)
     {
         var key = (offer.Source, offer.ExternalId);
         if (_rows.TryGetValue(key, out var existing))
         {
+            offer.Id = existing.Id;
             if (existing.ContentHash == offer.ContentHash)
             {
-                return Task.FromResult(RawOfferSaveResult.Unchanged);
+                return RawOfferSaveResult.Unchanged;
+            }
+
+            if (keepMarker && existing.NotFullyReadSince is { } since)
+            {
+                offer.NotFullyReadSince = since;
             }
 
             _rows[key] = offer;
-            return Task.FromResult(RawOfferSaveResult.Updated);
+            return RawOfferSaveResult.Updated;
         }
 
+        offer.Id = Interlocked.Increment(ref _nextId);
         _rows[key] = offer;
-        return Task.FromResult(RawOfferSaveResult.Inserted);
+        return RawOfferSaveResult.Inserted;
     }
 }
 
@@ -208,6 +255,14 @@ public static class IngestionServices
         params IOfferSourceFactory[] factories) =>
         BuildCore(ingestionSettings, store, logs, guard, factories, validated: false);
 
+    /// <summary>The unvalidated registration, plus extra services (a fake criteria judge, keyed chat clients).</summary>
+    public static ServiceProvider BuildUnvalidated(
+        IDictionary<string, string?> ingestionSettings,
+        IRawOfferStore store,
+        Action<IServiceCollection> configure,
+        params IOfferSourceFactory[] factories) =>
+        BuildCore(ingestionSettings, store, null, null, factories, validated: false, configure: configure);
+
     private static ServiceProvider BuildCore(
         IDictionary<string, string?> ingestionSettings,
         IRawOfferStore store,
@@ -215,7 +270,8 @@ public static class IngestionServices
         PrivateDataGuard? guard,
         IOfferSourceFactory[] factories,
         bool validated,
-        FakeNoFluffJobsFetcher? fetcher = null)
+        FakeNoFluffJobsFetcher? fetcher = null,
+        Action<IServiceCollection>? configure = null)
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(ingestionSettings.Select(p => new KeyValuePair<string, string?>($"Ingestion:{p.Key}", p.Value)))
@@ -257,6 +313,7 @@ public static class IngestionServices
             services.AddSingleton(factory);
         }
 
+        configure?.Invoke(services);
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
     }
 }
