@@ -214,6 +214,68 @@ public sealed class SourceFilterStorageTests(PostgresContainerFixture postgres) 
         Assert.Equal(0, await context.SourceFilters.CountAsync());
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ReplacingTheSentenceStoresTheNewSentenceAndCanonicalCriteriaAndKeepsTheName()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        long id;
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            id = (await new SourceFilterStore(context).AddAsync("Remote", "Remote .NET", Criteria, CancellationToken.None)).Id;
+        }
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            Assert.True(await new SourceFilterStore(context).ReplaceSentenceAsync(
+                id, "Python in Kraków", """{ "criteria": [ {"description": "Python", "kind": "Skill", "id": "c1"} ] }""", CancellationToken.None));
+        }
+
+        await using var fresh = PostgresContainerFixture.NewContext(connectionString);
+        var stored = await fresh.SourceFilters.SingleAsync();
+        Assert.Equal(("Remote", "Python in Kraków"), (stored.Name, stored.Sentence));
+        Assert.Equal(new SourceCriteria([new SourceCriterion("c1", SourceCriterionKind.Skill, "Python")]), SourceCriteria.FromJson(stored.Criteria));
+        Assert.DoesNotContain("boardField", stored.Criteria, StringComparison.Ordinal);
+        Assert.True(stored.UpdatedAt >= stored.CreatedAt);
+    }
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData("   ", Criteria)]
+    [InlineData("", Criteria)]
+    [InlineData("Python in Kraków", CriteriaWithBoardField)]
+    [InlineData("Python in Kraków", "not json")]
+    public async Task ReplacingWithABlankSentenceOrBoardFieldOrInvalidCriteriaIsRefusedAndKeepsTheRow(string sentence, string criteria)
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        long id;
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            id = (await new SourceFilterStore(context).AddAsync("Remote", "Remote .NET", Criteria, CancellationToken.None)).Id;
+        }
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            await Assert.ThrowsAnyAsync<ArgumentException>(() => new SourceFilterStore(context).ReplaceSentenceAsync(id, sentence, criteria, CancellationToken.None));
+        }
+
+        await using var fresh = PostgresContainerFixture.NewContext(connectionString);
+        var stored = await fresh.SourceFilters.SingleAsync();
+        Assert.Equal("Remote .NET", stored.Sentence);
+        Assert.Equal(SourceCriteria.FromJson(Criteria), SourceCriteria.FromJson(stored.Criteria));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ReplacingTheSentenceOfAnUnknownFilterReturnsFalse()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        await using var context = PostgresContainerFixture.NewContext(connectionString);
+
+        Assert.False(await new SourceFilterStore(context).ReplaceSentenceAsync(4242, "Remote .NET", Criteria, CancellationToken.None));
+        Assert.Equal(0, await context.SourceFilters.CountAsync());
+    }
+
     /// <summary>Two saved filters, the first used by one justjoin.it source (linked in SQL, as no store links yet).</summary>
     private static async Task<(long Used, long Unused, long SourceId)> SeedFilterUsedByASourceAsync(string connectionString)
     {
