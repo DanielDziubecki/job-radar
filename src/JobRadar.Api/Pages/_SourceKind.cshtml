@@ -1,5 +1,6 @@
 @model string
 @using JobRadar.Core.Storage
+@inject Microsoft.AspNetCore.Mvc.Localization.IViewLocalizer L
 @switch (Model)
 {
   case OfferSource.JustJoinItKind:
@@ -7,6 +8,9 @@
     break;
   case OfferSource.NoFluffJobsKind:
     <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 3.5h11L9.5 8.5V13l-3-1.5v-3z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg><text>No Fluff Jobs</text>
+    break;
+  case OfferSource.BoardKind:
+    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M2.5 8h11M8 2.5c1.75 1.6 1.75 9.4 0 11M8 2.5c-1.75 1.6-1.75 9.4 0 11" fill="none" stroke="currentColor" stroke-width="1.25"/></svg><text>@L["Board"]</text>
     break;
   case OfferSource.RssKind:
     <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="4" cy="12" r="1.25" fill="currentColor"/><path d="M3 7.5a5.5 5.5 0 0 1 5.5 5.5M3 3a10 10 0 0 1 10 10" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg><text>RSS / Atom</text>

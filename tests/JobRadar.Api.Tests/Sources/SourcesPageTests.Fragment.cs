@@ -67,7 +67,7 @@ public sealed partial class SourcesPageTests
 
     [Theory]
     [InlineData("", "JustJoinIt", "Write a name.")]
-    [InlineData("Fictional other board", "Rss", "Choose justjoin.it or No Fluff Jobs.")]
+    [InlineData("Fictional other board", "Rss", "Choose justjoin.it, No Fluff Jobs or a job board by its address.")]
     public async Task AScriptedCheckWithAFieldErrorShowsTheErrorInTheFragmentWithoutCallingTheModel(string name, string website, string message)
     {
         var db = await EnglishDatabaseAsync();

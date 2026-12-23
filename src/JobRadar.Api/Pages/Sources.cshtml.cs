@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using System.Globalization;
+using JobRadar.Api.Sources;
 using JobRadar.Core.Database;
 using JobRadar.Core.Ingestion;
 using JobRadar.Core.Storage;
@@ -17,7 +18,7 @@ namespace JobRadar.Api.Pages;
 /// </summary>
 public sealed partial class SourcesModel(
     SchemaReadinessHealthCheck schema, OfferDbContext context, SourceFilterParser parser, IStringLocalizer<SourcesModel> localizer,
-    ILogger<SourcesModel> logger) : PageModel
+    IBoardSetupService boardSetup, PendingBoardSetups pendingSetups, ILogger<SourcesModel> logger) : PageModel
 {
     private readonly OfferSourceStore _store = new(context);
 
@@ -35,7 +36,25 @@ public sealed partial class SourcesModel(
     public bool CheckFragment { get; private set; }
 
     /// <summary>The websites a new source can read, in the order the form shows them.</summary>
-    public static IReadOnlyList<string> Websites { get; } = [OfferSource.JustJoinItKind, OfferSource.NoFluffJobsKind];
+    public static IReadOnlyList<string> Websites { get; } = [OfferSource.JustJoinItKind, OfferSource.NoFluffJobsKind, OfferSource.BoardKind];
+
+    /// <summary>The board setup shown as a preview, kept server-side under <see cref="PendingSetup"/> until confirm; null otherwise.</summary>
+    public PendingBoardSetup? Preview { get; private set; }
+
+    /// <summary>The fixed code of a refused board setup (<see cref="BoardSetupRefusals"/> or <see cref="BoardSetupPageCodes"/>).</summary>
+    public string? BoardRefusal { get; private set; }
+
+    /// <summary>A board confirm came with an unknown, expired or mismatched pending setup.</summary>
+    public bool SetupExpired { get; private set; }
+
+    public SourceInputError? AddressError { get; private set; }
+
+    /// <summary>The plain message of <see cref="BoardRefusal"/>; a generic one for a code without its own.</summary>
+    public string? BoardRefusalMessage => BoardRefusal is not { } code ? null
+        : localizer["Refusal_" + code] is { ResourceNotFound: false } message ? message.Value : localizer["RefusalUnknown"].Value;
+
+    /// <summary>Whether the editor is set for a job board added by its address.</summary>
+    public bool IsBoardKind => string.Equals(Website, OfferSource.BoardKind, StringComparison.Ordinal);
 
     public bool Saved { get; private set; }
     public bool SavedEnabled { get; private set; }
@@ -57,7 +76,7 @@ public sealed partial class SourcesModel(
     public SourceInputError? WebsiteError { get; private set; }
     public SourceInputError? FilterError { get; private set; }
     public SourceInputError? RunNowError { get; private set; }
-    public bool Rejected => (NameError ?? WebsiteError ?? FilterError ?? RunNowError) is not null;
+    public bool Rejected => (NameError ?? WebsiteError ?? FilterError ?? RunNowError ?? AddressError) is not null;
 
     /// <summary>Whether some row waits for its requested run, so the page script refreshes the list (?handler=Board).</summary>
     public bool RunPending => Sources.Any(s => s.RunRequestedAt is not null);
@@ -89,6 +108,15 @@ public sealed partial class SourcesModel(
     [DisplayFormat(ConvertEmptyStringToNull = false)]
     public string? Criteria { get; set; }
 
+    /// <summary>The job board's address (Board kind only).</summary>
+    [BindProperty]
+    [DisplayFormat(ConvertEmptyStringToNull = false)]
+    public string? Address { get; set; }
+
+    /// <summary>The id of the pending board setup the preview was made from; the form carries nothing else of it.</summary>
+    [BindProperty]
+    public string? PendingSetup { get; set; }
+
     [BindProperty]
     public bool Enabled { get; set; }
 
@@ -119,6 +147,7 @@ public sealed partial class SourcesModel(
             Name = source.DisplayName;
             Website = source.Kind;
             Filter = source.Filter;
+            Address = source.Kind == OfferSource.BoardKind ? source.Url : null;
             Enabled = source.Enabled;
         }
 
@@ -167,6 +196,11 @@ public sealed partial class SourcesModel(
         Validate(name, website, filter);
         CheckedFilter = null;
         Criteria = null;
+        if (website == OfferSource.BoardKind)
+        {
+            return await CheckBoardAsync(name, filter, cancellationToken);
+        }
+
         if (RejectedError() is { } error)
         {
             LogCheckRejected(logger, error.Reason, name.Length, (Website ?? string.Empty).Length, filter.Length);
@@ -220,6 +254,12 @@ public sealed partial class SourcesModel(
         var name = Name ?? string.Empty;
         var filter = Filter ?? string.Empty;
         var website = CanonicalWebsite(Website);
+        if (website == OfferSource.BoardKind)
+        {
+            // A board is saved only from its pending setup, never through the website URL choice below.
+            return await ConfirmBoardAsync(name, cancellationToken);
+        }
+
         Validate(name, website, filter);
         var confirmed = FilterError is null ? ConfirmedCriteria(filter) : null;
         RunNowError = RunNow && !Enabled ? new("run_now_disabled", localizer["RunNowDisabled"], 0) : null;
@@ -261,6 +301,114 @@ public sealed partial class SourcesModel(
         }
 
         LogSaved(logger, savedId, kind, name.Length, filter.Length, confirmed?.Criteria.Count ?? 0, RunNow);
+        Saved = true;
+        SavedEnabled = Enabled;
+        SavedRunNow = RunNow;
+        ResetEditor();
+        return await BoardAsync(cancellationToken);
+    }
+
+    /// <summary>The Board check: address, filter, setup and test read; the result is kept server-side and previewed.</summary>
+    private async Task<IActionResult> CheckBoardAsync(string name, string filter, CancellationToken cancellationToken)
+    {
+        var address = (Address ?? string.Empty).Trim();
+        AddressError = address.Length == 0 ? new("blank_address", localizer["BlankAddress"], address.Length)
+            : address.Length > MaxSettingLength ? new("address_too_long", localizer["AddressTooLong", Number(MaxSettingLength)], address.Length)
+            : !Uri.TryCreate(address, UriKind.Absolute, out var parsed) || (parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps)
+                ? new("address_not_http", localizer["AddressNotHttp"], address.Length) : null;
+        if ((AddressError ?? RejectedError()) is { } error)
+        {
+            LogCheckRejected(logger, error.Reason, name.Length, (Website ?? string.Empty).Length, filter.Length);
+            Address = AddressError is { Reason: "address_too_long" } ? null : Address;
+            return await RefusedAsync(cancellationToken);
+        }
+
+        var uri = new Uri(address, UriKind.Absolute);
+        SourceCriteria criteria;
+        if (filter.Length == 0)
+        {
+            criteria = new SourceCriteria([]);
+        }
+        else
+        {
+            var language = await new AppSettingsStore(context).GetLanguageAsync(cancellationToken) ?? AppLanguage.Pl;
+            var result = await parser.ParseWithoutBoardFieldsAsync(filter, language, cancellationToken);
+            if (!result.Succeeded || result.Criteria is not { } read)
+            {
+                LogCheckFailed(logger, result.FailureReason ?? SourceFilterFailures.AnswerInvalid, name.Length, filter.Length);
+                CheckFailed = true;
+                return await BoardAsync(cancellationToken);
+            }
+
+            criteria = read;
+            Unusable = result.Unusable;
+        }
+
+        var outcome = await boardSetup.SetUpAsync(uri, criteria, cancellationToken);
+        if (outcome.TestRead is not { } testRead)
+        {
+            BoardRefusal = outcome.RefusalCode ?? BoardSetupRefusals.SetupFailed;
+            LogBoardRefused(logger, BoardRefusal, address.Length, filter.Length);
+            return await BoardAsync(cancellationToken);
+        }
+
+        Preview = new PendingBoardSetup(
+            Editing?.Id, address, filter, criteria, testRead.VerifiedPlan, testRead.Samples, testRead.AppliedCriteria, testRead.JudgedAfterReading, outcome.Warnings);
+        PendingSetup = pendingSetups.Add(Preview);
+        Address = address;
+        LogBoardChecked(logger, address.Length, filter.Length, criteria.Criteria.Count, testRead.Samples.Count, testRead.AppliedCriteria.Count, outcome.Warnings.Count);
+        return await BoardAsync(cancellationToken);
+    }
+
+    /// <summary>The Board confirm: saves the address, filter, criteria and verified plan of the pending setup, then drops it.</summary>
+    private async Task<IActionResult> ConfirmBoardAsync(string name, CancellationToken cancellationToken)
+    {
+        var pending = pendingSetups.Find(PendingSetup);
+        if (pending is null || pending.SourceId != Id || PendingSetup is not { } pendingId)
+        {
+            SetupExpired = true;
+            PendingSetup = null;
+            LogRejected(logger, BoardSetupPageCodes.SetupExpired, name.Length, (Website ?? string.Empty).Length, (Filter ?? string.Empty).Length);
+            return await BoardAsync(cancellationToken);
+        }
+
+        Validate(name, OfferSource.BoardKind, pending.Filter);
+        RunNowError = RunNow && !Enabled ? new("run_now_disabled", localizer["RunNowDisabled"], 0) : null;
+        if (RejectedError() is { } error)
+        {
+            LogRejected(logger, error.Reason, name.Length, (Website ?? string.Empty).Length, pending.Filter.Length);
+            Preview = pending;
+            Address = pending.Address;
+            Filter = pending.Filter;
+            Name = NameError is null ? Name : null;
+            return await BoardAsync(cancellationToken);
+        }
+
+        var savedFilter = pending.Filter.Length == 0 ? null : pending.Filter;
+        var savedCriteria = savedFilter is null ? null : pending.Criteria.ToJson();
+        var plan = pending.Plan.ToJson();
+        long savedId;
+        if (Id is { } id)
+        {
+            if (!await _store.EditAsync(id, name, OfferSource.BoardKind, pending.Address, savedFilter, savedCriteria, plan, Enabled, cancellationToken))
+            {
+                return NotFound();
+            }
+
+            savedId = id;
+        }
+        else
+        {
+            savedId = (await _store.AddAsync(name, OfferSource.BoardKind, pending.Address, savedFilter, savedCriteria, plan, Enabled, cancellationToken)).Id;
+        }
+
+        pendingSetups.Remove(pendingId);
+        if (RunNow)
+        {
+            await _store.RequestRunAsync(savedId, cancellationToken);
+        }
+
+        LogSaved(logger, savedId, OfferSource.BoardKind, name.Length, pending.Filter.Length, pending.Criteria.Criteria.Count, RunNow);
         Saved = true;
         SavedEnabled = Enabled;
         SavedRunNow = RunNow;
@@ -382,6 +530,7 @@ public sealed partial class SourcesModel(
         Name = NameError is null ? Name : null;
         Website = CanonicalWebsite(Website) ?? Editing?.Kind;
         Filter = FilterError is { Reason: "filter_too_long" or "blank_filter" } ? null : Filter;
+        Address = Website == OfferSource.BoardKind ? Address : null;
         return await BoardAsync(cancellationToken);
     }
 
@@ -391,6 +540,9 @@ public sealed partial class SourcesModel(
         Name = null;
         Website = OfferSource.JustJoinItKind;
         Filter = null;
+        Address = null;
+        PendingSetup = null;
+        Preview = null;
         CheckedFilter = null;
         Criteria = null;
         CheckedCriteria = null;
@@ -413,6 +565,12 @@ public sealed partial class SourcesModel(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "source saved: id {Id}, kind {Kind}, name length {NameLength}, filter length {FilterLength}, criteria {CriteriaCount}, run now {RunNow}")]
     private static partial void LogSaved(ILogger logger, long id, string kind, int nameLength, int filterLength, int criteriaCount, bool runNow);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "board setup refused: {Code}, address length {AddressLength}, filter length {FilterLength}")]
+    private static partial void LogBoardRefused(ILogger logger, string code, int addressLength, int filterLength);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "board set up: address length {AddressLength}, filter length {FilterLength}, criteria {CriteriaCount}, samples {SampleCount}, applied {AppliedCount}, warnings {WarningCount}")]
+    private static partial void LogBoardChecked(ILogger logger, int addressLength, int filterLength, int criteriaCount, int sampleCount, int appliedCount, int warningCount);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "source toggled: id {Id}, enabled {Enabled}")]
     private static partial void LogToggled(ILogger logger, long id, bool enabled);

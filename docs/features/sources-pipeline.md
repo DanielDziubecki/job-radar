@@ -1,17 +1,17 @@
 ---
 area: sources-pipeline
-code: [src/JobRadar.Core/Ingestion, src/JobRadar.Core/Pipeline/DailyPipeline.cs, src/JobRadar.Worker/Pipeline, src/JobRadar.Worker/RunPipelineCommand.cs, src/JobRadar.Core/Storage/OfferSourceStore.cs, src/JobRadar.Api/Pages/Sources.cshtml.cs, src/JobRadar.Api/Pages/Filters.cshtml.cs]
-tests: [tests/JobRadar.Worker.Tests/Pipeline/SourcesRoundTripTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunPipelineCommandTests.cs, tests/JobRadar.Worker.Tests/Pipeline/SchedulerGateTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunNowServiceTests.cs, tests/JobRadar.Api.Tests/Filters/FiltersPageTests.cs]
+code: [src/JobRadar.Core/Ingestion, src/JobRadar.Core/Pipeline/DailyPipeline.cs, src/JobRadar.Worker/Pipeline, src/JobRadar.Worker/RunPipelineCommand.cs, src/JobRadar.Core/Storage/OfferSourceStore.cs, src/JobRadar.Api/Pages/Sources.cshtml.cs, src/JobRadar.Api/Sources/BoardSetupFlow.cs, src/JobRadar.Api/Pages/Filters.cshtml.cs]
+tests: [tests/JobRadar.Worker.Tests/Pipeline/SourcesRoundTripTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunPipelineCommandTests.cs, tests/JobRadar.Worker.Tests/Pipeline/SchedulerGateTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunNowServiceTests.cs, tests/JobRadar.Api.Tests/Filters/FiltersPageTests.cs, tests/JobRadar.Api.Tests/Sources/SourcesPageTests.Board.cs]
 docs: [docs/INGESTION.md, docs/DATABASE.md, docs/runbooks/railway.md]
-tickets: [72, 163, 168, 169, 170, 234, 240, 243, 246, 247, 261, 262, 263, 264, 265, 267, 270, 271, 292, 305, 307, 308]
+tickets: [72, 163, 168, 169, 170, 234, 240, 243, 246, 247, 261, 262, 263, 264, 265, 266, 267, 270, 271, 292, 305, 307, 308]
 verified: 2026-12-23
 ---
 # Sources and the daily pipeline
 
 ## Role
 Once a day the worker fetches offers, extracts them, removes duplicates, ranks them and publishes a digest. The owner
-manages the sources on `/sources`: a website (justjoin.it or No Fluff Jobs), a name and a plain-text filter that
-'Check filter' reads into criteria and the owner confirms before it is saved. Older RSS / Atom rows can only be listed, toggled (`?handler=Toggle`) or removed. A job board added by its address is coming in milestone M1 (docs/INGESTION.md).
+manages the sources on `/sources`: a website (justjoin.it, No Fluff Jobs, or a job board by its address), a name and a plain-text filter that
+'Check filter' reads into criteria and the owner confirms before it is saved. A board by address is set up and test-read first and saved only from that preview. Older RSS / Atom rows can only be listed, toggled (`?handler=Toggle`) or removed.
 
 ## How to get there
 - Stages in order: `DailyPipeline.cs`. The schedule: `PipelineHostedService.cs`. 'Run now': `RunNowService.cs` (`ManagedSourceKey`). A manual run: `RunPipelineCommand.cs`.
@@ -38,7 +38,7 @@ manages the sources on `/sources`: a website (justjoin.it or No Fluff Jobs), a n
 
 ## Keep in mind
 - Saving a source fetches nothing by itself. The next scheduled run does, or 'Run now' (`run_requested_at`, picked up within a minute).
-- The confirm is stateless: the check's text and criteria JSON travel in hidden fields and are re-validated on save.
+- The justjoin.it / No Fluff Jobs confirm is stateless: the check's text and criteria JSON travel in hidden fields and are re-validated on save. A Board confirm is not: `IBoardSetupService` (setup + test read) result is kept in memory by `PendingBoardSetups` (30 min, tied to the edited Id) and the form carries only `PendingSetup`; a restart loses it (`setup_expired`). The scripted Check skips Board: its setup posts the full page. Tests fake `IBoardSetupService`.
 - Offers of a managed source are stored under its generated `src-…` key, never its display name. The name is private:
   logs use an alias.
 - Changing a source's kind, URL, filter, criteria or a Board's read plan (compared as JSON) gives it a new key and clears the last result. Archived offers stay.
