@@ -36,4 +36,6 @@
   <data name="DisableAria" xml:space="preserve"><value>Wyłącz źródło: {0}</value></data>
   <data name="EditAria" xml:space="preserve"><value>Edytuj źródło: {0}</value></data>
   <data name="RemoveAria" xml:space="preserve"><value>Usuń źródło: {0}</value></data>
+  <data name="RunNow" xml:space="preserve"><value>Ponów</value></data>
+  <data name="RunNowAria" xml:space="preserve"><value>Ponów źródło: {0}</value></data>
 </root>
