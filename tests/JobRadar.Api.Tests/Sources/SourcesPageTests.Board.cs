@@ -148,6 +148,70 @@ public sealed partial class SourcesPageTests
     }
 
     [Fact]
+    public async Task ABoardPreviewShowsPayContractAndRequirementsMarksOnTheCheckedSamplesOnly()
+    {
+        var db = await EnglishDatabaseAsync();
+        var setup = new FakeBoardSetup
+        {
+            Answer = (_, _) => FieldChecked(OfferPagesStatus.Working, [
+            new BoardFieldCheck(true, null, null, FieldMark.Found, FieldMark.Found, FieldMark.Found),
+            new BoardFieldCheck(true, null, null, FieldMark.NotFound, FieldMark.Found, FieldMark.Found),
+        ])
+        };
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: FilterModel(), boardSetup: setup);
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional board", BoardAddress, BoardFilter));
+
+        var form = WebUtility.HtmlDecode(EditorForm(await check.Content.ReadAsStringAsync()));
+        Assert.Equal(2, Regex.Count(form, "class=\"fieldcheck\""));
+        Assert.Equal(
+            ["Pay:Found", "Contract type:Found", "Requirements:Found", "Pay:Not found", "Contract type:Found", "Requirements:Found"],
+            FieldMarks(form));
+        Assert.Contains("From its offer page", form, StringComparison.Ordinal);
+        Assert.Contains("<span class=\"pages-label\">", form, StringComparison.Ordinal);
+        Assert.Contains("Working", form, StringComparison.Ordinal);
+        Assert.Contains("The test read checks fields on the first <strong>2</strong> offers only", form, StringComparison.Ordinal);
+        Assert.DoesNotContain("class=\"pages-broken\"", form, StringComparison.Ordinal);
+        Assert.Empty(await RowsAsync(db));
+    }
+
+    [Fact]
+    public async Task ABoardPreviewWhoseOfferPagesDontWorkSaysSoShowsNotCheckedMarksAndStillOffersConfirm()
+    {
+        var db = await EnglishDatabaseAsync();
+        var setup = new FakeBoardSetup
+        {
+            Answer = (_, _) => FieldChecked(OfferPagesStatus.NotWorking, [
+            BoardFieldCheck.NotChecked(true, BoardOfferPageReader.FetchFailedReason, null),
+            BoardFieldCheck.NotChecked(true, BoardOfferPageReader.HostNotAllowedReason, null),
+            BoardFieldCheck.NotChecked(true, BoardOfferPageReader.NotFoundOnPageReason, null),
+        ])
+        };
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: FilterModel(), boardSetup: setup);
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional board", BoardAddress, BoardFilter));
+
+        var form = WebUtility.HtmlDecode(EditorForm(await check.Content.ReadAsStringAsync()));
+        Assert.Contains("No sample offer page could be read", form, StringComparison.Ordinal);
+        Assert.Contains("The plan's offer-page part doesn't work", form, StringComparison.Ordinal);
+        Assert.All(FieldMarks(form), mark => Assert.EndsWith(":Not checked", mark, StringComparison.Ordinal));
+        Assert.Equal(9, FieldMarks(form).Count);
+        foreach (var code in new[] { "fetch_failed", "host_not_allowed", "not_found_on_page" })
+        {
+            Assert.Contains($"Offer page not read <code>{code}</code>", form, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("Confirm and save</button>", form, StringComparison.Ordinal);
+        Assert.Empty(await RowsAsync(db));
+    }
+
+    [Fact]
     public async Task ARobotsWarningIsShownNextToTheSamplesAndConfirmStillSavesTheBoard()
     {
         var db = await EnglishDatabaseAsync();
@@ -420,6 +484,20 @@ public sealed partial class SourcesPageTests
         ["c2", "c3"],
         [],
         0m));
+
+    /// <summary>The default outcome with <paramref name="checks"/> as the field checks of its first samples.</summary>
+    private static BoardSetupOutcome FieldChecked(OfferPagesStatus pages, IReadOnlyList<BoardFieldCheck> checks)
+    {
+        var outcome = Outcome(VerifiedPlan("remote"), []);
+        return outcome with { TestRead = outcome.TestRead! with { FieldChecks = checks, OfferPages = pages } };
+    }
+
+    /// <summary>Each field mark of the preview as "name:state", in page order.</summary>
+    private static List<string> FieldMarks(string form) => FieldMarkPattern().Matches(form)
+        .Select(m => $"{m.Groups["name"].Value}:{m.Groups["state"].Value}").ToList();
+
+    [GeneratedRegex("<span class=\"mark-name\">(?<name>[^<]+)</span><span class=\"mark-state\">(?:<svg.*?</svg>)?(?<state>[^<]+)</span>")]
+    private static partial Regex FieldMarkPattern();
 
     private static ReadPlan VerifiedPlan(string remoteValue) => new(
         ReadMethod.JsonApi, "board.example.test", "https://board.example.test/api/jobs?page={page}", new ReadPaging(1, 1, 3),

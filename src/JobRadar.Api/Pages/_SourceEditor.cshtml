@@ -15,6 +15,18 @@
     var preview = board ? Model.Preview : null;
     var refusal = board ? Model.BoardRefusal : null;
     var editingBoard = Model.Editing is { Kind: OfferSource.BoardKind };
+    static string MarkClass(FieldMark mark) => mark switch { FieldMark.Found => "mark-found", FieldMark.NotFound => "mark-missing", _ => "mark-unchecked" };
+    static string MarkKey(FieldMark mark) => mark switch { FieldMark.Found => "MarkFound", FieldMark.NotFound => "MarkNotFound", _ => "MarkNotChecked" };
+    static string ReasonKey(string code) => code switch
+    {
+        BoardOfferPageReader.FetchFailedReason => "ReasonFetchFailed",
+        BoardOfferPageReader.HostNotAllowedReason => "ReasonHostNotAllowed",
+        BoardOfferPageReader.NotFoundOnPageReason => "ReasonNotFoundOnPage",
+        BoardTestRead.CostLimitReason => "ReasonCostLimit",
+        BoardTestRead.ExtractionUnavailableReason => "ReasonExtractionUnavailable",
+        BoardTestRead.ExtractionFailedReason => "ReasonExtractionFailed",
+        _ => "ReasonExtractionInvalid",
+    };
     string Describe(string id) => preview?.Criteria.Criteria.FirstOrDefault(c => c.Id == id)?.Description ?? id;
     static string Shown(string url) => url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? url[8..] : url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ? url[7..] : url;
     static bool Linkable(string url) => Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp);
@@ -161,6 +173,33 @@
           <span class="panel-label">@L["NotSavedYet"]</span>
         </div>
         <p class="preview-sub">@L["PreviewFrom", host]</p>
+        @if (preview.OfferPages == OfferPagesStatus.Working)
+        {
+          var pagesRead = preview.FieldChecks.Count(c => c is { FromPage: true, PageReason: null });
+          <p class="pages pages-working">
+            <span class="pages-label"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 2.5h6l2.5 2.5v8.5H4z M10 2.5V5h2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>@L["OfferPages"]</span>
+            <span class="pages-state"><span class="dot dot-on" aria-hidden="true"></span>@L["OfferPagesWorking"]</span>
+            <span class="pages-note">@L["OfferPagesRead", Count(pagesRead), Count(preview.FieldChecks.Count)]</span>
+          </p>
+        }
+        else if (preview.OfferPages == OfferPagesStatus.NotUsed && preview.FieldChecks.Count > 0)
+        {
+          <p class="pages">
+            <span class="pages-label"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 2.5h6l2.5 2.5v8.5H4z M10 2.5V5h2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>@L["OfferPages"]</span>
+            <span class="pages-state"><span class="dot" aria-hidden="true"></span>@L["OfferPagesNotUsed"]</span>
+            <span class="pages-note">@L["OfferPagesNotUsedNote"]</span>
+          </p>
+        }
+        else if (preview.OfferPages == OfferPagesStatus.NotWorking)
+        {
+          <div class="pages-broken" role="note">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.5L21 19.5H3z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M12 10v4.5M12 17v.25" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>
+            <div>
+              <strong class="pages-broken-title">@L["OfferPagesBrokenTitle"]</strong>
+              <p>@L["OfferPagesBrokenText"]</p>
+            </div>
+          </div>
+        }
         @foreach (var warning in preview.Warnings.Select(w => w.Code).Distinct())
         {
           <div class="robots" role="note">
@@ -173,8 +212,9 @@
         }
         <h4 class="part-label">@L["SampleOffers"]</h4>
         <ol class="samples">
-          @foreach (var sample in preview.Samples)
+          @foreach (var (sample, index) in preview.Samples.Select((s, i) => (s, i)))
           {
+            var check = index < preview.FieldChecks.Count ? preview.FieldChecks[index] : null;
             <li>
               @if (string.IsNullOrWhiteSpace(sample.Title))
               {
@@ -192,9 +232,40 @@
               {
                 <span class="sample-url">@sample.Url</span>
               }
+              @if (check is not null)
+              {
+                <div class="fieldcheck">
+                  @if (check.PageReason is { } pageReason)
+                  {
+                    <p class="fc-from fc-from-failed"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 5v3.5M8 10.75v.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>@L["FromPageNotRead"] <code>@pageReason</code></p>
+                  }
+                  else if (check.FromPage)
+                  {
+                    <p class="fc-from fc-from-page"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 2.5h6l2.5 2.5v8.5H4z M10 2.5V5h2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>@L["FromOfferPage"]</p>
+                  }
+                  else
+                  {
+                    <p class="fc-from"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M3 8h10M3 11.5h6" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>@L["FromListing"]</p>
+                  }
+                  <ul class="marks" aria-label="@L["MarksLabel"]">
+                    @foreach (var (name, mark) in new[] { ("MarkPay", check.Pay), ("MarkContractType", check.ContractType), ("MarkRequirements", check.Requirements) })
+                    {
+                      <li class="mark @MarkClass(mark)"><span class="mark-name">@L[name]</span><span class="mark-state">@if (mark == FieldMark.Found) {<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5.25 8.25l1.9 1.9 3.6-3.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>} else if (mark == FieldMark.NotFound) {<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>}@L[MarkKey(mark)]</span></li>
+                    }
+                  </ul>
+                  @if ((check.PageReason ?? check.NotCheckedReason) is { } reason)
+                  {
+                    <p class="fc-reason">@L[ReasonKey(reason)]@if (check.PageReason is null) { <text> <code>@reason</code></text> }</p>
+                  }
+                </div>
+              }
             </li>
           }
         </ol>
+        @if (preview.FieldChecks.Count > 0 && preview.Samples.Count > preview.FieldChecks.Count)
+        {
+          <p class="cap-note">@L["CapNote", Count(preview.FieldChecks.Count)]</p>
+        }
         <div class="split">
           <section class="side side-applied" aria-labelledby="applied-title">
             <h4 class="side-title" id="applied-title"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 3.5h11L9.5 8.5V13l-3-1.5v-3z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>@L["Applied"] <strong>@Count(preview.Applied.Count)</strong></h4>

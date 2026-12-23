@@ -88,4 +88,29 @@
   <data name="FilterNameHint" xml:space="preserve"><value>Taken from the source's name. Change it if you like.</value></data>
   <data name="PickedNote" xml:space="preserve"><value>Already checked, nothing to check again. On save this source adds its board's own search fields to its copy; the saved filter itself stays as it is.</value></data>
   <data name="PickedNoteEditing" xml:space="preserve"><value>Same filter and board: the source keeps its criteria and fetch history. Another filter or board resets the fetch history.</value></data>
+  <data name="OfferPages" xml:space="preserve"><value>Offer pages</value></data>
+  <data name="OfferPagesWorking" xml:space="preserve"><value>Working</value></data>
+  <data name="OfferPagesRead" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; of {1} opened pages read</value></data>
+  <data name="OfferPagesNotUsed" xml:space="preserve"><value>Not used</value></data>
+  <data name="OfferPagesNotUsedNote" xml:space="preserve"><value>The board's listing carries the offers' full content</value></data>
+  <data name="OfferPagesBrokenTitle" xml:space="preserve"><value>No sample offer page could be read</value></data>
+  <data name="OfferPagesBrokenText" xml:space="preserve"><value>The plan's offer-page part doesn't work, so offers from this board would keep only their listing snippet. Set up again, or save it knowing pay and requirements may be missing.</value></data>
+  <data name="FromOfferPage" xml:space="preserve"><value>From its offer page</value></data>
+  <data name="FromListing" xml:space="preserve"><value>From the listing</value></data>
+  <data name="FromPageNotRead" xml:space="preserve"><value>Offer page not read</value></data>
+  <data name="MarksLabel" xml:space="preserve"><value>Fields found in this offer</value></data>
+  <data name="MarkPay" xml:space="preserve"><value>Pay</value></data>
+  <data name="MarkContractType" xml:space="preserve"><value>Contract type</value></data>
+  <data name="MarkRequirements" xml:space="preserve"><value>Requirements</value></data>
+  <data name="MarkFound" xml:space="preserve"><value>Found</value></data>
+  <data name="MarkNotFound" xml:space="preserve"><value>Not found</value></data>
+  <data name="MarkNotChecked" xml:space="preserve"><value>Not checked</value></data>
+  <data name="ReasonFetchFailed" xml:space="preserve"><value>The board's server didn't answer with the page.</value></data>
+  <data name="ReasonHostNotAllowed" xml:space="preserve"><value>The offer's page is on another site, so the radar didn't open it.</value></data>
+  <data name="ReasonNotFoundOnPage" xml:space="preserve"><value>The page opened, but the offer's text wasn't where the plan expected it.</value></data>
+  <data name="ReasonCostLimit" xml:space="preserve"><value>The setup's cost limit was reached, so the radar stopped checking.</value></data>
+  <data name="ReasonExtractionUnavailable" xml:space="preserve"><value>Reading the fields isn't set up in this app yet.</value></data>
+  <data name="ReasonExtractionFailed" xml:space="preserve"><value>Reading the fields didn't work this time.</value></data>
+  <data name="ReasonExtractionInvalid" xml:space="preserve"><value>The fields read from this offer didn't pass validation.</value></data>
+  <data name="CapNote" xml:space="preserve"><value>The test read checks fields on the first &lt;strong&gt;{0}&lt;/strong&gt; offers only, to keep setup cheap.</value></data>
 </root>

@@ -36,9 +36,17 @@ public sealed class BoardTestReadTelemetryCanaryTests
             url = url[..url.IndexOf('"', StringComparison.Ordinal)];
             var answer = new JsonObject
             {
-                ["title"] = $"Offer {canary}", ["company"] = canary, ["seniority"] = null, ["contractTypes"] = new JsonArray(),
-                ["salaryRanges"] = new JsonArray(), ["workMode"] = null, ["locations"] = new JsonArray(),
-                ["requiredSkills"] = new JsonArray(canary), ["niceToHaveSkills"] = new JsonArray(), ["postedDate"] = null, ["url"] = url,
+                ["title"] = $"Offer {canary}",
+                ["company"] = canary,
+                ["seniority"] = null,
+                ["contractTypes"] = new JsonArray(),
+                ["salaryRanges"] = new JsonArray(),
+                ["workMode"] = null,
+                ["locations"] = new JsonArray(),
+                ["requiredSkills"] = new JsonArray(canary),
+                ["niceToHaveSkills"] = new JsonArray(),
+                ["postedDate"] = null,
+                ["url"] = url,
             };
             return ScriptedAnswer.Reply(answer.ToJsonString(), 0.001);
         });
