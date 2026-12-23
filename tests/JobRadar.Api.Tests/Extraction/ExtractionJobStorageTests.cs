@@ -758,6 +758,50 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
 
     [Fact]
     [Trait("Category", "Integration")]
+    public async Task AfterAFilterEditOnlyOffersFetchedUnderTheSourcesNewKeyAreJudgedWithTheNewCriteria()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var oldKey = await SeedSourceAsync(db, B2BCriteria());
+        var earlier = await SeedAsync(db, "earlier", source: oldKey);
+        var firstJudge = new FakeCriteriaJudge().On(earlier.Marker, _ => new CriteriaJudgment([Meets("c1", 0.9), Meets("c2", 0.9)], 0m, null));
+        var firstModel = new ScriptedChatClient().On(earlier.Marker, ScriptedAnswer.Reply(Answer(earlier, "Earlier").ToJsonString()));
+        await using (var first = BuildServices(db, firstModel, judge: firstJudge))
+        {
+            await first.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+        }
+
+        var earlierCheck = await CheckOfAsync(db, earlier.Id);
+        Assert.NotNull(earlierCheck);
+        var edited = new SourceCriteria([new SourceCriterion("c1", SourceCriterionKind.Skill, "Python backend")]);
+        string newKey;
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            var store = new OfferSourceStore(context);
+            var source = Assert.Single(await store.ListAsync(CancellationToken.None));
+            Assert.True(await store.EditAsync(
+                source.Id, source.DisplayName, source.Kind, source.Url, "Python backend", edited.ToJson(), source.ReadPlan, source.Enabled, CancellationToken.None));
+            newKey = Assert.Single(await store.ListAsync(CancellationToken.None)).ArchiveKey;
+        }
+
+        Assert.NotEqual(oldKey, newKey);
+        var later = await SeedAsync(db, "later", source: newKey);
+        var judge = new FakeCriteriaJudge().On(later.Marker, _ => new CriteriaJudgment([Meets("c1", 0.9)], 0m, null));
+        var model = new ScriptedChatClient().On(later.Marker, ScriptedAnswer.Reply(Answer(later, "Later").ToJsonString()));
+        await using var services = BuildServices(db, model, judge: judge);
+
+        await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+
+        var call = Assert.Single(judge.Calls);
+        Assert.Contains(later.Marker, call.OfferText, StringComparison.Ordinal);
+        Assert.Equal(edited, call.Criteria);
+        Assert.NotNull(await CheckOfAsync(db, later.Id));
+        var earlierAfter = await CheckOfAsync(db, earlier.Id);
+        Assert.NotNull(earlierAfter);
+        Assert.Equal((earlierCheck.Outcome, earlierCheck.ContentHash, earlierCheck.CheckedAt), (earlierAfter.Outcome, earlierAfter.ContentHash, earlierAfter.CheckedAt));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
     public async Task OffersFromConfiguredSourcesSourcesWithoutCriteriaAndSalaryOnlySourcesAreNotJudged()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
