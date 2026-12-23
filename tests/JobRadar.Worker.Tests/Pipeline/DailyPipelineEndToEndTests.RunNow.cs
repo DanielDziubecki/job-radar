@@ -117,6 +117,32 @@ public sealed partial class DailyPipelineEndToEndTests
 
     private static PipelineRunOptions RunNowOptions(OfferSource source) => new(Preview: true) { ManagedSourceKey = source.ArchiveKey };
 
+    // ---- #365 AC6: the scoped run of a retired key reads nothing and fails nothing ---------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AScopedRunOfAJustJoinItKeyFetchesNothingFailsNothingAndLeavesItsLastResult()
+    {
+        var justJoinIt = new ManagedFactory(OfferSource.JustJoinItKind, _ => [SourceItem.Fetched(new SourceOffer("j01", RunNowPayload("j01")))]);
+        var run = await ArrangeAsync(sourceEnabled: false, sourceFactories: [justJoinIt]);
+        await using var context = PostgresContainerFixture.NewContext(run.Database);
+        var store = new OfferSourceStore(context);
+        var legacy = await store.AddAsync("Legacy JustJoinIt", OfferSource.JustJoinItKind, "https://justjoin.example.test/", null, true, CancellationToken.None);
+        var previous = new OfferSourceFetchResult(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero), OfferSourceFetchStatus.Succeeded, 3, null);
+        await store.RecordFetchResultAsync(legacy.ArchiveKey, previous, CancellationToken.None);
+
+        var summary = await run.Host.Services.GetRequiredService<IIngestionJob>().RunManagedSourceAsync(legacy.ArchiveKey, CancellationToken.None);
+
+        Assert.Empty(summary.Sources);
+        Assert.DoesNotContain(summary.Sources, s => s.SourceFailed);
+        Assert.Empty(justJoinIt.Creates);
+        Assert.Empty(justJoinIt.Fetches);
+        await using var readBack = PostgresContainerFixture.NewContext(run.Database);
+        var after = Assert.IsType<OfferSource>(await new OfferSourceStore(readBack).FindAsync(legacy.Id, CancellationToken.None));
+        Assert.Equal(previous, new OfferSourceFetchResult(after.LastRunAt.GetValueOrDefault(), after.LastStatus.GetValueOrDefault(), after.OffersRead.GetValueOrDefault(), after.FailureReason));
+        Assert.False(await readBack.RawOffers.AnyAsync(r => r.Source == legacy.ArchiveKey));
+    }
+
     private static string RunNowPayload(string id) =>
         $$"""{"externalId":"{{id}}","url":"https://example.test/offers/synthetic-{{id}}","content":"Synthetic offer synthetic-{{id}}"}""";
 
@@ -125,7 +151,7 @@ public sealed partial class DailyPipelineEndToEndTests
     private sealed record ManagedFactoryHandle(List<OfferSourceSettings> Fetches);
 
     /// <summary>
-    /// Managed justjoin.it sources A and B (both with criteria), the configured Fixture source enabled, a fictional
+    /// Managed Board sources A and B (both with criteria), the configured Fixture source enabled, a fictional
     /// profile and scripted extraction and ranking answers for A's two offers (a01, a02).
     /// </summary>
     private async Task<RunNowArrangement> ArrangeRunNowAsync(RunNowJudge judge, bool realFixture = false)
@@ -135,7 +161,7 @@ public sealed partial class DailyPipelineEndToEndTests
                 ? [SourceItem.Fetched(new SourceOffer("a01", RunNowPayload("a01"))), SourceItem.Fetched(new SourceOffer("a02", RunNowPayload("a02")))]
                 : [SourceItem.Fetched(new SourceOffer("b02", RunNowPayload("b02")))];
 
-        var board = new ManagedFactory(OfferSource.JustJoinItKind, Fetch);
+        var board = new ManagedFactory(OfferSource.BoardKind, Fetch);
         var fixture = new ManagedFactory(FixtureOfferSource.KindName, _ => []);
         var run = await ArrangeAsync(sourceFactories: realFixture ? [board] : [board, fixture], configureServices: services =>
         {
@@ -153,8 +179,8 @@ public sealed partial class DailyPipelineEndToEndTests
 
         await using var context = PostgresContainerFixture.NewContext(run.Database);
         var store = new OfferSourceStore(context);
-        var a = await store.AddAsync("Board A", OfferSource.JustJoinItKind, "https://a.example.test/", null, RunNowCriteria.ToJson(), true, CancellationToken.None);
-        var b = await store.AddAsync("Board B", OfferSource.JustJoinItKind, "https://b.example.test/", null, RunNowCriteria.ToJson(), true, CancellationToken.None);
+        var a = await store.AddAsync("Board A", OfferSource.BoardKind, "https://a.example.test/", null, RunNowCriteria.ToJson(), BoardPlan, true, CancellationToken.None);
+        var b = await store.AddAsync("Board B", OfferSource.BoardKind, "https://b.example.test/", null, RunNowCriteria.ToJson(), BoardPlan, true, CancellationToken.None);
         return new RunNowArrangement(run, a, b, new ManagedFactoryHandle(board.Fetches), new ManagedFactoryHandle(fixture.Fetches));
     }
 

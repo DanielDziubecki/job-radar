@@ -33,8 +33,8 @@ public sealed partial class FiltersPageTests
         }
 
         var id = await SeedFilterAsync(db, "Fictional remote B2B", RemoteSentence, RemoteCriteria);
-        await SeedSourceAsync(db, "Fictional JJIT", id);
-        await SeedSourceAsync(db, "Fictional NFJ", id, OfferSource.NoFluffJobsKind);
+        await SeedSourceAsync(db, "Fictional board", id, OfferSource.BoardKind);
+        await SeedSourceAsync(db, "Fictional feed", id, OfferSource.RssKind);
         var before = await SourceRowsAsync(db);
         var usesBefore = await SourceFilterAllowanceSeeds.UsesAsync(db, UsageKinds.SourceFilter);
         var model = EditModel();
@@ -67,7 +67,7 @@ public sealed partial class FiltersPageTests
         var db = await EnglishDatabaseWithoutApprovalAsync();
         await SourceFilterAllowanceSeeds.SeedApprovalAsync(db, 5);
         var id = await SeedFilterAsync(db, "Fictional remote B2B", RemoteSentence, RemoteCriteria);
-        await SeedSourceAsync(db, "Fictional JJIT", id);
+        await SeedSourceAsync(db, "Fictional board", id, OfferSource.BoardKind);
         var model = EditModel();
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, model: model);
@@ -78,42 +78,6 @@ public sealed partial class FiltersPageTests
         Assert.Equal(Confirmed, SourceCriteria.FromJson(criteria));
         Assert.Single(model.Calls);
         Assert.Equal(1, await SourceFilterAllowanceSeeds.UsesAsync(db, UsageKinds.SourceFilter));
-    }
-
-    [Fact]
-    public async Task AConfirmWithOneUseLeftGivesTheFirstSourceBoardFieldsAndSavesTheSecondWithoutThemAndNamesIt()
-    {
-        var db = await EnglishDatabaseWithoutApprovalAsync();
-        // Two uses: the sentence check takes one, so the confirm has exactly one left.
-        await SourceFilterAllowanceSeeds.SeedApprovalAsync(db, 2);
-        var id = await SeedFilterAsync(db, "Fictional remote B2B", RemoteSentence, RemoteCriteria);
-        var jjit = await SeedSourceAsync(db, "Fictional JJIT", id);
-        var nfj = await SeedSourceAsync(db, "Fictional NFJ", id, OfferSource.NoFluffJobsKind);
-        var model = EditModel();
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
-        var browser = await SignInAsync(factory, google);
-        var (token, criteria) = await CheckAsync(browser, id, NewSentence);
-        Assert.Equal(1, await SourceFilterAllowanceSeeds.UsesAsync(db, UsageKinds.SourceFilter));
-
-        using var response = await browser.PostFormAsync("/filters?handler=ConfirmSentence", ConfirmFields(token, id, NewSentence, NewSentence, criteria));
-        var page = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Contains("New sentence saved in the filter and in 2 sources.", page, StringComparison.Ordinal);
-        var held = Regex.Match(page, "<div class=\"notice-row notice-row-allowance\">.*?</ul>", RegexOptions.Singleline).Value;
-        Assert.Contains("Monthly limit reached or not approved, so 1 source was saved without board fields:", held, StringComparison.Ordinal);
-        Assert.Contains("<li>Fictional NFJ</li>", held, StringComparison.Ordinal);
-        Assert.DoesNotContain("Fictional JJIT", held, StringComparison.Ordinal);
-        Assert.DoesNotContain("<div class=\"notice-row notice-row-stop\">", page, StringComparison.Ordinal);
-        Assert.Matches("<li class=\"held\">\\s*<span class=\"reach-name\">Fictional NFJ</span>", page);
-        Assert.Equal(1, BoardFieldCalls(model));
-        Assert.Equal(2, await SourceFilterAllowanceSeeds.UsesAsync(db, UsageKinds.SourceFilter));
-        Assert.Equal(NewSentence, Assert.Single(await FiltersAsync(db)).Filter.Sentence);
-        var after = await SourceRowsAsync(db);
-        Assert.Equal(new BoardField("workplaceType", "remote", true), SourceCriteria.FromJson(after.Single(s => s.Id == jjit).Criteria!).Criteria[0].BoardField);
-        Assert.Equal(Confirmed, SourceCriteria.FromJson(after.Single(s => s.Id == nfj).Criteria!));
-        Assert.Equal(NewSentence, after.Single(s => s.Id == nfj).Filter);
     }
 
     [Fact]
