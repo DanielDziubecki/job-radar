@@ -36,10 +36,16 @@ public sealed class SocketSourceConnector : ISourceConnector
     }
 }
 
-/// <summary>How long one request hop may take (resolution, connect, headers and body) and how many redirects are followed.</summary>
-public sealed record SourceFetchLimits(TimeSpan Timeout, int MaxRedirects)
+/// <summary>
+/// How long one request hop may take (resolution, connect, headers and body), how many redirects are followed and how
+/// many body bytes one response may have.
+/// </summary>
+public sealed record SourceFetchLimits(TimeSpan Timeout, int MaxRedirects, long MaxResponseBytes = SourceFetchLimits.DefaultMaxResponseBytes)
 {
-    /// <summary>30 seconds per hop and 5 redirects.</summary>
+    /// <summary>The default body cap: 32 MiB.</summary>
+    public const long DefaultMaxResponseBytes = 32L * 1024 * 1024;
+
+    /// <summary>30 seconds per hop, 5 redirects and 32 MiB per response.</summary>
     public static SourceFetchLimits Default { get; } = new(TimeSpan.FromSeconds(30), 5);
 }
 
@@ -85,6 +91,9 @@ public sealed class SourceFetchFailedException : Exception
 
         /// <summary>The final response was not a success.</summary>
         public const string HttpStatus = "http_status";
+
+        /// <summary>The response body is larger than the cap (announced or read).</summary>
+        public const string ResponseTooLarge = "response_too_large";
 
         /// <summary>Resolution, connection, TLS or reading failed.</summary>
         public const string Transport = "transport";
@@ -258,8 +267,8 @@ public sealed partial class PublicSourceFetcher : IPublicSourceFetcher
                         throw new SourceFetchFailedException(SourceFetchFailedException.Reasons.RedirectLimit);
                     }
 
-                    // Drained so the connection can serve the next hop to the same host.
-                    await response.Content.ReadAsByteArrayAsync(linked.Token).ConfigureAwait(false);
+                    // Drained (within the cap) so the connection can serve the next hop to the same host.
+                    await ReadBoundedAsync(response.Content, linked.Token).ConfigureAwait(false);
                     current = location.IsAbsoluteUri ? location : new Uri(current, location);
                     continue;
                 }
@@ -269,9 +278,17 @@ public sealed partial class PublicSourceFetcher : IPublicSourceFetcher
                     throw new SourceFetchFailedException(SourceFetchFailedException.Reasons.HttpStatus, status);
                 }
 
+                var bytes = await ReadBoundedAsync(response.Content, linked.Token).ConfigureAwait(false);
                 try
                 {
-                    return (await response.Content.ReadAsStringAsync(linked.Token).ConfigureAwait(false), status);
+                    // Decoded exactly as the response would be: same charset and byte-order-mark handling.
+                    using var buffered = new ByteArrayContent(bytes);
+                    foreach (var header in response.Content.Headers)
+                    {
+                        buffered.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                    }
+
+                    return (await buffered.ReadAsStringAsync(linked.Token).ConfigureAwait(false), status);
                 }
                 catch (InvalidOperationException)
                 {
@@ -295,6 +312,41 @@ public sealed partial class PublicSourceFetcher : IPublicSourceFetcher
                 or System.Security.Authentication.AuthenticationException or OperationCanceledException)
             {
                 throw new SourceFetchFailedException(SourceFetchFailedException.Reasons.Transport);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads the body up to the cap: an announced Content-Length above it is refused before reading, and reading stops
+    /// as soon as more than the cap has arrived.
+    /// </summary>
+    private async Task<byte[]> ReadBoundedAsync(HttpContent content, CancellationToken cancellationToken)
+    {
+        var cap = _limits.MaxResponseBytes;
+        if (content.Headers.ContentLength is { } announced && announced > cap)
+        {
+            throw new SourceFetchFailedException(SourceFetchFailedException.Reasons.ResponseTooLarge);
+        }
+
+        var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        await using (stream.ConfigureAwait(false))
+        {
+            using var buffer = new MemoryStream();
+            var chunk = new byte[81_920];
+            while (true)
+            {
+                var read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    return buffer.ToArray();
+                }
+
+                if (buffer.Length + read > cap)
+                {
+                    throw new SourceFetchFailedException(SourceFetchFailedException.Reasons.ResponseTooLarge);
+                }
+
+                buffer.Write(chunk, 0, read);
             }
         }
     }
@@ -398,13 +450,23 @@ public sealed partial class PublicSourceFetcher : IPublicSourceFetcher
 
 /// <summary>
 /// Creates the fetcher of each source; one fetcher per source keeps its pacing its own. <paramref name="connector"/>
-/// (default: a plain socket) lets a test route the vetted connections to a local board.
+/// (default: a plain socket) lets a test route the vetted connections to a local board. The response cap comes from
+/// <c>Ingestion:Fetch:MaxResponseBytes</c> when <paramref name="options"/> are given, else the default limits apply.
 /// </summary>
-public sealed class PublicSourceFetcherFactory(TelemetryHostResolver resolver, TimeProvider time, ILoggerFactory loggers, ISourceConnector? connector = null)
+public sealed class PublicSourceFetcherFactory(
+    TelemetryHostResolver resolver,
+    TimeProvider time,
+    ILoggerFactory loggers,
+    ISourceConnector? connector = null,
+    Microsoft.Extensions.Options.IOptions<IngestionOptions>? options = null)
 {
+    private readonly SourceFetchLimits _limits = options is null
+        ? SourceFetchLimits.Default
+        : SourceFetchLimits.Default with { MaxResponseBytes = options.Value.Fetch.MaxResponseBytes };
+
     /// <summary>A new fetcher for the source with <paramref name="settings"/>.</summary>
     public PublicSourceFetcher Create(OfferSourceSettings settings) =>
-        new(settings, resolver, time, loggers.CreateLogger<PublicSourceFetcher>(), connector);
+        new(settings, resolver, time, loggers.CreateLogger<PublicSourceFetcher>(), connector, _limits);
 }
 
 /// <summary>Which addresses count as public: globally routable unicast, nothing local, private, reserved or for documentation.</summary>

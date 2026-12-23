@@ -30,13 +30,16 @@ public sealed class FetchTelemetryCanaryTests
         var hostCanary = TelemetryCanary.Create();
         var pathCanary = TelemetryCanary.Create();
         var queryCanary = TelemetryCanary.Create();
+        var bodyCanary = TelemetryCanary.Create();
         var publicHost = $"{hostCanary.Value}.jobs.test";
         var privateHost = $"{hostCanary.Value}.private.jobs.test";
         await using var langfuse = new OtlpTestReceiver();
         await using var otlp = new OtlpTestReceiver();
         await using var server = new LoopbackHttpServer(r => r.Path.EndsWith("/slow", StringComparison.Ordinal)
             ? new ServedResponse(200, string.Empty, Mode: ServeMode.NeverAnswer)
-            : new ServedResponse(SuccessStatus, "synthetic feed"));
+            : r.Path.EndsWith("/big", StringComparison.Ordinal)
+                ? new ServedResponse(200, $"{bodyCanary.Value} {new string('x', 512)}", Mode: ServeMode.ChunkedThenStall)
+                : new ServedResponse(SuccessStatus, "synthetic feed"));
         var resolver = new StrictHostResolver().Map(publicHost, PublicAddressText).Map(privateHost, "10.20.30.40");
         using var output = new CapturedConsole();
         using (var host = BuildHost(langfuse, otlp))
@@ -48,7 +51,7 @@ public sealed class FetchTelemetryCanaryTests
                 TimeProvider.System,
                 host.Services.GetRequiredService<ILoggerFactory>().CreateLogger<PublicSourceFetcher>(),
                 new RecordingConnector(),
-                new SourceFetchLimits(TimeSpan.FromMilliseconds(500), 5));
+                new SourceFetchLimits(TimeSpan.FromMilliseconds(500), 5, 256));
 
             var body = await fetcher.FetchAsync(Url(publicHost, server.Port, pathCanary, queryCanary, "feed"), CancellationToken.None);
             Assert.Equal("synthetic feed", body);
@@ -58,6 +61,9 @@ public sealed class FetchTelemetryCanaryTests
             var timedOut = await Assert.ThrowsAsync<SourceFetchFailedException>(
                 () => fetcher.FetchAsync(Url(publicHost, server.Port, pathCanary, queryCanary, "slow"), CancellationToken.None));
             Assert.Equal(Reasons.Timeout, timedOut.Reason);
+            var tooLarge = await Assert.ThrowsAsync<SourceFetchFailedException>(
+                () => fetcher.FetchAsync(Url(publicHost, server.Port, pathCanary, queryCanary, "big"), CancellationToken.None));
+            Assert.Equal(Reasons.ResponseTooLarge, tooLarge.Reason);
 
             // The canaries really were sent: the server got them in the request target.
             Assert.Contains(server.Requests, r => r.Target.Contains(pathCanary.Value, StringComparison.Ordinal) && r.Target.Contains(queryCanary.Value, StringComparison.Ordinal));
@@ -69,12 +75,12 @@ public sealed class FetchTelemetryCanaryTests
                 await otlp.WaitUntilAsync(r => FetchDurationPoints(r).Any()),
                 "no http.client.request.duration point for the synthetic GET fetch was exported");
             Assert.True(
-                await otlp.WaitUntilAsync(r => FetchSpans(r).Count() >= 3 && FetchLogs(r).Count() >= 3),
+                await otlp.WaitUntilAsync(r => FetchSpans(r).Count() >= 4 && FetchLogs(r).Count() >= 4),
                 "the fetcher's own spans and logs were not exported");
             await host.StopAsync();
         }
 
-        foreach (var canary in new[] { hostCanary, pathCanary, queryCanary })
+        foreach (var canary in new[] { hostCanary, pathCanary, queryCanary, bodyCanary })
         {
             canary.AssertAbsentFrom(langfuse, otlp);
             canary.AssertAbsentFrom(output);
@@ -86,12 +92,14 @@ public sealed class FetchTelemetryCanaryTests
             && s.Attributes["http.response.status_code"].Text == SuccessStatus.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Assert.Contains(outcomes, s => s.Attributes["jobradar.fetch.outcome"].Text == Reasons.NonPublic);
         Assert.Contains(outcomes, s => s.Attributes["jobradar.fetch.outcome"].Text == Reasons.Timeout);
+        Assert.Contains(outcomes, s => s.Attributes["jobradar.fetch.outcome"].Text == Reasons.ResponseTooLarge && s.StatusCode == 2);
 
         var logs = FetchLogs(otlp.Requests).ToList();
         Assert.All(logs, l => Assert.Equal(SourceName, l.Attributes["Source"].Text));
         Assert.Contains(logs, l => l.Attributes.TryGetValue("Status", out var status) && status.Text == SuccessStatus.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Assert.Contains(logs, l => l.Attributes.TryGetValue("Reason", out var reason) && reason.Text == Reasons.NonPublic);
         Assert.Contains(logs, l => l.Attributes.TryGetValue("Reason", out var reason) && reason.Text == Reasons.Timeout);
+        Assert.Contains(logs, l => l.Attributes.TryGetValue("Reason", out var reason) && reason.Text == Reasons.ResponseTooLarge);
     }
 
     private static Uri Url(string host, int port, TelemetryCanary path, TelemetryCanary query, string leaf) =>

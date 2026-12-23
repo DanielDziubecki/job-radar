@@ -1,5 +1,6 @@
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Ingestion;
+using JobRadar.Core.Telemetry;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -311,6 +312,26 @@ public sealed class IngestionHostTests
         using var beta = factory.Create(new OfferSourceSettings("beta", "Feed", "JobRadarTest/1.0", 10, TimeSpan.FromDays(1), null));
 
         Assert.NotSame(alpha, beta);
+    }
+
+    [Fact]
+    public async Task TheConfiguredMaxResponseBytesCapsTheFetchersTheWorkerCreates()
+    {
+        const string host = "feed.jobs.test";
+        await using var server = new LoopbackHttpServer(_ => ServedResponse.Ok(new string('x', 300)));
+        var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory, "--environment", "Production"]);
+        builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated());
+        builder.Configuration["Ingestion:Fetch:MaxResponseBytes"] = "200";
+        builder.Services.AddSingleton<TelemetryHostResolver>(new StrictHostResolver().Map(host, "93.184.216.34"));
+        builder.Services.AddSingleton<ISourceConnector>(new RecordingConnector());
+        using var app = builder.Build();
+        var factory = app.Services.GetRequiredService<PublicSourceFetcherFactory>();
+        using var fetcher = factory.Create(new OfferSourceSettings("alpha", "Feed", "JobRadarTest/1.0", 60_000, TimeSpan.FromDays(1), null));
+
+        var failure = await Assert.ThrowsAsync<SourceFetchFailedException>(
+            () => fetcher.FetchAsync(new Uri($"http://{host}:{server.Port}/feed"), CancellationToken.None));
+
+        Assert.Equal(SourceFetchFailedException.Reasons.ResponseTooLarge, failure.Reason);
     }
 
     /// <summary>
