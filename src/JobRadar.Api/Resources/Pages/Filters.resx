@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Title" xml:space="preserve"><value>Filters</value></data>
+  <data name="TitleRejected" xml:space="preserve"><value>Nothing saved · Filters</value></data>
+  <data name="TitleRefused" xml:space="preserve"><value>Not removed · Filters</value></data>
+  <data name="TitleRenaming" xml:space="preserve"><value>Rename filter</value></data>
+  <data name="FiltersLabel" xml:space="preserve"><value>Filters</value></data>
+  <data name="EyebrowRejected" xml:space="preserve"><value>nothing saved</value></data>
+  <data name="EyebrowRefused" xml:space="preserve"><value>not removed</value></data>
+  <data name="EyebrowRenaming" xml:space="preserve"><value>renaming</value></data>
+  <data name="EyebrowEmpty" xml:space="preserve"><value>none saved</value></data>
+  <data name="EyebrowCounts" xml:space="preserve"><value>{0} saved · {1} in use</value></data>
+  <data name="Headline" xml:space="preserve"><value>One sentence, &lt;em&gt;many sources.&lt;/em&gt;</value></data>
+  <data name="Lead" xml:space="preserve"><value>Every saved filter and the sources that use it. New filters are created on &lt;a href="/sources"&gt;Sources&lt;/a&gt;.</value></data>
+  <data name="NoticeRenamed" xml:space="preserve"><value>&lt;strong&gt;Name saved.&lt;/strong&gt; The sentence, the criteria and the sources stay as they were.</value></data>
+  <data name="NoticeRemoved" xml:space="preserve"><value>&lt;strong&gt;Filter removed.&lt;/strong&gt; No source used it, so nothing else changed.</value></data>
+  <data name="NoticeRejected" xml:space="preserve"><value>&lt;strong&gt;Nothing was saved.&lt;/strong&gt; The filter keeps its current name.</value></data>
+  <data name="RefusedTitle" xml:space="preserve"><value>{0} wasn't removed.</value></data>
+  <data name="RefusedUsedBy_Zero" xml:space="preserve"><value>No source uses it:</value></data>
+  <data name="RefusedUsedBy_One" xml:space="preserve"><value>{0} source uses it:</value></data>
+  <data name="RefusedUsedBy_Few" xml:space="preserve"><value>{0} sources use it:</value></data>
+  <data name="RefusedUsedBy_Many" xml:space="preserve"><value>{0} sources use it:</value></data>
+  <data name="RefusedThen" xml:space="preserve"><value>Give these sources another filter on &lt;a href="/sources"&gt;Sources&lt;/a&gt;, then remove this one.</value></data>
+  <data name="EmptyTitle" xml:space="preserve"><value>No saved filters yet.</value></data>
+  <data name="EmptyText" xml:space="preserve"><value>A filter is made on Sources: describe in a sentence what you want, confirm the criteria, and it is saved for reuse.</value></data>
+  <data name="EmptyAction" xml:space="preserve"><value>Go to sources</value></data>
+  <data name="BoardTitle" xml:space="preserve"><value>Your filters</value></data>
+  <data name="StateUnused" xml:space="preserve"><value>Unused</value></data>
+  <data name="StateSources_Zero" xml:space="preserve"><value>{0} sources</value></data>
+  <data name="StateSources_One" xml:space="preserve"><value>{0} source</value></data>
+  <data name="StateSources_Few" xml:space="preserve"><value>{0} sources</value></data>
+  <data name="StateSources_Many" xml:space="preserve"><value>{0} sources</value></data>
+  <data name="StateInUse_Zero" xml:space="preserve"><value>In use · {0} sources</value></data>
+  <data name="StateInUse_One" xml:space="preserve"><value>In use · {0} source</value></data>
+  <data name="StateInUse_Few" xml:space="preserve"><value>In use · {0} sources</value></data>
+  <data name="StateInUse_Many" xml:space="preserve"><value>In use · {0} sources</value></data>
+  <data name="RenameLabel" xml:space="preserve"><value>Filter name</value></data>
+  <data name="RenameHint" xml:space="preserve"><value>Only the name changes. The sentence, the criteria and the sources stay as they are.</value></data>
+  <data name="RenameLimit" xml:space="preserve"><value>at most &lt;strong&gt;{0}&lt;/strong&gt; characters</value></data>
+  <data name="RenameSave" xml:space="preserve"><value>Save name</value></data>
+  <data name="RenameCancel" xml:space="preserve"><value>Cancel</value></data>
+  <data name="CriteriaLabel" xml:space="preserve"><value>Confirmed criteria</value></data>
+  <data name="UsedBy" xml:space="preserve"><value>Used by</value></data>
+  <data name="UsedByNone" xml:space="preserve"><value>No source uses this filter.</value></data>
+  <data name="Rename" xml:space="preserve"><value>Rename</value></data>
+  <data name="RenameAria" xml:space="preserve"><value>Rename filter: {0}</value></data>
+  <data name="Remove" xml:space="preserve"><value>Remove</value></data>
+  <data name="RemoveAria" xml:space="preserve"><value>Remove filter: {0}</value></data>
+  <data name="UsageTitle" xml:space="preserve"><value>How a filter works</value></data>
+  <data name="UsageFilterTerm" xml:space="preserve"><value>Filter</value></data>
+  <data name="UsageFilter" xml:space="preserve"><value>Your sentence and the criteria confirmed from it, saved once and shared by any number of sources.</value></data>
+  <data name="UsageRenameTerm" xml:space="preserve"><value>Rename</value></data>
+  <data name="UsageRename" xml:space="preserve"><value>Changes &lt;strong&gt;only the name&lt;/strong&gt;. The sentence, the criteria and the sources stay as they were.</value></data>
+  <data name="UsageRemoveTerm" xml:space="preserve"><value>Remove</value></data>
+  <data name="UsageRemove" xml:space="preserve"><value>Only a filter that no source uses can be removed.</value></data>
+  <data name="UsageNewTerm" xml:space="preserve"><value>New filter</value></data>
+  <data name="UsageNew" xml:space="preserve"><value>Made on &lt;a href="/sources"&gt;Sources&lt;/a&gt; when you describe a source in a sentence.</value></data>
+</root>

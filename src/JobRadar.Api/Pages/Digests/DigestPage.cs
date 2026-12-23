@@ -29,6 +29,9 @@ public enum DigestNav
     /// <summary>/material, the owner's projects and notes.</summary>
     Material,
 
+    /// <summary>/filters, the saved filters.</summary>
+    Filters,
+
     /// <summary>/ask, the market question box.</summary>
     Ask,
 
