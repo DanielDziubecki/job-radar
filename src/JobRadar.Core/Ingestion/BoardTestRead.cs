@@ -1,6 +1,10 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using JobRadar.Core.Criteria;
+using JobRadar.Core.Extraction;
+using JobRadar.Core.Llm;
 using JobRadar.Core.Telemetry;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 
 namespace JobRadar.Core.Ingestion;
@@ -24,6 +28,44 @@ public enum BoardTestReadStatus
 /// <summary>One sample offer of a test read: its title (if any) and URL.</summary>
 public sealed record BoardTestSample(string? Title, string Url);
 
+/// <summary>Whether the plan's offer-page part (<see cref="DetailPart"/>) worked in the test read's field check.</summary>
+public enum OfferPagesStatus
+{
+    /// <summary>The plan has no detail part: fields are checked on the listing content.</summary>
+    NotUsed,
+
+    /// <summary>At least one sample offer page was read.</summary>
+    Working,
+
+    /// <summary>The plan has a detail part, samples were tried and no page was read.</summary>
+    NotWorking,
+}
+
+/// <summary>Whether a field was found in a sample offer by the extraction step.</summary>
+public enum FieldMark
+{
+    /// <summary>The extraction answer holds the field.</summary>
+    Found,
+
+    /// <summary>The extraction answer was valid but has no value for the field.</summary>
+    NotFound,
+
+    /// <summary>No valid extraction answer: the page wasn't read, the call wasn't made or failed.</summary>
+    NotChecked,
+}
+
+/// <summary>
+/// The field check of one sample offer (the sample at the same index in <see cref="BoardTestReadResult.Samples"/>):
+/// whether it came from the offer's page, the page's fixed reason code when the page wasn't read, the fixed reason the
+/// fields weren't checked (null when they were, or when <see cref="PageReason"/> says why) and the three marks.
+/// </summary>
+public sealed record BoardFieldCheck(bool FromPage, string? PageReason, string? NotCheckedReason, FieldMark Pay, FieldMark ContractType, FieldMark Requirements)
+{
+    /// <summary>A check whose fields weren't checked, with the page's reason code or the not-checked reason.</summary>
+    public static BoardFieldCheck NotChecked(bool fromPage, string? pageReason, string? reason) =>
+        new(fromPage, pageReason, reason, FieldMark.NotChecked, FieldMark.NotChecked, FieldMark.NotChecked);
+}
+
 /// <summary>A search option the test read dropped, with a fixed reason code (never content).</summary>
 public sealed record DroppedSearchOption(PlanSearchOption Option, string Reason);
 
@@ -42,6 +84,12 @@ public sealed record BoardTestReadResult(
     IReadOnlyList<DroppedSearchOption> DroppedOptions,
     decimal CostSpent)
 {
+    /// <summary>The field checks of the first <see cref="BoardTestRead.OfferPageCap"/> samples, in sample order.</summary>
+    public IReadOnlyList<BoardFieldCheck> FieldChecks { get; init; } = [];
+
+    /// <summary>Whether the plan's offer-page part worked in the field check.</summary>
+    public OfferPagesStatus OfferPages { get; init; } = OfferPagesStatus.NotUsed;
+
     /// <summary>The fixed code the read stopped with, or null when it ran to the end.</summary>
     public string? StopCode => Status == BoardTestReadStatus.CostLimit ? BoardSetupBudget.CostLimitCode : null;
 }
@@ -58,6 +106,23 @@ public sealed class BoardTestRead
 {
     /// <summary>The most listing pages one read fetches.</summary>
     public const int PageCap = 2;
+
+    /// <summary>
+    /// The most samples whose fields are checked: at most this many offer pages are opened and extraction calls made.
+    /// </summary>
+    public const int OfferPageCap = 3;
+
+    /// <summary>The field check's extraction call was refused by the setup's budget.</summary>
+    public const string CostLimitReason = "cost_limit";
+
+    /// <summary>The extraction step has no model configured.</summary>
+    public const string ExtractionUnavailableReason = "extraction_unavailable";
+
+    /// <summary>The extraction call failed.</summary>
+    public const string ExtractionFailedReason = "extraction_failed";
+
+    /// <summary>The extraction answer failed validation.</summary>
+    public const string ExtractionInvalidReason = "extraction_invalid";
 
     /// <summary>The most sample offers in the result, and the most new offers of one option read judged on their own.</summary>
     public const int MaxSamples = 5;
@@ -78,14 +143,28 @@ public sealed class BoardTestRead
     public const string UndeterminedReason = "undetermined";
 
     private readonly ICriteriaJudge _judge;
+    private readonly IChatClient _extraction;
+    private readonly IPromptProvider _prompts;
     private readonly Func<OfferSourceSettings, IPublicSourceFetcher> _createFetcher;
 
-    /// <summary>Creates the test read; every listing request goes through a <see cref="PublicSourceFetcher"/> per read.</summary>
-    public BoardTestRead(ICriteriaJudge judge, TelemetryHostResolver resolver, TimeProvider time, ILogger<PublicSourceFetcher>? logger = null, ISourceConnector? connector = null)
+    /// <summary>
+    /// Creates the test read; every listing and offer-page request goes through a <see cref="PublicSourceFetcher"/>.
+    /// <paramref name="extraction"/> is the <see cref="LlmSteps.Extraction"/> client, used with the extraction prompt.
+    /// </summary>
+    public BoardTestRead(
+        ICriteriaJudge judge,
+        IChatClient extraction,
+        IPromptProvider prompts,
+        TelemetryHostResolver resolver,
+        TimeProvider time,
+        ILogger<PublicSourceFetcher>? logger = null,
+        ISourceConnector? connector = null)
     {
         ArgumentNullException.ThrowIfNull(resolver);
         ArgumentNullException.ThrowIfNull(time);
         _judge = judge ?? throw new ArgumentNullException(nameof(judge));
+        _extraction = extraction ?? throw new ArgumentNullException(nameof(extraction));
+        _prompts = prompts ?? throw new ArgumentNullException(nameof(prompts));
         _createFetcher = settings => new PublicSourceFetcher(settings, resolver, time, logger, connector);
     }
 
@@ -127,6 +206,10 @@ public sealed class BoardTestRead
         activity?.SetTag("jobradar.board_test_read.outcome", result.StopCode ?? result.Status.ToString());
         activity?.SetTag("jobradar.board_test_read.calls", budget.Calls);
         activity?.SetTag("jobradar.board_test_read.usd", (double)budget.RoundedSpentUsd);
+        activity?.SetTag("jobradar.board_test_read.offer_pages", result.OfferPages.ToString());
+        activity?.SetTag("jobradar.board_test_read.fields_checked", result.FieldChecks.Count(c => c.Pay != FieldMark.NotChecked));
+        activity?.SetTag("jobradar.board_test_read.fields_not_checked", result.FieldChecks.Count(c => c.Pay == FieldMark.NotChecked));
+        activity?.SetTag("jobradar.board_test_read.pages_read", result.FieldChecks.Count(c => c is { FromPage: true, PageReason: null }));
         if (result.StopCode is { } code)
         {
             activity?.SetStatus(System.Diagnostics.ActivityStatusCode.Error, code);
@@ -195,8 +278,134 @@ public sealed class BoardTestRead
         var applied = allIds.Where(id => kept.Any(k => k.Option.CriterionId == id)).ToList();
         var judgedAfter = allIds.Where(id => !applied.Contains(id, StringComparer.Ordinal)).ToList();
         var verified = WithOptions(plan, kept.Select(k => k.Option).ToList(), plan.Paging.MaxPages);
+        var samples = Samples(baseRead, kept.Select(k => k.Read).ToList());
+        var (checks, pages) = await CheckFieldsAsync(settings, plan, samples.Take(OfferPageCap).Select(s => s.Offer).ToList(), cost, cancellationToken)
+            .ConfigureAwait(false);
         return new BoardTestReadResult(
-            BoardTestReadStatus.Read, verified, Samples(baseRead, kept.Select(k => k.Read).ToList()), applied, judgedAfter, dropped, cost.Total);
+            BoardTestReadStatus.Read, verified, samples.Select(s => s.Sample).ToList(), applied, judgedAfter, dropped, cost.Total)
+        {
+            FieldChecks = checks,
+            OfferPages = pages,
+        };
+    }
+
+    /// <summary>
+    /// Opens each offer's page (when the plan has a detail part) or takes its listing content, then runs one extraction
+    /// call on it, asking the budget first. Nothing is stored; the outcome is only marks and fixed reason codes.
+    /// </summary>
+    private async Task<(List<BoardFieldCheck> Checks, OfferPagesStatus Pages)> CheckFieldsAsync(
+        OfferSourceSettings settings, ReadPlan plan, List<SourceOffer> offers, CostCounter cost, CancellationToken cancellationToken)
+    {
+        var checks = new List<BoardFieldCheck>();
+        var fromPage = plan.Detail is not null;
+        using var fetcher = fromPage && offers.Count > 0 ? _createFetcher(settings) : null;
+        var reader = fetcher is null ? null : new BoardOfferPageReader(fetcher);
+        PromptResolution? prompt = null;
+        var unavailable = false;
+        foreach (var offer in offers)
+        {
+            var payload = offer.Payload;
+            if (reader is not null)
+            {
+                OfferPageResult page;
+                try
+                {
+                    page = await reader.ReadAsync(plan, offer, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    page = OfferPageResult.Failed(BoardOfferPageReader.FetchFailedReason);
+                }
+
+                if (!page.Succeeded || PagePayload(offer.Payload, page.Content!) is not { } full)
+                {
+                    checks.Add(BoardFieldCheck.NotChecked(true, page.Reason ?? BoardOfferPageReader.NotFoundOnPageReason, null));
+                    continue;
+                }
+
+                payload = full;
+            }
+
+            if (unavailable)
+            {
+                checks.Add(BoardFieldCheck.NotChecked(fromPage, null, ExtractionUnavailableReason));
+                continue;
+            }
+
+            if (!cost.Budget.TryStartCall())
+            {
+                checks.Add(BoardFieldCheck.NotChecked(fromPage, null, CostLimitReason));
+                continue;
+            }
+
+            prompt ??= await _prompts.GetAsync(EmbeddedPrompts.Extraction, cancellationToken).ConfigureAwait(false);
+            ChatResponse response;
+            try
+            {
+                response = await _extraction.GetResponseAsync(
+                    ExtractionJob.Messages(payload, prompt.Text),
+                    new ChatOptions { ResponseFormat = ExtractedOfferParser.ResponseFormat },
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (LlmNotConfiguredException)
+            {
+                unavailable = true;
+                checks.Add(BoardFieldCheck.NotChecked(fromPage, null, ExtractionUnavailableReason));
+                continue;
+            }
+            catch (Exception exception) when (exception is LlmRequestFailedException or LlmInputTooLargeException)
+            {
+                checks.Add(BoardFieldCheck.NotChecked(fromPage, null, ExtractionFailedReason));
+                continue;
+            }
+
+            if (ExtractionJob.ReportedCost(response) is { } spent)
+            {
+                cost.Total += spent;
+                cost.Budget.Record(spent);
+            }
+
+            if (ExtractedOfferParser.Parse(response.Text, payload).Offer is not { } extracted)
+            {
+                checks.Add(BoardFieldCheck.NotChecked(fromPage, null, ExtractionInvalidReason));
+                continue;
+            }
+
+            checks.Add(new BoardFieldCheck(
+                fromPage, null, null, Mark(extracted.SalaryRanges.Count), Mark(extracted.ContractTypes.Count), Mark(extracted.RequiredSkills.Count)));
+        }
+
+        var pages = !fromPage ? OfferPagesStatus.NotUsed
+            : checks.Any(c => c.PageReason is null) ? OfferPagesStatus.Working
+            : checks.Count > 0 ? OfferPagesStatus.NotWorking
+            : OfferPagesStatus.NotUsed;
+        return (checks, pages);
+    }
+
+    private static FieldMark Mark(int count) => count > 0 ? FieldMark.Found : FieldMark.NotFound;
+
+    /// <summary>The extraction payload of a read page: the listing's url and title with the page as content, no listing HTML.</summary>
+    private static string? PagePayload(string listingPayload, string content)
+    {
+        try
+        {
+            if (JsonNode.Parse(listingPayload) is not JsonObject listing)
+            {
+                return null;
+            }
+
+            var payload = new JsonObject
+            {
+                ["url"] = listing["url"]?.DeepClone(),
+                ["title"] = listing["title"]?.DeepClone(),
+                ["content"] = content,
+            };
+            return payload.ToJsonString();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private async Task<string?> DecideAsync(
@@ -289,7 +498,7 @@ public sealed class BoardTestRead
         matches.TryGetValue(criterionId, out var match) ? match : Match.Unknown;
 
     /// <summary>Samples from the offers every kept option's read returned, or from the read without options when none is kept.</summary>
-    private static List<BoardTestSample> Samples(ReadResult baseRead, IReadOnlyList<ReadResult> keptReads)
+    private static List<(SourceOffer Offer, BoardTestSample Sample)> Samples(ReadResult baseRead, IReadOnlyList<ReadResult> keptReads)
     {
         IEnumerable<SourceOffer> offers = keptReads.Count == 0 ? baseRead.Offers : keptReads[0].Offers;
         foreach (var other in keptReads.Skip(1))
@@ -298,7 +507,16 @@ public sealed class BoardTestRead
             offers = offers.Where(o => ids.Contains(o.ExternalId));
         }
 
-        return offers.Select(Sample).OfType<BoardTestSample>().Take(MaxSamples).ToList();
+        var samples = new List<(SourceOffer Offer, BoardTestSample Sample)>();
+        foreach (var offer in offers)
+        {
+            if (samples.Count < MaxSamples && Sample(offer) is { } sample)
+            {
+                samples.Add((offer, sample));
+            }
+        }
+
+        return samples;
     }
 
     private static BoardTestSample? Sample(SourceOffer offer)

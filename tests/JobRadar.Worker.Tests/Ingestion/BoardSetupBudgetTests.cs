@@ -197,7 +197,14 @@ public sealed class BoardSetupBudgetTests
         new(client, new EmbeddedOnlyPrompts(), UserAgent, _ => new OnePageFetcher(host));
 
     private static BoardTestRead TestRead(ICriteriaJudge judge, ILogger<PublicSourceFetcher>? logger = null) =>
-        new(judge, new StrictHostResolver().Map(BoardHost, BoardAddress), TimeProvider.System, logger, new RecordingConnector());
+        new(
+            judge,
+            new ScriptedChatClient().Respond(_ => ScriptedAnswer.Throw(new LlmNotConfiguredException("Llm:Models:Extraction", "is not set"))),
+            new EmbeddedOnlyPrompts(),
+            new StrictHostResolver().Map(BoardHost, BoardAddress),
+            TimeProvider.System,
+            logger,
+            new RecordingConnector());
 
     private static OfferSourceSettings Settings() => new("board", "Board", "JobRadarTest/1.0", 60_000, TimeSpan.FromDays(1), null);
 

@@ -88,4 +88,29 @@
   <data name="FilterNameHint" xml:space="preserve"><value>Wzięta z nazwy źródła. Możesz ją zmienić.</value></data>
   <data name="PickedNote" xml:space="preserve"><value>Już sprawdzony, nie trzeba sprawdzać ponownie. Przy zapisie to źródło dodaje do swojej kopii pola wyszukiwania swojego portalu; sam zapisany filtr się nie zmienia.</value></data>
   <data name="PickedNoteEditing" xml:space="preserve"><value>Ten sam filtr i portal: kryteria źródła i historia pobrań zostają. Inny filtr albo portal zeruje historię pobrań.</value></data>
+  <data name="OfferPages" xml:space="preserve"><value>Strony ofert</value></data>
+  <data name="OfferPagesWorking" xml:space="preserve"><value>Działają</value></data>
+  <data name="OfferPagesRead" xml:space="preserve"><value>Odczytano &lt;strong&gt;{0}&lt;/strong&gt; z {1} otwartych stron</value></data>
+  <data name="OfferPagesNotUsed" xml:space="preserve"><value>Nieużywane</value></data>
+  <data name="OfferPagesNotUsedNote" xml:space="preserve"><value>Lista portalu zawiera pełną treść ofert</value></data>
+  <data name="OfferPagesBrokenTitle" xml:space="preserve"><value>Nie udało się odczytać żadnej przykładowej strony oferty</value></data>
+  <data name="OfferPagesBrokenText" xml:space="preserve"><value>Część planu dotycząca stron ofert nie działa, więc oferty z tego portalu miałyby tylko skrót z listy. Skonfiguruj portal ponownie albo zapisz go, wiedząc, że może brakować wynagrodzenia i wymagań.</value></data>
+  <data name="FromOfferPage" xml:space="preserve"><value>Ze strony oferty</value></data>
+  <data name="FromListing" xml:space="preserve"><value>Z listy ofert</value></data>
+  <data name="FromPageNotRead" xml:space="preserve"><value>Strona oferty nieodczytana</value></data>
+  <data name="MarksLabel" xml:space="preserve"><value>Pola znalezione w tej ofercie</value></data>
+  <data name="MarkPay" xml:space="preserve"><value>Wynagrodzenie</value></data>
+  <data name="MarkContractType" xml:space="preserve"><value>Rodzaj umowy</value></data>
+  <data name="MarkRequirements" xml:space="preserve"><value>Wymagania</value></data>
+  <data name="MarkFound" xml:space="preserve"><value>Znalezione</value></data>
+  <data name="MarkNotFound" xml:space="preserve"><value>Nieznalezione</value></data>
+  <data name="MarkNotChecked" xml:space="preserve"><value>Niesprawdzone</value></data>
+  <data name="ReasonFetchFailed" xml:space="preserve"><value>Serwer portalu nie zwrócił strony.</value></data>
+  <data name="ReasonHostNotAllowed" xml:space="preserve"><value>Strona oferty jest w innej witrynie, więc radar jej nie otworzył.</value></data>
+  <data name="ReasonNotFoundOnPage" xml:space="preserve"><value>Strona się otworzyła, ale treści oferty nie było tam, gdzie zakładał plan.</value></data>
+  <data name="ReasonCostLimit" xml:space="preserve"><value>Limit kosztu konfiguracji został osiągnięty, więc radar przestał sprawdzać.</value></data>
+  <data name="ReasonExtractionUnavailable" xml:space="preserve"><value>Odczyt pól nie jest jeszcze skonfigurowany w tej aplikacji.</value></data>
+  <data name="ReasonExtractionFailed" xml:space="preserve"><value>Odczyt pól nie udał się tym razem.</value></data>
+  <data name="ReasonExtractionInvalid" xml:space="preserve"><value>Pola odczytane z tej oferty nie przeszły walidacji.</value></data>
+  <data name="CapNote" xml:space="preserve"><value>Odczyt próbny sprawdza pola tylko w pierwszych &lt;strong&gt;{0}&lt;/strong&gt; ofertach, żeby konfiguracja była tania.</value></data>
 </root>
