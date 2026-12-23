@@ -1,4 +1,7 @@
 using System.Collections.Concurrent;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Criteria;
 using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
@@ -10,11 +13,12 @@ namespace JobRadar.Worker.Tests.Ingestion;
 /// answers per query parameter; the fake judge reads markers such as <c>c1=meets</c> or <c>c1=fails</c> in the payload
 /// (no marker: unclear; <c>judge=fail</c>: a failed call).
 /// </summary>
-public sealed class BoardTestReadTests
+public sealed partial class BoardTestReadTests
 {
     private const string BoardHost = "board.jobs.test";
     private const string BoardAddress = "93.184.216.34";
     private const decimal CallCost = 0.0125m;
+    private const decimal ExtractionCost = 0.0025m;
 
     private static readonly SourceCriteria Criteria = new([
         new SourceCriterion("c1", SourceCriterionKind.Skill, ".NET"),
@@ -146,16 +150,19 @@ public sealed class BoardTestReadTests
     }
 
     [Fact]
-    public async Task TheCostSpentIsTheSumOfTheReportedCostOfEveryJudgeCall()
+    public async Task TheCostSpentIsTheSumOfTheReportedCostOfEveryJudgeAndExtractionCall()
     {
         var offers = new Dictionary<string, string>(Offers) { ["o5"] = "c2=meets" };
         await using var board = Board(new() { ["skill"] = ["o1", "o2"], ["remote"] = ["o1", "o3", "o5"] }, offers);
         var judge = new FakeJudge();
 
-        var result = await Run(board, judge, Option("skill", "c1"), Option("remote", "c2"));
+        var extraction = Extraction();
+
+        var result = await Run(board, judge, extraction, detail: false, null, Option("skill", "c1"), Option("remote", "c2"));
 
         Assert.NotEmpty(judge.Calls);
-        Assert.Equal(judge.Calls.Count * CallCost, result.CostSpent);
+        Assert.NotEmpty(extraction.Calls);
+        Assert.Equal((judge.Calls.Count * CallCost) + (extraction.Calls.Count * ExtractionCost), result.CostSpent);
         Assert.True(judge.Calls.Count <= offers.Count + (5 * 2));
     }
 
@@ -246,6 +253,202 @@ public sealed class BoardTestReadTests
         AssertDropped(result, "skill", "c1", BoardTestRead.UndeterminedReason);
     }
 
+    [Fact]
+    public async Task ASnippetOnlyListingWithADetailPartGetsPayContractAndRequirementsFoundFromTheOfferPages()
+    {
+        await using var board = DetailBoard(ids: 5, page: _ => ServedResponse.Ok(PageJson("pay=yes contract=yes skills=yes")));
+
+        var result = await Run(board, new FakeJudge(), Extraction(), detail: true, null);
+
+        Assert.Equal(BoardTestReadStatus.Read, result.Status);
+        Assert.Equal(OfferPagesStatus.Working, result.OfferPages);
+        Assert.Equal(5, result.Samples.Count);
+        Assert.Equal(BoardTestRead.OfferPageCap, result.FieldChecks.Count);
+        Assert.All(result.FieldChecks, check =>
+        {
+            Assert.True(check.FromPage);
+            Assert.Null(check.PageReason);
+            Assert.Null(check.NotCheckedReason);
+            Assert.Equal((FieldMark.Found, FieldMark.Found, FieldMark.Found), (check.Pay, check.ContractType, check.Requirements));
+        });
+    }
+
+    [Fact]
+    public async Task OfferPagesWithoutPayGetPayMarkedNotFoundWhileContractAndRequirementsAreFound()
+    {
+        await using var board = DetailBoard(ids: 3, page: _ => ServedResponse.Ok(PageJson("contract=yes skills=yes")));
+
+        var result = await Run(board, new FakeJudge(), Extraction(), detail: true, null);
+
+        Assert.Equal(3, result.FieldChecks.Count);
+        Assert.All(result.FieldChecks, check =>
+            Assert.Equal((FieldMark.NotFound, FieldMark.Found, FieldMark.Found), (check.Pay, check.ContractType, check.Requirements)));
+    }
+
+    [Fact]
+    public async Task ABoardWithMoreOffersThanTheCapGetsAtMostOfferPageCapPageRequestsAndExtractionCalls()
+    {
+        await using var board = DetailBoard(ids: 8, page: _ => ServedResponse.Ok(PageJson("pay=yes contract=yes skills=yes")));
+        var extraction = Extraction();
+
+        await Run(board, new FakeJudge(), extraction, detail: true, null);
+
+        Assert.Equal(BoardTestRead.OfferPageCap, board.Requests.Count(r => r.Path.StartsWith("/o/", StringComparison.Ordinal)));
+        Assert.Equal(BoardTestRead.OfferPageCap, extraction.Calls.Count);
+    }
+
+    [Fact]
+    public async Task OnceTheSetupCostLimitIsReachedNoExtractionCallIsMadeAndTheSamplesAreNotCheckedForCostLimit()
+    {
+        // One option for c1 makes the base read judged (3 calls of 0.0125); a 0.03 USD cap is passed by the third.
+        await using var server = new LoopbackHttpServer(request => request.Path.StartsWith("/o/", StringComparison.Ordinal)
+            ? ServedResponse.Ok(PageJson("pay=yes contract=yes skills=yes"))
+            : ServedResponse.Ok(QueryValue(request.Target, "page") == "1" && QueryValue(request.Target, "skill") is null
+                ? Items([("o1", "c1=meets"), ("o2", "c1=meets"), ("o3", "c1=meets")])
+                : Items([])));
+        var extraction = Extraction();
+        var budget = BoardSetupBudget.Create(new LlmOptions
+        {
+            Limits = new LlmLimitsOptions { BoardSetup = new LlmBoardSetupLimitsOptions { MaxCalls = "1000", MaxUsd = "0.03" } },
+        });
+        var judge = new FakeJudge();
+
+        var result = await Run(server, judge, extraction, detail: true, budget, Option("skill", "c1"));
+
+        Assert.Equal(BoardTestReadStatus.Read, result.Status);
+        Assert.Empty(extraction.Calls);
+        Assert.Equal(3, result.FieldChecks.Count);
+        Assert.All(result.FieldChecks, check =>
+        {
+            Assert.Equal(BoardTestRead.CostLimitReason, check.NotCheckedReason);
+            Assert.Equal((FieldMark.NotChecked, FieldMark.NotChecked, FieldMark.NotChecked), (check.Pay, check.ContractType, check.Requirements));
+        });
+        Assert.Equal(judge.Calls.Count * CallCost, result.CostSpent);
+    }
+
+    [Fact]
+    public async Task WhenEverySamplePageFailsTheOfferPagesAreNotWorkingEachSampleHasItsCodeAndNoExtractionIsMade()
+    {
+        await using var board = DetailBoard(ids: 3, page: target => target.EndsWith("o1", StringComparison.Ordinal)
+            ? new ServedResponse(500)
+            : ServedResponse.Ok("{\"other\":\"nothing here\"}"));
+        var extraction = Extraction();
+
+        var result = await Run(board, new FakeJudge(), extraction, detail: true, null);
+
+        Assert.Equal(BoardTestReadStatus.Read, result.Status);
+        Assert.Equal(OfferPagesStatus.NotWorking, result.OfferPages);
+        Assert.Equal(
+            [BoardOfferPageReader.FetchFailedReason, BoardOfferPageReader.NotFoundOnPageReason, BoardOfferPageReader.NotFoundOnPageReason],
+            result.FieldChecks.Select(c => c.PageReason));
+        Assert.All(result.FieldChecks, check => Assert.Equal(FieldMark.NotChecked, check.Pay));
+        Assert.Empty(extraction.Calls);
+    }
+
+    [Fact]
+    public async Task AnOfferPageOffTheBoardHostIsReportedAsHostNotAllowedWithoutBeingFetched()
+    {
+        await using var board = new LoopbackHttpServer(request => request.Path.StartsWith("/o/", StringComparison.Ordinal)
+            ? ServedResponse.Ok(PageJson("pay=yes"))
+            : ServedResponse.Ok(QueryValue(request.Target, "page") == "1"
+                ? """{"items":[{"id":"o1","url":"http://elsewhere.test/o/o1","title":"Offer o1","content":"snippet"}]}"""
+                : Items([])));
+        var plan = new ReadPlan(
+            ReadMethod.JsonApi, BoardHost, $"http://{BoardHost}:{board.Port}/api?page={{page}}", new ReadPaging(1, 1, 5),
+            new ItemLocators("$.items", "$.id", "$.url", "$.title", "$.content"), [],
+            new DetailPart("$.url", null, new ContentLocator(ContentLocatorKind.JsonPath, "$.description")));
+        var settings = new OfferSourceSettings("board", "Board", "JobRadarTest/1.0", 60_000, TimeSpan.FromDays(1), null);
+        var extraction = Extraction();
+
+        var result = await TestRead(new FakeJudge(), new StrictHostResolver().Map(BoardHost, BoardAddress), extraction)
+            .RunAsync(settings, plan, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        Assert.Equal(OfferPagesStatus.NotWorking, result.OfferPages);
+        Assert.Equal(BoardOfferPageReader.HostNotAllowedReason, Assert.Single(result.FieldChecks).PageReason);
+        Assert.DoesNotContain(board.Requests, r => r.Path.StartsWith("/o/", StringComparison.Ordinal));
+        Assert.Empty(extraction.Calls);
+    }
+
+    [Fact]
+    public async Task APlanWithoutADetailPartChecksTheFieldsOnTheListingContentAndOpensNoOfferPage()
+    {
+        var offers = Enumerable.Range(1, 5).ToDictionary(i => $"x{i}", _ => "pay=yes contract=yes skills=yes", StringComparer.Ordinal);
+        await using var board = Board([], offers);
+        var extraction = Extraction();
+
+        var result = await Run(board, new FakeJudge(), extraction, detail: false, null);
+
+        Assert.Equal(OfferPagesStatus.NotUsed, result.OfferPages);
+        Assert.DoesNotContain(board.Requests, r => r.Path.StartsWith("/o/", StringComparison.Ordinal));
+        Assert.Equal(3, extraction.Calls.Count);
+        Assert.Equal(3, result.FieldChecks.Count);
+        Assert.All(result.FieldChecks, check =>
+        {
+            Assert.False(check.FromPage);
+            Assert.Equal((FieldMark.Found, FieldMark.Found, FieldMark.Found), (check.Pay, check.ContractType, check.Requirements));
+        });
+    }
+
+    [Fact]
+    public async Task AnExtractionStepWithoutAModelLeavesTheTestReadIntactAndMarksTheSamplesExtractionUnavailable()
+    {
+        await using var board = Board(new() { ["skill"] = ["o1", "o2"] });
+        var extraction = new ScriptedChatClient().Respond(_ =>
+            ScriptedAnswer.Throw(new LlmNotConfiguredException(LlmOptions.StepModelSetting(LlmSteps.Extraction), "is blank")));
+
+        var result = await Run(board, new FakeJudge(), extraction, detail: false, null, Option("skill", "c1"));
+
+        Assert.Equal(BoardTestReadStatus.Read, result.Status);
+        Assert.Equal(["c1"], result.AppliedCriteria);
+        Assert.Empty(result.DroppedOptions);
+        Assert.Equal(2, result.Samples.Count);
+        Assert.All(result.FieldChecks, check => Assert.Equal(BoardTestRead.ExtractionUnavailableReason, check.NotCheckedReason));
+        Assert.Equal(2, result.FieldChecks.Count);
+    }
+
+    [Fact]
+    public async Task AFailedExtractionCallLeavesTheTestReadIntactAndMarksTheSamplesExtractionFailed()
+    {
+        await using var board = Board(new() { ["skill"] = ["o1", "o2"] });
+        var extraction = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Throw(new LlmRequestFailedException(502, "http")));
+
+        var result = await Run(board, new FakeJudge(), extraction, detail: false, null, Option("skill", "c1"));
+
+        Assert.Equal(BoardTestReadStatus.Read, result.Status);
+        Assert.Equal(["c1"], result.AppliedCriteria);
+        Assert.Empty(result.DroppedOptions);
+        Assert.Equal(2, result.FieldChecks.Count);
+        Assert.All(result.FieldChecks, check =>
+        {
+            Assert.Equal(BoardTestRead.ExtractionFailedReason, check.NotCheckedReason);
+            Assert.Equal(FieldMark.NotChecked, check.Requirements);
+        });
+    }
+
+    [Fact]
+    public async Task ABoardWithNoOffersOpensNoOfferPageMakesNoExtractionCallAndHasNoFieldChecks()
+    {
+        await using var server = new LoopbackHttpServer(_ => ServedResponse.Ok(Items([])));
+        var extraction = Extraction();
+
+        var result = await Run(server, new FakeJudge(), extraction, detail: true, null);
+
+        Assert.Equal(BoardTestReadStatus.NoOffers, result.Status);
+        Assert.DoesNotContain(server.Requests, r => r.Path.StartsWith("/o/", StringComparison.Ordinal));
+        Assert.Empty(extraction.Calls);
+        Assert.Empty(result.FieldChecks);
+    }
+
+    /// <summary>A board whose listing has <paramref name="ids"/> snippet-only offers and whose <c>/o/{id}</c> pages answer <paramref name="page"/>.</summary>
+    private static LoopbackHttpServer DetailBoard(int ids, Func<string, ServedResponse> page) => new(request =>
+        request.Path.StartsWith("/o/", StringComparison.Ordinal)
+            ? page(request.Path)
+            : ServedResponse.Ok(QueryValue(request.Target, "page") == "1"
+                ? Items(Enumerable.Range(1, ids).Select(i => ($"o{i}", "snippet")))
+                : Items([])));
+
+    private static string PageJson(string markers) => $$"""{"description":"Full offer text {{markers}}"}""";
+
     private static string HtmlPage(IEnumerable<(string Id, string Content)> items, string? next) =>
         "<html><body><ul>" + string.Concat(items.Select(i =>
             $"<li class=\"offer\"><a class=\"go\" href=\"/o/{i.Id}\">go</a><h3>Offer {i.Id}</h3><p class=\"lead\">{i.Content}</p></li>"))
@@ -254,7 +457,7 @@ public sealed class BoardTestReadTests
     private static async Task<BoardTestReadResult> RunHtml(LoopbackHttpServer server, ListingSelectors listing, params PlanSearchOption[] options)
     {
         var resolver = new StrictHostResolver().Map(BoardHost, BoardAddress);
-        var testRead = new BoardTestRead(new FakeJudge(), resolver, TimeProvider.System, connector: new RecordingConnector());
+        var testRead = TestRead(new FakeJudge(), resolver, Extraction());
         var plan = new ReadPlan(
             ReadMethod.HtmlListing, BoardHost, $"http://{BoardHost}:{server.Port}/jobs", new ReadPaging(1, 1, 5),
             null, options, null, listing);
@@ -301,20 +504,64 @@ public sealed class BoardTestReadTests
         "{\"items\":[" + string.Join(',', items.Select(i =>
             $$"""{"id":"{{i.Id}}","url":"http://{{BoardHost}}/o/{{i.Id}}","title":"Offer {{i.Id}}","content":"{{i.Content}}"}""")) + "]}";
 
-    private static async Task<BoardTestReadResult> Run(LoopbackHttpServer server, FakeJudge judge, params PlanSearchOption[] options)
+    private static Task<BoardTestReadResult> Run(LoopbackHttpServer server, FakeJudge judge, params PlanSearchOption[] options) =>
+        Run(server, judge, Extraction(), detail: false, null, options);
+
+    private static async Task<BoardTestReadResult> Run(
+        LoopbackHttpServer server, FakeJudge judge, ScriptedChatClient extraction, bool detail, BoardSetupBudget? budget, params PlanSearchOption[] options)
     {
         var resolver = new StrictHostResolver().Map(BoardHost, BoardAddress);
-        var testRead = new BoardTestRead(judge, resolver, TimeProvider.System, connector: new RecordingConnector());
+        var testRead = TestRead(judge, resolver, extraction);
         var plan = new ReadPlan(
             ReadMethod.JsonApi, BoardHost, $"http://{BoardHost}:{server.Port}/api?page={{page}}", new ReadPaging(1, 1, 5),
-            new ItemLocators("$.items", "$.id", "$.url", "$.title", "$.content"), options, null);
+            new ItemLocators("$.items", "$.id", "$.url", "$.title", "$.content"), options,
+            detail ? new DetailPart(null, $"http://{BoardHost}:{server.Port}/o/{{id}}", new ContentLocator(ContentLocatorKind.JsonPath, "$.description")) : null);
         var settings = new OfferSourceSettings("board", "Board", "JobRadarTest/1.0", 60_000, TimeSpan.FromDays(1), null);
-        return await testRead.RunAsync(settings, plan, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+        return await testRead.RunAsync(settings, plan, Criteria, budget ?? BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
     }
+
+    private static BoardTestRead TestRead(FakeJudge judge, StrictHostResolver resolver, ScriptedChatClient extraction) =>
+        new(judge, extraction, new EmbeddedOnlyPrompts(), resolver, TimeProvider.System, connector: new RecordingConnector());
+
+    /// <summary>
+    /// A fake extraction client: a schema-valid answer for the payload's url, with salary ranges, contract types and
+    /// required skills only when the payload carries <c>pay=yes</c>, <c>contract=yes</c> and <c>skills=yes</c>.
+    /// Reports <see cref="ExtractionCost"/> per call.
+    /// </summary>
+    private static ScriptedChatClient Extraction() => new ScriptedChatClient().Respond(user =>
+    {
+        var url = PayloadUrl().Match(user).Groups[1].Value;
+        var answer = new JsonObject
+        {
+            ["title"] = "Offer",
+            ["company"] = null,
+            ["seniority"] = null,
+            ["contractTypes"] = user.Contains("contract=yes", StringComparison.Ordinal) ? new JsonArray("B2B") : new JsonArray(),
+            ["salaryRanges"] = user.Contains("pay=yes", StringComparison.Ordinal)
+                ? new JsonArray(new JsonObject { ["contractType"] = "B2B", ["min"] = 150, ["max"] = 200, ["currency"] = "PLN", ["period"] = "hour" })
+                : new JsonArray(),
+            ["workMode"] = null,
+            ["locations"] = new JsonArray(),
+            ["requiredSkills"] = user.Contains("skills=yes", StringComparison.Ordinal) ? new JsonArray("C#") : new JsonArray(),
+            ["niceToHaveSkills"] = new JsonArray(),
+            ["postedDate"] = null,
+            ["url"] = url,
+        };
+        return ScriptedAnswer.Reply(answer.ToJsonString(), (double)ExtractionCost);
+    });
+
+    [GeneratedRegex("\"url\":\"([^\"]+)\"")]
+    private static partial Regex PayloadUrl();
 
     private static string? QueryValue(string target, string name) => target.Split('?', 2) is [_, var query]
         ? query.Split('&').Select(pair => pair.Split('=', 2)).Where(pair => pair[0] == name).Select(pair => pair[1]).FirstOrDefault()
         : null;
+
+    private sealed class EmbeddedOnlyPrompts : IPromptProvider
+    {
+        public Task<PromptResolution> GetAsync(string name, CancellationToken cancellationToken) =>
+            Task.FromResult(PromptResolution.Embedded(name, EmbeddedPrompts.Text(name)));
+    }
 
     /// <summary>Answers by payload marker, reports <see cref="CallCost"/> per successful call and records every call.</summary>
     private sealed class FakeJudge : ICriteriaJudge

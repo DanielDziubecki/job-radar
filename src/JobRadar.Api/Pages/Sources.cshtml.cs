@@ -435,7 +435,11 @@ public sealed partial class SourcesModel(
         }
 
         Preview = new PendingBoardSetup(
-            Editing?.Id, address, filter, criteria, verifiedPlan, testRead.Samples, testRead.AppliedCriteria, testRead.JudgedAfterReading, outcome.Warnings);
+            Editing?.Id, address, filter, criteria, verifiedPlan, testRead.Samples, testRead.AppliedCriteria, testRead.JudgedAfterReading, outcome.Warnings)
+        {
+            FieldChecks = testRead.FieldChecks,
+            OfferPages = testRead.OfferPages,
+        };
         PendingSetup = pendingSetups.Add(Preview);
         Address = address;
         LogBoardChecked(logger, address.Length, filter.Length, criteria.Criteria.Count, testRead.Samples.Count, testRead.AppliedCriteria.Count, outcome.Warnings.Count);
