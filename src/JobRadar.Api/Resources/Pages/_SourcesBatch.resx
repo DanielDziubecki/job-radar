@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Title" xml:space="preserve"><value>Add several boards</value></data>
+  <data name="UpTo" xml:space="preserve"><value>Up to {0} at once</value></data>
+  <data name="NothingStarted" xml:space="preserve"><value>Nothing started</value></data>
+  <data name="Intro" xml:space="preserve"><value>Paste job board addresses, one per line. Each board is set up on its own and saved as its own source when it works; you see how each one went right here.</value></data>
+  <data name="AddressesLabel" xml:space="preserve"><value>Board addresses</value></data>
+  <data name="AddressesHint" xml:space="preserve"><value>One address per line. Blank lines are skipped.</value></data>
+  <data name="AtMost" xml:space="preserve"><value>At most</value></data>
+  <data name="FilterChoice" xml:space="preserve"><value>Filter for all of them</value></data>
+  <data name="SavedFilters" xml:space="preserve"><value>Saved filters · {0}</value></data>
+  <data name="UsedBy" xml:space="preserve"><value>Used by</value></data>
+  <data name="NotUsed" xml:space="preserve"><value>Not used by any source</value></data>
+  <data name="FilterCriteria" xml:space="preserve"><value>Criteria of this filter</value></data>
+  <data name="NoFilterChoice" xml:space="preserve"><value>No filter</value></data>
+  <data name="NoFilterHint" xml:space="preserve"><value>Read each whole board.</value></data>
+  <data name="Enabled" xml:space="preserve"><value>Enabled</value></data>
+  <data name="EnabledHint" xml:space="preserve"><value>The daily run reads only enabled sources.</value></data>
+  <data name="Foot" xml:space="preserve"><value>Each board is set up and saved on its own</value></data>
+  <data name="Submit" xml:space="preserve"><value>Set up these boards</value></data>
+</root>
