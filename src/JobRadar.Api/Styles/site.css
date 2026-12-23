@@ -2464,6 +2464,163 @@ h1.offer-title { font-size: var(--font-size-title); overflow-wrap: anywhere; }
   .offer-sub .marks { flex-basis: 100%; }
 }
 
+/* /sources (#266): a job board added by its address, its test-read preview, refusal and "Work it out again". */
+
+/* The address is a URL, so it is set in mono: a setting, not prose */
+.input-address { font-family: var(--font-mono); font-size: var(--font-size-small); }
+
+/* No JavaScript needed: the Address row shows only while the Board radio is checked, and a new board has no
+   direct "Add source" (it is saved from its preview only). Server-rendered Board states may also render these directly. */
+.address-row, .count-board { display: none; }
+.source-form:has(input[name="Website"][value="Board"]:checked) .address-row { display: block; }
+.source-form:has(input[name="Website"][value="Board"]:checked) .count-board { display: inline; }
+.source-form:has(input[name="Website"][value="Board"]:checked) .btn-add,
+.source-form:has(input[name="Website"][value="Board"]:checked) .count-site { display: none; }
+
+/* The board's test read: the same accent-edged well as the filter reading, with a "listing" of real offers inside */
+.preview {
+  margin-top: var(--space-lg);
+  padding: var(--space-lg);
+  border-radius: var(--radius-md);
+  border: var(--space-hair) solid var(--color-accent);
+  background: var(--color-field);
+}
+.preview-sub { margin: var(--space-xs) 0 0; font-family: var(--font-mono); font-size: var(--font-size-meta); color: var(--color-muted); overflow-wrap: anywhere; }
+.preview-sub strong { color: var(--color-ink); font-weight: var(--font-weight-medium); }
+
+.part-label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin: var(--space-lg) 0 var(--space-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  font-weight: var(--font-weight-regular);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+.part-label svg { flex: none; width: var(--space-md); height: var(--space-md); }
+.part-label::after { content: ""; flex: 1; height: var(--space-hair); background: var(--color-line); }
+
+/* Sample offers: numbered like radar blips, the title as the board shows it, its address in mono below */
+.samples { margin: 0; padding: 0; list-style: none; counter-reset: blip; }
+.samples li {
+  display: grid;
+  grid-template-columns: var(--space-xl) minmax(0, 1fr);
+  gap: 0 var(--space-md);
+  padding: var(--space-sm) 0;
+  border-top: var(--space-hair) solid var(--color-line);
+  counter-increment: blip;
+}
+.samples li:first-child { border-top: 0; }
+.samples li::before {
+  content: counter(blip, decimal-leading-zero);
+  grid-row: 1 / span 2;
+  padding-top: var(--space-xs);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  color: var(--color-accent);
+}
+.sample-title { font-family: var(--font-serif); font-size: var(--font-size-body); line-height: var(--line-height-body); color: var(--color-ink); overflow-wrap: anywhere; }
+.sample-untitled { font-family: var(--font-sans); font-style: italic; color: var(--color-muted); }
+.sample-url { font-family: var(--font-mono); font-size: var(--font-size-meta); color: var(--color-ink-soft); text-decoration: none; overflow-wrap: anywhere; }
+.sample-url:hover { color: var(--color-accent-strong); text-decoration: underline; }
+
+/* The filter split in two: what the board narrows itself, and what the radar judges per offer after reading */
+.split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-md); margin-top: var(--space-lg); }
+.side { padding: var(--space-md); border-radius: var(--radius-sm); border: var(--space-hair) solid var(--color-line); background: var(--color-surface); }
+.side-title { display: flex; align-items: center; gap: var(--space-sm); margin: 0; font-family: var(--font-mono); font-size: var(--font-size-meta); font-weight: var(--font-weight-regular); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-ink); }
+.side-title svg { flex: none; width: var(--space-md); height: var(--space-md); }
+.side-title strong { margin-left: auto; font-weight: var(--font-weight-medium); }
+.side-applied { border-color: var(--color-accent-soft); }
+.side-applied .side-title svg { color: var(--color-accent); }
+.side-judged .side-title svg { color: var(--color-muted); }
+.side p.side-hint { margin: var(--space-xs) 0 0; font-size: var(--font-size-small); color: var(--color-muted); }
+.side ul { margin: var(--space-sm) 0 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-sm); }
+.side li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-hair) var(--space-sm);
+  border-radius: var(--radius-pill);
+  border: var(--space-hair) solid var(--color-line-strong);
+  font-size: var(--font-size-small);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+.side-applied li { border-color: var(--color-accent); background: var(--color-accent-soft); }
+.side-applied li::before { content: ""; flex: none; width: var(--space-xs); height: var(--space-xs); border-radius: var(--radius-pill); background: var(--color-accent); }
+.side-judged li { border-style: dashed; }
+.side-none { margin: var(--space-sm) 0 0; font-size: var(--font-size-small); color: var(--color-muted); }
+
+/* robots.txt disallows the path: loud, but it does not block Confirm */
+.robots {
+  display: flex;
+  gap: var(--space-md);
+  align-items: flex-start;
+  margin-top: var(--space-lg);
+  padding: var(--space-md);
+  border-radius: var(--radius-sm);
+  border: var(--space-hair) solid var(--color-stop);
+  background: var(--color-stop-soft);
+}
+.robots svg { flex: none; width: var(--space-lg); height: var(--space-lg); color: var(--color-stop); }
+.robots-title { display: block; font-weight: var(--font-weight-medium); color: var(--color-ink); }
+.panel .robots p { margin: var(--space-xs) 0 0; font-size: var(--font-size-small); color: var(--color-ink-soft); }
+.robots code { padding: 0 var(--space-xs); border-radius: var(--radius-sm); background: var(--color-paper); font-family: var(--font-mono); font-size: var(--font-size-meta); color: var(--color-ink); }
+
+/* The owner's duty, always shown before Confirm: quiet, set off by a rule, never a modal */
+.terms {
+  display: flex;
+  gap: var(--space-sm);
+  align-items: flex-start;
+  margin-top: var(--space-lg);
+  padding-left: var(--space-md);
+  border-left: var(--space-xs) solid var(--color-accent);
+}
+.terms svg { flex: none; width: var(--space-md); height: var(--space-md); margin-top: var(--space-xs); color: var(--color-accent); }
+.panel .terms p { font-size: var(--font-size-small); color: var(--color-ink-soft); }
+.terms strong { color: var(--color-ink); font-weight: var(--font-weight-medium); }
+
+/* A refusal: one plain sentence per code, the code itself small and secondary */
+.refusal {
+  margin-top: var(--space-lg);
+  padding: var(--space-lg);
+  border-radius: var(--radius-md);
+  border: var(--space-hair) dashed var(--color-stop);
+  background: var(--color-stop-soft);
+}
+.refusal-head { display: flex; align-items: center; gap: var(--space-sm); }
+.refusal-head svg { flex: none; width: var(--space-lg); height: var(--space-lg); color: var(--color-stop); }
+.refusal .reading-title { font-size: var(--font-size-lead); }
+.panel .refusal p { margin: var(--space-sm) 0 0; color: var(--color-ink); }
+.panel .refusal p.hint { color: var(--color-ink-soft); }
+.refusal code { padding: 0 var(--space-xs); border-radius: var(--radius-sm); background: var(--color-paper); font-family: var(--font-mono); font-size: var(--font-size-meta); color: var(--color-ink-soft); }
+
+/* Editing a board: the saved setup in one strip, and the way to redo it */
+.saved-setup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-md);
+  margin-top: var(--space-lg);
+  padding: var(--space-md);
+  border-radius: var(--radius-sm);
+  border: var(--space-hair) solid var(--color-line);
+  background: var(--color-field);
+}
+.saved-setup .fetch-label { font-family: var(--font-mono); font-size: var(--font-size-meta); color: var(--color-accent-strong); }
+.panel .saved-setup p { flex: 1 1 100%; font-size: var(--font-size-small); color: var(--color-ink-soft); }
+.btn-redo svg { color: var(--color-accent); }
+
+@media (max-width: 720px) {
+  .preview, .refusal { padding: var(--space-md); }
+  .samples li { grid-template-columns: var(--space-lg) minmax(0, 1fr); gap: 0 var(--space-sm); }
+  .split { grid-template-columns: minmax(0, 1fr); }
+  .saved-setup .btn { width: 100%; justify-content: center; }
+}
+
 /* /filters (#292): saved filters, the sources that use each, rename and remove. Reuses the /sources board head, quote,
    chips and link buttons; the rest is scoped to .filters-page because /profile has its own .filters form. */
 .filters-page .board { margin-top: var(--space-xxl); }

@@ -28,7 +28,7 @@
   <data name="NoticeFailed" xml:space="preserve"><value>&lt;strong&gt;The filter could not be checked.&lt;/strong&gt; Nothing was saved. Your text is still in the form; try again in a moment.</value></data>
   <data name="UsageTitle" xml:space="preserve"><value>How a source works</value></data>
   <data name="UsageWebsiteTerm" xml:space="preserve"><value>Website</value></data>
-  <data name="UsageWebsite" xml:space="preserve"><value>justjoin.it or No Fluff Jobs. The radar uses each board's own search; there is no address to type.</value></data>
+  <data name="UsageWebsite" xml:space="preserve"><value>justjoin.it or No Fluff Jobs, which need no address, or any public job board by its address: the radar works out how to read it and shows a test read before anything is saved.</value></data>
   <data name="UsageFilterTerm" xml:space="preserve"><value>Filter</value></data>
   <data name="UsageFilter" xml:space="preserve"><value>Write it as you would say it. &lt;strong&gt;Check filter&lt;/strong&gt; shows how it was read; edit the sentence and check again until it is right.</value></data>
   <data name="UsageRunNowTerm" xml:space="preserve"><value>Run now</value></data>

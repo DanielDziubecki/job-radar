@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Add a job board · Sources · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="sources.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, home">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Main">
+        <a href="/digests/latest">Latest</a>
+        <a href="/digests">Archive</a>
+        <a href="/profile">Profile</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Material</a>
+        <a href="/sources" aria-current="page">Sources</a>
+        <a href="/ask">Ask</a>
+      </nav>
+      <div class="session">
+        <span class="who" title="Signed in as">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Sign out</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Sources · 1 of 1 enabled</p>
+        <h1>Where the radar <em>looks each morning.</em></h1>
+        <p class="lead">Pick a job board and say in a sentence what you want. The radar reads it back as criteria before anything is saved.</p>
+
+        <section class="board" aria-labelledby="board-title">
+          <h2 class="board-head" id="board-title">Your sources · <strong>1</strong></h2>
+          <ul class="sources">
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 4L2.5 8l3 4M10.5 4l3 4-3 4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>justjoin.it</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Enabled</span>
+              </div>
+              <h3 class="source-name">Remote B2B, from 100 PLN/h</h3>
+              <p class="filter-quote">tylko zdalnie, remote zarobki na b2b od 100zł/h</p>
+              <ul class="chips" aria-label="Confirmed criteria">
+                <li class="chip">Remote only</li>
+                <li class="chip">B2B contract</li>
+                <li class="chip">At least 100 PLN per hour</li>
+              </ul>
+              <p class="fetch fetch-ok">
+                <span class="fetch-label"><span class="dot dot-on" aria-hidden="true"></span>Last fetch</span>
+                <time datetime="2026-12-23T05:01:00Z">23 Dec 2026, 05:01 UTC</time>
+                <span><strong>37</strong> offers read</span>
+              </p>
+              <div class="source-actions">
+                <a class="link-btn" href="/sources?edit=6#editor" aria-label="Edit source: Remote B2B, from 100 PLN/h"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+              </div>
+            </li>
+          </ul>
+        </section>
+
+        <form class="source-form" id="editor" method="post" action="/sources">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <div class="panel">
+            <div class="form-head">
+              <h2 class="form-title">Add a source</h2>
+              <span class="panel-label">Step 1 of 2 · new source</span>
+            </div>
+
+            <fieldset class="kind">
+              <legend>Website</legend>
+              <div class="kind-options">
+                <label><input type="radio" name="Website" value="JustJoinIt" required><span><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 4L2.5 8l3 4M10.5 4l3 4-3 4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>justjoin.it</span></label>
+                <label><input type="radio" name="Website" value="NoFluffJobs" required><span><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 3.5h11L9.5 8.5V13l-3-1.5v-3z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>No Fluff Jobs</span></label>
+                <label><input type="radio" name="Website" value="Board" checked required><span><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M2.5 8h11M8 2.5c1.75 1.6 1.75 9.4 0 11M8 2.5c-1.75 1.6-1.75 9.4 0 11" fill="none" stroke="currentColor" stroke-width="1.25"/></svg>Job board (by address)</span></label>
+              </div>
+            </fieldset>
+
+            <div class="input-row">
+              <label class="input-label" for="name">Name</label>
+              <input class="field input-name" id="name" name="Name" type="text" maxlength="100" required placeholder="e.g. Northwind Careers, platform roles" aria-describedby="name-limit">
+              <div class="input-meta"><span class="count" id="name-limit">Up to 100 characters</span></div>
+            </div>
+
+            <div class="input-row address-row">
+              <label class="input-label" for="address">Board address</label>
+              <input class="field input-address" id="address" name="Address" type="url" inputmode="url" maxlength="2000" required placeholder="https://careers.example.test/jobs" aria-describedby="address-hint">
+              <p class="hint" id="address-hint">The page where the board lists its offers. Public boards only, no sign-in.</p>
+            </div>
+
+            <div class="input-row">
+              <label class="input-label" for="filter">What you want <span class="opt">(optional, Polish or English)</span></label>
+              <textarea class="field input-filter" id="filter" name="Filter" rows="3" maxlength="2000" placeholder="e.g. senior backend, remote, B2B from 20k PLN a month" aria-describedby="filter-hint"></textarea>
+              <div class="check-row">
+                <button class="btn btn-quiet" type="submit" formaction="/sources?handler=Check"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>Set up and test-read</button>
+                <p class="hint" id="filter-hint">The radar works out how to read the board, reads a few offers and shows them. Nothing is saved yet.</p>
+              </div>
+            </div>
+
+            <div class="switches">
+              <div class="switch-row">
+                <div class="switch-text">
+                  <strong id="enabled-label">Enabled</strong>
+                  <span id="enabled-hint">The daily run reads only enabled sources.</span>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" name="Enabled" value="true" checked aria-labelledby="enabled-label" aria-describedby="enabled-hint">
+                  <span class="switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+              <div class="switch-row">
+                <div class="switch-text">
+                  <strong id="runnow-label">Run now</strong>
+                  <span id="runnow-hint">Fetch this source right after saving, without waiting for tomorrow.</span>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" name="RunNow" value="true" aria-labelledby="runnow-label" aria-describedby="runnow-hint">
+                  <span class="switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="editor-foot">
+              <span class="count count-site">New source</span>
+              <span class="count count-board">A board is saved only after its test read</span>
+              <div class="form-actions">
+                <button class="btn btn-primary btn-add" type="submit">Add source</button>
+              </div>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/><line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/><circle class="blip" cx="24" cy="24" r="2.5"/></svg>
+          <span class="panel-label" id="usage-title">How a source works</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Job board (by address)</dt><dd>Any public job board. The radar tries its JSON API first, then an RSS/Atom feed, and reads its listing pages only when it has neither.</dd></div>
+          <div><dt>Test read</dt><dd>Shows a few offers it found and which parts of your sentence the board applies itself. <strong>Confirm and save</strong> keeps exactly that setup.</dd></div>
+          <div><dt>Your check</dt><dd>Before you save, make sure the board's terms and robots.txt allow automated reading and storing its offers.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · private, single owner</div>
+  </footer>
+</body>
+</html>

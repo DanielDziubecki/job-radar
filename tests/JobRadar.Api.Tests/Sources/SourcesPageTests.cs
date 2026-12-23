@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using JobRadar.Api.Sources;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
@@ -42,7 +43,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         var form = EditorForm(page);
         Assert.NotEmpty(Token(form));
         Assert.Contains("<legend>Website</legend>", form, StringComparison.Ordinal);
-        Assert.Equal(["JustJoinIt", "NoFluffJobs"], WebsiteRadios().Matches(form).Select(m => m.Groups["value"].Value));
+        Assert.Equal(["JustJoinIt", "NoFluffJobs", "Board"], WebsiteRadios().Matches(form).Select(m => m.Groups["value"].Value));
         Assert.Contains("name=\"Name\"", form, StringComparison.Ordinal);
         Assert.Matches("<textarea[^>]*name=\"Filter\"", form);
         Assert.Contains("name=\"Enabled\"", form, StringComparison.Ordinal);
@@ -51,7 +52,6 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         Assert.Contains("Check filter</button>", form, StringComparison.Ordinal);
         Assert.DoesNotContain("name=\"Kind\"", form, StringComparison.Ordinal);
         Assert.DoesNotContain("name=\"Url\"", form, StringComparison.Ordinal);
-        Assert.DoesNotContain("Address", form, StringComparison.Ordinal);
         Assert.DoesNotContain("RSS / Atom", form, StringComparison.Ordinal);
         Assert.DoesNotContain("http-equiv=\"refresh\"", page, StringComparison.Ordinal);
     }
@@ -399,8 +399,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [Theory]
     [InlineData("Rss")]
     [InlineData("Fixture")]
-    [InlineData("Board")]
-    public async Task ASaveOrCheckForAWebsiteOtherThanTheTwoBoardsIsRefusedAndCreatesNoRow(string website)
+    public async Task ASaveOrCheckForAWebsiteTheFormDoesNotOfferIsRefusedAndCreatesNoRow(string website)
     {
         var db = await EnglishDatabaseAsync();
         var model = FilterModel();
@@ -418,7 +417,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         {
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var page = await response.Content.ReadAsStringAsync();
-            Assert.Contains("Choose justjoin.it or No Fluff Jobs.", page, StringComparison.Ordinal);
+            Assert.Contains("Choose justjoin.it, No Fluff Jobs or a job board by its address.", page, StringComparison.Ordinal);
         }
 
         Assert.Empty(model.Calls);
@@ -552,7 +551,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [Theory]
     [InlineData("blank_name", "Write a name.")]
     [InlineData("name_too_long", "The name is longer than 100 characters.")]
-    [InlineData("unknown_website", "Choose justjoin.it or No Fluff Jobs.")]
+    [InlineData("unknown_website", "Choose justjoin.it, No Fluff Jobs or a job board by its address.")]
     [InlineData("blank_filter", "Write what you want, or leave the filter empty.")]
     [InlineData("filter_too_long", "The filter is longer than 2,000 characters.")]
     [InlineData("unchecked_filter", "Check this filter and confirm its criteria before saving.")]
@@ -950,7 +949,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
 
     private static WebApplicationFactory<Program> CreateFactory(
         string db, FakeGoogle google, CountingCommandInterceptor? sql = null, OtlpTestReceiver? otlp = null, CollectingLoggerProvider? logs = null,
-        ScriptedChatClient? model = null) =>
+        ScriptedChatClient? model = null, FakeBoardSetup? boardSetup = null) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Production");
@@ -978,6 +977,11 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
                 if (model is not null)
                 {
                     services.AddKeyedSingleton<IChatClient>(LlmSteps.SourceFilter, model);
+                }
+
+                if (boardSetup is not null)
+                {
+                    services.AddSingleton<IBoardSetupService>(boardSetup);
                 }
             });
         });

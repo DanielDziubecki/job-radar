@@ -1,0 +1,383 @@
+using System.Net;
+using System.Text.RegularExpressions;
+using JobRadar.Api.Sources;
+using JobRadar.Api.Tests.Support;
+using JobRadar.Core.Ingestion;
+using JobRadar.Core.Storage;
+
+namespace JobRadar.Api.Tests.Sources;
+
+/// <summary>/sources: a job board added by its address, previewed from its test read and saved only on confirm (#266).</summary>
+public sealed partial class SourcesPageTests
+{
+    private const string BoardAddress = "https://board.example.test/jobs";
+    private const string BoardFilter = "remote B2B from 100 PLN an hour";
+
+    [Fact]
+    public async Task TheWebsiteChoiceOffersAJobBoardByAddressWithAnAddressFieldNextToNameAndFilter()
+    {
+        var db = await EnglishDatabaseAsync();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = await SignInAsync(factory, google);
+
+        using var response = await browser.GetAsync("/sources");
+
+        var form = EditorForm(await response.Content.ReadAsStringAsync());
+        Assert.Equal(["JustJoinIt", "NoFluffJobs", "Board"], WebsiteRadios().Matches(form).Select(m => m.Groups["value"].Value));
+        Assert.Contains("Job board (by address)", form, StringComparison.Ordinal);
+        Assert.Matches("<input[^>]*name=\"Address\"", form);
+        Assert.Contains("justjoin.it", form, StringComparison.Ordinal);
+        Assert.Contains("No Fluff Jobs", form, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ABoardCheckShowsTheSampleOffersBothCriteriaListsAndTheTermsReminderAndSavesNothing()
+    {
+        var db = await EnglishDatabaseAsync();
+        var setup = new FakeBoardSetup();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: FilterModel(), boardSetup: setup);
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional board", BoardAddress, BoardFilter));
+
+        Assert.Equal(HttpStatusCode.OK, check.StatusCode);
+        var form = WebUtility.HtmlDecode(EditorForm(await check.Content.ReadAsStringAsync()));
+        foreach (var title in new[] { "Platform Engineer", "Backend Developer", "Data Engineer" })
+        {
+            Assert.Contains($"<span class=\"sample-title\">{title}</span>", form, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(["Remote only"], Chips(form, "side-applied"));
+        Assert.Equal(["B2B contract", "At least 100 PLN per hour"], Chips(form, "side-judged"));
+        Assert.Contains("check the board's terms and its robots.txt", form, StringComparison.Ordinal);
+        Assert.DoesNotContain("class=\"robots\"", form, StringComparison.Ordinal);
+        Assert.NotEmpty(Hidden(form, "PendingSetup"));
+        Assert.DoesNotContain("name=\"Criteria\"", form, StringComparison.Ordinal);
+        Assert.DoesNotContain("name=\"CheckedFilter\"", form, StringComparison.Ordinal);
+        Assert.DoesNotContain("listingUrlTemplate", form, StringComparison.Ordinal);
+        Assert.Contains("Confirm and save</button>", form, StringComparison.Ordinal);
+        Assert.Equal(BoardAddress, Assert.Single(setup.Calls).AbsoluteUri);
+        Assert.Empty(await RowsAsync(db));
+    }
+
+    [Fact]
+    public async Task ConfirmingThePreviewSavesOneEnabledBoardWithTheVerifiedPlanAndTheSameIdSavesNoSecondRow()
+    {
+        var db = await EnglishDatabaseAsync();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: FilterModel(), boardSetup: new FakeBoardSetup());
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional board", BoardAddress, BoardFilter));
+        var pending = Hidden(EditorForm(await check.Content.ReadAsStringAsync()), "PendingSetup");
+
+        using var confirm = await browser.PostFormAsync("/sources", BoardFields(token, "Fictional board", BoardAddress, BoardFilter, pending: pending));
+
+        Assert.Equal(HttpStatusCode.OK, confirm.StatusCode);
+        var stored = Assert.Single(await RowsAsync(db));
+        Assert.Equal(("Fictional board", "Board", BoardAddress, BoardFilter, true), (stored.DisplayName, stored.Kind, stored.Url, stored.Filter, stored.Enabled));
+        Assert.Equal(["Remote only", "B2B contract", "At least 100 PLN per hour"],
+            SourceCriteria.FromJson(Assert.IsType<string>(stored.Criteria)).Criteria.Select(c => c.Description));
+        Assert.Equal(VerifiedPlan("remote"), ReadPlan.FromJson(Assert.IsType<string>(stored.ReadPlan)));
+        Assert.StartsWith("src-", stored.ArchiveKey, StringComparison.Ordinal);
+        Assert.Contains(">Fictional board</h3>", await confirm.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
+        using var again = await browser.PostFormAsync("/sources", BoardFields(token, "Fictional board", BoardAddress, BoardFilter, pending: pending));
+
+        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+        Assert.Single(await RowsAsync(db));
+    }
+
+    [Fact]
+    public async Task CancellingThePreviewIsALinkBackToSourcesAndLeavesNoRow()
+    {
+        var db = await EnglishDatabaseAsync();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: FilterModel(), boardSetup: new FakeBoardSetup());
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional board", BoardAddress, BoardFilter));
+        Assert.Contains("<a class=\"btn btn-quiet\" href=\"/sources\">Cancel</a>", EditorForm(await check.Content.ReadAsStringAsync()), StringComparison.Ordinal);
+
+        using var reload = await browser.GetAsync("/sources");
+
+        Assert.Equal(HttpStatusCode.OK, reload.StatusCode);
+        Assert.Contains("No sources yet.", await reload.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Empty(await RowsAsync(db));
+    }
+
+    [Theory]
+    [InlineData("sign_in_required", "This board shows its offers only after a sign-in.")]
+    [InlineData("blocked", "The board refused the radar's requests.")]
+    [InlineData("no_offers", "The radar found no job offers on this board.")]
+    [InlineData("setup_failed", "The radar couldn't work out how to read this board.")]
+    [InlineData("test_read_failed", "The test read of this board failed.")]
+    [InlineData("some_new_code", "The radar couldn't set up this board.")]
+    public async Task ARefusedBoardShowsThePlainMessageOfItsCodeSavesNothingAndLogsNoAddressOrFilter(string code, string message)
+    {
+        var db = await EnglishDatabaseAsync();
+        var logs = new CollectingLoggerProvider();
+        var setup = new FakeBoardSetup { Answer = (_, _) => BoardSetupOutcome.Refuse(code) };
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, logs: logs, model: FilterModel(), boardSetup: setup);
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional board", BoardAddress, BoardFilter));
+
+        Assert.Equal(HttpStatusCode.OK, check.StatusCode);
+        var form = WebUtility.HtmlDecode(EditorForm(await check.Content.ReadAsStringAsync()));
+        Assert.Contains(message, form, StringComparison.Ordinal);
+        Assert.Contains($"<code>{code}</code>", form, StringComparison.Ordinal);
+        Assert.DoesNotContain("name=\"PendingSetup\"", form, StringComparison.Ordinal);
+        Assert.DoesNotContain("class=\"preview\"", form, StringComparison.Ordinal);
+        Assert.DoesNotContain("Confirm and save", form, StringComparison.Ordinal);
+        Assert.Empty(await RowsAsync(db));
+        var refused = Assert.Single(logs.Entries, e => e.Message.StartsWith("board setup refused: " + code, StringComparison.Ordinal));
+        Assert.Contains(refused.State, p => p.Key == "AddressLength" && (int?)p.Value == BoardAddress.Length);
+        Assert.DoesNotContain(logs.Entries, e => e.Message.Contains("board.example.test", StringComparison.Ordinal)
+            || e.Message.Contains(BoardFilter, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ARobotsWarningIsShownNextToTheSamplesAndConfirmStillSavesTheBoard()
+    {
+        var db = await EnglishDatabaseAsync();
+        var setup = new FakeBoardSetup { Warnings = [new BoardSetupWarning(BoardSetupWarning.RobotsDisallowsListing)] };
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: FilterModel(), boardSetup: setup);
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional board", BoardAddress, BoardFilter));
+
+        var form = WebUtility.HtmlDecode(EditorForm(await check.Content.ReadAsStringAsync()));
+        Assert.Contains("robots.txt disallows this board's listing", form, StringComparison.Ordinal);
+        Assert.True(form.IndexOf("class=\"robots\"", StringComparison.Ordinal) < form.IndexOf("class=\"samples\"", StringComparison.Ordinal));
+        Assert.Contains("Confirm and save</button>", form, StringComparison.Ordinal);
+
+        using var confirm = await browser.PostFormAsync("/sources", BoardFields(token, "Fictional board", BoardAddress, BoardFilter, pending: Hidden(form, "PendingSetup")));
+
+        var stored = Assert.Single(await RowsAsync(db));
+        Assert.Equal(("Board", true), (stored.Kind, stored.Enabled));
+    }
+
+    [Theory]
+    [InlineData("unknown")]
+    [InlineData("none")]
+    public async Task ABoardConfirmWithAnUnknownOrMissingPendingSetupSavesNothingAndAsksToSetUpAgain(string pending)
+    {
+        var db = await EnglishDatabaseAsync();
+        var logs = new CollectingLoggerProvider();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, logs: logs, model: FilterModel(), boardSetup: new FakeBoardSetup());
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+
+        using var confirm = await browser.PostFormAsync("/sources",
+            BoardFields(token, "Fictional board", BoardAddress, BoardFilter, pending: pending == "unknown" ? "0123456789abcdef0123456789abcdef" : null));
+
+        Assert.Equal(HttpStatusCode.OK, confirm.StatusCode);
+        Assert.Contains("That setup has expired.", WebUtility.HtmlDecode(await confirm.Content.ReadAsStringAsync()), StringComparison.Ordinal);
+        Assert.Empty(await RowsAsync(db));
+        Assert.Single(logs.Entries, e => e.Message.StartsWith("source save rejected: setup_expired", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task EditingABoardSourceShowsItsNameAddressAndFilterAndAWorkItOutAgainButton()
+    {
+        var db = await EnglishDatabaseAsync();
+        var id = await SeedBoardAsync(db, VerifiedPlan("remote"));
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = await SignInAsync(factory, google);
+
+        using var edit = await browser.GetAsync($"/sources?edit={id}");
+
+        Assert.Equal(HttpStatusCode.OK, edit.StatusCode);
+        var form = WebUtility.HtmlDecode(EditorForm(await edit.Content.ReadAsStringAsync()));
+        Assert.Contains("value=\"Fictional stored board\"", form, StringComparison.Ordinal);
+        Assert.Contains($"value=\"{BoardAddress}\"", form, StringComparison.Ordinal);
+        Assert.Contains(BoardFilter + "</textarea>", form, StringComparison.Ordinal);
+        Assert.Contains($"<input type=\"hidden\" name=\"Id\" value=\"{id}\">", form, StringComparison.Ordinal);
+        Assert.Matches("<button[^>]*formaction=\"/sources\\?handler=Check\"[^>]*>.*Work it out again</button>", form);
+        Assert.Contains("value=\"Board\" checked=\"checked\"", form, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task WorkingABoardOutAgainReplacesItsPlanAndKeyOnlyAfterConfirm()
+    {
+        var db = await EnglishDatabaseAsync();
+        var id = await SeedBoardAsync(db, VerifiedPlan("remote"));
+        await RecordFetchAsync(db, id);
+        var before = Assert.Single(await RowsAsync(db));
+        var setup = new FakeBoardSetup { Answer = (_, _) => Outcome(VerifiedPlan("fully-remote"), []) };
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: FilterModel(), boardSetup: setup);
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, $"/sources?edit={id}");
+
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional stored board", BoardAddress, BoardFilter, id: id));
+
+        var pending = Hidden(EditorForm(await check.Content.ReadAsStringAsync()), "PendingSetup");
+        var previewed = Assert.Single(await RowsAsync(db));
+        Assert.Equal((before.ReadPlan, before.Criteria, before.ArchiveKey, before.LastStatus), (previewed.ReadPlan, previewed.Criteria, previewed.ArchiveKey, previewed.LastStatus));
+
+        using var confirm = await browser.PostFormAsync("/sources", BoardFields(token, "Fictional stored board", BoardAddress, BoardFilter, id: id, pending: pending));
+
+        var after = Assert.Single(await RowsAsync(db));
+        Assert.Equal(id, after.Id);
+        Assert.Equal(VerifiedPlan("fully-remote"), ReadPlan.FromJson(Assert.IsType<string>(after.ReadPlan)));
+        Assert.NotEqual(before.ArchiveKey, after.ArchiveKey);
+        Assert.Null(after.LastStatus);
+        Assert.Null(after.LastRunAt);
+    }
+
+    [Fact]
+    public async Task WorkingABoardOutAgainToTheSamePlanAndCriteriaKeepsItsKeyAndFetchStatus()
+    {
+        var db = await EnglishDatabaseAsync();
+        var id = await SeedBoardAsync(db, VerifiedPlan("remote"));
+        await RecordFetchAsync(db, id);
+        var before = Assert.Single(await RowsAsync(db));
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: FilterModel(), boardSetup: new FakeBoardSetup());
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, $"/sources?edit={id}");
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional stored board", BoardAddress, BoardFilter, id: id));
+        var pending = Hidden(EditorForm(await check.Content.ReadAsStringAsync()), "PendingSetup");
+
+        using var confirm = await browser.PostFormAsync("/sources", BoardFields(token, "Renamed board", BoardAddress, BoardFilter, id: id, pending: pending));
+
+        var after = Assert.Single(await RowsAsync(db));
+        Assert.Equal("Renamed board", after.DisplayName);
+        Assert.Equal((before.ArchiveKey, before.LastStatus, before.OffersRead), (after.ArchiveKey, after.LastStatus, after.OffersRead));
+    }
+
+    [Theory]
+    [InlineData("blank", "Type the board's web address.")]
+    [InlineData("ftp", "Type the board's full web address, starting with https:// or http://.")]
+    [InlineData("relative", "Type the board's full web address, starting with https:// or http://.")]
+    [InlineData("long", "The address is longer than 2,000 characters.")]
+    public async Task AnInvalidBoardAddressShowsAFieldErrorAndCallsNoModelOrSetup(string kind, string message)
+    {
+        var db = await EnglishDatabaseAsync();
+        var model = FilterModel();
+        var setup = new FakeBoardSetup();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: setup);
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+        var address = kind switch
+        {
+            "blank" => "  ",
+            "ftp" => "ftp://board.example.test/jobs",
+            "relative" => "board.example.test/jobs",
+            _ => BoardAddress + "?q=" + new string('a', 2000),
+        };
+
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional board", address, BoardFilter));
+
+        Assert.Equal(HttpStatusCode.OK, check.StatusCode);
+        var form = WebUtility.HtmlDecode(EditorForm(await check.Content.ReadAsStringAsync()));
+        Assert.Contains("id=\"address-error\"", form, StringComparison.Ordinal);
+        Assert.Contains($"<span>{message}</span>", form, StringComparison.Ordinal);
+        Assert.Empty(model.Calls);
+        Assert.Empty(setup.Calls);
+        Assert.Empty(await RowsAsync(db));
+    }
+
+    /// <summary>A fake setup: the plan with one kept option (c1 applied, c2 and c3 judged after reading) and 3 samples.</summary>
+    private sealed class FakeBoardSetup : IBoardSetupService
+    {
+        private readonly List<Uri> _calls = [];
+
+        public IReadOnlyList<BoardSetupWarning> Warnings { get; init; } = [];
+
+        public Func<Uri, SourceCriteria, BoardSetupOutcome>? Answer { get; init; }
+
+        public IReadOnlyList<Uri> Calls
+        {
+            get
+            {
+                lock (_calls)
+                {
+                    return [.. _calls];
+                }
+            }
+        }
+
+        public Task<BoardSetupOutcome> SetUpAsync(Uri address, SourceCriteria criteria, CancellationToken cancellationToken)
+        {
+            lock (_calls)
+            {
+                _calls.Add(address);
+            }
+
+            return Task.FromResult(Answer?.Invoke(address, criteria) ?? Outcome(VerifiedPlan("remote"), Warnings));
+        }
+    }
+
+    private static BoardSetupOutcome Outcome(ReadPlan plan, IReadOnlyList<BoardSetupWarning> warnings) => new(null, warnings, new BoardTestReadResult(
+        BoardTestReadStatus.Read,
+        plan,
+        [
+            new BoardTestSample("Platform Engineer", "https://board.example.test/jobs/1"),
+            new BoardTestSample("Backend Developer", "https://board.example.test/jobs/2"),
+            new BoardTestSample("Data Engineer", "https://board.example.test/jobs/3"),
+        ],
+        ["c1"],
+        ["c2", "c3"],
+        [],
+        0m));
+
+    private static ReadPlan VerifiedPlan(string remoteValue) => new(
+        ReadMethod.JsonApi, "board.example.test", "https://board.example.test/api/jobs?page={page}", new ReadPaging(1, 1, 3),
+        new ItemLocators("$.items", "$.id", "$.url", "$.title", null), [new PlanSearchOption("remote", remoteValue, "c1")], null);
+
+    /// <summary>A Board row with the criteria the fake filter model reads and <paramref name="plan"/>.</summary>
+    private static async Task<long> SeedBoardAsync(string db, ReadPlan plan)
+    {
+        var criteria = new SourceCriteria([
+            new SourceCriterion("c1", SourceCriterionKind.WorkMode, "Remote only"),
+            new SourceCriterion("c2", SourceCriterionKind.Contract, "B2B contract"),
+            new SourceCriterion("c3", SourceCriterionKind.SalaryFloor, "At least 100 PLN per hour", new SalaryFloor(100, "PLN", SalaryPeriod.Hour)),
+        ]);
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var source = await new OfferSourceStore(context).AddAsync(
+            "Fictional stored board", OfferSource.BoardKind, BoardAddress, BoardFilter, criteria.ToJson(), plan.ToJson(), true, default);
+        return source.Id;
+    }
+
+    private static async Task RecordFetchAsync(string db, long id)
+    {
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var store = new OfferSourceStore(context);
+        var source = Assert.IsType<OfferSource>(await store.FindAsync(id, default));
+        await store.RecordFetchResultAsync(source.ArchiveKey, new OfferSourceFetchResult(DateTimeOffset.UtcNow.AddHours(-1).ToUniversalTime(), OfferSourceFetchStatus.Succeeded, 4, null), default);
+    }
+
+    private static List<KeyValuePair<string, string>> BoardFields(
+        string token, string name, string address, string filter, long? id = null, string? pending = null)
+    {
+        var fields = Fields(token, name, "Board", filter, id: id);
+        fields.Add(new("Address", address));
+        if (pending is not null)
+        {
+            fields.Add(new("PendingSetup", pending));
+        }
+
+        return fields;
+    }
+
+    /// <summary>The chip texts of the preview's side with <paramref name="side"/> as its class.</summary>
+    private static List<string> Chips(string form, string side)
+    {
+        var section = Regex.Match(form, $"<section class=\"side {side}\".*?</section>", RegexOptions.Singleline);
+        Assert.True(section.Success, $"No {side} list in the preview.");
+        return Regex.Matches(section.Value, "<li>(?<text>[^<]*)</li>").Select(m => m.Groups["text"].Value).ToList();
+    }
+}

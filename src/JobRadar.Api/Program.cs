@@ -3,6 +3,7 @@ using JobRadar.Api.Cv;
 using JobRadar.Api.Digests;
 using JobRadar.Api.Localization;
 using JobRadar.Api.Logging;
+using JobRadar.Api.Sources;
 using JobRadar.Core.Database;
 using JobRadar.Core.Digest;
 using JobRadar.Core.Grounding;
@@ -41,6 +42,8 @@ builder.Services.AddJobRadarMarketQuestions(builder.Configuration);
 builder.Services.AddJobRadarApplicationHelper();
 // /sources 'Check filter': the source-filter step (#238) over the same LLM clients and prompts.
 builder.Services.AddJobRadarSourceFilter();
+// /sources 'Job board (by address)': board setup, test read and the pending setups kept until confirm (#266).
+builder.Services.AddBoardSetupFlow(builder.Configuration);
 builder.Services.AddOwnerAuthentication(builder.Configuration);
 // The language: pl-PL (default) or en-GB, from app_settings for the owner and a cookie for anyone else.
 builder.Services.AddAppLocalization();
