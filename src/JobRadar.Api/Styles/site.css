@@ -2085,6 +2085,7 @@ h1 { overflow-wrap: break-word; hyphens: manual; }
 /* ---------- The offer this page is about ---------- */
 .offer-head { margin-top: var(--space-lg); }
 .offer-head .company { color: var(--color-ink); font-weight: var(--font-weight-medium); overflow-wrap: anywhere; }
+.offer-head .company-none { color: var(--color-muted); font-weight: var(--font-weight-regular); font-style: italic; }
 .offer-line {
   display: flex;
   flex-wrap: wrap;
@@ -2199,7 +2200,7 @@ h1.offer-title { font-size: var(--font-size-title); overflow-wrap: anywhere; }
   color: var(--color-ink);
 }
 .part-num { font-family: var(--font-mono); font-size: var(--font-size-small); color: var(--color-accent); }
-.part-count { margin-left: auto; font-family: var(--font-mono); font-size: var(--font-size-meta); color: var(--color-muted); }
+.part-count { margin-left: auto; flex: none; font-family: var(--font-mono); font-size: var(--font-size-meta); color: var(--color-muted); }
 
 .claims { list-style: none; margin: 0; padding: 0; }
 .claim { padding: var(--space-lg) 0; border-top: var(--space-hair) solid var(--color-line); }
@@ -2308,10 +2309,11 @@ h1.offer-title { font-size: var(--font-size-title); overflow-wrap: anywhere; }
   h1.offer-title { font-size: var(--font-size-lead); }
   .prepare-row .btn { width: 100%; justify-content: center; min-height: var(--space-xxl); }
   .helper { margin-top: var(--space-xl); }
-  .part-title { font-size: var(--font-size-lead); }
+  .part-title { font-size: var(--font-size-lead); flex-wrap: wrap; }
   .part-fit .claim-text, .letter .claim-text { font-size: var(--font-size-body); }
   .letter { padding: var(--space-md); }
   .chunk { padding: var(--space-md); }
+  .actions .btn { white-space: normal; }
 }
 
 /* ---------- #245: criteria marks ----------
