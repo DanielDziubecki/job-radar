@@ -16,11 +16,14 @@ namespace JobRadar.Api.Pages;
 /// changes only the filter's name; a remove is refused while a source uses the filter. New filters are made on /sources (#293).
 /// A sentence edit (#294) is checked first (<see cref="SourceFilterParser.ParseWithoutBoardFieldsAsync"/>, saving nothing),
 /// then confirmed statelessly: the filter and every source that uses it get the confirmed criteria, each source with its
-/// own board fields (<see cref="BoardFieldsStep"/>), in one transaction.
+/// own board fields (<see cref="BoardFieldsStep"/>), in one transaction. Every source-filter model call takes one use of
+/// the monthly allowance first (<see cref="UsageAllowance"/>, kind <see cref="UsageKinds.SourceFilter"/>, #301): a refused check makes no call, and a refused board
+/// step saves its source with the confirmed criteria and no board fields.
 /// </summary>
 public sealed partial class FiltersModel(
     SchemaReadinessHealthCheck schema, OfferDbContext context, SourceFilterParser parser, BoardFieldsStep boardFields,
-    IStringLocalizer<FiltersModel> localizer, ILogger<FiltersModel> logger) : PageModel
+    IStringLocalizer<FiltersModel> localizer, IConfiguration configuration, IHostEnvironment hostEnvironment, TimeProvider timeProvider,
+    ILogger<FiltersModel> logger) : PageModel
 {
     /// <summary>The longest sentence, the same limit as a filter on /sources.</summary>
     public const int MaxSentenceLength = SourcesModel.MaxSettingLength;
@@ -45,6 +48,9 @@ public sealed partial class FiltersModel(
     /// <summary>The check could not be done: no model configured, a failed call or an invalid answer.</summary>
     public bool CheckFailed { get; private set; }
 
+    /// <summary>Why the monthly allowance refused a sentence check (<see cref="UsageAllowance"/> reason), or null.</summary>
+    public string? AllowanceRefusal { get; private set; }
+
     /// <summary>The filter whose sentence was just saved, or null.</summary>
     public long? Applied { get; private set; }
 
@@ -59,6 +65,9 @@ public sealed partial class FiltersModel(
         Added,
         None,
         Failed,
+
+        /// <summary>The monthly allowance refused its board-fields call: saved with the confirmed criteria, no call made.</summary>
+        Held,
     }
 
     [BindProperty]
@@ -165,6 +174,13 @@ public sealed partial class FiltersModel(
             return SentenceRefused(id, refusal, sentence);
         }
 
+        if (await TakeUseAsync(cancellationToken) is { } allowance)
+        {
+            LogSentenceCheckRefused(logger, id, allowance, sentence.Length);
+            AllowanceRefusal = allowance;
+            return Page();
+        }
+
         var language = await new AppSettingsStore(context).GetLanguageAsync(cancellationToken) ?? AppLanguage.Pl;
         var result = await parser.ParseWithoutBoardFieldsAsync(sentence, language, cancellationToken);
         if (!result.Succeeded || result.Criteria is not { } criteria)
@@ -218,12 +234,21 @@ public sealed partial class FiltersModel(
             return SentenceRefused(id, refusal ?? ("invalid_criteria", localizer["UncheckedSentence"]), sentence);
         }
 
-        // The board steps run before anything is written; each falls back to the confirmed criteria on its own.
+        // The board steps run before anything is written; each falls back to the confirmed criteria on its own. A step
+        // that would call the model takes one use first, committed on its own; a refused one makes no call.
         var sources = await context.OfferSources.AsNoTracking().Where(s => s.FilterId == id).OrderBy(s => s.Id).ToListAsync(cancellationToken);
-        var results = new List<(OfferSource Source, BoardFieldsResult Result)>();
+        var results = new List<(OfferSource Source, BoardFieldsResult Result, bool Held)>();
         foreach (var source in sources)
         {
-            results.Add((source, await boardFields.AddAsync(confirmed, source.Kind, cancellationToken)));
+            var callsModel = confirmed.Criteria.Count > 0 && SourceFilterParser.FieldsOf(source.Kind).Count > 0;
+            if (callsModel && await TakeUseAsync(cancellationToken) is { } allowance)
+            {
+                LogBoardFieldsHeld(logger, id, source.Id, allowance);
+                results.Add((source, new BoardFieldsResult(confirmed.WithoutBoardFields(), allowance, 0, 0), true));
+                continue;
+            }
+
+            results.Add((source, await boardFields.AddAsync(confirmed, source.Kind, cancellationToken), false));
         }
 
         var sourceStore = new OfferSourceStore(context);
@@ -234,7 +259,7 @@ public sealed partial class FiltersModel(
                 return NotFound();
             }
 
-            foreach (var (source, result) in results)
+            foreach (var (source, result, _) in results)
             {
                 await sourceStore.EditAsync(
                     source.Id, source.DisplayName, source.Kind, source.Url, sentence, result.Criteria.ToJson(), source.ReadPlan, source.Enabled, cancellationToken);
@@ -244,9 +269,9 @@ public sealed partial class FiltersModel(
         }
 
         var applied = new List<AppliedSource>();
-        foreach (var (source, result) in results)
+        foreach (var (source, result, held) in results)
         {
-            var state = result.FallbackReason switch
+            var state = held ? AppliedBoardFields.Held : result.FallbackReason switch
             {
                 null => AppliedBoardFields.Added,
                 BoardFieldsFallbacks.NoBoardFields or BoardFieldsFallbacks.NoCriteria => AppliedBoardFields.None,
@@ -392,6 +417,11 @@ public sealed partial class FiltersModel(
         return Page();
     }
 
+    /// <summary>Takes one source-filter use before a model call: null once taken, else the refusal reason.</summary>
+    private Task<string?> TakeUseAsync(CancellationToken cancellationToken) => UsageAllowance.TryTakeAsync(
+        context, UsageKinds.SourceFilter, CostApprovals.EnvironmentOf(configuration, hostEnvironment.EnvironmentName), timeProvider.GetUtcNow(),
+        CostApprovals.FindSourceFilterAllowanceAsync, cancellationToken);
+
     private SourceFilterListing? Find(long id) => Filters.FirstOrDefault(f => f.Filter.Id == id);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "filter renamed: id {Id}, name length {NameLength}")]
@@ -408,6 +438,12 @@ public sealed partial class FiltersModel(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "filter sentence check failed: id {Id}, {Reason}, sentence length {SentenceLength}")]
     private static partial void LogSentenceCheckFailed(ILogger logger, long id, string reason, int sentenceLength);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "filter sentence check refused by the monthly allowance: id {Id}, {Reason}, sentence length {SentenceLength}")]
+    private static partial void LogSentenceCheckRefused(ILogger logger, long id, string reason, int sentenceLength);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "filter source board fields held by the monthly allowance: id {Id}, source {SourceId}, {Reason}")]
+    private static partial void LogBoardFieldsHeld(ILogger logger, long id, long sourceId, string reason);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "filter sentence checked: id {Id}, sentence length {SentenceLength}, criteria {CriteriaCount}, sources {SourceCount}")]
     private static partial void LogSentenceChecked(ILogger logger, long id, int sentenceLength, int criteriaCount, int sourceCount);

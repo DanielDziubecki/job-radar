@@ -38,6 +38,9 @@ public static class UsageKinds
     /// <summary>A market question on /ask.</summary>
     public const string MarketQuestion = "market_question";
 
+    /// <summary>One model call on the source-filter step: a Check filter on /sources or /filters, or a board-fields call (#301).</summary>
+    public const string SourceFilter = "source_filter";
+
     /// <summary>Every known kind.</summary>
-    public static readonly IReadOnlyList<string> All = [ApplicationHelper, MarketQuestion];
+    public static readonly IReadOnlyList<string> All = [ApplicationHelper, MarketQuestion, SourceFilter];
 }
