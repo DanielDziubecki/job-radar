@@ -17,7 +17,11 @@ public enum OfferSourceFetchStatus
 /// One fetch result to record against the archive key that was fetched: the UTC run time, the outcome, how many
 /// offers were read and an optional fixed failure reason code (at most <see cref="OfferSource.MaxFailureReasonLength"/> characters).
 /// </summary>
-public sealed record OfferSourceFetchResult(DateTimeOffset RunAt, OfferSourceFetchStatus Status, int OffersRead, string? FailureReason);
+public sealed record OfferSourceFetchResult(DateTimeOffset RunAt, OfferSourceFetchStatus Status, int OffersRead, string? FailureReason)
+{
+    /// <summary>How many offers the run saved; null when the caller doesn't know (stored as given).</summary>
+    public int? OffersSaved { get; init; }
+}
 
 /// <summary>
 /// A managed offer source the owner edits in the app (<c>offer_sources</c>): a display name, the generated archive
@@ -57,6 +61,15 @@ public sealed class OfferSource
 
     /// <summary>The longest failure reason code, in .NET characters.</summary>
     public const int MaxFailureReasonLength = 100;
+
+    /// <summary>The run stage while a managed source's offers are being fetched (#368).</summary>
+    public const string RunStageIngestion = "ingestion";
+
+    /// <summary>The run stage after the fetch, while a run-now processes the source's offers (#368).</summary>
+    public const string RunStageProcessing = "processing";
+
+    /// <summary>The longest run stage code, in .NET characters.</summary>
+    public const int MaxRunStageLength = 20;
 
     private static readonly string[] ManagedKinds = [RssKind, JustJoinItKind, NoFluffJobsKind, BoardKind];
 
@@ -154,6 +167,27 @@ public sealed class OfferSource
     /// <summary>The last fetch's fixed failure reason code; null until the first result and on success.</summary>
     public string? FailureReason { get; private set; }
 
+    /// <summary>The stage of the run in progress (a short fixed code such as <see cref="RunStageIngestion"/>); null when no run is in progress.</summary>
+    public string? RunStage { get; private set; }
+
+    /// <summary>When the current or last run started, in UTC; null before the first run.</summary>
+    public DateTimeOffset? RunStartedAt { get; private set; }
+
+    /// <summary>When the current or last run last reported progress, in UTC; null before the first run.</summary>
+    public DateTimeOffset? ProgressUpdatedAt { get; private set; }
+
+    /// <summary>How many listing pages the current or last run scanned; null before the first run.</summary>
+    public int? PagesScanned { get; private set; }
+
+    /// <summary>How many listing pages the current or last run expects; null when not known.</summary>
+    public int? PagesTotal { get; private set; }
+
+    /// <summary>How many offers the current or last run scanned; null before the first run.</summary>
+    public int? OffersScanned { get; private set; }
+
+    /// <summary>How many offers the last run saved; null when not known.</summary>
+    public int? OffersSaved { get; private set; }
+
     /// <summary>A fresh archive key: <see cref="ArchiveKeyPrefix"/> plus 12 lowercase hex characters.</summary>
     public static string NewArchiveKey() => ArchiveKeyPrefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(6));
 
@@ -186,7 +220,7 @@ public sealed class OfferSource
 
     /// <summary>
     /// Replaces the kind, URL, filter, criteria or read plan: the row gets the fresh archive key <paramref name="archiveKey"/> and
-    /// all four fetch-status fields reset to null; a pending run request stays. Archived offers under the old key are
+    /// all four fetch-status fields and the seven run-progress fields reset to null; a pending run request stays. Archived offers under the old key are
     /// untouched. <paramref name="updatedAt"/> must be in UTC.
     /// </summary>
     public void Replace(string kind, string url, string? filter, string? criteria, string? readPlan, string archiveKey, DateTimeOffset updatedAt)
@@ -216,6 +250,13 @@ public sealed class OfferSource
         LastStatus = null;
         OffersRead = null;
         FailureReason = null;
+        RunStage = null;
+        RunStartedAt = null;
+        ProgressUpdatedAt = null;
+        PagesScanned = null;
+        PagesTotal = null;
+        OffersScanned = null;
+        OffersSaved = null;
         UpdatedAt = Truncate(updatedAt);
     }
 
