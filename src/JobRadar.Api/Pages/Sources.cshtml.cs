@@ -21,7 +21,8 @@ namespace JobRadar.Api.Pages;
 /// </summary>
 public sealed partial class SourcesModel(
     SchemaReadinessHealthCheck schema, OfferDbContext context, SourceFilterParser parser, BoardFieldsStep boardFields,
-    IStringLocalizer<SourcesModel> localizer, IBoardSetupService boardSetup, PendingBoardSetups pendingSetups, ILogger<SourcesModel> logger) : PageModel
+    IStringLocalizer<SourcesModel> localizer, IBoardSetupService boardSetup, PendingBoardSetups pendingSetups,
+    IConfiguration configuration, IHostEnvironment hostEnvironment, TimeProvider timeProvider, ILogger<SourcesModel> logger) : PageModel
 {
     /// <summary>The <see cref="FilterChoice"/> of a new filter typed in the form.</summary>
     public const string NewFilterChoice = "new";
@@ -86,6 +87,12 @@ public sealed partial class SourcesModel(
 
     /// <summary>The check could not be done: no model configured, a failed call or an invalid answer.</summary>
     public bool CheckFailed { get; private set; }
+
+    /// <summary>
+    /// Why the monthly source-filter allowance refused this check (<see cref="UsageAllowance.NoApprovalReason"/> or
+    /// <see cref="UsageAllowance.AllowanceUsedUpReason"/>): no model call was made; null otherwise.
+    /// </summary>
+    public string? AllowanceRefusal { get; private set; }
 
     public OfferSource? Editing { get; private set; }
     public SourceInputError? NameError { get; private set; }
@@ -241,6 +248,11 @@ public sealed partial class SourcesModel(
         {
             LogCheckRejected(logger, error.Reason, name.Length, (Website ?? string.Empty).Length, filter.Length);
             return CheckFragment ? Partial("_SourceCheck", this) : await RefusedAsync(cancellationToken);
+        }
+
+        if (await TakeUseAsync(name, filter, cancellationToken))
+        {
+            return await CheckResultAsync(cancellationToken);
         }
 
         var language = await new AppSettingsStore(context).GetLanguageAsync(cancellationToken) ?? AppLanguage.Pl;
@@ -413,6 +425,11 @@ public sealed partial class SourcesModel(
         }
         else
         {
+            if (await TakeUseAsync(name, filter, cancellationToken))
+            {
+                return await BoardAsync(cancellationToken);
+            }
+
             var language = await new AppSettingsStore(context).GetLanguageAsync(cancellationToken) ?? AppLanguage.Pl;
             var result = await parser.ParseWithoutBoardFieldsAsync(filter, language, cancellationToken);
             if (!result.Succeeded || result.Criteria is not { } read)
@@ -639,6 +656,24 @@ public sealed partial class SourcesModel(
         return Editing is not null;
     }
 
+    /// <summary>
+    /// Takes one source-filter use before the check's model call. True when the allowance refused it: then
+    /// <see cref="AllowanceRefusal"/> is set, the refusal is logged and no call may be made.
+    /// </summary>
+    private async Task<bool> TakeUseAsync(string name, string filter, CancellationToken cancellationToken)
+    {
+        var environment = CostApprovals.EnvironmentOf(configuration, hostEnvironment.EnvironmentName);
+        if (await UsageAllowance.TryTakeAsync(
+                context, UsageKinds.SourceFilter, environment, timeProvider.GetUtcNow(), CostApprovals.FindSourceFilterAllowanceAsync, cancellationToken) is not { } refusal)
+        {
+            return false;
+        }
+
+        AllowanceRefusal = refusal;
+        LogCheckRefused(logger, refusal, name.Length, filter.Length);
+        return true;
+    }
+
     private static bool IsBoard(string kind) => Websites.Contains(kind, StringComparer.Ordinal);
 
     private static string? CanonicalWebsite(string? website) =>
@@ -696,6 +731,9 @@ public sealed partial class SourcesModel(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "source filter check failed: {Reason}, name length {NameLength}, filter length {FilterLength}")]
     private static partial void LogCheckFailed(ILogger logger, string reason, int nameLength, int filterLength);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "source filter check refused by the monthly allowance: {Reason}, name length {NameLength}, filter length {FilterLength}")]
+    private static partial void LogCheckRefused(ILogger logger, string reason, int nameLength, int filterLength);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "source save rejected: {Reason}, name length {NameLength}, website length {WebsiteLength}, filter length {FilterLength}")]
     private static partial void LogRejected(ILogger logger, string reason, int nameLength, int websiteLength, int filterLength);

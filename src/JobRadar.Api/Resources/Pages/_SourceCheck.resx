@@ -24,4 +24,14 @@
   <data name="FailedTitle" xml:space="preserve"><value>The filter could not be checked.</value></data>
   <data name="FailedDetail" xml:space="preserve"><value>Nothing was saved. Your text is still in the form; try again in a moment.</value></data>
   <data name="ReadingNote" xml:space="preserve"><value>Saved as a filter for reuse. On save, this source adds its board's own search fields to its copy; the saved filter keeps none.</value></data>
+  <data name="AllowanceLabel_no_approval" xml:space="preserve"><value>Monthly allowance · not approved</value></data>
+  <data name="AllowanceLabel_allowance_used_up" xml:space="preserve"><value>Monthly allowance · limit reached</value></data>
+  <data name="AllowanceTitle_no_approval" xml:space="preserve"><value>Check filter isn’t approved for this month.</value></data>
+  <data name="AllowanceTitle_allowance_used_up" xml:space="preserve"><value>The monthly limit of filter checks is reached.</value></data>
+  <data name="AllowanceDetail_no_approval" xml:space="preserve"><value>No current cost approval covers filter checks here, so the radar didn’t read your filter. Nothing was saved and your text is still in the form.</value></data>
+  <data name="AllowanceDetail_allowance_used_up" xml:space="preserve"><value>The radar didn’t read your filter, because the whole approved allowance of the last 31 days is used. Nothing was saved and your text is still in the form.</value></data>
+  <data name="ReceiptLabel" xml:space="preserve"><value>What happened</value></data>
+  <data name="ReceiptNoCall" xml:space="preserve"><value>No model call</value></data>
+  <data name="ReceiptNotCounted" xml:space="preserve"><value>Not counted</value></data>
+  <data name="ReceiptNothingSaved" xml:space="preserve"><value>Nothing saved</value></data>
 </root>

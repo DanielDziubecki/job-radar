@@ -12,12 +12,14 @@
     var errors = fragment ? new[] { ("website", Model.WebsiteError, (int?)null), ("name", Model.NameError, (int?)OfferSource.MaxDisplayNameLength), ("filter-name", Model.FilterNameError, (int?)SourceFilter.MaxNameLength), ("filter", Model.FilterError, (int?)(Model.FilterError?.Reason == "filter_too_long" ? SourcesModel.MaxSettingLength : null)) }
         .Where(e => e.Item2 is not null).ToList() : [];
     var failed = fragment && Model.CheckFailed;
+    // A check the monthly allowance refused: shown here on the full page and in the fragment alike (#301).
+    var allowance = Model.AllowanceRefusal;
     var criteriaCount = reading?.Criteria.Count ?? 0;
     var culture = CultureInfo.CurrentCulture;
     string Count(int n) => n.ToString("N0", culture);
     string Plural(string name, int n) => name + "_" + DigestCountFormat.Category(n, culture);
 }
-@if (reading is null && errors.Count == 0 && !failed)
+@if (reading is null && errors.Count == 0 && !failed && allowance is null)
 {
 <div class="check-region" id="check-region" aria-live="polite"></div>
 }
@@ -65,6 +67,20 @@ else
       {
         <partial name="_SourceFieldError" model='(field, error!, limit)' />
       }
+    </div>
+  }
+  @if (allowance is not null)
+  {
+    <div class="check-status check-allowance" role="status">
+      <span class="check-status-icon allowance-mark"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle class="ring" cx="12" cy="12" r="10.5" fill="none" stroke-width="1.25"/><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2.5"/><rect x="9.5" y="9.5" width="5" height="5" fill="currentColor"/></svg></span>
+      <p class="check-allowance-label">@L["AllowanceLabel_" + allowance]</p>
+      <p class="check-status-title">@L["AllowanceTitle_" + allowance]</p>
+      <p class="check-status-detail">@L["AllowanceDetail_" + allowance]</p>
+      <ul class="receipt" aria-label="@L["ReceiptLabel"]">
+        <li>@L["ReceiptNoCall"]</li>
+        <li>@L["ReceiptNotCounted"]</li>
+        <li>@L["ReceiptNothingSaved"]</li>
+      </ul>
     </div>
   }
   @if (failed)
