@@ -11,6 +11,8 @@
     var limit = AskModel.MaxQuestionLength.ToString("N0", culture);
     var rejected = Model.State == AskPageState.Rejected;
     var failed = Model.State == AskPageState.Failed;
+    var allowanceClosed = Model.State == AskPageState.AllowanceUnavailable;
+    var usedUp = allowanceClosed && Model.AllowanceReason == JobRadar.Core.Storage.UsageAllowance.AllowanceUsedUpReason;
     var answered = Model.Answer is not null;
     var notEnoughData = Model.Answer?.Status == MarketAnswerStatus.NotEnoughData;
     var tooLong = rejected && Model.Length > AskModel.MaxQuestionLength;
@@ -27,6 +29,10 @@
   else if (failed)
   {
     <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>@L["EyebrowFailed"]</p>
+  }
+  else if (allowanceClosed)
+  {
+    <p class="eyebrow"><span class="dot dot-stop" aria-hidden="true"></span>@L["EyebrowAllowance"]</p>
   }
   else if (notEnoughData)
   {
@@ -51,6 +57,30 @@
     </div>
   }
 
+  @if (allowanceClosed)
+  {
+    <section class="panel allowance ask-allowance" aria-labelledby="allowance-title" role="status">
+      <div class="allowance-mark" aria-hidden="true">
+        <svg viewBox="0 0 48 48" focusable="false">
+          <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/>
+          @if (usedUp)
+          {
+            <circle class="gauge" cx="24" cy="24" r="15" fill="none" stroke-width="3"/>
+          }
+          else
+          {
+            <circle class="gauge-none" cx="24" cy="24" r="15" fill="none" stroke-width="1.5"/>
+          }
+          <rect class="stop" x="19" y="19" width="10" height="10" rx="1.5"/>
+        </svg>
+      </div>
+      <span class="panel-label">@L["AllowancePanelLabel"]</span>
+      <h2 id="allowance-title">@(usedUp ? L["AllowanceUsedUpHeadline"] : L["AllowanceNotApprovedHeadline"])</h2>
+      <p class="allowance-text">@(usedUp ? L["AllowanceUsedUpText"] : L["AllowanceNotApprovedText"])</p>
+      <div class="receipt"><span>@L["AllowanceReceiptNoCall"]</span><span>@L["AllowanceReceiptNotCounted"]</span><span>@L["AllowanceReceiptNotSent"]</span></div>
+    </section>
+  }
+
   <form class="ask" method="post" action="/ask" asp-antiforgery="true">
     <div class="panel">
       <label class="field-label" for="question">@L["QuestionLabel"]</label>
@@ -65,6 +95,10 @@
           <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 4.5V9M8 11.4v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           <span>@Model.Error</span>
         </p>
+      }
+      else if (allowanceClosed)
+      {
+        <textarea class="field" id="question" name="Question" rows="4" maxlength="1000" required aria-describedby="allowance-title question-hint question-limit">@Model.Question</textarea>
       }
       else if (answered || failed)
       {
@@ -212,6 +246,10 @@
     {
       <span class="panel-label" id="usage-title">@L["UsageRejectedTitle"]</span>
     }
+    else if (allowanceClosed)
+    {
+      <span class="panel-label" id="usage-title">@L["AllowanceAside"]</span>
+    }
     else
     {
       <span class="panel-label" id="usage-title">@L["UsageTitle"]</span>
@@ -231,6 +269,21 @@
       <div>
         <dt>@L["FactNothingSent"]</dt>
         <dd>@L["FactNothingSentText"]</dd>
+      </div>
+    }
+    else if (allowanceClosed)
+    {
+      <div>
+        <dt>@L["AllowanceFactApproved"]</dt>
+        <dd>@L["AllowanceFactApprovedText"]</dd>
+      </div>
+      <div>
+        <dt>@L["AllowanceFactCounted"]</dt>
+        <dd>@L["AllowanceFactCountedText"]</dd>
+      </div>
+      <div>
+        <dt>@L["AllowanceFactReopen"]</dt>
+        <dd>@L["AllowanceFactReopenText"]</dd>
       </div>
     }
     else

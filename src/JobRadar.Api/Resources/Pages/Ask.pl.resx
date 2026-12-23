@@ -50,4 +50,20 @@
   <data name="FactNoGuessText" xml:space="preserve"><value>Gdy archiwum zawiera za mało ofert, odpowiedź brzmi &lt;strong&gt;Za mało danych&lt;/strong&gt;.</value></data>
   <data name="FactPrivacy" xml:space="preserve"><value>Prywatność</value></data>
   <data name="FactPrivacyText" xml:space="preserve"><value>Twoje pytanie nie jest zapisywane i nigdy nie trafia do logów ani śladów.</value></data>
+  <data name="EyebrowAllowance" xml:space="preserve"><value>Zapytaj · Limit zamknięty</value></data>
+  <data name="AllowancePanelLabel" xml:space="preserve"><value>Miesięczny limit pytań</value></data>
+  <data name="AllowanceNotApprovedHeadline" xml:space="preserve"><value>Pytania o rynek nie są zatwierdzone.</value></data>
+  <data name="AllowanceNotApprovedText" xml:space="preserve"><value>Żadne aktualne zatwierdzenie kosztów dla tego środowiska nie obejmuje pytań w /ask, więc strona zatrzymała się przed wywołaniem modelu. Pytanie nie zostało wysłane i nic nie policzono.</value></data>
+  <data name="AllowanceUsedUpHeadline" xml:space="preserve"><value>Miesięczny limit pytań został wyczerpany.</value></data>
+  <data name="AllowanceUsedUpText" xml:space="preserve"><value>Pytania z ostatnich 31 dni wykorzystały zatwierdzony limit, więc strona zatrzymała się przed wywołaniem modelu. Pytanie nie zostało wysłane i nic nie policzono.</value></data>
+  <data name="AllowanceReceiptNoCall" xml:space="preserve"><value>Bez wywołania modelu</value></data>
+  <data name="AllowanceReceiptNotCounted" xml:space="preserve"><value>Nie policzono</value></data>
+  <data name="AllowanceReceiptNotSent" xml:space="preserve"><value>Pytanie nie wysłane</value></data>
+  <data name="AllowanceAside" xml:space="preserve"><value>Jak działa limit</value></data>
+  <data name="AllowanceFactApproved" xml:space="preserve"><value>Zatwierdzony</value></data>
+  <data name="AllowanceFactApprovedText" xml:space="preserve"><value>Limit pochodzi z najnowszego &lt;strong&gt;zatwierdzenia kosztów&lt;/strong&gt; tego środowiska, zapisanego przez &lt;code&gt;cost-project&lt;/code&gt;.</value></data>
+  <data name="AllowanceFactCounted" xml:space="preserve"><value>Liczony</value></data>
+  <data name="AllowanceFactCountedText" xml:space="preserve"><value>Pytanie liczy się, gdy zostanie wysłane jego pierwsze wywołanie modelu, także gdy się nie uda. Liczone są tylko ostatnie &lt;strong&gt;31 dni&lt;/strong&gt;.</value></data>
+  <data name="AllowanceFactReopen" xml:space="preserve"><value>Ponowne otwarcie</value></data>
+  <data name="AllowanceFactReopenText" xml:space="preserve"><value>Uruchom ponownie &lt;code&gt;cost-project&lt;/code&gt; z limitem pytań albo poczekaj, aż starsze pytania wyjdą z okna.</value></data>
 </root>
