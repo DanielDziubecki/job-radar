@@ -93,6 +93,9 @@ public sealed partial class ExtractionJob(
     /// <summary>The span tag holding the criteria check's reason code.</summary>
     public const string CriteriaReasonTag = "jobradar.criteria.reason";
 
+    /// <summary>The span tag set on a check copied from another source of the same saved filter.</summary>
+    public const string CriteriaSharedTag = "jobradar.criteria.shared";
+
     /// <summary>The check reason code of an offer dropped by a high-probability 'fails'.</summary>
     public const string FailsHighProbabilityReason = "fails_high_probability";
 
@@ -111,7 +114,7 @@ public sealed partial class ExtractionJob(
         var maxAttempts = options.Value.MaxAttempts;
         var tally = new Tally();
         List<DueOffer> due;
-        Dictionary<string, string> criteriaBySource;
+        Dictionary<string, SourceCriteriaRef> criteriaBySource;
         Dictionary<long, OfferCriteriaCheck> checks;
         int total;
         var scope = scopes.CreateAsyncScope();
@@ -140,7 +143,7 @@ public sealed partial class ExtractionJob(
                 ? []
                 : await context.OfferSources.AsNoTracking()
                     .Where(s => keys.Contains(s.ArchiveKey) && s.Kind != OfferSource.RssKind && s.Criteria != null)
-                    .ToDictionaryAsync(s => s.ArchiveKey, s => s.Criteria!, StringComparer.Ordinal, cancellationToken).ConfigureAwait(false);
+                    .ToDictionaryAsync(s => s.ArchiveKey, s => new SourceCriteriaRef(s.Criteria!, s.FilterId), StringComparer.Ordinal, cancellationToken).ConfigureAwait(false);
             var judgedIds = due.Where(o => criteriaBySource.ContainsKey(o.Source)).Select(o => o.Id).ToList();
             checks = judgedIds.Count == 0
                 ? []
@@ -161,8 +164,8 @@ public sealed partial class ExtractionJob(
             {
                 using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
                 activity?.SetTag("jobradar.raw_offer.id", offer.Id);
-                if (criteriaBySource.TryGetValue(offer.Source, out var criteriaJson)
-                    && await CheckCriteriaAsync(clientScope.ServiceProvider, offer, criteriaJson, checks.GetValueOrDefault(offer.Id), tally, activity, cancellationToken).ConfigureAwait(false))
+                if (criteriaBySource.TryGetValue(offer.Source, out var sourceCriteria)
+                    && await CheckCriteriaAsync(clientScope.ServiceProvider, offer, sourceCriteria, checks.GetValueOrDefault(offer.Id), tally, activity, cancellationToken).ConfigureAwait(false))
                 {
                     continue;
                 }
@@ -188,7 +191,7 @@ public sealed partial class ExtractionJob(
     /// outcome. Returns true when the offer was dropped and must not be extracted.
     /// </summary>
     private async Task<bool> CheckCriteriaAsync(
-        IServiceProvider provider, DueOffer offer, string criteriaJson, OfferCriteriaCheck? existing, Tally tally, Activity? activity, CancellationToken cancellationToken)
+        IServiceProvider provider, DueOffer offer, SourceCriteriaRef source, OfferCriteriaCheck? existing, Tally tally, Activity? activity, CancellationToken cancellationToken)
     {
         if (existing is not null && existing.ContentHash == offer.ContentHash)
         {
@@ -201,7 +204,7 @@ public sealed partial class ExtractionJob(
         SourceCriteria criteria;
         try
         {
-            criteria = SourceCriteria.FromJson(criteriaJson);
+            criteria = SourceCriteria.FromJson(source.Criteria);
         }
         catch (FormatException)
         {
@@ -214,6 +217,18 @@ public sealed partial class ExtractionJob(
         {
             // A salary floor is compared in code after extraction; nothing to judge.
             return false;
+        }
+
+        if (source.FilterId is { } filterId
+            && await FindSharedCheckAsync(offer, filterId, criteria, cancellationToken).ConfigureAwait(false) is { } shared)
+        {
+            // Judged once per content hash for one saved filter: another source's check of the same content, made under
+            // the same criteria without board fields, is copied at no cost.
+            await SaveCheckAsync(offer, shared.Outcome, shared.Verdicts, shared.ReasonCode, 0m, cancellationToken).ConfigureAwait(false);
+            activity?.SetTag(CriteriaOutcomeTag, shared.Outcome.ToString());
+            activity?.SetTag(CriteriaReasonTag, shared.ReasonCode);
+            activity?.SetTag(CriteriaSharedTag, true);
+            return shared.Outcome == CriteriaCheckOutcome.Dropped && await DropAsync(offer, tally, activity, cancellationToken).ConfigureAwait(false);
         }
 
         CriteriaJudgment judgment;
@@ -252,6 +267,54 @@ public sealed partial class ExtractionJob(
         await SaveCheckAsync(offer, CriteriaCheckOutcome.Checked, verdicts, null, judgment.Cost, cancellationToken).ConfigureAwait(false);
         activity?.SetTag(CriteriaOutcomeTag, nameof(CriteriaCheckOutcome.Checked));
         return false;
+    }
+
+    /// <summary>
+    /// A judged (Checked or Dropped) check of another raw offer with <paramref name="offer"/>'s content hash, stored under the
+    /// current archive key of a managed source with <paramref name="filterId"/> whose current criteria without board fields
+    /// equal <paramref name="criteria"/>'s; null when there is none. Old keys of edited sources never match.
+    /// </summary>
+    private async Task<OfferCriteriaCheck?> FindSharedCheckAsync(DueOffer offer, long filterId, SourceCriteria criteria, CancellationToken cancellationToken)
+    {
+        var scope = scopes.CreateAsyncScope();
+        await using (scope.ConfigureAwait(false))
+        {
+            var context = scope.ServiceProvider.GetRequiredService<OfferDbContext>();
+            var siblings = await context.OfferSources.AsNoTracking()
+                .Where(s => s.FilterId == filterId && s.Kind != OfferSource.RssKind && s.Criteria != null)
+                .Select(s => new { s.ArchiveKey, s.Criteria })
+                .ToListAsync(cancellationToken).ConfigureAwait(false);
+            var stripped = criteria.WithoutBoardFields().ToJson();
+            var keys = siblings.Where(s => SameCriteria(s.Criteria!, stripped)).Select(s => s.ArchiveKey).ToList();
+            if (keys.Count == 0)
+            {
+                return null;
+            }
+
+            return await (
+                from check in context.OfferCriteriaChecks.AsNoTracking()
+                join raw in context.RawOffers on check.RawOfferId equals raw.Id
+                where raw.Id != offer.Id
+                    && keys.Contains(raw.Source)
+                    && raw.ContentHash == offer.ContentHash
+                    && check.ContentHash == offer.ContentHash
+                    && (check.Outcome == CriteriaCheckOutcome.Checked || check.Outcome == CriteriaCheckOutcome.Dropped)
+                orderby check.CheckedAt
+                select check)
+                .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static bool SameCriteria(string criteriaJson, string strippedJson)
+    {
+        try
+        {
+            return OfferSource.SameJson(SourceCriteria.FromJson(criteriaJson).WithoutBoardFields().ToJson(), strippedJson);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
     }
 
     private void NotChecked(DueOffer offer, string reason, Tally tally, Activity? activity)
@@ -513,6 +576,9 @@ public sealed partial class ExtractionJob(
     }
 
     private sealed record DueOffer(long Id, string Source, string ExternalId, string Payload, string ContentHash);
+
+    /// <summary>A managed source's criteria JSON and its saved filter, read in the run's snapshot.</summary>
+    private sealed record SourceCriteriaRef(string Criteria, long? FilterId);
 
     private sealed class Tally
     {
