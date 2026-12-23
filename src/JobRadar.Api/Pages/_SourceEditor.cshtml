@@ -121,6 +121,10 @@
       {
         <partial name="_SourceFieldError" model='("filter", filterError, (int?)(filterError.Reason == "filter_too_long" ? SourcesModel.MaxSettingLength : null))' />
       }
+      @if (Model.FilterChoiceError is { } boardChoiceError)
+      {
+        <partial name="_SourceFieldError" model='("filter-choice", boardChoiceError, (int?)null)' />
+      }
       @if (board && editingBoard && preview is null && refusal is null)
       {
         <div class="saved-setup">

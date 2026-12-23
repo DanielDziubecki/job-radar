@@ -90,6 +90,12 @@ public sealed record PendingBoardSetup(
 
     /// <summary>Whether the plan's offer-page part worked in the test read.</summary>
     public OfferPagesStatus OfferPages { get; init; } = OfferPagesStatus.NotUsed;
+
+    /// <summary>The saved filter the board was set up with; null for a new filter or none.</summary>
+    public long? FilterId { get; init; }
+
+    /// <summary>The name a new filter (<see cref="Filter"/>) is saved under on confirm; null for a saved filter or none.</summary>
+    public string? NewFilterName { get; init; }
 }
 
 /// <summary>

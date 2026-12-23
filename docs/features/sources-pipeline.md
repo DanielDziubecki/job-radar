@@ -3,14 +3,14 @@ area: sources-pipeline
 code: [src/JobRadar.Core/Ingestion, src/JobRadar.Core/Pipeline/DailyPipeline.cs, src/JobRadar.Worker/Pipeline, src/JobRadar.Worker/RunPipelineCommand.cs, src/JobRadar.Core/Storage/OfferSourceStore.cs, src/JobRadar.Api/Pages/Sources.cshtml.cs, src/JobRadar.Api/Sources/BoardSetupFlow.cs, src/JobRadar.Api/Pages/Filters.cshtml.cs]
 tests: [tests/JobRadar.Worker.Tests/Pipeline/SourcesRoundTripTests.cs, tests/JobRadar.Worker.Tests/Pipeline/UnseenBoardsEndToEndTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunPipelineCommandTests.cs, tests/JobRadar.Worker.Tests/Pipeline/SchedulerGateTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunNowServiceTests.cs, tests/JobRadar.Api.Tests/Filters/FiltersPageTests.cs, tests/JobRadar.Api.Tests/Sources/SourcesPageTests.Board.cs]
 docs: [docs/INGESTION.md, docs/DATABASE.md, docs/runbooks/railway.md]
-tickets: [72, 163, 168, 169, 170, 234, 240, 243, 246, 247, 261, 262, 263, 264, 265, 266, 267, 268, 270, 271, 272, 269, 292, 293, 295, 301, 305, 307, 308]
+tickets: [353, 72, 163, 168, 169, 170, 234, 240, 243, 246, 247, 261, 262, 263, 264, 265, 266, 267, 268, 270, 271, 272, 269, 292, 293, 295, 301, 305, 307, 308]
 verified: 2026-12-23
 ---
 # Sources and the daily pipeline
 
 ## Role
 Once a day the worker fetches offers, extracts them, removes duplicates, ranks them and publishes a digest. The owner
-manages the sources on `/sources`: a website (justjoin.it, No Fluff Jobs, or a job board by its address) and a name. justjoin.it and No Fluff Jobs take a filter choice: a saved filter, a new one (name and sentence, read by 'Check filter' without board fields, confirmed, saved with the source) or none. A board by address takes a plain sentence, is set up and test-read first and saved only from that preview. Older RSS / Atom rows can only be listed, toggled (`?handler=Toggle`) or removed.
+manages the sources on `/sources`: a website (justjoin.it, No Fluff Jobs, or a job board by its address) and a name. justjoin.it and No Fluff Jobs take a filter choice: a saved filter, a new one (name and sentence, read by 'Check filter' without board fields, confirmed, saved with the source) or none. A board by address takes the same choice (a saved filter's stored criteria with no model call, a new sentence parsed once, or none), is set up and test-read first and saved only from that preview, a new filter's `source_filters` row in the same transaction. Older RSS / Atom rows can only be listed, toggled (`?handler=Toggle`) or removed.
 
 ## How to get there
 - Stages in order: `DailyPipeline.cs`. The schedule: `PipelineHostedService.cs`. 'Run now': `RunNowService.cs` (`ManagedSourceKey`). A manual run: `RunPipelineCommand.cs`.

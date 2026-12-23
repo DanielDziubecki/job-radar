@@ -314,6 +314,69 @@ public sealed partial class SourcesPageTests
         Assert.Empty(model.Calls);
     }
 
+    [Fact]
+    public async Task ABoardWithASavedFilterIsSetUpWithItsStoredCriteriaWithoutAModelCallOrUseAndSavedLinkedToIt()
+    {
+        var db = await EnglishDatabaseAsync();
+        var filterId = await SeedSavedFilterAsync(db, "Fictional remote");
+        var model = SavedFilterModel();
+        var setup = new FakeBoardSetup();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: setup);
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+        var choice = filterId.ToString(CultureInfo.InvariantCulture);
+
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional board", BoardAddress, "", choice: choice));
+        var pending = Hidden(EditorForm(await check.Content.ReadAsStringAsync()), "PendingSetup");
+
+        Assert.Equal(RemoteConfirmed, Assert.Single(setup.Criteria));
+        Assert.Equal(0, SourceFilterCalls(model));
+        Assert.Empty(model.Calls);
+        Assert.Equal(0, await SourceFilterAllowanceSeeds.UsesAsync(db, UsageKinds.SourceFilter));
+        Assert.Empty(await RowsAsync(db));
+
+        using var confirm = await browser.PostFormAsync("/sources", BoardFields(token, "Fictional board", BoardAddress, "", pending: pending, choice: choice));
+
+        Assert.Equal(HttpStatusCode.OK, confirm.StatusCode);
+        var stored = Assert.Single(await RowsAsync(db));
+        Assert.Equal(("Board", (long?)filterId, RemoteSentence), (stored.Kind, stored.FilterId, stored.Filter));
+        Assert.Equal(RemoteConfirmed, SourceCriteria.FromJson(stored.Criteria!));
+        Assert.NotNull(stored.ReadPlan);
+        var listing = Assert.Single(await SavedFiltersAsync(db));
+        Assert.Equal(["Fictional board"], listing.Sources.Select(s => s.DisplayName));
+        using var reload = await browser.GetAsync("/sources");
+        Assert.Contains("Used by <strong>Fictional board</strong>", await reload.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ABoardWithANewFilterParsesTheSentenceOnceAndSavesTheFilterAndTheBoardTogether()
+    {
+        var db = await EnglishDatabaseAsync();
+        var model = FilterModel();
+        var setup = new FakeBoardSetup();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: setup);
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional board", BoardAddress, BoardFilter, choice: "new", filterName: "Fictional B2B"));
+        var pending = Hidden(EditorForm(await check.Content.ReadAsStringAsync()), "PendingSetup");
+        using var confirm = await browser.PostFormAsync("/sources", BoardFields(token, "Fictional board", BoardAddress, BoardFilter, pending: pending, choice: "new", filterName: "Fictional B2B"));
+
+        Assert.Equal(HttpStatusCode.OK, confirm.StatusCode);
+        Assert.Single(model.Calls);
+        Assert.Equal(1, await SourceFilterAllowanceSeeds.UsesAsync(db, UsageKinds.SourceFilter));
+        string[] parsed = ["Remote only", "B2B contract", "At least 100 PLN per hour"];
+        Assert.Equal(parsed, Assert.Single(setup.Criteria).Criteria.Select(c => c.Description));
+        var filter = Assert.Single(await SavedFiltersAsync(db)).Filter;
+        Assert.Equal(("Fictional B2B", BoardFilter), (filter.Name, filter.Sentence));
+        Assert.Equal(parsed, SourceCriteria.FromJson(filter.Criteria).Criteria.Select(c => c.Description));
+        var stored = Assert.Single(await RowsAsync(db));
+        Assert.Equal(((long?)filter.Id, BoardFilter), (stored.FilterId, stored.Filter));
+        Assert.Equal(SourceCriteria.FromJson(filter.Criteria), SourceCriteria.FromJson(stored.Criteria!));
+    }
+
     public static TheoryData<string, string> RefusedNewFilterSaves => new()
     {
         { "unchecked", "Check this filter and confirm its criteria before saving." },
