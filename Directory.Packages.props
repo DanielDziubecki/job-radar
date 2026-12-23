@@ -31,6 +31,11 @@
          aggregate, rerank, answer) as executors in a graph, as the plan's stack names it. Microsoft.Extensions.AI has
          the chat clients but no workflow graph. 1.28.0 is the newest release built against Microsoft.Extensions.AI 10.11. -->
     <PackageVersion Include="Microsoft.Agents.AI.Workflows" Version="1.28.0" />
+    <!-- runtime: HTML listing read plans (#262): an HTML5 parser with CSS selectors for a board's listing pages.
+         The BCL has no HTML parser (System.Xml rejects real-world HTML). AngleSharp is the maintained standards-based
+         .NET parser, pure managed with no dependencies on net10; used with its default configuration it has no loader
+         and no scripting, so parsing never fetches and never runs scripts. -->
+    <PackageVersion Include="AngleSharp" Version="1.11.3" />
   </ItemGroup>
   <ItemGroup>
     <!-- tests: xUnit, the test runner, and an in-memory host for the API -->
