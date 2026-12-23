@@ -1,9 +1,9 @@
 ---
 area: sources-pipeline
 code: [src/JobRadar.Core/Ingestion, src/JobRadar.Core/Pipeline/DailyPipeline.cs, src/JobRadar.Worker/Pipeline, src/JobRadar.Worker/RunPipelineCommand.cs, src/JobRadar.Core/Storage/OfferSourceStore.cs, src/JobRadar.Api/Pages/Sources.cshtml.cs, src/JobRadar.Api/Sources/BoardSetupFlow.cs, src/JobRadar.Api/Pages/Filters.cshtml.cs]
-tests: [tests/JobRadar.Worker.Tests/Pipeline/SourcesRoundTripTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunPipelineCommandTests.cs, tests/JobRadar.Worker.Tests/Pipeline/SchedulerGateTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunNowServiceTests.cs, tests/JobRadar.Api.Tests/Filters/FiltersPageTests.cs, tests/JobRadar.Api.Tests/Sources/SourcesPageTests.Board.cs]
+tests: [tests/JobRadar.Worker.Tests/Pipeline/SourcesRoundTripTests.cs, tests/JobRadar.Worker.Tests/Pipeline/UnseenBoardsEndToEndTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunPipelineCommandTests.cs, tests/JobRadar.Worker.Tests/Pipeline/SchedulerGateTests.cs, tests/JobRadar.Worker.Tests/Pipeline/RunNowServiceTests.cs, tests/JobRadar.Api.Tests/Filters/FiltersPageTests.cs, tests/JobRadar.Api.Tests/Sources/SourcesPageTests.Board.cs]
 docs: [docs/INGESTION.md, docs/DATABASE.md, docs/runbooks/railway.md]
-tickets: [72, 163, 168, 169, 170, 234, 240, 243, 246, 247, 261, 262, 263, 264, 265, 266, 267, 268, 270, 271, 272, 292, 293, 295, 301, 305, 307, 308]
+tickets: [72, 163, 168, 169, 170, 234, 240, 243, 246, 247, 261, 262, 263, 264, 265, 266, 267, 268, 270, 271, 272, 269, 292, 293, 295, 301, 305, 307, 308]
 verified: 2026-12-23
 ---
 # Sources and the daily pipeline
@@ -32,7 +32,7 @@ manages the sources on `/sources`: a website (justjoin.it, No Fluff Jobs, or a j
 | Another run in progress | waits for the lock, no time limit | the same | the same |
 
 ## How to verify
-- `SourcesRoundTripTests` goes from an RSS source seeded through `OfferSourceStore` to an archived offer and the result shown on `/sources` on reload. `SourcesPageTests` covers the form with a keyed fake `source-filter` chat client; the pending-run list refresh
+- `SourcesRoundTripTests` goes from an RSS source seeded through `OfferSourceStore` to an archived offer and the result shown on `/sources` on reload. `UnseenBoardsEndToEndTests` goes from a typed board address (three invented boards: JSON API, feed, HTML with offer pages, one `LoopbackHttpServer` answering by `Host`) through the real setup, test read and confirm to the scheduled run's archive; both hosts need `StrictHostResolver` and `RecordingConnector`, and the worker's fake clock must keep advancing (the fetcher paces on it). `SourcesPageTests` covers the form with a keyed fake `source-filter` chat client; the pending-run list refresh
   (`?handler=Board`) and the scripted Check (`JobRadar-Fragment: check` → `_SourceCheck.cshtml`, `docs/UI.md`) have browser tests on routed pages, local only: `e2e/tests/sources-board.spec.ts`, `e2e/tests/sources-check.spec.ts`.
 - Tests never call a job board: use synthetic responses. The boards are not reachable from the sandbox either.
 
