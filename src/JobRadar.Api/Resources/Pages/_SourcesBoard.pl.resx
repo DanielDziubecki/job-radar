@@ -24,6 +24,8 @@
   <data name="OffersRead_Many" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; przeczytanych ofert</value></data>
   <data name="CantBeRead" xml:space="preserve"><value>Nie da się już odczytać</value></data>
   <data name="Reason" xml:space="preserve"><value>Powód</value></data>
+  <data name="ReasonRunNowTimeout" xml:space="preserve"><value>Uruchomienie trwało dłużej niż limit czasu dla „Uruchom teraz” i zostało przerwane. Zleć nowe uruchomienie, by spróbować ponownie.</value></data>
+  <data name="ReasonRunNowFailed" xml:space="preserve"><value>Uruchomienie przerwał nieoczekiwany błąd, zanim się zakończyło. Zleć nowe uruchomienie, by spróbować ponownie.</value></data>
   <data name="NeverFetched" xml:space="preserve"><value>Jeszcze nie pobrano</value></data>
   <data name="NextRun" xml:space="preserve"><value>Odczyt przy najbliższym codziennym przebiegu</value></data>
   <data name="Enable" xml:space="preserve"><value>Włącz</value></data>
