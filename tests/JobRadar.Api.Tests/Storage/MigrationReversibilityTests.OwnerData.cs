@@ -256,8 +256,8 @@ public sealed partial class MigrationReversibilityTests
         Assert.Equal(HelperSubmitsTables, await AllAppTablesAsync(connectionString));
         await SeedEveryTableBeforeSourceFiltersAsync(connectionString);
         await ExecuteAsync(connectionString,
-            """INSERT INTO source_filters (name, sentence, criteria, created_at, updated_at) VALUES ('Filter 1', 'Remote', '{"criteria": []}', now(), now());"""
-            + " INSERT INTO application_helper_submits (submitted_at) VALUES (now());");
+            """INSERT INTO source_filters (name, sentence, criteria, created_at, updated_at) VALUES ('Filter 1', 'Remote', '{"criteria": []}', now(), now());""");
+        await ExecuteAsync(connectionString, "INSERT INTO application_helper_submits (submitted_at) VALUES (now());");
         // The seed already queued one version with attempts 0; add one counted once and one queued 40 days ago with all 3.
         await ExecuteAsync(connectionString,
             "INSERT INTO cv_versions (offer_id, upload_id, status, result_text, evidence, attempts, queued_at) VALUES "
