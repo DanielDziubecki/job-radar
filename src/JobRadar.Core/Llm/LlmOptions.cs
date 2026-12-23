@@ -4,7 +4,7 @@ using Microsoft.Extensions.Configuration;
 namespace JobRadar.Core.Llm;
 
 /// <summary>
-/// Settings under <c>Llm</c>: <c>Llm:BaseUrl</c>, <c>Llm:Steps:{Extraction,Ranking,Screening,Tailoring,MarketClassify,MarketFilters,MarketRerank,MarketAnswer,ApplicationHelper,GroundingJudge,SourceFilter,CriteriaJudge}:Model</c> and
+/// Settings under <c>Llm</c>: <c>Llm:BaseUrl</c>, <c>Llm:Steps:{Extraction,Ranking,Screening,Tailoring,MarketClassify,MarketFilters,MarketRerank,MarketAnswer,ApplicationHelper,GroundingJudge,SourceFilter,BoardSetup,CriteriaJudge}:Model</c> and
 /// <c>Llm:Embeddings:Model</c>. The API key is not a setting here: it comes only from
 /// <see cref="ILlmApiKeyProvider"/>. Model settings may be blank; a step fails only when it is used.
 /// </summary>
@@ -69,6 +69,7 @@ public sealed class LlmOptions
             "ApplicationHelper" => Steps.ApplicationHelper.Model,
             "GroundingJudge" => Steps.GroundingJudge.Model,
             "SourceFilter" => Steps.SourceFilter.Model,
+            "BoardSetup" => Steps.BoardSetup.Model,
             "CriteriaJudge" => Steps.CriteriaJudge.Model,
             _ => null,
         };
@@ -97,6 +98,7 @@ public sealed class LlmOptions
             "ApplicationHelper" => (Limits.ApplicationHelper, LlmLimits.ApplicationHelper),
             "GroundingJudge" => (Limits.GroundingJudge, LlmLimits.GroundingJudge),
             "SourceFilter" => (Limits.SourceFilter, LlmLimits.SourceFilter),
+            "BoardSetup" => (Limits.BoardSetup, LlmLimits.BoardSetup),
             _ => (Limits.Ranking, LlmLimits.Ranking),
         };
         return new LlmChatLimits(
@@ -193,6 +195,7 @@ public sealed class LlmOptions
         LlmSteps.ApplicationHelper => "ApplicationHelper",
         LlmSteps.GroundingJudge => "GroundingJudge",
         LlmSteps.SourceFilter => "SourceFilter",
+        LlmSteps.BoardSetup => "BoardSetup",
         LlmSteps.CriteriaJudge => "CriteriaJudge",
         _ => throw new ArgumentOutOfRangeException(nameof(step), step, "Unknown LLM step."),
     };
@@ -246,6 +249,9 @@ public sealed class LlmLimitsOptions
 
     /// <summary>The source-filter step's chat limits.</summary>
     public LlmChatLimitsOptions SourceFilter { get; set; } = new();
+
+    /// <summary>The board-setup step's chat limits.</summary>
+    public LlmChatLimitsOptions BoardSetup { get; set; } = new();
 
     /// <summary>The criteria judge's input limit (the Decisions API takes no output cap).</summary>
     public LlmInputLimitOptions CriteriaJudge { get; set; } = new();
@@ -329,6 +335,9 @@ public static class LlmLimits
     /// <summary>The source-filter defaults: a short JSON list of criteria from one sentence.</summary>
     public static LlmChatLimits SourceFilter { get; } = new(16000, 1024);
 
+    /// <summary>The board-setup defaults: up to six capped pages in, one JSON read plan out.</summary>
+    public static LlmChatLimits BoardSetup { get; } = new(400000, 2048);
+
     /// <summary>The criteria judge default: one offer and a few short questions, in UTF-8 bytes.</summary>
     public const int CriteriaJudgeMaxInputBytes = 16000;
 
@@ -365,6 +374,7 @@ public static class LlmLimits
         LlmSteps.ApplicationHelper => "ApplicationHelper",
         LlmSteps.GroundingJudge => "GroundingJudge",
         LlmSteps.SourceFilter => "SourceFilter",
+        LlmSteps.BoardSetup => "BoardSetup",
         LlmSteps.CriteriaJudge => "CriteriaJudge",
         _ => throw new ArgumentOutOfRangeException(nameof(step), step, "Unknown LLM step."),
     };
@@ -405,6 +415,9 @@ public sealed class LlmStepsOptions
 
     /// <summary>The source-filter step: reads the owner's plain-text board filter into criteria (a cheap model).</summary>
     public LlmModelOptions SourceFilter { get; set; } = new();
+
+    /// <summary>The board-setup step: works out a read plan from a job board's own pages.</summary>
+    public LlmModelOptions BoardSetup { get; set; } = new();
 
     /// <summary>The criteria judge: Jev on OpenRouter's Decisions API, one verdict per non-numeric source criterion.</summary>
     public LlmModelOptions CriteriaJudge { get; set; } = new();
@@ -452,6 +465,9 @@ public static class LlmSteps
 
     /// <summary>Sources: the owner's plain-text board filter read into criteria.</summary>
     public const string SourceFilter = "source-filter";
+
+    /// <summary>Sources: a read plan worked out from a job board's own pages (profile data: carries the owner's criteria).</summary>
+    public const string BoardSetup = "board-setup";
 
     /// <summary>Criteria: an offer judged against its source's non-numeric criteria (Decisions API, not a chat client).</summary>
     public const string CriteriaJudge = "criteria-judge";
