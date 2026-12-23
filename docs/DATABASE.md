@@ -16,7 +16,7 @@ backup, `Down` and restore is in [runbooks/database-rollback.md](runbooks/databa
 | `digests` | One row per composed digest, empty ones included, with the profile version whose scores it used. |
 | `digest_items` | One row per offer a digest listed, with its publication snapshot and optional `criteria_marks` (jsonb: an array of the marks shown, such as `uncertain: B2B` or `not checked`; `[]` when none; null for items recorded before the marks). The 👍/👎 link tokens carry its `id`. An offer listed in a digest cannot be deleted. |
 | `digest_feedback` | The current 👍/👎 vote of a digest item. Personal data: never logged. |
-| `cost_approvals` | One row per approval `cost-project` recorded, valid for 30 days, with the application helper's monthly submit allowance (`application_helper_submits_per_month`, null when the projection had no helper step). Nothing private. |
+| `cost_approvals` | One row per approval `cost-project` recorded, valid for 30 days, with the application helper's monthly submit allowance (`application_helper_submits_per_month`, null when the projection had no helper step), and the /ask question and source-filter call allowances (`market_questions_per_month`, `source_filter_calls_per_month`, null when their block was off). Nothing private. |
 | `application_helper_submits` | One row per counted application helper submit: an `id` and its UTC `submitted_at` (indexed), nothing else. Nothing private. |
 | `owner_profile` | The owner's profile, at most one row. Personal data: never logged. |
 | `owner_cv` | The owner's current CV, at most one row: the file and its extracted text. `upload_id` is fresh for every accepted upload, even of identical bytes. Private data: never logged. |
@@ -141,6 +141,14 @@ and counts the rows whose `submitted_at` is later than now minus 31 days. Below 
 commits before the model call, so a failed call still counts; otherwise it inserts nothing and calls no model. Rows are
 never updated or deleted by the app; older rows just stop counting. Down of `AddApplicationHelperSubmits` drops only the
 table and the column.
+
+### Market and source-filter allowances: `cost_approvals.market_questions_per_month` and `source_filter_calls_per_month`
+
+`cost-project` stores the approved monthly /ask question and source-filter call allowances on the approval, each null
+while its volume is unset; rows recorded before `AddMarketAndSourceFilterAllowances` keep null.
+`CostApprovals.FindMarketQuestionAllowanceAsync` and `FindSourceFilterAllowanceAsync` return the allowance of the
+newest unexpired approval of the environment that has one (by `created_at`, then `id`; the hash is not matched). Down
+of `AddMarketAndSourceFilterAllowances` drops only the two columns.
 
 ## The owner's profile: `owner_profile`
 
