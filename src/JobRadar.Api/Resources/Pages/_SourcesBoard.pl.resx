@@ -6,7 +6,7 @@
   <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
   <data name="BoardHead" xml:space="preserve"><value>Twoje źródła · &lt;strong&gt;{0}&lt;/strong&gt;</value></data>
   <data name="EmptyTitle" xml:space="preserve"><value>Jeszcze nie masz źródeł.</value></data>
-  <data name="EmptyText" xml:space="preserve"><value>Dodaj poniżej wyszukiwanie z justjoin.it albo No Fluff Jobs. Codzienny przebieg czyta każde włączone źródło, a jego stan pojawi się tutaj.</value></data>
+  <data name="EmptyText" xml:space="preserve"><value>Dodaj poniżej portal po jego adresie. Codzienny przebieg czyta każde włączone źródło, a jego stan pojawi się tutaj.</value></data>
   <data name="Enabled" xml:space="preserve"><value>Włączone</value></data>
   <data name="Disabled" xml:space="preserve"><value>Wyłączone</value></data>
   <data name="LegacyTag" xml:space="preserve"><value>· starsze źródło, bez edycji</value></data>

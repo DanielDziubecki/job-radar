@@ -40,8 +40,8 @@ Open `/sources` (the **Sources** link in the app's navigation) and fill in **Add
 
 | Control | What to enter |
 | --- | --- |
-| **Website** | **justjoin.it** or **No Fluff Jobs**. There is no address to type: the source stores the board's fixed search endpoint (`JustJoinItOfferSource.SearchEndpoint`, `NoFluffJobsOfferSource.ListingEndpoint`) as its URL. |
 | **Name** | Your own label, up to 100 characters. It is never the archive key: offers are stored under a generated `src-…` key (docs/DATABASE.md, "Managed offer sources"). |
+| **Board address** | The public page where the job board lists its offers. Every new source is a job board added by its address (see "Adding a job board by its address" below); there is no website choice. |
 | **Filter** | One choice. A **saved filter** (listed first, by id, each with the names of the sources that use it, since names need not be unique), **New filter** (preselected) or **No filter** (read the whole board). |
 | **Filter name** *(New filter)* | The name the new filter is saved under, up to 100 characters. It starts as the source's name; change it if you like. |
 | **What you want** *(New filter)* | A plain Polish or English sentence, up to 2,000 characters, for example `tylko zdalnie, remote zarobki na b2b od 100zł/h`. |
@@ -83,14 +83,13 @@ board's field names and copies each valid answer onto the criterion with that id
 failed call, a bad answer or a board with no field list it returns the criteria with no board fields and a fixed
 code on its `board-fields` span; those offers are judged after fetching.
 
-An existing justjoin.it or No Fluff Jobs row opens with its saved filter picked. A row with a filter sentence but no
-saved filter opens with **New filter** and its sentence filled in; saving it needs a check and a confirmation. **RSS / Atom** sources can no longer be added: older RSS rows stay listed with their address and can be
-enabled, disabled (**Enable** / **Disable**) or removed, but not edited.
+**justjoin.it**, **No Fluff Jobs** and **RSS / Atom** sources can no longer be added (#364). Their older rows stay
+listed with their address and can be removed, but not edited; only RSS rows can also be enabled or disabled
+(**Enable** / **Disable**).
 
 ### Adding a job board by its address (milestone M1)
 
-The board kind is being built in milestone M1; until it ships, **Website** offers only the two boards above. Adding a
-board works in this order:
+Adding a board works in this order:
 
 1. The owner enters the board's address and a filter written as a plain sentence.
 2. Setup works out how to read the board, in this order: the board's public JSON API; if there is none, an RSS/Atom
@@ -181,16 +180,15 @@ that day's pipeline (extraction through digest) does not run. A Board source tha
 
 ## Post-deploy checklist (staging)
 
-Run this after both board adapters, the daily worker and `/sources` are deployed to staging. Run one check per board.
+Run this after the daily worker and `/sources` are deployed to staging. The justjoin.it and No Fluff Jobs checks
+apply only to their older rows, since `/sources` no longer adds them (#364). Run one check per board.
 No live board calls happen in CI or the factory sandbox. Use a **newly added** source for each check, so its archive
 key holds only offers from this run.
 
 ### justjoin.it
 
 1. Confirm that the board's current terms and robots.txt permit automated reading and storage (see "The owner's responsibility").
-2. In `/sources`, add a source: Website **justjoin.it** and a filter sentence (for example "only .NET offers"),
-   chosen so that current offers match. **Check filter**, confirm, leave **Enabled** on and save. The row shows
-   **Never fetched**.
+2. Use an existing justjoin.it row in `/sources` (one can no longer be added there).
 3. Wait for the next scheduled run (`Pipeline:RunAt`) and make sure the scheduler is not paused.
 4. Reload `/sources`. **Pass** only if the row shows **Last fetch** with a time after step 2 and **offers read > 0**.
 5. Inspect what was archived, read-only (a `psql` session as in docs/runbooks/railway.md, "The connection"):
@@ -256,8 +254,7 @@ text of the title and content matches (`null` when absent) and the item's raw ou
 ## No Fluff Jobs
 
 1. Confirm that the board's current terms and robots.txt permit automated reading and storage.
-2. In `/sources`, add a source: Website **No Fluff Jobs** and a filter sentence (for example "only .NET offers"),
-   chosen so that current offers match. **Check filter**, confirm, leave **Enabled** on and save.
+2. Use an existing No Fluff Jobs row in `/sources` (one can no longer be added there).
 3. Wait for the next scheduled run, as above.
 4. Reload `/sources`. **Pass** only if the row shows a fresh **Last fetch** with **offers read > 0**.
 5. Inspect the archived offers under the new source's `archive_key`, as above. **Pass** only if they match the
@@ -408,7 +405,7 @@ resolve to an absolute http(s) URL (`invalid_offer_url`), or it repeats an exter
 Access notes. `NoFluffJobs` uses the shared public-only fetcher for `GET https://nofluffjobs.com/api/posting`, the assumed public,
 login-free search endpoint. Live confirmation of the access method and wire contract is the post-deploy checklist
 above; tests use only synthetic responses. The owner must still confirm that the board's terms permit automated
-reading and storage before enabling it. Set it up in `/sources` (Website **No Fluff Jobs**). The shipped `nofluffjobs`
+reading and storage before enabling it. `/sources` no longer adds it (#364); older rows are listed and removable. The shipped `nofluffjobs`
 configuration entry is disabled and names no kind (so `run-pipeline`, which accepts only `Fixture`, still starts); it
 is not a supported live setup. The adapter needs no `Directory`, `Url` or private-data guard opt-in.
 
@@ -435,8 +432,8 @@ identified by their 1-based ordinal across the run and a fixed reason code: `not
 Access notes. The adapter uses the public, login-free JSON search API: `GET https://justjoin.it/api/offers/search`
 through the shared fetcher, with no `Directory` setting and no private-data guard. The live response
 contract is checked on staging (the post-deploy checklist above); adapter tests use only synthetic responses. The
-owner must still confirm that the board's terms permit automated reading and storage before enabling it. Set it up in
-`/sources` (Website **justjoin.it**).
+owner must still confirm that the board's terms permit automated reading and storage before enabling it. `/sources`
+no longer adds it (#364); older rows are listed and removable.
 
 Supported filter format: category slugs and/or city names, from the `Technologies` and `Cities` adapter settings of
 a configured source, plus a managed source's full-cover criteria for the fields on `JustJoinItOfferSource.SearchFields`:
