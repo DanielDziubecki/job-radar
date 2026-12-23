@@ -42,7 +42,4 @@ manages the sources on `/sources`: a website (justjoin.it or No Fluff Jobs), a n
 - Offers of a managed source are stored under its generated `src-…` key, never its display name. The name is private:
   logs use an alias.
 - Changing a source's kind, URL, filter, criteria or a Board's read plan (compared as JSON) gives it a new key and clears the last result. Archived offers stay.
-- A failed non-Board source fails the Ingestion stage and stops the run, so no digest that day. A skipped one doesn't.
-  A Board source that can't be read (any fetch failure, first read included; every entry unparsable; or nothing read
-  on a key with archived offers) is Failed/`board_unreadable` (`OfferSource.BoardUnreadableReason`), doesn't stop the
-  run and shows on `/sources` as 'Can't be read any more'. Only zero offers on a board that never had any stays a success.
+- A failed non-Board source fails the Ingestion stage and stops the run (no digest that day); a skipped one doesn't. A Board source that can't be read (any fetch failure, first read included; all entries unparsable; nothing read on a key with archived offers) is Failed/`board_unreadable`, doesn't stop the run and shows on `/sources` as 'Can't be read any more'. Only zero offers on a board that never had any stays a success.
