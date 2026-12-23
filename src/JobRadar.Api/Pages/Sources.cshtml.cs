@@ -763,7 +763,7 @@ public sealed partial class SourcesModel(
     {
         Editing = null;
         Name = null;
-        Website = OfferSource.JustJoinItKind;
+        Website = OfferSource.BoardKind;
         Filter = null;
         Address = null;
         PendingSetup = null;
