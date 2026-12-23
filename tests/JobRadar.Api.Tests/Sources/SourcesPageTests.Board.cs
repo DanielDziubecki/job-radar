@@ -88,6 +88,8 @@ public sealed partial class SourcesPageTests
             SourceCriteria.FromJson(Assert.IsType<string>(stored.Criteria)).Criteria.Select(c => c.Description));
         Assert.Equal(VerifiedPlan("remote"), ReadPlan.FromJson(Assert.IsType<string>(stored.ReadPlan)));
         Assert.StartsWith("src-", stored.ArchiveKey, StringComparison.Ordinal);
+        var savedFilter = Assert.Single(await SavedFiltersAsync(db)).Filter;
+        Assert.Equal((savedFilter.Id, "Fictional board", BoardFilter), (stored.FilterId, savedFilter.Name, savedFilter.Sentence));
         Assert.Contains(">Fictional board</h3>", await confirm.Content.ReadAsStringAsync(), StringComparison.Ordinal);
 
         using var again = await browser.PostFormAsync("/sources", BoardFields(token, "Fictional board", BoardAddress, BoardFilter, pending: pending));
@@ -324,6 +326,116 @@ public sealed partial class SourcesPageTests
         var after = Assert.Single(await RowsAsync(db));
         Assert.Equal("Renamed board", after.DisplayName);
         Assert.Equal((before.ArchiveKey, before.LastStatus, before.OffersRead), (after.ArchiveKey, after.LastStatus, after.OffersRead));
+        // A post with a sentence and no choice is a new filter: the link moves to a new row, the archive key stays.
+        Assert.Null(before.FilterId);
+        Assert.Equal(Assert.Single(await SavedFiltersAsync(db)).Filter.Id, after.FilterId);
+    }
+
+    [Fact]
+    public async Task ABoardCheckWithNoFilterSetsUpWithNoCriteriaCallsNoModelAndSavesTheBoardWithoutAFilter()
+    {
+        var db = await EnglishDatabaseAsync();
+        var model = FilterModel();
+        var setup = new FakeBoardSetup();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: setup);
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional board", BoardAddress, BoardFilter, choice: "none"));
+        var pending = Hidden(EditorForm(await check.Content.ReadAsStringAsync()), "PendingSetup");
+
+        Assert.Empty(Assert.Single(setup.Criteria).Criteria);
+        Assert.Empty(model.Calls);
+        Assert.Equal(0, await SourceFilterAllowanceSeeds.UsesAsync(db, UsageKinds.SourceFilter));
+
+        using var confirm = await browser.PostFormAsync("/sources", BoardFields(token, "Fictional board", BoardAddress, BoardFilter, pending: pending, choice: "none"));
+
+        Assert.Equal(HttpStatusCode.OK, confirm.StatusCode);
+        var stored = Assert.Single(await RowsAsync(db));
+        Assert.Equal(("Board", (long?)null, (string?)null, (string?)null), (stored.Kind, stored.FilterId, stored.Filter, stored.Criteria));
+        Assert.Empty(await SavedFiltersAsync(db));
+    }
+
+    [Theory]
+    [InlineData("new", "", "Write what you want, or choose No filter.")]
+    [InlineData("999999", BoardFilter, "That saved filter no longer exists. Choose another one.")]
+    [InlineData("abc", BoardFilter, "That saved filter no longer exists. Choose another one.")]
+    public async Task ABoardCheckWithAnEmptyNewSentenceOrAnUnknownFilterIsRefusedBeforeAnySetupOrModelCall(string choice, string filter, string message)
+    {
+        var db = await EnglishDatabaseAsync();
+        var model = FilterModel();
+        var setup = new FakeBoardSetup();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: setup);
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional board", BoardAddress, filter, choice: choice));
+
+        Assert.Equal(HttpStatusCode.OK, check.StatusCode);
+        var form = WebUtility.HtmlDecode(EditorForm(await check.Content.ReadAsStringAsync()));
+        Assert.Contains($"<span>{message}</span>", form, StringComparison.Ordinal);
+        Assert.DoesNotContain("name=\"PendingSetup\"", form, StringComparison.Ordinal);
+        Assert.Empty(setup.Calls);
+        Assert.Empty(model.Calls);
+        Assert.Equal(0, await SourceFilterAllowanceSeeds.UsesAsync(db, UsageKinds.SourceFilter));
+        Assert.Empty(await RowsAsync(db));
+        Assert.Empty(await SavedFiltersAsync(db));
+    }
+
+    [Fact]
+    public async Task WorkingABoardWithASavedFilterOutAgainWithNoFilterClearsItsFilterLinkAndCopy()
+    {
+        var db = await EnglishDatabaseAsync();
+        var filterId = await SeedSavedFilterAsync(db, "Fictional remote");
+        var id = await SeedFilteredBoardAsync(db, filterId);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: FilterModel(), boardSetup: new FakeBoardSetup());
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, $"/sources?edit={id}");
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional stored board", BoardAddress, "", id: id, choice: "none"));
+        var pending = Hidden(EditorForm(await check.Content.ReadAsStringAsync()), "PendingSetup");
+
+        using var confirm = await browser.PostFormAsync("/sources", BoardFields(token, "Fictional stored board", BoardAddress, "", id: id, pending: pending, choice: "none"));
+
+        Assert.Equal(HttpStatusCode.OK, confirm.StatusCode);
+        var after = Assert.Single(await RowsAsync(db));
+        Assert.Equal((id, (long?)null, (string?)null, (string?)null), (after.Id, after.FilterId, after.Filter, after.Criteria));
+        Assert.Empty(Assert.Single(await SavedFiltersAsync(db)).Sources);
+    }
+
+    [Fact]
+    public async Task WorkingABoardWithASavedFilterOutAgainWithANewFilterLinksItToTheNewFilterRow()
+    {
+        var db = await EnglishDatabaseAsync();
+        var filterId = await SeedSavedFilterAsync(db, "Fictional remote");
+        var id = await SeedFilteredBoardAsync(db, filterId);
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: FilterModel(), boardSetup: new FakeBoardSetup());
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, $"/sources?edit={id}");
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional stored board", BoardAddress, BoardFilter, id: id, choice: "new", filterName: "Fictional B2B"));
+        var pending = Hidden(EditorForm(await check.Content.ReadAsStringAsync()), "PendingSetup");
+
+        using var confirm = await browser.PostFormAsync("/sources", BoardFields(token, "Fictional stored board", BoardAddress, BoardFilter, id: id, pending: pending, choice: "new"));
+
+        Assert.Equal(HttpStatusCode.OK, confirm.StatusCode);
+        var after = Assert.Single(await RowsAsync(db));
+        var filters = await SavedFiltersAsync(db);
+        Assert.Equal(2, filters.Count);
+        var added = Assert.Single(filters, f => f.Filter.Id != filterId).Filter;
+        Assert.Equal((id, (long?)added.Id, BoardFilter, "Fictional B2B"), (after.Id, after.FilterId, after.Filter, added.Name));
+        Assert.Empty(Assert.Single(filters, f => f.Filter.Id == filterId).Sources);
+    }
+
+    /// <summary>A Board row using saved filter <paramref name="filterId"/>, with its sentence and criteria.</summary>
+    private static async Task<long> SeedFilteredBoardAsync(string db, long filterId)
+    {
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var source = await new OfferSourceStore(context).AddAsync(
+            "Fictional stored board", OfferSource.BoardKind, BoardAddress, RemoteSentence, RemoteConfirmed.ToJson(), VerifiedPlan("remote").ToJson(), filterId, true, default);
+        return source.Id;
     }
 
     [Theory]
@@ -445,6 +557,7 @@ public sealed partial class SourcesPageTests
     private sealed class FakeBoardSetup : IBoardSetupService
     {
         private readonly List<Uri> _calls = [];
+        private readonly List<SourceCriteria> _criteria = [];
 
         public IReadOnlyList<BoardSetupWarning> Warnings { get; init; } = [];
 
@@ -461,11 +574,24 @@ public sealed partial class SourcesPageTests
             }
         }
 
+        /// <summary>The criteria of each setup call, in call order.</summary>
+        public IReadOnlyList<SourceCriteria> Criteria
+        {
+            get
+            {
+                lock (_calls)
+                {
+                    return [.. _criteria];
+                }
+            }
+        }
+
         public Task<BoardSetupOutcome> SetUpAsync(Uri address, SourceCriteria criteria, CancellationToken cancellationToken)
         {
             lock (_calls)
             {
                 _calls.Add(address);
+                _criteria.Add(criteria);
             }
 
             return Task.FromResult(Answer?.Invoke(address, criteria) ?? Outcome(VerifiedPlan("remote"), Warnings));
@@ -526,10 +652,21 @@ public sealed partial class SourcesPageTests
     }
 
     private static List<KeyValuePair<string, string>> BoardFields(
-        string token, string name, string address, string filter, long? id = null, string? pending = null)
+        string token, string name, string address, string filter, long? id = null, string? pending = null,
+        string? choice = null, string? filterName = null)
     {
         var fields = Fields(token, name, "Board", filter, id: id);
         fields.Add(new("Address", address));
+        if (choice is not null)
+        {
+            fields.Add(new("FilterChoice", choice));
+        }
+
+        if (filterName is not null)
+        {
+            fields.Add(new("FilterName", filterName));
+        }
+
         if (pending is not null)
         {
             fields.Add(new("PendingSetup", pending));
