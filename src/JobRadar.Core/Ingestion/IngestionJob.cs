@@ -1,8 +1,14 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using JobRadar.Core.Criteria;
+using JobRadar.Core.Extraction;
+using JobRadar.Core.Llm;
 using JobRadar.Core.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace JobRadar.Core.Ingestion;
 
@@ -56,12 +62,18 @@ public sealed record SourceRunSummary(string Source, int New, int Updated, int U
 /// content hash are updated and the rest are left unchanged. A source that throws is logged and marked failed;
 /// the others still run. A managed Board source that throws, yields only unparsable entries, or yields nothing although
 /// offers were archived under its key before is <see cref="OfferSource.BoardUnreadableReason"/> instead. Only scheduled runs and run-now runs read or record results in the managed source store.
+/// For a source whose plan has a detail part (<see cref="IOfferPageSource"/>, #271), a fully read known offer is left
+/// unchanged; a new or not-fully-read offer is stored with its listing payload and marked, judged on that payload with
+/// <see cref="ICriteriaJudge"/> (unless a check for that hash exists), and, unless dropped and while the run's
+/// <see cref="OfferPagesOptions.MaxPerRun"/> lasts, its page is read and the row upgraded in place. A page that can't
+/// be read leaves the offer marked for the next run; it never fails the source.
 /// </summary>
 public sealed partial class IngestionJob(
     OfferSourceRegistry registry,
     IServiceScopeFactory scopes,
     TimeProvider timeProvider,
-    ILogger<IngestionJob> logger) : IIngestionJob
+    ILogger<IngestionJob> logger,
+    IOptions<IngestionOptions> options) : IIngestionJob
 {
     private const string ManagedFailureReason = "source_failed";
 
@@ -99,9 +111,10 @@ public sealed partial class IngestionJob(
     {
         var summaries = new List<SourceRunSummary>();
         string? fixture = null;
+        var budget = new PageBudget(options.Value.OfferPages.MaxPerRun);
         foreach (var source in configured)
         {
-            var summary = await RunSourceAsync(source, cancellationToken).ConfigureAwait(false);
+            var summary = await RunSourceAsync(source, budget, cancellationToken).ConfigureAwait(false);
             summaries.Add(summary);
             if (fixture is null && string.Equals(source.Settings?.Kind, FixtureOfferSource.KindName, StringComparison.OrdinalIgnoreCase))
             {
@@ -111,7 +124,7 @@ public sealed partial class IngestionJob(
 
         foreach (var source in managed)
         {
-            var summary = await RunSourceAsync(source, cancellationToken).ConfigureAwait(false);
+            var summary = await RunSourceAsync(source, budget, cancellationToken).ConfigureAwait(false);
             var completed = timeProvider.GetUtcNow().ToUniversalTime();
             var reason = summary.FailureReason ?? (summary.SourceFailed ? ManagedFailureReason : null);
             var result = new OfferSourceFetchResult(completed,
@@ -128,7 +141,7 @@ public sealed partial class IngestionJob(
         return new IngestionRunSummary(summaries) { Fixture = fixture ?? IngestionRunSummary.FixtureOff };
     }
 
-    private async Task<SourceRunSummary> RunSourceAsync(ConfiguredSource configured, CancellationToken cancellationToken)
+    private async Task<SourceRunSummary> RunSourceAsync(ConfiguredSource configured, PageBudget budget, CancellationToken cancellationToken)
     {
         var managed = configured.ManagedLogName is not null;
         var board = managed && string.Equals(configured.Kind, OfferSource.BoardKind, StringComparison.Ordinal);
@@ -138,6 +151,8 @@ public sealed partial class IngestionJob(
         {
             // Created inside the failure boundary: a source that can't be built fails alone.
             var source = configured.Create();
+            using var sourceLifetime = source as IDisposable;
+            var pages = source is IOfferPageSource { HasDetailPart: true } detail ? detail : null;
             if (source.SkipReason() is { } skipReason)
             {
                 var reason = managed ? "source_skipped" : skipReason;
@@ -167,7 +182,10 @@ public sealed partial class IngestionJob(
                 }
 
                 var raw = new RawOffer(configured.Name, offer.ExternalId, timeProvider.GetUtcNow().ToUniversalTime(), offer.Payload, ContentHash(offer.Payload));
-                switch (await store.SaveAsync(raw, cancellationToken).ConfigureAwait(false))
+                var saved = pages is null
+                    ? await store.SaveAsync(raw, cancellationToken).ConfigureAwait(false)
+                    : await SaveWithPageAsync(scope.ServiceProvider, store, pages, source.Settings.Criteria, raw, offer, budget, name, ordinal, cancellationToken).ConfigureAwait(false);
+                switch (saved)
                 {
                     case RawOfferSaveResult.Inserted:
                         inserted++;
@@ -214,6 +232,159 @@ public sealed partial class IngestionJob(
         return new SourceRunSummary(name, inserted, updated, unchanged, failed, SourceFailed: false);
     }
 
+    /// <summary>
+    /// Stores one offer of a detail-plan source (#271): fully read known offers are left as they are; the rest are
+    /// stored marked with the listing payload, pre-judged, and upgraded with the page's content when it is read.
+    /// </summary>
+    private async Task<RawOfferSaveResult> SaveWithPageAsync(
+        IServiceProvider provider, IRawOfferStore store, IOfferPageSource pages, string? criteriaJson, RawOffer raw, SourceOffer offer,
+        PageBudget budget, string name, int ordinal, CancellationToken cancellationToken)
+    {
+        var stored = await store.FindAsync(raw.Source, raw.ExternalId, cancellationToken).ConfigureAwait(false);
+        if (stored is { NotFullyRead: false })
+        {
+            return RawOfferSaveResult.Unchanged;
+        }
+
+        raw.NotFullyReadSince = raw.FetchedAt;
+        var saved = await store.SaveListingAsync(raw, cancellationToken).ConfigureAwait(false);
+        if (await IsDroppedOnListingAsync(provider, store, criteriaJson, raw, cancellationToken).ConfigureAwait(false))
+        {
+            // Dropped on the listing: never opened, and judged once only (ExtractionJob reuses the check for this hash).
+            await store.ClearMarkerAsync(raw.Id, cancellationToken).ConfigureAwait(false);
+            return saved;
+        }
+
+        if (!budget.TryTake())
+        {
+            LogOfferPageNotRead(logger, name, ordinal, PageCapReason);
+            return saved;
+        }
+
+        OfferPageResult page;
+        try
+        {
+            page = await pages.ReadPageAsync(offer, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            page = OfferPageResult.Failed(BoardOfferPageReader.FetchFailedReason);
+        }
+
+        if (!page.Succeeded || FullPayload(raw.Payload, page.Content!) is not { } full)
+        {
+            LogOfferPageNotRead(logger, name, ordinal, page.Reason ?? BoardOfferPageReader.NotFoundOnPageReason);
+            return saved;
+        }
+
+        await store.UpgradeAsync(raw.Id, full, ContentHash(full), raw.FetchedAt, cancellationToken).ConfigureAwait(false);
+        return stored is null ? RawOfferSaveResult.Inserted : RawOfferSaveResult.Updated;
+    }
+
+    /// <summary>
+    /// Whether the listing payload clearly fails the source's criteria: <see cref="CriteriaDropRule.IsDrop"/> on the
+    /// judge's verdicts, saved as the offer's check for this hash. A check already stored for the hash is reused; no
+    /// non-salary criterion, no judge or a failed call keeps the offer.
+    /// </summary>
+    private async Task<bool> IsDroppedOnListingAsync(IServiceProvider provider, IRawOfferStore store, string? criteriaJson, RawOffer raw, CancellationToken cancellationToken)
+    {
+        if (criteriaJson is null)
+        {
+            return false;
+        }
+
+        SourceCriteria criteria;
+        try
+        {
+            criteria = SourceCriteria.FromJson(criteriaJson);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+
+        if (!criteria.Criteria.Any(c => c.Kind != SourceCriterionKind.SalaryFloor))
+        {
+            return false;
+        }
+
+        if (await store.FindCheckAsync(raw.Id, raw.ContentHash, cancellationToken).ConfigureAwait(false) is { } existing)
+        {
+            return existing == CriteriaCheckOutcome.Dropped;
+        }
+
+        if (provider.GetService<ICriteriaJudge>() is not { } judge)
+        {
+            return false;
+        }
+
+        CriteriaJudgment judgment;
+        try
+        {
+            judgment = await judge.JudgeAsync(raw.Payload, criteria, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is LlmRequestFailedException or LlmNotConfiguredException)
+        {
+            return false;
+        }
+
+        if (!judgment.Succeeded)
+        {
+            // Left for ExtractionJob to judge again.
+            return false;
+        }
+
+        var dropProbability = provider.GetService<IOptions<CriteriaOptions>>()?.Value.DropProbability ?? new CriteriaOptions().DropProbability;
+        var dropped = CriteriaDropRule.IsDrop(judgment.Verdicts, dropProbability);
+        await store.SaveCheckAsync(new OfferCriteriaCheck(
+            raw.Id,
+            raw.ContentHash,
+            dropped ? CriteriaCheckOutcome.Dropped : CriteriaCheckOutcome.Checked,
+            ExtractionJob.VerdictsJson(judgment.Verdicts),
+            dropped ? ExtractionJob.FailsHighProbabilityReason : null,
+            judgment.Cost,
+            timeProvider.GetUtcNow().ToUniversalTime()), cancellationToken).ConfigureAwait(false);
+        return dropped;
+    }
+
+    /// <summary>The listing payload with <c>content</c> replaced by the page's content; every other field is kept.</summary>
+    private static string? FullPayload(string listingPayload, string content)
+    {
+        try
+        {
+            if (JsonNode.Parse(listingPayload) is not JsonObject payload)
+            {
+                return null;
+            }
+
+            payload["content"] = content;
+            return payload.ToJsonString();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private const string PageCapReason = "page_cap_reached";
+
+    /// <summary>The offer pages left in one run, shared by every source of it.</summary>
+    private sealed class PageBudget(int pages)
+    {
+        private int _left = pages;
+
+        public bool TryTake()
+        {
+            if (_left <= 0)
+            {
+                return false;
+            }
+
+            _left--;
+            return true;
+        }
+    }
+
     private SourceRunSummary BoardUnreadable(string name, int inserted, int updated, int unchanged, int failed)
     {
         LogBoardUnreadable(logger, name, OfferSource.BoardUnreadableReason);
@@ -230,6 +401,9 @@ public sealed partial class IngestionJob(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Ingestion source {Source} skipped entry {Entry}: {Reason}")]
     private static partial void LogManagedEntrySkipped(ILogger logger, string source, int entry, string reason);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Ingestion source {Source} kept entry {Entry} not fully read: {Reason}")]
+    private static partial void LogOfferPageNotRead(ILogger logger, string source, int entry, string reason);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Ingestion source {Source} failed: {Reason}")]
     private static partial void LogManagedSourceFailed(ILogger logger, string source, string reason);

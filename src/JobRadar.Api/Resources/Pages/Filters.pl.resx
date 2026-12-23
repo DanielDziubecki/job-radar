@@ -59,4 +59,79 @@
   <data name="UsageRemove" xml:space="preserve"><value>Usunąć można tylko filtr, którego nie używa żadne źródło.</value></data>
   <data name="UsageNewTerm" xml:space="preserve"><value>Nowy filtr</value></data>
   <data name="UsageNew" xml:space="preserve"><value>Powstaje na stronie &lt;a href="/sources"&gt;Źródła&lt;/a&gt;, gdy opisujesz źródło zdaniem.</value></data>
+  <data name="TitleEditing" xml:space="preserve"><value>Zmiana zdania · Filtry</value></data>
+  <data name="EyebrowNotChecked" xml:space="preserve"><value>nie sprawdzono</value></data>
+  <data name="EyebrowChecked" xml:space="preserve"><value>nowe zdanie · krok 2 z 2</value></data>
+  <data name="EyebrowEditing" xml:space="preserve"><value>nowe zdanie · krok 1 z 2</value></data>
+  <data name="KindBoard" xml:space="preserve"><value>Tablica ofert</value></data>
+  <data name="AppliedNone" xml:space="preserve"><value>Nowe zdanie zapisane w filtrze.</value></data>
+  <data name="AppliedNoneThen" xml:space="preserve"><value>Żadne źródło go nie używa, więc nic nie jest oceniane od nowa.</value></data>
+  <data name="AppliedTitle_Zero" xml:space="preserve"><value>Nowe zdanie zapisane w filtrze i w {0} źródłach.</value></data>
+  <data name="AppliedTitle_One" xml:space="preserve"><value>Nowe zdanie zapisane w filtrze i w {0} źródle.</value></data>
+  <data name="AppliedTitle_Few" xml:space="preserve"><value>Nowe zdanie zapisane w filtrze i w {0} źródłach.</value></data>
+  <data name="AppliedTitle_Many" xml:space="preserve"><value>Nowe zdanie zapisane w filtrze i w {0} źródłach.</value></data>
+  <data name="AppliedThen" xml:space="preserve"><value>Najbliższy przebieg pobierze dla nich oferty i oceni je według nowych kryteriów. Wcześniejsze oferty zostają bez zmian.</value></data>
+  <data name="FallbackTitle_Zero" xml:space="preserve"><value>Nie udało się ustalić pól wyszukiwania tablicy dla {0} źródeł:</value></data>
+  <data name="FallbackTitle_One" xml:space="preserve"><value>Nie udało się ustalić pól wyszukiwania tablicy dla {0} źródła:</value></data>
+  <data name="FallbackTitle_Few" xml:space="preserve"><value>Nie udało się ustalić pól wyszukiwania tablicy dla {0} źródeł:</value></data>
+  <data name="FallbackTitle_Many" xml:space="preserve"><value>Nie udało się ustalić pól wyszukiwania tablicy dla {0} źródeł:</value></data>
+  <data name="FallbackThen" xml:space="preserve"><value>To źródło ma nowe kryteria, ale bez pól tablicy, więc pobierze szerszą listę ofert. Aby spróbować ponownie, zatwierdź zdanie jeszcze raz.</value></data>
+  <data name="NoticeCheckFailed" xml:space="preserve"><value>&lt;strong&gt;Nic nie zapisano.&lt;/strong&gt; Nie udało się teraz sprawdzić zdania.</value></data>
+  <data name="NoticeSentenceRejected" xml:space="preserve"><value>&lt;strong&gt;Nic nie zapisano.&lt;/strong&gt; Zdanie nie zostało sprawdzone.</value></data>
+  <data name="NoticeSentenceThen" xml:space="preserve"><value>Filtr i jego źródła zostały bez zmian. Twoje zdanie jest niżej.</value></data>
+  <data name="NotSaved" xml:space="preserve"><value>Nie zapisano</value></data>
+  <data name="SentenceLabel" xml:space="preserve"><value>Zdanie filtra</value></data>
+  <data name="WasNow" xml:space="preserve"><value>Teraz:</value></data>
+  <data name="WasBefore" xml:space="preserve"><value>Było:</value></data>
+  <data name="CheckSentence" xml:space="preserve"><value>Sprawdź zdanie</value></data>
+  <data name="CheckAgain" xml:space="preserve"><value>Sprawdź ponownie</value></data>
+  <data name="CheckAgainHint" xml:space="preserve"><value>Coś nie tak? Popraw zdanie i sprawdź ponownie.</value></data>
+  <data name="SentenceHint" xml:space="preserve"><value>Sprawdzenie niczego nie zapisuje. Zobaczysz odczytane kryteria i źródła, których dotyczy zmiana, zanim cokolwiek zatwierdzisz.</value></data>
+  <data name="Reading_Zero" xml:space="preserve"><value>Radar odczytał &lt;em&gt;{0} kryteriów&lt;/em&gt;</value></data>
+  <data name="Reading_One" xml:space="preserve"><value>Radar odczytał &lt;em&gt;{0} kryterium&lt;/em&gt;</value></data>
+  <data name="Reading_Few" xml:space="preserve"><value>Radar odczytał &lt;em&gt;{0} kryteria&lt;/em&gt;</value></data>
+  <data name="Reading_Many" xml:space="preserve"><value>Radar odczytał &lt;em&gt;{0} kryteriów&lt;/em&gt;</value></data>
+  <data name="NotSavedYet" xml:space="preserve"><value>Jeszcze nie zapisano</value></data>
+  <data name="Aspect_Contract" xml:space="preserve"><value>Umowa</value></data>
+  <data name="Aspect_WorkMode" xml:space="preserve"><value>Tryb pracy</value></data>
+  <data name="Aspect_SalaryFloor" xml:space="preserve"><value>Minimalna stawka</value></data>
+  <data name="Aspect_Skill" xml:space="preserve"><value>Umiejętność</value></data>
+  <data name="Aspect_Location" xml:space="preserve"><value>Lokalizacja</value></data>
+  <data name="Aspect_Seniority" xml:space="preserve"><value>Poziom</value></data>
+  <data name="Aspect_Other" xml:space="preserve"><value>Inne</value></data>
+  <data name="ImpactNoneTitle" xml:space="preserve"><value>Żadne źródło nie używa &lt;em&gt;tego filtra&lt;/em&gt;</value></data>
+  <data name="ImpactNoneText" xml:space="preserve"><value>Zmienia się tylko zdanie i kryteria filtra. Nic nie jest oceniane od nowa i nic nie kosztuje.</value></data>
+  <data name="ReachNone" xml:space="preserve"><value>Gdy wybierzesz ten filtr dla źródła na stronie Źródła, dostanie ono wtedy te kryteria.</value></data>
+  <data name="ImpactTitle_Zero" xml:space="preserve"><value>Zmiana obejmie &lt;em&gt;{0} źródeł&lt;/em&gt;</value></data>
+  <data name="ImpactTitle_One" xml:space="preserve"><value>Zmiana obejmie &lt;em&gt;{0} źródło&lt;/em&gt;</value></data>
+  <data name="ImpactTitle_Few" xml:space="preserve"><value>Zmiana obejmie &lt;em&gt;{0} źródła&lt;/em&gt;</value></data>
+  <data name="ImpactTitle_Many" xml:space="preserve"><value>Zmiana obejmie &lt;em&gt;{0} źródeł&lt;/em&gt;</value></data>
+  <data name="ImpactText" xml:space="preserve"><value>Te źródła używają tego filtra i dostaną nowe kryteria razem z nim.</value></data>
+  <data name="ReachLabel" xml:space="preserve"><value>Źródła, które używają filtra</value></data>
+  <data name="EffectCostTerm" xml:space="preserve"><value>Ocenione od nowa</value></data>
+  <data name="EffectCost" xml:space="preserve"><value>Oferty, które &lt;strong&gt;najbliższy przebieg pobierze&lt;/strong&gt; dla tych źródeł, zostaną ocenione według nowych kryteriów.</value></data>
+  <data name="CostTag" xml:space="preserve"><value>kosztuje · wywołania modelu</value></data>
+  <data name="EffectSameTerm" xml:space="preserve"><value>Bez zmian</value></data>
+  <data name="EffectSame" xml:space="preserve"><value>Oferty zapisane wcześniej &lt;strong&gt;nie są oceniane ponownie&lt;/strong&gt;. Zostają w archiwum ze swoimi dotychczasowymi ocenami.</value></data>
+  <data name="EffectAfterTerm" xml:space="preserve"><value>Po zapisie</value></data>
+  <data name="EffectAfter" xml:space="preserve"><value>Każde źródło dostaje te kryteria i własne pola wyszukiwania swojej tablicy, a potem pokazuje &lt;strong&gt;„Jeszcze nie pobrano”&lt;/strong&gt;.</value></data>
+  <data name="FootCriteria_Zero" xml:space="preserve"><value>Zapisze zdanie i &lt;strong&gt;{0}&lt;/strong&gt; kryteriów</value></data>
+  <data name="FootCriteria_One" xml:space="preserve"><value>Zapisze zdanie i &lt;strong&gt;{0}&lt;/strong&gt; kryterium</value></data>
+  <data name="FootCriteria_Few" xml:space="preserve"><value>Zapisze zdanie i &lt;strong&gt;{0}&lt;/strong&gt; kryteria</value></data>
+  <data name="FootCriteria_Many" xml:space="preserve"><value>Zapisze zdanie i &lt;strong&gt;{0}&lt;/strong&gt; kryteriów</value></data>
+  <data name="FootSources_Zero" xml:space="preserve"><value> w &lt;strong&gt;{0}&lt;/strong&gt; źródłach</value></data>
+  <data name="FootSources_One" xml:space="preserve"><value> w &lt;strong&gt;{0}&lt;/strong&gt; źródle</value></data>
+  <data name="FootSources_Few" xml:space="preserve"><value> w &lt;strong&gt;{0}&lt;/strong&gt; źródłach</value></data>
+  <data name="FootSources_Many" xml:space="preserve"><value> w &lt;strong&gt;{0}&lt;/strong&gt; źródłach</value></data>
+  <data name="ConfirmSave" xml:space="preserve"><value>Zatwierdź i zapisz</value></data>
+  <data name="ConfirmApply" xml:space="preserve"><value>Zatwierdź i zastosuj</value></data>
+  <data name="AppliedLabel" xml:space="preserve"><value>Co dostało każde źródło</value></data>
+  <data name="NeverFetched" xml:space="preserve"><value>Jeszcze nie pobrano</value></data>
+  <data name="AppliedAdded" xml:space="preserve"><value>Nowe kryteria i &lt;strong&gt;pola wyszukiwania {0}&lt;/strong&gt;.</value></data>
+  <data name="AppliedNoFields" xml:space="preserve"><value>Nowe kryteria; ta tablica nie ma pól wyszukiwania.</value></data>
+  <data name="AppliedFailed" xml:space="preserve"><value>Nowe kryteria, bez pól wyszukiwania tablicy.</value></data>
+  <data name="ChangeSentence" xml:space="preserve"><value>Zmień zdanie</value></data>
+  <data name="ChangeSentenceAria" xml:space="preserve"><value>Zmień zdanie filtra: {0}</value></data>
+  <data name="UsageSentenceTerm" xml:space="preserve"><value>Zmiana zdania</value></data>
+  <data name="UsageSentence" xml:space="preserve"><value>Najpierw &lt;strong&gt;sprawdzasz&lt;/strong&gt;, co radar odczytał, potem zatwierdzasz. Nowe kryteria trafiają do &lt;strong&gt;każdego źródła&lt;/strong&gt;, które używa filtra.</value></data>
 </root>
