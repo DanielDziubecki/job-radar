@@ -233,7 +233,7 @@ a bot challenge: such a board ends as `blocked` or `sign_in_required`, and that 
 
 1. On `worker` in staging, check that `Llm__ApiKey` and `Llm__Steps__BoardSetup__Model` are set (the test read also
    uses the extraction model, `Llm__Steps__Extraction__Model`). When either model is blank, the command sets up no
-   board and prints one `refused=model_not_configured	setting=<setting name>` line per missing model (exit 2).
+   board and prints one `refused=model_not_configured\tsetting=<setting name>` line per missing model (exit 2).
    Each board's setup stays under `Llm:Limits:BoardSetup:MaxCalls` / `MaxUsd`.
 2. Open the container shell (docs/runbooks/railway.md, "Where to run the commands") and run the check:
    ```bash
