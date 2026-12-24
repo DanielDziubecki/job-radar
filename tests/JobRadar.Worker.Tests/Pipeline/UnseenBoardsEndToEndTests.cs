@@ -369,7 +369,13 @@ public sealed partial class UnseenBoardsEndToEndTests(PostgresContainerFixture p
         private static JsonObject Paging() => new() { ["start"] = 1, ["step"] = 1, ["maxPages"] = 1 };
 
         private static string Answer(JsonObject plan) =>
-            new JsonObject { ["outcome"] = "plan", ["sample_offer_url"] = null, ["plan"] = plan }.ToJsonString();
+            new JsonObject { ["outcome"] = "plan", ["open_url"] = null, ["open_kind"] = null, ["plan"] = WithNoEmbeddedJson(plan) }.ToJsonString();
+
+        private static JsonObject WithNoEmbeddedJson(JsonObject plan)
+        {
+            plan["embeddedJsonSelector"] = null;
+            return plan;
+        }
     }
 
     /// <summary>A fake source-filter model that reads every sentence as one criterion: remote only.</summary>

@@ -41,8 +41,14 @@ public static class BoardSetupRefusals
     /// <summary>The board refused the app (HTTP 403 or 429).</summary>
     public const string Blocked = "blocked";
 
-    /// <summary>The model saw no job offers on the board's pages.</summary>
+    /// <summary>No offers were found: the test read of a plan read none (the analyzer itself never returns it).</summary>
     public const string NoOffers = "no_offers";
+
+    /// <summary>
+    /// The analyzer found no job list after exploring: the model saw no offers after it opened at least one further page
+    /// (or the address had no same-host link to follow), or the page cap was reached without a plan.
+    /// </summary>
+    public const string NoListingFound = "no_listing_found";
 
     /// <summary>The setup's <see cref="BoardSetupBudget"/> refused the next model call.</summary>
     public const string CostLimit = BoardSetupBudget.CostLimitCode;
@@ -54,18 +60,26 @@ public static class BoardSetupRefusals
 /// <summary>
 /// Works out a <see cref="ReadPlan"/> for a job board from its own pages, on the <see cref="LlmSteps.BoardSetup"/> step
 /// (marked as profile data, so ZDR). It fetches at most <see cref="MaxPages"/> pages through
-/// <see cref="PublicSourceFetcher"/>: the address, robots.txt, same-host feed and API hints, and one sample offer page the
-/// model asks for. Page text reaches the model only inside an untrusted-data fence. Only a plan that is schema-valid,
+/// <see cref="PublicSourceFetcher"/>: the address, robots.txt, at most <see cref="MaxHints"/> same-host feed and API hints,
+/// and then, one at a time, the same-host pages the model asks to open (a job list, an offer page) until it answers with a
+/// plan or a refusal. Calls after the first carry only the address page, the latest listing and offer pages opened and the
+/// list of opened URLs. Page text reaches the model only inside an untrusted-data fence. Only a plan that is schema-valid,
 /// passes <see cref="ReadPlan"/> validation, stays on the address's host and maps its search options to the owner's
 /// criterion ids is accepted. Never throws except on the caller's own cancellation. Its span carries codes and counts only.
 /// </summary>
 public sealed partial class BoardSetupAnalyzer
 {
     /// <summary>The most pages fetched in one <see cref="AnalyzeAsync"/> call.</summary>
-    public const int MaxPages = 6;
+    public const int MaxPages = 10;
+
+    /// <summary>The most feed and API hint pages fetched before the first call.</summary>
+    public const int MaxHints = 3;
+
+    /// <summary>The most pages one call carries: the first call's address, robots.txt and hints.</summary>
+    public const int MaxPagesPerCall = 2 + MaxHints;
 
     /// <summary>
-    /// The size target of one page sent to the model, after <see cref="PageReducer"/>. <see cref="MaxPages"/> pages at
+    /// The size target of one page sent to the model, after <see cref="PageReducer"/>. <see cref="MaxPagesPerCall"/> pages at
     /// this target, JSON-escaped at worst (6 bytes a character), plus the prompt and schema stay under the default
     /// <see cref="LlmLimits.BoardSetup"/> input limit.
     /// </summary>
@@ -80,23 +94,30 @@ public sealed partial class BoardSetupAnalyzer
     /// <summary>The fetcher's source name: fixed, so the fetch span and logs never carry the address.</summary>
     public const string FetcherName = "board-setup";
 
-    private const int MaxHints = MaxPages - 3;
+    /// <summary>The span tag holding how many pages were opened on the model's request.</summary>
+    public const string RequestedPagesTag = "jobradar.board_setup.requested_pages";
+
+    private const string OpenPageOutcome = "open_page";
+    private const string ListingKind = "listing";
+    private const string OfferKind = "offer";
 
     private const string SchemaJson = """
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["outcome", "plan", "sample_offer_url"],
+          "required": ["outcome", "plan", "open_url", "open_kind"],
           "properties": {
-            "outcome": { "type": "string", "enum": ["plan", "sign_in_required", "no_offers"] },
-            "sample_offer_url": { "type": ["string", "null"] },
+            "outcome": { "type": "string", "enum": ["plan", "sign_in_required", "no_offers", "open_page"] },
+            "open_url": { "type": ["string", "null"] },
+            "open_kind": { "type": ["string", "null"], "enum": ["listing", "offer", null] },
             "plan": {
               "type": ["object", "null"],
               "additionalProperties": false,
-              "required": ["method", "listingUrlTemplate", "paging", "items", "searchOptions", "detail", "listing"],
+              "required": ["method", "listingUrlTemplate", "paging", "items", "searchOptions", "detail", "listing", "embeddedJsonSelector"],
               "properties": {
                 "method": { "type": "string", "enum": ["JsonApi", "Feed", "HtmlListing"] },
                 "listingUrlTemplate": { "type": "string" },
+                "embeddedJsonSelector": { "type": ["string", "null"] },
                 "paging": {
                   "type": "object",
                   "additionalProperties": false,
@@ -209,6 +230,7 @@ public sealed partial class BoardSetupAnalyzer
         }
 
         activity?.SetTag("jobradar.board_setup.pages", run.Fetched);
+        activity?.SetTag(RequestedPagesTag, run.Requested);
         activity?.SetTag("jobradar.board_setup.warnings", result.Warnings.Count);
         activity?.SetTag("jobradar.board_setup.search_options", result.Plan?.SearchOptions.Count ?? 0);
         activity?.SetTag("jobradar.board_setup.calls", budget.Calls);
@@ -262,8 +284,10 @@ public sealed partial class BoardSetupAnalyzer
             // A missing robots.txt means no rules.
         }
 
+        var fetched = new HashSet<Uri> { address, robotsUri };
         foreach (var (kind, hint) in Hints(addressPage, address, host).Where(h => h.Uri != address && h.Uri != robotsUri).Take(MaxHints))
         {
+            fetched.Add(hint);
             try
             {
                 pages.Add(new Page(kind, hint, await FetchAsync(fetcher, hint, run, cancellationToken).ConfigureAwait(false)));
@@ -278,37 +302,62 @@ public sealed partial class BoardSetupAnalyzer
         {
             var prompt = await _prompts.GetAsync(EmbeddedPrompts.BoardSetup, cancellationToken).ConfigureAwait(false);
             prompt.SetTags(activity);
-            var first = Parse(await AskAsync(prompt.Text, address, criteria, pages, run.Budget, cancellationToken).ConfigureAwait(false), host, criteria, allowSample: true);
-            if (first is null)
+            var addressAsPage = pages[0];
+            var opened = new List<Uri>();
+            Page? listing = null;
+            Page? offer = null;
+            var carried = (IReadOnlyList<Page>)pages;
+            while (true)
             {
-                return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
-            }
-
-            var answer = first;
-            Uri? sample = null;
-            if (first.SampleOfferUrl is { } sampleUrl)
-            {
-                if (run.Fetched >= MaxPages)
-                {
-                    return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
-                }
-
-                sample = sampleUrl;
-                pages.Add(new Page("sample_offer", sample, await FetchAsync(fetcher, sample, run, cancellationToken).ConfigureAwait(false)));
-                answer = Parse(await AskAsync(prompt.Text, address, criteria, pages, run.Budget, cancellationToken).ConfigureAwait(false), host, criteria, allowSample: false);
+                var answer = Parse(await AskAsync(prompt.Text, address, criteria, carried, opened, run.Budget, cancellationToken).ConfigureAwait(false), host, criteria);
                 if (answer is null)
                 {
                     return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
                 }
-            }
 
-            if (answer.Refusal is { } refusal)
-            {
-                return BoardSetupResult.Refuse(refusal);
-            }
+                if (answer.Refusal == BoardSetupRefusals.NoOffers)
+                {
+                    // "No offers" counts only after the model followed a link, or when there was none to follow.
+                    return BoardSetupResult.Refuse(run.Requested == 0 && HasSameHostLink(addressPage, address, host)
+                        ? BoardSetupRefusals.SetupFailed
+                        : BoardSetupRefusals.NoListingFound);
+                }
 
-            var plan = answer.Plan!;
-            return new BoardSetupResult(plan, Warnings(plan, sample, robots), null);
+                if (answer.Refusal is { } refusal)
+                {
+                    return BoardSetupResult.Refuse(refusal);
+                }
+
+                if (answer.Plan is { } plan)
+                {
+                    return new BoardSetupResult(plan, Warnings(plan, offer?.Uri, robots), null);
+                }
+
+                var next = answer.OpenUrl!;
+                if (!fetched.Add(next))
+                {
+                    return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
+                }
+
+                if (run.Fetched >= MaxPages)
+                {
+                    return BoardSetupResult.Refuse(BoardSetupRefusals.NoListingFound);
+                }
+
+                var page = new Page(answer.OpenKind!, next, await FetchAsync(fetcher, next, run, cancellationToken).ConfigureAwait(false));
+                run.Requested++;
+                opened.Add(next);
+                if (answer.OpenKind == OfferKind)
+                {
+                    offer = page;
+                }
+                else
+                {
+                    listing = page;
+                }
+
+                carried = new[] { addressAsPage, listing, offer }.OfType<Page>().ToList();
+            }
         }
         catch (CostLimitReachedException)
         {
@@ -316,7 +365,7 @@ public sealed partial class BoardSetupAnalyzer
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            // A failed fetch of the sample page, a failed call, a missing setting or a request over the input limit.
+            // A failed fetch of a requested page, a failed call, a missing setting or a request over the input limit.
             return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
         }
     }
@@ -333,22 +382,26 @@ public sealed partial class BoardSetupAnalyzer
     }
 
     private async Task<string?> AskAsync(
-        string systemPrompt, Uri address, SourceCriteria criteria, List<Page> pages, BoardSetupBudget budget, CancellationToken cancellationToken)
+        string systemPrompt, Uri address, SourceCriteria criteria, IReadOnlyList<Page> pages, IReadOnlyList<Uri> opened, BoardSetupBudget budget,
+        CancellationToken cancellationToken)
     {
         if (!budget.TryStartCall())
         {
             throw new CostLimitReachedException();
         }
 
-        ChatMessage[] messages = [new(ChatRole.System, systemPrompt), new(ChatRole.User, UserMessage(address, criteria, pages))];
+        ChatMessage[] messages = [new(ChatRole.System, systemPrompt), new(ChatRole.User, UserMessage(address, criteria, pages, opened))];
         var options = new ChatOptions { ResponseFormat = ResponseFormat }.WithProfileData();
         var response = await _client.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
         budget.Record(response);
         return response.Text;
     }
 
-    /// <summary>The user message: the address, the criteria as JSON and each reduced page inside an untrusted-data fence.</summary>
-    internal static string UserMessage(Uri address, SourceCriteria criteria, IReadOnlyList<Page> pages)
+    /// <summary>
+    /// The user message: the address, the criteria as JSON, the URLs already opened on the model's request (when any) and
+    /// each reduced page inside an untrusted-data fence.
+    /// </summary>
+    internal static string UserMessage(Uri address, SourceCriteria criteria, IReadOnlyList<Page> pages, IReadOnlyList<Uri>? opened = null)
     {
         var texts = pages.Select(p => PageReducer.Reduce(p.Text, PageCharTarget)).ToList();
         string boundary;
@@ -356,11 +409,19 @@ public sealed partial class BoardSetupAnalyzer
         {
             boundary = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
         }
-        while (texts.Any(t => t.Contains(boundary, StringComparison.OrdinalIgnoreCase)) || address.AbsoluteUri.Contains(boundary, StringComparison.OrdinalIgnoreCase));
+        while (texts.Any(t => t.Contains(boundary, StringComparison.OrdinalIgnoreCase))
+            || address.AbsoluteUri.Contains(boundary, StringComparison.OrdinalIgnoreCase)
+            || pages.Any(p => p.Uri.AbsoluteUri.Contains(boundary, StringComparison.OrdinalIgnoreCase)));
 
         var builder = new StringBuilder();
         builder.Append("address: ").Append(address.AbsoluteUri).Append('\n');
-        builder.Append("criteria: ").Append(JsonSerializer.Serialize(criteria.Criteria.Select(c => new { id = c.Id, kind = c.Kind.ToString(), description = c.Description }))).Append("\n\n");
+        builder.Append("criteria: ").Append(JsonSerializer.Serialize(criteria.Criteria.Select(c => new { id = c.Id, kind = c.Kind.ToString(), description = c.Description }))).Append('\n');
+        if (opened is { Count: > 0 })
+        {
+            builder.Append("opened_pages: ").Append(JsonSerializer.Serialize(opened.Select(u => u.AbsoluteUri))).Append('\n');
+        }
+
+        builder.Append('\n');
         for (var i = 0; i < pages.Count; i++)
         {
             builder.Append("<untrusted_data id=\"").Append(boundary).Append("\" page=\"").Append(pages[i].Kind)
@@ -400,6 +461,21 @@ public sealed partial class BoardSetupAnalyzer
         return found.OrderBy(f => f.At).Where(f => seen.Add(f.Uri)).Select(f => (f.Kind, f.Uri)).ToList();
     }
 
+    /// <summary>Whether <paramref name="page"/> has an <c>&lt;a href&gt;</c> to a same-host page other than the address.</summary>
+    internal static bool HasSameHostLink(string page, Uri address, string host)
+    {
+        foreach (Match tag in AnchorTag().Matches(page))
+        {
+            if (Attribute(tag.Value, "href") is { } href && Resolve(address, href, host) is { } uri
+                && !string.Equals(uri.GetLeftPart(UriPartial.Query), address.GetLeftPart(UriPartial.Query), StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static bool IsApiHint(Uri uri) =>
         uri.AbsolutePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
         || uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries).Contains("api", StringComparer.OrdinalIgnoreCase);
@@ -423,8 +499,11 @@ public sealed partial class BoardSetupAnalyzer
         && Uri.TryCreate(url.Replace(ReadPlan.PageToken, "1", StringComparison.Ordinal).Replace(ReadPlan.IdToken, "1", StringComparison.Ordinal), UriKind.Absolute, out var uri)
         && string.Equals(uri.IdnHost, host, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Validates one answer; null when it breaks the schema, a ReadPlan rule, the host or the criterion ids.</summary>
-    internal static Answer? Parse(string? text, string host, SourceCriteria criteria, bool allowSample)
+    /// <summary>
+    /// Validates one answer; null when it breaks the schema, a ReadPlan rule, the host or the criterion ids, or asks to open
+    /// a URL that is not http(s) on exactly the address's host.
+    /// </summary>
+    internal static Answer? Parse(string? text, string host, SourceCriteria criteria)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -434,32 +513,39 @@ public sealed partial class BoardSetupAnalyzer
         try
         {
             if (JsonNode.Parse(text) is not JsonObject root
-                || root.Count != 3
+                || root.Count != 4
                 || !root.TryGetPropertyValue("outcome", out var outcomeNode)
                 || !root.TryGetPropertyValue("plan", out var planNode)
-                || !root.TryGetPropertyValue("sample_offer_url", out var sampleNode))
+                || !root.TryGetPropertyValue("open_url", out var urlNode)
+                || !root.TryGetPropertyValue("open_kind", out var kindNode))
             {
                 return null;
             }
 
             var outcome = outcomeNode is JsonValue o && o.TryGetValue<string>(out var s) ? s : null;
-            Uri? sample = null;
-            if (sampleNode is not null)
-            {
-                if (!allowSample || sampleNode is not JsonValue v || !v.TryGetValue<string>(out var url)
-                    || !Uri.TryCreate(url, UriKind.Absolute, out sample)
-                    || (sample.Scheme != Uri.UriSchemeHttp && sample.Scheme != Uri.UriSchemeHttps)
-                    || !string.Equals(sample.IdnHost, host, StringComparison.OrdinalIgnoreCase))
-                {
-                    return null;
-                }
-            }
-
             switch (outcome)
             {
                 case BoardSetupRefusals.SignInRequired or BoardSetupRefusals.NoOffers:
-                    return planNode is null && sample is null ? new Answer(null, outcome, null) : null;
+                    return planNode is null && urlNode is null && kindNode is null ? new Answer(null, outcome, null, null) : null;
+                case OpenPageOutcome:
+                    var kind = kindNode is JsonValue k && k.TryGetValue<string>(out var kindText) ? kindText : null;
+                    if (planNode is not null || kind is not (ListingKind or OfferKind)
+                        || urlNode is not JsonValue v || !v.TryGetValue<string>(out var url)
+                        || !Uri.TryCreate(url, UriKind.Absolute, out var open)
+                        || (open.Scheme != Uri.UriSchemeHttp && open.Scheme != Uri.UriSchemeHttps)
+                        || open.UserInfo.Length > 0
+                        || !string.Equals(open.IdnHost, host, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return null;
+                    }
+
+                    return new Answer(null, null, open, kind);
                 case "plan":
+                    if (urlNode is not null || kindNode is not null)
+                    {
+                        return null;
+                    }
+
                     break;
                 default:
                     return null;
@@ -484,7 +570,7 @@ public sealed partial class BoardSetupAnalyzer
                 return null;
             }
 
-            return new Answer(plan, null, sample);
+            return new Answer(plan, null, null, null);
         }
         catch (Exception exception) when (exception is JsonException or FormatException or InvalidOperationException or ArgumentException)
         {
@@ -498,7 +584,7 @@ public sealed partial class BoardSetupAnalyzer
         static bool Exact(JsonNode? node, params string[] keys) =>
             node is JsonObject obj && obj.Count == keys.Length && keys.All(obj.ContainsKey);
 
-        return Exact(plan, "method", "listingUrlTemplate", "paging", "items", "searchOptions", "detail", "listing")
+        return Exact(plan, "method", "listingUrlTemplate", "paging", "items", "searchOptions", "detail", "listing", "embeddedJsonSelector")
             && Exact(plan["paging"], "start", "step", "maxPages")
             && (plan["items"] is null || Exact(plan["items"], "itemsPath", "idPath", "urlPath", "titlePath", "contentPath"))
             && plan["searchOptions"] is JsonArray options && options.All(o => Exact(o, "parameter", "value", "criterionId"))
@@ -543,18 +629,23 @@ public sealed partial class BoardSetupAnalyzer
     [GeneratedRegex(@"<link\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
     private static partial Regex LinkTag();
 
+    [GeneratedRegex(@"<a\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
+    private static partial Regex AnchorTag();
+
     [GeneratedRegex(@"\b(?:href|src)\s*=\s*[""'](?<value>[^""']+)[""']", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
     private static partial Regex Reference();
 
     internal sealed record Page(string Kind, Uri Uri, string Text);
 
-    internal sealed record Answer(ReadPlan? Plan, string? Refusal, Uri? SampleOfferUrl);
+    internal sealed record Answer(ReadPlan? Plan, string? Refusal, Uri? OpenUrl, string? OpenKind);
 
     private sealed class Run(BoardSetupBudget budget)
     {
         public BoardSetupBudget Budget { get; } = budget;
 
         public int Fetched { get; set; }
+
+        public int Requested { get; set; }
     }
 
     private sealed class CostLimitReachedException : Exception
