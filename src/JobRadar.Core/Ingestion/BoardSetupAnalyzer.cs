@@ -64,8 +64,12 @@ public sealed partial class BoardSetupAnalyzer
     /// <summary>The most pages fetched in one <see cref="AnalyzeAsync"/> call.</summary>
     public const int MaxPages = 6;
 
-    /// <summary>The most characters of one page sent to the model.</summary>
-    public const int MaxPageChars = 24_000;
+    /// <summary>
+    /// The size target of one page sent to the model, after <see cref="PageReducer"/>. <see cref="MaxPages"/> pages at
+    /// this target, JSON-escaped at worst (6 bytes a character), plus the prompt and schema stay under the default
+    /// <see cref="LlmLimits.BoardSetup"/> input limit.
+    /// </summary>
+    public const int PageCharTarget = 10_000;
 
     /// <summary>The name of the analyzer's span.</summary>
     public const string SpanName = "board-setup";
@@ -343,10 +347,10 @@ public sealed partial class BoardSetupAnalyzer
         return response.Text;
     }
 
-    /// <summary>The user message: the address, the criteria as JSON and each page inside an untrusted-data fence.</summary>
+    /// <summary>The user message: the address, the criteria as JSON and each reduced page inside an untrusted-data fence.</summary>
     internal static string UserMessage(Uri address, SourceCriteria criteria, IReadOnlyList<Page> pages)
     {
-        var texts = pages.Select(p => p.Text.Length > MaxPageChars ? p.Text[..MaxPageChars] : p.Text).ToList();
+        var texts = pages.Select(p => PageReducer.Reduce(p.Text, PageCharTarget)).ToList();
         string boundary;
         do
         {

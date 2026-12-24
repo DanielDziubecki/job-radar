@@ -371,7 +371,89 @@ public sealed class BoardSetupAnalyzerTests
         Assert.IsType<ChatResponseFormatJson>(call.Options?.ResponseFormat);
     }
 
+    // ---- #407: pages reach the model reduced ----------------------------------------------------------------
+
+    [Fact]
+    public async Task APageWithHundredsOfKilobytesOfHeadScriptsReachesTheModelWithItsOfferLinksAndNoScriptText()
+    {
+        var head = string.Concat(Enumerable.Range(1, 300).Select(i =>
+            $"<script>var SCRIPT_MARK_{i} = '{new string('x', 500)}';</script><style>.STYLE_MARK_{i} {{ color: red; /* {new string('y', 500)} */ }}</style>"));
+        var page = $"<html><head>{head}</head><body><ul><li class=\"offer\"><a href=\"/offer/1\">Title 1</a></li><li class=\"offer\"><a href=\"/offer/2\">Title 2</a></li></ul></body></html>";
+        Assert.True(page.Length > 300_000);
+        var fetcher = new FakeFetcher().Page(Address, page);
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(HtmlPlan));
+
+        await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        var user = UserText(Assert.Single(client.Calls));
+        var body = Assert.Single(FencedBodies(user), b => b.Page == "address").Body;
+        Assert.Contains("href=\"/offer/1\"", body, StringComparison.Ordinal);
+        Assert.Contains("Title 1", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("SCRIPT_MARK_", user, StringComparison.Ordinal);
+        Assert.DoesNotContain("STYLE_MARK_", user, StringComparison.Ordinal);
+        Assert.DoesNotContain("<script", user, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<style", user, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task APageWithHundredsOfRepeatedOffersReachesTheModelWithTheFirstThreeAndTheDroppedCountWithinTheTarget()
+    {
+        var items = string.Concat(Enumerable.Range(1, 400).Select(i => $"<li class=\"offer\"><a href=\"/offer/{i}\">Title {i}</a> Remote, B2B</li>"));
+        var fetcher = new FakeFetcher().Page(Address, $"<html><body><ul>{items}</ul></body></html>");
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(HtmlPlan));
+
+        await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        var body = Assert.Single(FencedBodies(UserText(Assert.Single(client.Calls))), b => b.Page == "address").Body;
+        Assert.True(body.Length <= BoardSetupAnalyzer.PageCharTarget, $"{body.Length} chars");
+        Assert.Equal(["1", "2", "3"], Regex.Matches(body, @"Title (\d+)<").Select(m => m.Groups[1].Value));
+        Assert.Contains("397 more similar items omitted", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnEmbeddedJsonLdScriptWithOffersReachesTheModelAsJson()
+    {
+        var page = """<html><head><script type="application/ld+json">{ "@type": "JobPosting", "title": "LD-OFFER-TITLE" }</script></head><body>Offers</body></html>""";
+        var fetcher = new FakeFetcher().Page(Address, page);
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(HtmlPlan));
+
+        await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        var body = Assert.Single(FencedBodies(UserText(Assert.Single(client.Calls))), b => b.Page == "address").Body;
+        Assert.Contains("<script type=\"application/ld+json\">{\"@type\":\"JobPosting\",\"title\":\"LD-OFFER-TITLE\"}</script>", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheLargestSetOfEscapeHeavyPagesStaysUnderTheBoardSetupInputLimit()
+    {
+        var chunk = "<p class=\"x\">\"zażółć\" &lt;gęślą&gt; \\ jaźń \t</p>";
+        var pages = Enumerable.Range(0, BoardSetupAnalyzer.MaxPages).Select(i => new BoardSetupAnalyzer.Page(
+            "page" + i,
+            new Uri($"https://{Host}/p{i}"),
+            i % 2 == 0
+                ? $"<html><body>{string.Concat(Enumerable.Range(0, 5000).Select(n => chunk.Replace("x", "c" + n, StringComparison.Ordinal)))}</body></html>"
+                : string.Concat(Enumerable.Repeat("\"<ąę>\" \\ ünïcödé\n", 20_000)))).ToList();
+        var criteria = new SourceCriteria(Enumerable.Range(1, 10).Select(i => new SourceCriterion($"c{i}", SourceCriterionKind.WorkMode, new string('ł', 200))).ToList());
+
+        var user = BoardSetupAnalyzer.UserMessage(Address, criteria, pages);
+
+        var bodies = FencedBodies(user);
+        Assert.Equal(BoardSetupAnalyzer.MaxPages, bodies.Count);
+        Assert.All(bodies, b => Assert.True(b.Body.Length <= BoardSetupAnalyzer.PageCharTarget, $"{b.Page}: {b.Body.Length} chars"));
+        var serialized = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            messages = new[] { new { role = "system", content = BoardSetupAnalyzer.SystemPrompt }, new { role = "user", content = user } },
+            response_format = BoardSetupAnalyzer.ResponseFormat is ChatResponseFormatJson json ? json.Schema?.GetRawText() : null,
+        });
+        var bytes = System.Text.Encoding.UTF8.GetByteCount(serialized);
+        Assert.True(bytes < LlmLimits.BoardSetup.MaxInputTokens - 10_000, $"{bytes} bytes");
+    }
+
     // ---- helpers -----------------------------------------------------------------------------------------
+
+    private static List<(string Page, string Body)> FencedBodies(string user) =>
+        Regex.Matches(user, "<untrusted_data id=\"(?<id>[0-9a-f]+)\" page=\"(?<page>[^\"]+)\"[^>]*>\n(?<body>.*?)\n</untrusted_data id=\"\\k<id>\">", RegexOptions.Singleline)
+            .Select(m => (m.Groups["page"].Value, m.Groups["body"].Value)).ToList();
 
     private static string PlanWithOption(string criterionId) => HtmlPlan.Replace(
         "\"searchOptions\": []",
