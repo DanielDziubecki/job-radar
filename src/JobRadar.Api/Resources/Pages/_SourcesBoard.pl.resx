@@ -61,4 +61,5 @@
   <data name="CancelRunAria" xml:space="preserve"><value>Anuluj lub zresetuj uruchomienie źródła: {0}</value></data>
   <data name="ReasonRunCancelled" xml:space="preserve"><value>Anulowano to uruchomienie przed jego końcem. Oferty, które zdążyło zapisać, zostają. Ponów je, gdy zechcesz pełnego odczytu.</value></data>
   <data name="ReasonExtractionStopped" xml:space="preserve"><value>Ekstrakcja zatrzymała się wcześniej: zbyt wiele ofert z rzędu nie powiodło się w ten sam sposób. Pozostałe oferty czekają na następne uruchomienie.</value></data>
+  <data name="ReasonRunCostLimit" xml:space="preserve"><value>To uruchomienie zatrzymało się na limicie kosztów. Oferty, których nie odczytało, zostaną odczytane przy następnym uruchomieniu.</value></data>
 </root>
