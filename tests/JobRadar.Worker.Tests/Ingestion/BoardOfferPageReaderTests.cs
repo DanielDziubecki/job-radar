@@ -119,6 +119,41 @@ public sealed class BoardOfferPageReaderTests
         Assert.Empty(fetcher.Requests);
     }
 
+    [Theory]
+    [InlineData("https://board.example.test/offers/1")]
+    [InlineData("https://jobs.board.example.test/offers/1")]
+    public async Task AnHtmlListingDetailWithoutUrlFieldsFetchesTheItemsOwnLinkOnceAndReturnsTheMatchedText(string link)
+    {
+        using var fetcher = new RecordingPublicSourceFetcher(_ => """
+            <html><body><nav>Other offers</nav>
+            <section class="description">Full description: B2B 180 PLN/h, C# and Azure.</section></body></html>
+            """);
+        var plan = HtmlListingPlan(new DetailPart(null, null, new ContentLocator(ContentLocatorKind.CssSelector, "section.description")));
+
+        var result = await new BoardOfferPageReader(fetcher).ReadAsync(plan, Offer("offer-1", link), CancellationToken.None);
+
+        Assert.Equal([link], fetcher.Requests.Select(u => u.AbsoluteUri));
+        Assert.True(result.Succeeded);
+        Assert.Equal("Full description: B2B 180 PLN/h, C# and Azure.", result.Content);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("/offers/MARKER-7f3c")]
+    [InlineData("ftp://board.example.test/offers/MARKER-7f3c")]
+    [InlineData("https://user:pw@board.example.test/offers/MARKER-7f3c")]
+    [InlineData("https://evil.example.test/offers/MARKER-7f3c")]
+    public async Task AnHtmlListingDetailWithoutUrlFieldsDoesNotFetchAnItemLinkOffTheBoardsHosts(string? link)
+    {
+        using var fetcher = new RecordingPublicSourceFetcher(_ => "<section class=\"description\">must not be read</section>");
+        var plan = HtmlListingPlan(new DetailPart(null, null, new ContentLocator(ContentLocatorKind.CssSelector, "section.description")));
+
+        var result = await new BoardOfferPageReader(fetcher).ReadAsync(plan, Offer("offer-1", link), CancellationToken.None);
+
+        AssertOnlyReason(BoardOfferPageReader.HostNotAllowedReason, result);
+        Assert.Empty(fetcher.Requests);
+    }
+
     [Fact]
     public async Task AnOfferPayloadThatIsNotJsonGivesHostNotAllowedWithoutARequest()
     {
@@ -201,6 +236,16 @@ public sealed class BoardOfferPageReaderTests
         new ItemLocators("$.items", "$.id", "$.url", "$.title", null),
         [],
         detail);
+
+    private static ReadPlan HtmlListingPlan(DetailPart detail) => new(
+        ReadMethod.HtmlListing,
+        Host,
+        "https://board.example.test/jobs",
+        new ReadPaging(1, 1, 1),
+        null,
+        [],
+        detail,
+        new ListingSelectors("li.offer", "a", "h2", null, null));
 
     private sealed class ThrowingFetcher(Exception failure) : IPublicSourceFetcher
     {
