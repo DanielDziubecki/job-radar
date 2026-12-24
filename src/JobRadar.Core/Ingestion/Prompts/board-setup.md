@@ -33,6 +33,11 @@ When the listing lacks an offer's full content (it carries only titles or short 
 detail part: how to open each offer's own page and where its content is. When you need to see one offer's own page to
 decide that, open it with `open_kind` `offer`.
 
+A page can be streamed: the server sends its content in parts, so in the HTML an element may sit
+outside its visual parent (for example an empty `<main></main>` followed by the `<article>` that is shown inside it).
+For the detail part's `CssSelector`, a short selector on the content itself (such as `article` or `#description`) is
+safer than one through its ancestors (such as `main article`).
+
 Before your plan is accepted, the app reads its first listing page once. When its first listing page gives no offers,
 the next message is a correction message: besides the pages it carries `previous_plan`, the plan you answered, and
 `previous_plan_result`, a fixed reason why it found nothing (for example the item selector matched 0 elements, the link
@@ -41,6 +46,13 @@ missing, the response was not JSON or not a feed, or the listing fetch failed wi
 quotes the page. Answer it like any other message: a corrected plan that fixes the named selector, path or URL, a
 request to open another page (`open_page`) where pages are left, or a refusal. The number of corrections is limited,
 and a plan that still finds nothing ends the setup.
+
+When the plan has a detail part with a `CssSelector`, the app also opens a few offer pages. When they answered but the
+selector gave no text on any of them, the next message is a correction message too: `previous_plan_result` carries the
+fixed code `detail_content_empty`, the selector, and match counts on one sample offer page for each step of it (for
+`main article`: how many elements `main` matches, then `main article`). It never quotes the page. Answer with a
+corrected plan whose detail content selector reads the content, for example a shorter one on the content itself. When
+the corrections run out, the plan is accepted without offer pages (list only).
 
 When the app can't use your answer, the next message carries a line `correction:` with one fixed code, outside the
 fences, and the same pages it would carry anyway. It never quotes your answer or a page. Answer again, fixing what

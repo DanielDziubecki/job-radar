@@ -10,6 +10,12 @@ namespace JobRadar.Core.Ingestion;
 /// </summary>
 public sealed record BoardPlanDiagnostic(string Code, string? Target = null, int? Count = null, int? Status = null)
 {
+    /// <summary>
+    /// For <see cref="BoardPlanDiagnostics.DetailContentEmpty"/>: each step of the plan's selector and how many elements
+    /// it matches on one sample offer page. Only the plan's own selector text and numbers.
+    /// </summary>
+    public IReadOnlyList<SelectorPart>? Parts { get; init; }
+
     /// <summary>The fixed sentence sent to the model: only the code's wording, the plan's own selector or path and numbers.</summary>
     public string Sentence()
     {
@@ -24,6 +30,7 @@ public sealed record BoardPlanDiagnostic(string Code, string? Target = null, int
             BoardPlanDiagnostics.NotJson => "the response was not JSON.",
             BoardPlanDiagnostics.NotFeed => "the response was not an RSS or Atom feed.",
             BoardPlanDiagnostics.FeedUnreadable => "the response could not be read as XML, even leniently (it is not well-formed or declares a DTD).",
+            BoardPlanDiagnostics.DetailContentEmpty => DetailContentEmptySentence(target),
             BoardPlanDiagnostics.NotJobOffers => $"none of the {count} checked items looks like a job offer (no company, location, required skill or salary found); the plan reads something other than the job list.",
             BoardPlanDiagnostics.NoEntries => "the listing had 0 entries.",
             BoardPlanDiagnostics.AllEntriesFailed => $"all {count} entries failed to read (no usable id or offer link on the board's host).",
@@ -33,7 +40,20 @@ public sealed record BoardPlanDiagnostic(string Code, string? Target = null, int
             _ => "the listing gave no offers.",
         };
     }
+
+    private string DetailContentEmptySentence(string target)
+    {
+        var parts = string.Join(", ", (Parts ?? []).Select(p =>
+            $"{JsonSerializer.Serialize(p.Selector)} {p.Count.ToString(CultureInfo.InvariantCulture)} {(p.Count == 1 ? "element" : "elements")}"));
+        return $"the offer pages answered, but the detail content selector {target} gave no text on any of them. "
+            + $"On one sample offer page its parts match: {parts}. "
+            + "An element may sit outside its visual parent in the HTML (for example on a streamed page), "
+            + "so a short selector on the content itself is safer than one through its ancestors.";
+    }
 }
+
+/// <summary>One step of a CSS selector (a prefix of it, as the plan wrote it) and the elements it matched.</summary>
+public sealed record SelectorPart(string Selector, int Count);
 
 /// <summary>
 /// The dry read of a plan's first listing page (#410), through <see cref="GenericBoardOfferSource"/> with no offer page,
@@ -73,6 +93,111 @@ public static class BoardPlanDiagnostics
 
     /// <summary>The first listing page could not be fetched.</summary>
     public const string ListingFetchFailed = "listing_fetch_failed";
+
+    /// <summary>
+    /// Offer pages answered (2xx) but the plan's CSS detail content selector gave no text on any of them (#476).
+    /// </summary>
+    public const string DetailContentEmpty = "detail_content_empty";
+
+    /// <summary>
+    /// The <see cref="DetailContentEmpty"/> reason for <paramref name="selector"/> on one sample offer page: the element
+    /// count of each step of the selector (its prefixes, split at top-level descendant and child combinators; a selector
+    /// list or one that can't be split gets one count). The body is only counted in, never kept or quoted.
+    /// </summary>
+    public static BoardPlanDiagnostic DiagnoseDetailContent(string selector, Uri url, string body)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        ArgumentNullException.ThrowIfNull(url);
+        ArgumentNullException.ThrowIfNull(body);
+        var page = HtmlSelectors.Parse(body, url);
+        var parts = new List<SelectorPart>();
+        foreach (var step in Steps(selector))
+        {
+            int count;
+            try
+            {
+                count = page.Select(step).Count;
+            }
+            catch (ArgumentException)
+            {
+                parts.Clear();
+                parts.Add(new SelectorPart(selector, 0));
+                break;
+            }
+
+            parts.Add(new SelectorPart(step, count));
+        }
+
+        return new BoardPlanDiagnostic(DetailContentEmpty, selector) { Parts = parts };
+    }
+
+    /// <summary>The cumulative prefixes of <paramref name="selector"/> at its top-level descendant and child combinators.</summary>
+    internal static IReadOnlyList<string> Steps(string selector)
+    {
+        var trimmed = selector.Trim();
+        var steps = new List<string>();
+        var depth = 0;
+        char? quote = null;
+        for (var i = 0; i < trimmed.Length; i++)
+        {
+            var c = trimmed[i];
+            if (quote is { } q)
+            {
+                if (c == '\\')
+                {
+                    i++;
+                }
+                else if (c == q)
+                {
+                    quote = null;
+                }
+
+                continue;
+            }
+
+            switch (c)
+            {
+                case '\\':
+                    i++;
+                    continue;
+                case '"' or '\'':
+                    quote = c;
+                    continue;
+                case '[' or '(':
+                    depth++;
+                    continue;
+                case ']' or ')':
+                    depth--;
+                    continue;
+                case ',' when depth == 0:
+                    return [trimmed];
+            }
+
+            if (depth != 0 || !(char.IsWhiteSpace(c) || c is '>' or '+' or '~'))
+            {
+                continue;
+            }
+
+            // A run of combinator characters between two compounds.
+            var start = i;
+            var sibling = false;
+            while (i < trimmed.Length && (char.IsWhiteSpace(trimmed[i]) || trimmed[i] is '>' or '+' or '~'))
+            {
+                sibling |= trimmed[i] is '+' or '~';
+                i++;
+            }
+
+            if (!sibling && start > 0)
+            {
+                steps.Add(trimmed[..start]);
+            }
+
+            i--;
+        }
+
+        steps.Add(trimmed);
+        return steps;
+    }
 
     /// <summary>
     /// Reads <paramref name="plan"/>'s first listing page once through <paramref name="fetcher"/>: the number of offers
