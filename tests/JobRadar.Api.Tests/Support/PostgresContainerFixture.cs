@@ -20,9 +20,21 @@ public sealed class PostgresContainerFixture : IAsyncLifetime
     private readonly PostgreSqlContainer _container = new PostgreSqlBuilder(PostgresImage.Name)
         .WithCommand("-c", "max_connections=300")
         .Build();
+    // The database CreateMigratedDatabaseAsync copies. Tests never open it: Postgres refuses to copy a database
+    // that has other sessions.
+    private const string Template = "template_migrated";
     private readonly Lazy<Task> _started;
+    private readonly Lazy<Task> _template;
+    private int _templateBuilds;
 
-    public PostgresContainerFixture() => _started = new Lazy<Task>(() => _container.StartAsync());
+    public PostgresContainerFixture()
+    {
+        _started = new Lazy<Task>(() => _container.StartAsync());
+        _template = new Lazy<Task>(BuildTemplateAsync);
+    }
+
+    /// <summary>How many times the template was created and migrated; at most once per container.</summary>
+    internal int TemplateBuilds => Volatile.Read(ref _templateBuilds);
 
     public async Task<string> GetConnectionStringAsync()
     {
@@ -48,14 +60,53 @@ public sealed class PostgresContainerFixture : IAsyncLifetime
         return connectionString;
     }
 
-    /// <summary>Creates a new database and applies every offer storage migration to it.</summary>
+    /// <summary>
+    /// Creates a new database at the newest migration: a copy of a template that is migrated once per container.
+    /// </summary>
     public async Task<string> CreateMigratedDatabaseAsync()
     {
-        var connectionString = await CreateEmptyDatabaseAsync();
+        await _template.Value;
+        var adminConnectionString = await GetConnectionStringAsync();
+        var name = $"test_{Guid.NewGuid():N}";
+        await ExecuteAsync(adminConnectionString, $"CREATE DATABASE {name} TEMPLATE {Template}");
+        var connectionString = new NpgsqlConnectionStringBuilder(adminConnectionString)
+        {
+            Database = name,
+            ConnectionIdleLifetime = 2,
+            ConnectionPruningInterval = 1,
+        }.ConnectionString;
         await using var context = NewContext(connectionString);
-        await context.Database.MigrateAsync();
         await ReloadTypesAsync(context);
         return connectionString;
+    }
+
+    /// <summary>
+    /// Creates the template and applies every migration to it once. Its connections are not pooled, so no session is
+    /// left open on it when it is copied.
+    /// </summary>
+    private async Task BuildTemplateAsync()
+    {
+        var adminConnectionString = await GetConnectionStringAsync();
+        await ExecuteAsync(adminConnectionString, $"CREATE DATABASE {Template}");
+        var templateConnectionString = new NpgsqlConnectionStringBuilder(adminConnectionString)
+        {
+            Database = Template,
+            Pooling = false,
+        }.ConnectionString;
+        await using (var context = NewContext(templateConnectionString))
+        {
+            await context.Database.MigrateAsync();
+        }
+
+        Interlocked.Increment(ref _templateBuilds);
+    }
+
+    private static async Task ExecuteAsync(string connectionString, string sql)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var batch = new NpgsqlBatch(connection) { BatchCommands = { new NpgsqlBatchCommand(sql) } };
+        await batch.ExecuteNonQueryAsync();
     }
 
     /// <summary>Creates a new database migrated only up to the named target migration; later ones stay pending.</summary>
