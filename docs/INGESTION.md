@@ -217,6 +217,47 @@ shows **Can't be read any more**, **Never fetched** after the run or **0 offers 
 match the filter, or listing snippets where the offer page should be. Anything other than every **Pass** above is a
 Fail.
 
+### The owner's boards with `board-check`
+
+The owner's 18 boards (#412) and the outcome each one is expected to give are in
+`src/JobRadar.Worker/BoardCheck/boards.json`, published to `/app/BoardCheck/boards.json` in the worker image. The
+`board-check` command runs the real setup and test read on each of them with no filter, prints one row per board and
+saves nothing. It runs **only by hand on the staging worker**, never in CI, the factory sandbox or on a schedule: it
+calls the live boards and the model with the app's key. It never signs in and never works around a 403, a CAPTCHA or
+a bot challenge: such a board ends as `blocked` or `sign_in_required`, and that is the recorded result.
+
+1. On `worker` in staging, check that `Llm__ApiKey` and `Llm__Steps__BoardSetup__Model` are set (the test read also
+   uses the extraction model, `Llm__Steps__Extraction__Model`). Each board's setup stays under
+   `Llm:Limits:BoardSetup:MaxCalls` / `MaxUsd`.
+2. Open the container shell (docs/runbooks/railway.md, "Where to run the commands") and run the check:
+   ```bash
+   railway ssh --service worker --environment staging
+   cd /app
+   dotnet JobRadar.Worker.dll board-check --max-usd 1
+   ```
+   `--max-usd` is the run cap in USD (default 1). Before each board the command compares the spend so far with it; at
+   or above it the remaining boards are listed as `not_reached` and not set up, so a run can go over the cap by at
+   most one board's spend. `--file <path>` checks another data file in the same format.
+3. Read the table. It is tab-separated, one row per board in file order, with the columns:
+   - `address`: the board's address from the data file.
+   - `outcome`: `plan:<method>` (`plan:JsonApi`, `plan:Feed` or `plan:HtmlListing`) when the setup and its test read
+     worked, otherwise the refusal code (`sign_in_required`, `blocked`, `no_offers`, `no_listing_found`,
+     `setup_failed`, `setup_cost_limit`, `test_read_failed`), or `error:<type>` when the setup threw.
+   - `warnings`: warning codes, for example `robots_disallows_listing`, or `-`.
+   - `first_page_offers`: offers on the first listing page of the test read, `-` without a plan.
+   - `offer_text`: `yes` / `no` when an offer's own page was (not) readable, `-` when the plan doesn't use offer pages.
+   - `calls`, `usd`: model calls and USD the board's setup spent.
+   - `result`: `ok` when the outcome is one of the entry's `accept` codes (`plan` accepts any method) and, if the entry
+     lists `warnings`, exactly those warnings came back; `MISMATCH` otherwise.
+
+   The last line is `total` with the boards checked, calls, USD, mismatches and boards not reached. The command exits
+   `0` when every row is `ok`, `1` on a `MISMATCH` or a board not reached, and `2` (`refused=<reason>`) for bad
+   arguments or a missing or invalid data file.
+4. Fill #412's table: copy one row per board (outcome, warnings, offers, offer page readable, calls, USD, ok or
+   MISMATCH), the `total` line, the date and the `worker` deployment's commit SHA. For each `MISMATCH`, say what was
+   expected (the entry's `accept`) and what came back. Boards not reached go into a second run with a higher cap or a
+   smaller `--file`.
+
 ### HTML listing read plans
 
 A `ReadPlan` with the method `HtmlListing` carries `ListingSelectors`: `itemSelector` (one offer on a listing page),
