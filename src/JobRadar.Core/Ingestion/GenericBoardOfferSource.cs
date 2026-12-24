@@ -13,7 +13,9 @@ namespace JobRadar.Core.Ingestion;
 /// page is parsed like <see cref="RssOfferSource"/> (same payload, same failures); a <see cref="ReadMethod.JsonApi"/>
 /// page yields an offer per item of the items array, with the payload <c>externalId</c>, <c>url</c> (absolute http(s),
 /// relative URLs resolved against the page URL), <c>title</c> and <c>content</c>. A bad item is yielded as failed with
-/// <c>entry N</c> and a fixed code; a fetch failure propagates as <see cref="SourceFetchFailedException"/>, and a page
+/// <c>entry N</c> and a fixed code. When the plan has an <see cref="ReadPlan.EmbeddedJsonSelector"/>, each page is HTML
+/// parsed by the sandboxed <see cref="HtmlSelectors"/>, and the JSON is the text of the selector's first match (no match
+/// throws <see cref="InvalidDataException"/>), read and paged as above; a fetch failure propagates as <see cref="SourceFetchFailedException"/>, and a page
 /// that breaks the contract throws <see cref="InvalidDataException"/> with a fixed message.
 /// </summary>
 public sealed class GenericBoardOfferSource : IOfferSource, IOfferPageSource, IDisposable
@@ -167,6 +169,12 @@ public sealed class GenericBoardOfferSource : IOfferSource, IOfferPageSource, ID
 
     private List<SourceItem> ReadJsonPage(string body, Uri pageUrl, FeedEntries.State state, CancellationToken cancellationToken)
     {
+        if (_plan.EmbeddedJsonSelector is { } selector)
+        {
+            body = HtmlSelectors.Parse(body, pageUrl).SelectFirst(selector)?.Text
+                ?? throw new InvalidDataException("The board's page has no element at the plan's embedded JSON selector.");
+        }
+
         using var document = Parse(body);
         var locators = _plan.Items!;
         if (Find(document.RootElement, locators.ItemsPath) is not { ValueKind: JsonValueKind.Array } array)

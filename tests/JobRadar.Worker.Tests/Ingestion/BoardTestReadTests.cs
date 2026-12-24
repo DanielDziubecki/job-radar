@@ -231,6 +231,30 @@ public sealed partial class BoardTestReadTests
     }
 
     [Fact]
+    public async Task ATestReadOfAnEmbeddedJsonPlanReadsTheScriptsOffersAndKeepsItsSelectorInTheVerifiedPlan()
+    {
+        const string selector = "script[type=\"application/ld+json\"]";
+        await using var server = new LoopbackHttpServer(request => ServedResponse.Ok(
+            "<html><head><script>{\"items\":[]}</script><script type=\"application/ld+json\">"
+            + (QueryValue(request.Target, "page") == "1" ? Items([("e1", "c1=meets"), ("e2", "c1=fails")]) : Items([]))
+            + "</script></head><body><ul><li class=\"offer\"><a href=\"/o/decoy\">Decoy</a></li></ul></body></html>"));
+        var resolver = new StrictHostResolver().Map(BoardHost, BoardAddress);
+        var plan = new ReadPlan(
+            ReadMethod.JsonApi, BoardHost, $"http://{BoardHost}:{server.Port}/jobs?page={{page}}", new ReadPaging(1, 1, 5),
+            new ItemLocators("$.items", "$.id", "$.url", "$.title", "$.content"), [], null, null, selector);
+        var settings = new OfferSourceSettings("board", "Board", "JobRadarTest/1.0", 60_000, TimeSpan.FromDays(1), null);
+
+        var result = await TestRead(new FakeJudge(), resolver, Extraction())
+            .RunAsync(settings, plan, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        Assert.Equal(BoardTestReadStatus.Read, result.Status);
+        Assert.Equal(
+            [new BoardTestSample("Offer e1", $"http://{BoardHost}/o/e1"), new BoardTestSample("Offer e2", $"http://{BoardHost}/o/e2")],
+            result.Samples);
+        Assert.Equal(selector, Assert.IsType<ReadPlan>(result.VerifiedPlan).EmbeddedJsonSelector);
+    }
+
+    [Fact]
     public async Task AnHtmlOptionReadPagedByNextLinkThatFillsBothPagesAndMissesAMatchIsDroppedAsUndetermined()
     {
         // The unfiltered read has o1..o4 on one page; the option read has o1 on page 1 and a new matching o5 on page 2,
