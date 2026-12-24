@@ -143,7 +143,7 @@ internal static class FeedEntries
     /// <see cref="UndeclaredPrefixNamespace"/>. Both parses prohibit DTDs and have no resolver, so any other mistake
     /// still throws and nothing is ever fetched.
     /// </summary>
-    private static XElement Parse(string body)
+    internal static XElement Parse(string body)
     {
         try
         {

@@ -78,6 +78,29 @@ public sealed class BoardPlanDiagnosticsTests
         Assert.Equal(new BoardPlanDiagnostic(BoardPlanDiagnostics.NotFeed), BoardPlanDiagnostics.Diagnose(Feed, Listing, "<html>x</html>", 0));
     }
 
+    [Theory]
+    [InlineData("this is not xml PAGE-TEXT-MARK")]
+    [InlineData("<feed xmlns='http://www.w3.org/2005/Atom'><entry><title>PAGE-TEXT-MARK</title>")]
+    [InlineData("<?xml version='1.0'?><!DOCTYPE feed [ <!ENTITY e SYSTEM 'https://example.invalid/e.txt'> ]><feed xmlns='http://www.w3.org/2005/Atom'><title>PAGE-TEXT-MARK &e;</title></feed>")]
+    public void AFeedBodyThatStaysUnreadableIsFeedUnreadableWithItsOwnFixedSentence(string body)
+    {
+        var reason = BoardPlanDiagnostics.Diagnose(Feed, Listing, body, 0);
+
+        Assert.Equal(new BoardPlanDiagnostic(BoardPlanDiagnostics.FeedUnreadable), reason);
+        Assert.Equal("feed_unreadable", reason.Code);
+        Assert.NotEqual(new BoardPlanDiagnostic(BoardPlanDiagnostics.NotFeed).Sentence(), reason.Sentence());
+        Assert.DoesNotContain("PAGE-TEXT-MARK", reason.Sentence(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheNotJobOffersSentenceCarriesOnlyTheCountOfCheckedSamples()
+    {
+        var reason = new BoardPlanDiagnostic(BoardPlanDiagnostics.NotJobOffers, Count: 3);
+
+        Assert.Equal("not_job_offers", reason.Code);
+        Assert.Contains(" 3 ", reason.Sentence(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AFailedListingFetchSentenceCarriesTheHttpStatus()
     {
