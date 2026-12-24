@@ -50,6 +50,33 @@ public sealed class BoardSetupServiceTests
     }
 
     [Fact]
+    public async Task AnAnalyzerRefusalCarriesThePagesTheAnalyzerOpenedAndNoPlanTried()
+    {
+        await using var board = Board();
+        var service = Service(board, ScriptedAnswer.Reply("""{"outcome":"sign_in_required","plan":null,"open_url":null,"open_kind":null}""", 0.02));
+
+        var outcome = await service.SetUpAsync(Address(board), new SourceCriteria([]), CancellationToken.None);
+
+        Assert.Equal(BoardSetupRefusals.SignInRequired, outcome.RefusalCode);
+        // The address, robots.txt (a 404 still counts) and the one API hint.
+        Assert.Equal(3, outcome.PagesOpened);
+        Assert.Equal(0, outcome.PlansTried);
+    }
+
+    [Fact]
+    public async Task AnEmptyTestReadIsNoOffersWithThePagesOpenedAndThePlanTried()
+    {
+        await using var board = new LoopbackHttpServer(_ => ServedResponse.Ok("{\"items\":[]}"));
+        var service = Service(board, ScriptedAnswer.Reply(PlanAnswer(board.Port), (double)SetupCost));
+
+        var outcome = await service.SetUpAsync(Address(board), new SourceCriteria([]), CancellationToken.None);
+
+        Assert.Equal(BoardSetupRefusals.NoOffers, outcome.RefusalCode);
+        Assert.Equal(3, outcome.PagesOpened);
+        Assert.Equal(1, outcome.PlansTried);
+    }
+
+    [Fact]
     public async Task EverySetupStartsFromZeroCallsAndZeroUsd()
     {
         await using var board = Board();

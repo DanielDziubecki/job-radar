@@ -30,7 +30,14 @@ public enum BoardBatchStatus
 }
 
 /// <summary>One distinct address of a batch, in paste order, and its outcome so far.</summary>
-public sealed record BoardBatchAddress(string Address, BoardBatchStatus Status, string? Code = null, long? SourceId = null);
+public sealed record BoardBatchAddress(string Address, BoardBatchStatus Status, string? Code = null, long? SourceId = null)
+{
+    /// <summary>The pages a refused setup opened (<see cref="BoardSetupOutcome.PagesOpened"/>).</summary>
+    public int PagesOpened { get; init; }
+
+    /// <summary>The plans a refused setup tried (<see cref="BoardSetupOutcome.PlansTried"/>).</summary>
+    public int PlansTried { get; init; }
+}
 
 /// <summary>A batch as it is now: every address's outcome in paste order, and whether the worker is done with it.</summary>
 public sealed record BoardBatchSnapshot(IReadOnlyList<BoardBatchAddress> Addresses, bool Finished);
@@ -274,7 +281,11 @@ public sealed partial class BoardBatchWorker(
         {
             var code = outcome.RefusalCode ?? BoardSetupRefusals.SetupFailed;
             LogAddressRefused(logger, code, address.Length);
-            return new BoardBatchAddress(address, BoardBatchStatus.SetupFailed, code);
+            return new BoardBatchAddress(address, BoardBatchStatus.SetupFailed, code)
+            {
+                PagesOpened = outcome.PagesOpened,
+                PlansTried = outcome.PlansTried,
+            };
         }
 
         await using var scope = scopes.CreateAsyncScope();

@@ -25,6 +25,12 @@ public sealed record BoardSetupResult(ReadPlan? Plan, IReadOnlyList<BoardSetupWa
     /// </summary>
     public string? RefusalDetail { get; init; }
 
+    /// <summary>The pages this setup fetched (the address, robots.txt, hints, requested pages and dry-read pages).</summary>
+    public int PagesOpened { get; init; }
+
+    /// <summary>The plans this setup dry-read on their first listing page (#410).</summary>
+    public int PlansTried { get; init; }
+
     internal static BoardSetupResult Refuse(string code, string detail) => new(null, [], code) { RefusalDetail = detail };
 }
 
@@ -360,7 +366,11 @@ public sealed partial class BoardSetupAnalyzer
         ArgumentNullException.ThrowIfNull(budget);
         using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
         var run = new Run(budget);
-        var result = await RunAsync(address, criteria, run, planCheck, activity, cancellationToken).ConfigureAwait(false);
+        var result = await RunAsync(address, criteria, run, planCheck, activity, cancellationToken).ConfigureAwait(false) with
+        {
+            PagesOpened = run.Fetched,
+            PlansTried = run.DryReads,
+        };
         activity?.SetTag(OutcomeTag, result.RefusalCode ?? "success");
         if (result.Plan is { } plan)
         {

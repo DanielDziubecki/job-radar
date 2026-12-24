@@ -73,7 +73,13 @@ public sealed partial class SourcesModel(
     public SourceInputError? AddressError { get; private set; }
 
     /// <summary>The plain message of <see cref="BoardRefusal"/>; a generic one for a code without its own.</summary>
-    public string? BoardRefusalMessage => BoardRefusal is not { } code ? null : RefusalMessage(code);
+    public string? BoardRefusalMessage => BoardRefusal is not { } code ? null : RefusalMessage(code, BoardRefusalPages, BoardRefusalPlans);
+
+    /// <summary>The pages the refused setup opened (<see cref="BoardSetupOutcome.PagesOpened"/>).</summary>
+    public int BoardRefusalPages { get; private set; }
+
+    /// <summary>The plans the refused setup tried (<see cref="BoardSetupOutcome.PlansTried"/>).</summary>
+    public int BoardRefusalPlans { get; private set; }
 
     /// <summary>Whether the editor is set for a job board added by its address.</summary>
     public bool IsBoardKind => string.Equals(Website, OfferSource.BoardKind, StringComparison.Ordinal);
@@ -199,9 +205,27 @@ public sealed partial class SourcesModel(
     [BindProperty]
     public bool BatchEnabled { get; set; }
 
-    /// <summary>The plain message of a board setup refusal code; a generic one for a code without its own.</summary>
-    public string RefusalMessage(string? code) =>
-        code is not null && localizer["Refusal_" + code] is { ResourceNotFound: false } message ? message.Value : localizer["RefusalUnknown"].Value;
+    /// <summary>
+    /// The plain message of a board setup refusal code, a generic one for a code without its own, saying what the setup
+    /// tried: the pages it opened and, for the codes that come after a plan was tried, its reading attempts. A 0 is left out.
+    /// </summary>
+    public string RefusalMessage(string? code, int pagesOpened = 0, int plansTried = 0)
+    {
+        var template = code is not null && localizer["Refusal_" + code] is { ResourceNotFound: false } message ? message.Value : localizer["RefusalUnknown"].Value;
+        var counts = new List<string>();
+        if (pagesOpened > 0)
+        {
+            counts.Add(string.Format(CultureInfo.CurrentCulture, localizer["RefusalPagesOpened"].Value, pagesOpened));
+        }
+
+        if (plansTried > 0 && code is BoardSetupRefusals.PlanMatchedNothing or BoardSetupRefusals.NotJobOffers or BoardSetupRefusals.CostLimit)
+        {
+            counts.Add(string.Format(CultureInfo.CurrentCulture, localizer["RefusalReadingAttempts"].Value, plansTried));
+        }
+
+        var tried = counts.Count == 0 ? string.Empty : " (" + string.Join(", ", counts) + ")";
+        return string.Format(CultureInfo.CurrentCulture, template, tried);
+    }
 
     [BindProperty]
     public long? Id { get; set; }
@@ -644,6 +668,7 @@ public sealed partial class SourcesModel(
         if (outcome.TestRead is not { VerifiedPlan: { } verifiedPlan } testRead)
         {
             BoardRefusal = outcome.RefusalCode ?? BoardSetupRefusals.SetupFailed;
+            (BoardRefusalPages, BoardRefusalPlans) = (outcome.PagesOpened, outcome.PlansTried);
             LogBoardRefused(logger, BoardRefusal, address.Length, filter.Length);
             return await BoardAsync(cancellationToken);
         }
