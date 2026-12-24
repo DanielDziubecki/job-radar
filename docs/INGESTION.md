@@ -97,6 +97,11 @@ Adding a board works in this order:
    it ends with `plan_matched_nothing`. An answer the app rejects (invalid, off the host, a broken plan), a `no_offers`
    before exploring, a repeated page or a page that can't be fetched also goes back with a fixed reason code on a
    `correction:` line (never the answer or page text), within the same two corrections, before the refusal.
+   A feed with one small mistake, an undeclared namespace prefix, is read again leniently (DTDs stay prohibited and
+   nothing is resolved); a feed that is still unreadable goes back with the fixed reason `feed_unreadable`. A plan whose
+   first page gives offers is then test-read (step 3): when its checked samples have a valid extraction answer but none
+   has a company, location, required skill or salary, the plan goes back as not job offers within the same two
+   corrections, and the setup ends with `not_job_offers`.
 3. A test read shows a preview with a few offers, and a warning when the board's robots.txt disallows the path.
 4. Nothing is saved until the owner confirms. Confirm only after checking the board's terms and robots.txt (see
    "The owner's responsibility").

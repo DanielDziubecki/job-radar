@@ -34,7 +34,10 @@ public static class BoardSetupPageCodes
     public const string SetupExpired = "setup_expired";
 }
 
-/// <summary>Sets a job board up from its address (<see cref="BoardSetupAnalyzer"/>) and test-reads the plan (<see cref="BoardTestRead"/>).</summary>
+/// <summary>
+/// Sets a job board up from its address (<see cref="BoardSetupAnalyzer"/>) and test-reads the plan (<see cref="BoardTestRead"/>);
+/// a plan whose test read finds no job offers goes back to the model as a correction.
+/// </summary>
 public interface IBoardSetupService
 {
     /// <summary>Works out a plan for the board at <paramref name="address"/> and test-reads it against <paramref name="criteria"/>.</summary>
@@ -58,21 +61,36 @@ public sealed class BoardSetupService(BoardSetupAnalyzer analyzer, BoardTestRead
 
     private async Task<BoardSetupOutcome> SetUpAsync(Uri address, SourceCriteria criteria, BoardSetupBudget budget, CancellationToken cancellationToken)
     {
-        var setup = await analyzer.AnalyzeAsync(address, criteria, budget, cancellationToken).ConfigureAwait(false);
-        if (setup.Plan is not { } plan)
+        var defaults = new OfferSourceOptions();
+        var settings = new OfferSourceSettings(
+            BoardSetupAnalyzer.FetcherName, Storage.OfferSource.BoardKind, options.Value.UserAgent ?? string.Empty, defaults.RateLimit, defaults.Cadence, null);
+
+        // The test read of the latest plan the dry read accepted; null after a fetch or parse failure.
+        BoardTestReadResult? read = null;
+        async Task<BoardPlanDiagnostic?> CheckAsync(ReadPlan plan, CancellationToken token)
+        {
+            try
+            {
+                read = await testRead.RunAsync(settings, plan, criteria, budget, token).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is SourceFetchFailedException or InvalidDataException)
+            {
+                read = null;
+                return null;
+            }
+
+            return read is { Status: BoardTestReadStatus.Read, NotJobOffers: true }
+                ? new BoardPlanDiagnostic(BoardPlanDiagnostics.NotJobOffers, Count: read.ExtractedSamples)
+                : null;
+        }
+
+        var setup = await analyzer.AnalyzeAsync(address, criteria, budget, CheckAsync, cancellationToken).ConfigureAwait(false);
+        if (setup.Plan is null)
         {
             return BoardSetupOutcome.Refuse(setup.RefusalCode ?? BoardSetupRefusals.SetupFailed);
         }
 
-        var defaults = new OfferSourceOptions();
-        var settings = new OfferSourceSettings(
-            BoardSetupAnalyzer.FetcherName, Storage.OfferSource.BoardKind, options.Value.UserAgent ?? string.Empty, defaults.RateLimit, defaults.Cadence, null);
-        BoardTestReadResult read;
-        try
-        {
-            read = await testRead.RunAsync(settings, plan, criteria, budget, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is SourceFetchFailedException or InvalidDataException)
+        if (read is null)
         {
             return BoardSetupOutcome.Refuse(BoardSetupPageCodes.TestReadFailed);
         }
