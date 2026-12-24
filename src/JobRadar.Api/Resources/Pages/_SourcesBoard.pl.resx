@@ -22,6 +22,10 @@
   <data name="OffersRead_One" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; przeczytana oferta</value></data>
   <data name="OffersRead_Few" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; przeczytane oferty</value></data>
   <data name="OffersRead_Many" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; przeczytanych ofert</value></data>
+  <data name="TimeoutProgress_Zero" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; z &lt;strong&gt;{1}&lt;/strong&gt; ofert przeczytanych, reszta przy następnym uruchomieniu</value></data>
+  <data name="TimeoutProgress_One" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; z &lt;strong&gt;{1}&lt;/strong&gt; oferty przeczytanej, reszta przy następnym uruchomieniu</value></data>
+  <data name="TimeoutProgress_Few" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; z &lt;strong&gt;{1}&lt;/strong&gt; ofert przeczytanych, reszta przy następnym uruchomieniu</value></data>
+  <data name="TimeoutProgress_Many" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; z &lt;strong&gt;{1}&lt;/strong&gt; ofert przeczytanych, reszta przy następnym uruchomieniu</value></data>
   <data name="CantBeRead" xml:space="preserve"><value>Nie da się już odczytać</value></data>
   <data name="Reason" xml:space="preserve"><value>Powód</value></data>
   <data name="ReasonRunNowTimeout" xml:space="preserve"><value>Uruchomienie trwało dłużej niż limit czasu dla „Uruchom teraz” i zostało przerwane. Zleć nowe uruchomienie, by spróbować ponownie.</value></data>
