@@ -117,9 +117,11 @@ public sealed partial class BoardSetupAnalyzer
     public const int MaxPagesPerCall = 2 + MaxHints;
 
     /// <summary>
-    /// The size target of one page sent to the model, after <see cref="PageReducer"/>. <see cref="MaxPagesPerCall"/> pages at
-    /// this target, JSON-escaped at worst (6 bytes a character), plus the prompt and schema stay under the default
-    /// <see cref="LlmLimits.BoardSetup"/> input limit.
+    /// The size target of one page sent to the model, after <see cref="PageReducer"/>, which keeps the first whole items of
+    /// each long run of linked siblings (the offer list) before it spends the rest on other markup, so a filter panel or a
+    /// search form before the offers no longer pushes them out. <see cref="MaxPagesPerCall"/> pages at this target,
+    /// JSON-escaped at worst (6 bytes a character), plus the prompt and schema stay under the default
+    /// <see cref="LlmLimits.BoardSetup"/> input limit, and the setup's calls stay within its USD cap.
     /// </summary>
     public const int PageCharTarget = 10_000;
 
