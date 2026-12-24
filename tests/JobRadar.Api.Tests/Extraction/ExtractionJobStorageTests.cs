@@ -7,6 +7,7 @@ using JobRadar.Core.Criteria;
 using JobRadar.Core.Ingestion;
 using JobRadar.Core.Extraction;
 using JobRadar.Core.Llm;
+using JobRadar.Core.Ranking;
 using JobRadar.Core.Storage;
 using JobRadar.Core.Telemetry;
 using Microsoft.EntityFrameworkCore;
@@ -362,6 +363,74 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
 
         Assert.Equal(calls, fake.Calls.Count);
         Assert.Equal((0, 1), (second.Processed, second.Skipped));
+    }
+
+    // ---- #432 AC8: a "kontrakt B2B" answer is stored as B2B and found by the contract rule and filters -----
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnOfferExtractedAsKontraktB2BIsStoredAsB2BAndMatchedByTheContractDealBreakerAndTheMarketFilters()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var seeded = await SeedAsync(db, "b2b-long");
+        var answer = Answer(seeded, "Tidewright Engineer");
+        answer["contractTypes"] = new JsonArray("kontrakt B2B");
+        answer["salaryRanges"] = new JsonArray(
+            new JsonObject { ["contractType"] = "kontrakt B2B", ["min"] = 180, ["max"] = 220, ["currency"] = "PLN", ["period"] = "hour" });
+        var fake = new ScriptedChatClient().On(seeded.Marker, ScriptedAnswer.Reply(answer.ToJsonString()));
+        await using var services = BuildServices(db, fake);
+
+        await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var stored = await context.Offers.AsNoTracking().Include(o => o.SalaryRanges).SingleAsync(o => o.RawOfferId == seeded.Id);
+        Assert.Equal(["B2B"], stored.ContractTypes);
+        Assert.Equal("B2B", Assert.Single(stored.SalaryRanges).ContractType);
+
+        var profile = JobRadar.Core.Profile.ProfileParser.Parse("## CV summary\nRestores tide clocks.\n## Must-haves\n## Deal-breakers\n- contract-type: B2B\n## Preferences\n");
+        var filtered = HardFilter.Evaluate(stored, profile.DealBreakers);
+        Assert.False(filtered.Passed);
+        Assert.Equal([new HardFilterRejection(JobRadar.Core.Profile.DealBreakerKind.ContractType, 0)], filtered.Rejections);
+
+        var b2b = new JobRadar.Core.Market.OfferSearchFilters(contractTypes: ["B2B"]);
+        Assert.Equal(1, (await new JobRadar.Core.Market.MarketAggregates(context).CountOffersAsync(b2b, CancellationToken.None)).Count);
+        var retriever = new JobRadar.Core.Market.HybridRetriever(
+            context,
+            new ScriptedEmbeddingGenerator(),
+            new LlmOptions { Embeddings = new LlmModelOptions { Model = "fake/embed" } });
+        var found = await retriever.RetrieveAsync("Tidewright", b2b, 20, CancellationToken.None);
+        Assert.Equal([stored.Id], found.Select(r => r.OfferId));
+    }
+
+    // ---- #432 AC9: offers stored earlier keep their contract names -------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnOfferStoredEarlierWithLongContractNamesIsNotChangedByTheNextRun()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var seeded = await SeedAsync(db, "stored-long");
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            var offer = new Offer("Earlier Engineer", seeded.Url, seeded.Id);
+            offer.ReplaceExtractedFields(
+                "Earlier Engineer", seeded.Url, null, null, ["kontrakt B2B"],
+                [new SalaryRange("kontrakt B2B", 180m, 220m, "PLN", SalaryPeriod.Hour)], null, [], [], [], null);
+            context.Offers.Add(offer);
+            context.OfferExtractions.Add(new OfferExtraction(seeded.Id, seeded.ContentHash, ExtractionStatus.Succeeded, 1, null, null, DateTimeOffset.UtcNow));
+            await context.SaveChangesAsync();
+        }
+
+        var fake = new ScriptedChatClient();
+        await using var services = BuildServices(db, fake);
+
+        await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+
+        Assert.Empty(fake.Calls);
+        await using var reloaded = PostgresContainerFixture.NewContext(db);
+        var stored = await reloaded.Offers.AsNoTracking().Include(o => o.SalaryRanges).SingleAsync(o => o.RawOfferId == seeded.Id);
+        Assert.Equal(["kontrakt B2B"], stored.ContractTypes);
+        Assert.Equal("kontrakt B2B", Assert.Single(stored.SalaryRanges).ContractType);
     }
 
     // ---- M1-T11 AC4: an over-limit extraction request is stored as Failed/input_too_large -----------
