@@ -90,6 +90,9 @@ public sealed record BoardTestReadResult(
     /// <summary>Whether the plan's offer-page part worked in the field check.</summary>
     public OfferPagesStatus OfferPages { get; init; } = OfferPagesStatus.NotUsed;
 
+    /// <summary>The distinct offers on page 1 of the read without options; 0 when the board has none.</summary>
+    public int FirstPageOffers { get; init; }
+
     /// <summary>The fixed code the read stopped with, or null when it ran to the end.</summary>
     public string? StopCode => Status == BoardTestReadStatus.CostLimit ? BoardSetupBudget.CostLimitCode : null;
 }
@@ -286,6 +289,7 @@ public sealed class BoardTestRead
         {
             FieldChecks = checks,
             OfferPages = pages,
+            FirstPageOffers = baseRead.FirstPageOffers,
         };
     }
 
@@ -553,6 +557,7 @@ public sealed class BoardTestRead
         var offers = new List<SourceOffer>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var itemsOnLastAllowedPage = false;
+        var firstPageOffers = 0;
         var hasMorePages = plan.ListingUrlTemplate.Contains(ReadPlan.PageToken, StringComparison.Ordinal)
             || plan.Listing?.NextPageSelector is not null;
         await foreach (var item in source.FetchAsync(cancellationToken).ConfigureAwait(false))
@@ -565,14 +570,22 @@ public sealed class BoardTestRead
             if (item.Offer is { } offer && seen.Add(offer.ExternalId))
             {
                 offers.Add(offer);
+                if (counter?.Pages <= 1)
+                {
+                    firstPageOffers++;
+                }
             }
         }
 
-        return new ReadResult(offers, itemsOnLastAllowedPage);
+        return new ReadResult(offers, itemsOnLastAllowedPage) { FirstPageOffers = firstPageOffers };
     }
 
     /// <summary>The distinct offers of one read, and whether its last allowed page still had entries (more may follow).</summary>
-    private sealed record ReadResult(IReadOnlyList<SourceOffer> Offers, bool FilledCap);
+    private sealed record ReadResult(IReadOnlyList<SourceOffer> Offers, bool FilledCap)
+    {
+        /// <summary>The distinct offers read from the first listing page.</summary>
+        public int FirstPageOffers { get; init; }
+    }
 
     private sealed class CostCounter(BoardSetupBudget budget)
     {
