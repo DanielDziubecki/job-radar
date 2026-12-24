@@ -155,6 +155,44 @@ public sealed class RssOfferSourceTests
         Assert.Equal([new Uri(FeedUrl)], fetcher.Requests);
     }
 
+    [Fact]
+    public async Task AnAtomFeedWithAnUndeclaredNamespacePrefixOnOneEntryStillYieldsItsOffers()
+    {
+        var fetcher = new FakeFeedFetcher(() => Task.FromResult("""
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry><id>urn:offer:one</id><title>Backend</title><link href="https://jobs.example.test/one"/>
+                <summary>Build APIs</summary><updated>2026-01-09T12:00:00Z</updated>
+              </entry>
+              <entry><id>urn:offer:two</id><title>Platform</title><link rel="alternate" href="https://jobs.example.test/two"/>
+                <x:salary>made-up</x:salary><summary>Maintain systems</summary><updated>2026-01-10T12:00:00Z</updated>
+              </entry>
+            </feed>
+            """));
+
+        var items = await ReadAsync(CreateSource(fetcher));
+
+        Assert.Collection(items,
+            item => CheckOffer(item, "urn:offer:one", "https://jobs.example.test/one", "Backend", "Build APIs", "2026-01-09T12:00:00Z"),
+            item => CheckOffer(item, "urn:offer:two", "https://jobs.example.test/two", "Platform", "Maintain systems", "2026-01-10T12:00:00Z"));
+        Assert.Equal([new Uri(FeedUrl)], fetcher.Requests);
+    }
+
+    [Fact]
+    public async Task AFeedWithAnExternalEntityAndAnUndeclaredPrefixIsStillRejectedWithoutAnyRequestBeyondTheFeedFetch()
+    {
+        var fetcher = new FakeFeedFetcher(() => Task.FromResult("""
+            <?xml version="1.0"?>
+            <!DOCTYPE feed [ <!ENTITY example SYSTEM "https://example.invalid/synthetic-entity.txt"> ]>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry><id>urn:offer:one</id><link href="https://jobs.example.test/one"/><x:salary>made-up</x:salary><title>&example;</title></entry>
+            </feed>
+            """));
+
+        await Assert.ThrowsAsync<XmlException>(() => ReadAsync(CreateSource(fetcher)));
+
+        Assert.Equal([new Uri(FeedUrl)], fetcher.Requests);
+    }
+
     [Theory]
     [InlineData("this is not xml")]
     [InlineData("<rss version='2.0'><channel><item>")]

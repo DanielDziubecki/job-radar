@@ -135,12 +135,46 @@ internal static class FeedEntries
         public int Ordinal { get; set; }
     }
 
-    private static XElement Parse(string body)
+    /// <summary>The namespace an undeclared prefix is read in by the lenient parse; no element the reader looks for is in it.</summary>
+    internal const string UndeclaredPrefixNamespace = "urn:jobradar:undeclared-prefix";
+
+    /// <summary>
+    /// Parses strictly; when that fails, once more with every undeclared namespace prefix mapped to
+    /// <see cref="UndeclaredPrefixNamespace"/>. Both parses prohibit DTDs and have no resolver, so any other mistake
+    /// still throws and nothing is ever fetched.
+    /// </summary>
+    internal static XElement Parse(string body)
+    {
+        try
+        {
+            return Parse(body, context: null);
+        }
+        catch (XmlException)
+        {
+            var names = new NameTable();
+            var context = new XmlParserContext(names, new LenientNamespaceManager(names), null, XmlSpace.None);
+            return Parse(body, context);
+        }
+    }
+
+    private static XElement Parse(string body, XmlParserContext? context)
     {
         var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
+        if (context is not null)
+        {
+            settings.NameTable = context.NameTable;
+        }
+
         using var text = new StringReader(body);
-        using var reader = XmlReader.Create(text, settings);
+        using var reader = XmlReader.Create(text, settings, context);
         return XDocument.Load(reader).Root ?? throw new XmlException("The feed has no root element.");
+    }
+
+    /// <summary>Resolves a prefix nobody declared to <see cref="UndeclaredPrefixNamespace"/> instead of failing.</summary>
+    private sealed class LenientNamespaceManager(XmlNameTable names) : XmlNamespaceManager(names)
+    {
+        public override string? LookupNamespace(string prefix) =>
+            base.LookupNamespace(prefix) ?? (prefix.Length > 0 ? UndeclaredPrefixNamespace : null);
     }
 
     private static string? Text(XElement? element) =>

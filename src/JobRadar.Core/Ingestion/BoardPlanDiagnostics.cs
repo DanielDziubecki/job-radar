@@ -23,6 +23,8 @@ public sealed record BoardPlanDiagnostic(string Code, string? Target = null, int
             BoardPlanDiagnostics.EmbeddedJsonMissing => $"the embedded-JSON element {target} was missing.",
             BoardPlanDiagnostics.NotJson => "the response was not JSON.",
             BoardPlanDiagnostics.NotFeed => "the response was not an RSS or Atom feed.",
+            BoardPlanDiagnostics.FeedUnreadable => "the response could not be read as XML, even leniently (it is not well-formed or declares a DTD).",
+            BoardPlanDiagnostics.NotJobOffers => $"none of the {count} checked items looks like a job offer (no company, location, required skill or salary found); the plan reads something other than the job list.",
             BoardPlanDiagnostics.NoEntries => "the listing had 0 entries.",
             BoardPlanDiagnostics.AllEntriesFailed => $"all {count} entries failed to read (no usable id or offer link on the board's host).",
             BoardPlanDiagnostics.ListingFetchFailed => Status is { } status
@@ -56,6 +58,12 @@ public static class BoardPlanDiagnostics
 
     /// <summary>The response is not an RSS or Atom feed.</summary>
     public const string NotFeed = "not_feed";
+
+    /// <summary>The feed body is not well-formed XML even when read leniently, or declares a DTD.</summary>
+    public const string FeedUnreadable = "feed_unreadable";
+
+    /// <summary>The plan read items, but none of the checked samples has a company, location, required skill or salary.</summary>
+    public const string NotJobOffers = "not_job_offers";
 
     /// <summary>The listing parsed but had no entries (an empty array or feed).</summary>
     public const string NoEntries = "no_entries";
@@ -142,7 +150,7 @@ public static class BoardPlanDiagnostics
                 }
                 catch (XmlException)
                 {
-                    return new BoardPlanDiagnostic(NotFeed);
+                    return new BoardPlanDiagnostic(IsXml(body) ? NotFeed : FeedUnreadable);
                 }
 
             default:
@@ -177,6 +185,20 @@ public static class BoardPlanDiagnostics
                     var length = array.GetArrayLength();
                     return length == 0 ? new BoardPlanDiagnostic(NoEntries, null, 0) : new BoardPlanDiagnostic(AllEntriesFailed, null, Math.Max(length, failedEntries));
                 }
+        }
+    }
+
+    /// <summary>Whether <paramref name="body"/> is XML the feed reader can parse (leniently, no DTD), whatever its root.</summary>
+    private static bool IsXml(string body)
+    {
+        try
+        {
+            FeedEntries.Parse(body);
+            return true;
+        }
+        catch (XmlException)
+        {
+            return false;
         }
     }
 
