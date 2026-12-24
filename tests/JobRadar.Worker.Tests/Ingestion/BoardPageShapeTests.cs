@@ -204,6 +204,42 @@ public sealed class BoardPageShapeTests
         board.AssertStayedOnTestHosts();
     }
 
+    // ---- (f) an HTML listing of titles and links, the description on each offer's own page (#456) ----------------
+
+    [Fact]
+    public async Task AnHtmlListingWhoseDetailHasNoUrlFieldsOpensEachItemsLinkAndTheTestReadFindsWorkingOfferPages()
+    {
+        const string host = "linkdetail.example.test";
+        const string marker = "LINK-DETAIL-LIST-3d8e";
+        string[] titles = ["Invented Machine Learning Engineer", "Invented Platform Developer"];
+        await using var board = new Board(host, new Dictionary<string, string>
+        {
+            ["/jobs"] = "<html><head><title>Jobs</title></head><body><ul class=\"offers\">" + string.Concat(titles.Select((t, i) =>
+                $"<li class=\"offer\"><a href=\"/offers/{i + 1}\"><h2>{t}</h2></a></li>")) + $"</ul><p>{marker}</p></body></html>",
+            ["/offers/1"] = "<html><body><nav>Other offers</nav><section class=\"description\">Invented ML role, B2B 200 PLN/h, Python and C#.</section></body></html>",
+            ["/offers/2"] = "<html><body><nav>Other offers</nav><section class=\"description\">Invented platform role, UoP 20000 PLN, .NET.</section></body></html>",
+        });
+        var jobList = board.Url("/jobs");
+        var model = new ScriptedChatClient()
+            .On(marker, ScriptedAnswer.Reply(HtmlPlanWithLinkDetail(jobList, "section.description")))
+            .Respond(_ => ScriptedAnswer.Reply(NoOffers));
+        var budget = BoardSetupBudget.Create(new LlmOptions());
+
+        var setup = await board.Analyzer(model).AnalyzeAsync(new Uri(jobList), Criteria, budget, CancellationToken.None);
+
+        Assert.Null(setup.RefusalCode);
+        var plan = Assert.IsType<ReadPlan>(setup.Plan);
+        Assert.Equal(ReadMethod.HtmlListing, plan.Method);
+        Assert.NotNull(plan.Detail);
+        Assert.Null(plan.Detail.UrlPath);
+        Assert.Null(plan.Detail.UrlTemplate);
+        var read = await board.TestRead().RunAsync(Settings(), plan, Criteria, budget, CancellationToken.None);
+        AssertReadFinds(read, titles);
+        Assert.Equal(OfferPagesStatus.Working, read.OfferPages);
+        Assert.Contains(board.Server.Requests, r => r.Path.StartsWith("/offers/", StringComparison.Ordinal));
+        board.AssertStayedOnTestHosts();
+    }
+
     // ---- helpers -----------------------------------------------------------------------------------------------
 
     private static void AssertReadFinds(BoardTestReadResult read, string[] titles)
@@ -269,6 +305,20 @@ public sealed class BoardPageShapeTests
             },
         },
     }.ToJsonString();
+
+    private static string HtmlPlanWithLinkDetail(string listingUrl, string descriptionSelector)
+    {
+        var answer = JsonNode.Parse(HtmlPlan(listingUrl))!.AsObject();
+        var plan = answer["plan"]!.AsObject();
+        plan["detail"] = new JsonObject
+        {
+            ["urlPath"] = null,
+            ["urlTemplate"] = null,
+            ["content"] = new JsonObject { ["kind"] = "CssSelector", ["value"] = descriptionSelector },
+        };
+        plan["listing"]!["contentSelector"] = null;
+        return answer.ToJsonString();
+    }
 
     private static string JsonApiPlan(string listingUrlTemplate) => new JsonObject
     {
