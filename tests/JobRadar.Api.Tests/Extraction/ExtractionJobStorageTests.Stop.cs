@@ -85,7 +85,9 @@ public sealed partial class ExtractionJobStorageTests
         var db = await postgres.CreateMigratedDatabaseAsync();
         var offers = await SeedManyAsync(db, "later", 30);
         var empty = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(""));
-        await using (var first = BuildServices(db, empty, maxAttempts: 1))
+        // No empty-answer retries (M1-T3), so only the offers never attempted are due in the second run.
+        var noRetries = new Dictionary<string, string?> { ["Extraction:MaxEmptyAnswerRetries"] = "0" };
+        await using (var first = BuildServices(db, empty, maxAttempts: 1, extraSettings: noRetries))
         {
             Assert.Equal("answer_empty", (await first.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None)).StopFailureCode);
         }
@@ -97,7 +99,7 @@ public sealed partial class ExtractionJobStorageTests
             valid.On(offer.Marker, ScriptedAnswer.Reply(Answer(offer, "Engineer").ToJsonString()));
         }
 
-        await using var services = BuildServices(db, valid, maxAttempts: 1);
+        await using var services = BuildServices(db, valid, maxAttempts: 1, extraSettings: noRetries);
 
         var summary = await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
 
