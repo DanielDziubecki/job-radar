@@ -104,6 +104,13 @@ public sealed record BoardTestReadResult(
     /// </summary>
     public bool NotJobOffers { get; init; }
 
+    /// <summary>
+    /// The <see cref="BoardPlanDiagnostics.DetailContentEmpty"/> reason (#476) when the plan's CSS detail content gave no
+    /// text on any sampled offer page and at least one answered: per-part match counts on the first such page, never its
+    /// text. Null otherwise. Not shown and not stored.
+    /// </summary>
+    public BoardPlanDiagnostic? DetailContentEmpty { get; init; }
+
     /// <summary>The fixed code the read stopped with, or null when it ran to the end.</summary>
     public string? StopCode => Status == BoardTestReadStatus.CostLimit ? BoardSetupBudget.CostLimitCode : null;
 }
@@ -198,8 +205,17 @@ public sealed class BoardTestRead
     /// its cap the read stops with <see cref="BoardTestReadStatus.CostLimit"/>. Its span carries the outcome code and
     /// counts only.
     /// </summary>
+    public Task<BoardTestReadResult> RunAsync(
+        OfferSourceSettings settings, ReadPlan plan, SourceCriteria criteria, BoardSetupBudget budget, CancellationToken cancellationToken) =>
+        RunAsync(settings, plan, criteria, budget, null, cancellationToken);
+
+    /// <summary>
+    /// The same, with <paramref name="offerPages"/>: one setup's offer pages already fetched, shared by every test read of
+    /// that setup, so no offer page is requested twice (#476).
+    /// </summary>
     public async Task<BoardTestReadResult> RunAsync(
-        OfferSourceSettings settings, ReadPlan plan, SourceCriteria criteria, BoardSetupBudget budget, CancellationToken cancellationToken)
+        OfferSourceSettings settings, ReadPlan plan, SourceCriteria criteria, BoardSetupBudget budget, OfferPageCache? offerPages,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(plan);
@@ -210,7 +226,7 @@ public sealed class BoardTestRead
         BoardTestReadResult result;
         try
         {
-            result = await RunCoreAsync(settings, plan, criteria, cost, cancellationToken).ConfigureAwait(false);
+            result = await RunCoreAsync(settings, plan, criteria, cost, offerPages ?? new OfferPageCache(), cancellationToken).ConfigureAwait(false);
         }
         catch (CostLimitReachedException)
         {
@@ -233,9 +249,8 @@ public sealed class BoardTestRead
     }
 
     private async Task<BoardTestReadResult> RunCoreAsync(
-        OfferSourceSettings settings, ReadPlan plan, SourceCriteria criteria, CostCounter cost, CancellationToken cancellationToken)
+        OfferSourceSettings settings, ReadPlan plan, SourceCriteria criteria, CostCounter cost, OfferPageCache offerPages, CancellationToken cancellationToken)
     {
-
         var baseRead = await ReadAsync(settings, WithOptions(plan, [], PageCap), cancellationToken).ConfigureAwait(false);
         var allIds = criteria.Criteria.Select(c => c.Id).ToList();
         if (baseRead.Offers.Count == 0)
@@ -293,7 +308,8 @@ public sealed class BoardTestRead
         var judgedAfter = allIds.Where(id => !applied.Contains(id, StringComparer.Ordinal)).ToList();
         var verified = WithOptions(plan, kept.Select(k => k.Option).ToList(), plan.Paging.MaxPages);
         var samples = Samples(baseRead, kept.Select(k => k.Read).ToList());
-        var (checks, pages, extracted, jobLike) = await CheckFieldsAsync(settings, plan, samples.Take(OfferPageCap).Select(s => s.Offer).ToList(), cost, cancellationToken)
+        var (checks, pages, extracted, jobLike, contentEmpty) = await CheckFieldsAsync(
+                settings, plan, samples.Take(OfferPageCap).Select(s => s.Offer).ToList(), cost, offerPages, cancellationToken)
             .ConfigureAwait(false);
         return new BoardTestReadResult(
             BoardTestReadStatus.Read, verified, samples.Select(s => s.Sample).ToList(), applied, judgedAfter, dropped, cost.Total)
@@ -303,6 +319,7 @@ public sealed class BoardTestRead
             FirstPageOffers = baseRead.FirstPageOffers,
             ExtractedSamples = extracted,
             NotJobOffers = extracted > 0 && jobLike == 0,
+            DetailContentEmpty = pages == OfferPagesStatus.NotWorking ? contentEmpty : null,
         };
     }
 
@@ -310,13 +327,14 @@ public sealed class BoardTestRead
     /// Opens each offer's page (when the plan has a detail part) or takes its listing content, then runs one extraction
     /// call on it, asking the budget first. Nothing is stored; the outcome is only marks and fixed reason codes.
     /// </summary>
-    private async Task<(List<BoardFieldCheck> Checks, OfferPagesStatus Pages, int Extracted, int JobLike)> CheckFieldsAsync(
-        OfferSourceSettings settings, ReadPlan plan, List<SourceOffer> offers, CostCounter cost, CancellationToken cancellationToken)
+    private async Task<(List<BoardFieldCheck> Checks, OfferPagesStatus Pages, int Extracted, int JobLike, BoardPlanDiagnostic? ContentEmpty)> CheckFieldsAsync(
+        OfferSourceSettings settings, ReadPlan plan, List<SourceOffer> offers, CostCounter cost, OfferPageCache offerPages, CancellationToken cancellationToken)
     {
         var checks = new List<BoardFieldCheck>();
         var fromPage = plan.Detail is not null;
-        using var fetcher = fromPage && offers.Count > 0 ? _createFetcher(settings) : null;
+        using var fetcher = fromPage && offers.Count > 0 ? new CachedPageFetcher(offerPages, () => _createFetcher(settings)) : null;
         var reader = fetcher is null ? null : new BoardOfferPageReader(fetcher);
+        BoardPlanDiagnostic? contentEmpty = null;
         PromptResolution? prompt = null;
         var unavailable = false;
         var extractedCount = 0;
@@ -334,6 +352,15 @@ public sealed class BoardTestRead
                 catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
                     page = OfferPageResult.Failed(BoardOfferPageReader.FetchFailedReason);
+                }
+
+                if (contentEmpty is null
+                    && page.Reason == BoardOfferPageReader.NotFoundOnPageReason
+                    && plan.Detail!.Content.Kind == ContentLocatorKind.CssSelector
+                    && fetcher!.Last is { } last)
+                {
+                    // The counts only: the body stays in the setup's cache and is never on the result.
+                    contentEmpty = BoardPlanDiagnostics.DiagnoseDetailContent(plan.Detail.Content.Value, last.Uri, last.Body);
                 }
 
                 if (!page.Succeeded || PagePayload(offer.Payload, page.Content!) is not { } full)
@@ -404,7 +431,7 @@ public sealed class BoardTestRead
             : checks.Any(c => c.PageReason is null) ? OfferPagesStatus.Working
             : checks.Count > 0 ? OfferPagesStatus.NotWorking
             : OfferPagesStatus.NotUsed;
-        return (checks, pages, extractedCount, jobLike);
+        return (checks, pages, extractedCount, jobLike, contentEmpty);
     }
 
     private static FieldMark Mark(int count) => count > 0 ? FieldMark.Found : FieldMark.NotFound;
@@ -619,6 +646,28 @@ public sealed class BoardTestRead
     {
     }
 
+    /// <summary>
+    /// Offer pages through one setup's <see cref="OfferPageCache"/>: a URL already fetched gets its body or the same failure
+    /// again with no request; the inner fetcher is made only when a page is first fetched.
+    /// </summary>
+    private sealed class CachedPageFetcher(OfferPageCache cache, Func<IPublicSourceFetcher> create) : IPublicSourceFetcher
+    {
+        private IPublicSourceFetcher? _inner;
+
+        /// <summary>The last page answered with a body, for the per-part counts.</summary>
+        public (Uri Uri, string Body)? Last { get; private set; }
+
+        public async Task<string> FetchAsync(Uri uri, CancellationToken cancellationToken)
+        {
+            Last = null;
+            var body = await cache.GetAsync(uri, token => (_inner ??= create()).FetchAsync(uri, token), cancellationToken).ConfigureAwait(false);
+            Last = (uri, body);
+            return body;
+        }
+
+        public void Dispose() => _inner?.Dispose();
+    }
+
     private sealed class CountingFetcher(IPublicSourceFetcher inner) : IPublicSourceFetcher
     {
         public int Pages { get; private set; }
@@ -630,5 +679,35 @@ public sealed class BoardTestRead
         }
 
         public void Dispose() => inner.Dispose();
+    }
+}
+
+/// <summary>
+/// The offer pages one board setup already fetched (#476), by absolute URL: the body, or the fetch failure. Shared by every
+/// test read of that setup and dropped with it; never shown, logged or stored.
+/// </summary>
+public sealed class OfferPageCache
+{
+    private readonly Dictionary<string, (string? Body, SourceFetchFailedException? Failure)> _pages = new(StringComparer.Ordinal);
+
+    internal async Task<string> GetAsync(Uri uri, Func<CancellationToken, Task<string>> fetch, CancellationToken cancellationToken)
+    {
+        var key = uri.AbsoluteUri;
+        if (_pages.TryGetValue(key, out var known))
+        {
+            return known.Body ?? throw new SourceFetchFailedException(known.Failure!.Reason, known.Failure.Status);
+        }
+
+        try
+        {
+            var body = await fetch(cancellationToken).ConfigureAwait(false);
+            _pages[key] = (body, null);
+            return body;
+        }
+        catch (SourceFetchFailedException failure)
+        {
+            _pages[key] = (null, failure);
+            throw;
+        }
     }
 }

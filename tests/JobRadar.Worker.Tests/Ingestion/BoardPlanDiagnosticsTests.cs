@@ -109,6 +109,58 @@ public sealed class BoardPlanDiagnosticsTests
             new BoardPlanDiagnostic(BoardPlanDiagnostics.ListingFetchFailed, Status: 404).Sentence());
     }
 
+    // ---- #476: an offer-page selector that reads no text -----------------------------------------------------
+
+    private const string StreamedMarker = "MADE-UP-STREAMED-TEXT";
+
+    /// <summary>A streamed page: an empty main, then the offer in an article after it.</summary>
+    private const string StreamedPage =
+        $"<html><body><main></main><article><h1>{StreamedMarker}</h1><p>{StreamedMarker} body</p></article></body></html>";
+
+    private static readonly Uri OfferPage = new("https://board.example.test/o/1");
+
+    [Fact]
+    public void AStreamedPageGivesDetailContentEmptyWithTheCountOfEachDescendantStep()
+    {
+        var reason = BoardPlanDiagnostics.DiagnoseDetailContent("main article", OfferPage, StreamedPage);
+
+        Assert.Equal("detail_content_empty", reason.Code);
+        Assert.Equal("main article", reason.Target);
+        Assert.Equal([new SelectorPart("main", 1), new SelectorPart("main article", 0)], reason.Parts);
+    }
+
+    [Fact]
+    public void AChildCombinatorSelectorIsSplitIntoItsCumulativeSteps()
+    {
+        var reason = BoardPlanDiagnostics.DiagnoseDetailContent("body > main  article", OfferPage, StreamedPage);
+
+        Assert.Equal(
+            [new SelectorPart("body", 1), new SelectorPart("body > main", 1), new SelectorPart("body > main  article", 0)],
+            reason.Parts);
+    }
+
+    [Fact]
+    public void ASelectorListGetsOneCountForTheWholeSelector()
+    {
+        var reason = BoardPlanDiagnostics.DiagnoseDetailContent("main p, main h1", OfferPage, StreamedPage);
+
+        Assert.Equal([new SelectorPart("main p, main h1", 0)], reason.Parts);
+    }
+
+    [Fact]
+    public void TheDetailContentEmptySentenceHoldsTheQuotedPartsTheirCountsAndTheVisualParentHintButNoPageText()
+    {
+        var sentence = BoardPlanDiagnostics.DiagnoseDetailContent("main article", OfferPage, StreamedPage).Sentence();
+
+        Assert.Equal(
+            "the offer pages answered, but the detail content selector \"main article\" gave no text on any of them. "
+                + "On one sample offer page its parts match: \"main\" 1 element, \"main article\" 0 elements. "
+                + "An element may sit outside its visual parent in the HTML (for example on a streamed page), "
+                + "so a short selector on the content itself is safer than one through its ancestors.",
+            sentence);
+        Assert.DoesNotContain(StreamedMarker, sentence, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void NoSentenceQuotesThePageText()
     {

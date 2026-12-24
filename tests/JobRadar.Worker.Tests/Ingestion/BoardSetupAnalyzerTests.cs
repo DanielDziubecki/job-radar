@@ -1084,6 +1084,49 @@ public sealed class BoardSetupAnalyzerTests
         Assert.Equal(0, checks);
     }
 
+    // ---- #476: an offer-page selector that reads no text ----------------------------------------------
+
+    [Fact]
+    public async Task APlanWhoseOfferPagesGiveNoTextEveryTimeIsAcceptedAsListOnlyAfterTheCorrectionsRunOut()
+    {
+        var fetcher = new FakeFetcher().Page(Address, JobListing);
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(AddressPlan("li.job")));
+        var empty = BoardPlanDiagnostics.DiagnoseDetailContent("main article", Address, "<main></main><article>x</article>");
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(
+            Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), (_, _) => Task.FromResult<BoardPlanDiagnostic?>(empty), CancellationToken.None);
+
+        Assert.Null(result.RefusalCode);
+        Assert.NotNull(result.Plan);
+        Assert.Equal(1 + BoardSetupAnalyzer.MaxCorrections, client.Calls.Count);
+    }
+
+    [Fact]
+    public async Task ADetailContentEmptyCorrectionHasItsOwnLeadInBeforeTheSentence()
+    {
+        var fetcher = new FakeFetcher().Page(Address, JobListing);
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(AddressPlan("li.job")));
+        var empty = BoardPlanDiagnostics.DiagnoseDetailContent("main article", Address, "<main></main><article>x</article>");
+
+        await Analyzer(client, fetcher).AnalyzeAsync(
+            Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), (_, _) => Task.FromResult<BoardPlanDiagnostic?>(empty), CancellationToken.None);
+
+        var line = UserText(client.Calls[1]).Split('\n').First(l => l.StartsWith("previous_plan_result", StringComparison.Ordinal));
+        Assert.Equal("previous_plan_result: its offer pages were read, but gave no text: " + empty.Sentence(), line);
+    }
+
+    [Fact]
+    public void TheSystemPromptExplainsStreamedPagesShortContentSelectorsAndTheDetailContentEmptyCorrection()
+    {
+        var prompt = BoardSetupAnalyzer.SystemPrompt;
+
+        Assert.Contains("streamed", prompt, StringComparison.Ordinal);
+        Assert.Contains("outside its visual parent", prompt, StringComparison.Ordinal);
+        Assert.Contains("short selector on the content itself", prompt, StringComparison.Ordinal);
+        Assert.Contains("`detail_content_empty`", prompt, StringComparison.Ordinal);
+        Assert.Contains("match counts", prompt, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task TheCorrectionReasonOutsideTheFencesCarriesNoListingText()
     {
