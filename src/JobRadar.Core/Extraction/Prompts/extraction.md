@@ -15,10 +15,13 @@ Fields:
 - `company` (string or null): the hiring company; null when the offer does not name it.
 - `seniority` (null or one of `intern`, `junior`, `mid`, `senior`, `lead`, `principal`): only when
   the offer states it or the title makes it clear; otherwise null.
-- `contractTypes` (array of strings): every contract type offered, as named in the offer (for
-  example `B2B`, `UoP`, `UZ`), in the offer's order. Empty when none is named.
+- `contractTypes` (array of strings): every contract type offered, in the offer's order. Write
+  `B2B` for any B2B contract and `UoP` for umowa o pracę or an employment contract; any other
+  contract keeps its name as the offer writes it. Empty when none is named.
 - `salaryRanges` (array): one entry per salary range, in the offer's order. Each entry has
-  - `contractType` (string, at most 50 characters): the contract type the range applies to;
+  - `contractType` (string, at most 50 characters): the contract type the range applies to, named
+    as in `contractTypes`: `B2B` for any B2B contract and `UoP` for umowa o pracę or an employment
+    contract; any other contract keeps its name as the offer writes it;
   - `min` (number, 0 or more): the lower bound as a plain number, without currency or separators;
   - `max` (number or null): the upper bound, at least `min`; null when the offer gives only one amount
     or "from" an amount;
