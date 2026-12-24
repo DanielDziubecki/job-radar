@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Database;
 using JobRadar.Core.Ingestion;
+using JobRadar.Core.Llm;
 using JobRadar.Core.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -203,6 +204,81 @@ public sealed class BoardCheckCommandTests(PostgresContainerFixture postgres) : 
         Assert.DoesNotContain(canary, all, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ABlankStepModelStopsTheRunWithOneLineNamingEachMissingSettingBeforeAnyBoardIsSetUp(bool boardSetupBlank, bool extractionBlank)
+    {
+        var file = DataFile(Entry(A, ["plan"]), Entry(B, ["plan"]));
+        var fake = new FakeBoardSetup { Default = Plan(ReadMethod.JsonApi, 5, OfferPagesStatus.Working, 2, 0.01m) };
+
+        var run = await RunAsync(fake, ["--file", file], builder =>
+        {
+            if (boardSetupBlank)
+            {
+                builder.Configuration["Llm:Steps:BoardSetup:Model"] = "";
+            }
+
+            if (extractionBlank)
+            {
+                builder.Configuration["Llm:Steps:Extraction:Model"] = " ";
+            }
+        });
+
+        var expected = new List<string>();
+        if (boardSetupBlank)
+        {
+            expected.Add("refused=model_not_configured\tsetting=" + LlmOptions.StepModelSetting(LlmSteps.BoardSetup));
+        }
+
+        if (extractionBlank)
+        {
+            expected.Add("refused=model_not_configured\tsetting=" + LlmOptions.StepModelSetting(LlmSteps.Extraction));
+        }
+
+        Assert.Equal(2, run.ExitCode);
+        Assert.Equal(expected, run.Lines);
+        Assert.Empty(fake.Addresses);
+    }
+
+    [Fact]
+    public async Task ABlankBoardSetupModelNamesTheSettingWithNamesOnlyAndThatSettingIsLlmStepsBoardSetupModel()
+    {
+        Assert.Equal("Llm:Steps:BoardSetup:Model", LlmOptions.StepModelSetting(LlmSteps.BoardSetup));
+        var key = SyntheticLlmKey.Create("board-check-model");
+        var canary = "CANARY-" + Guid.NewGuid().ToString("N");
+        using var llm = AmbientLlmEnvironment.WithKey(key);
+        var file = DataFile(Entry(A, ["plan"]));
+        var fake = new FakeBoardSetup { Default = Plan(ReadMethod.JsonApi, 5, OfferPagesStatus.Working, 2, 0.01m) };
+
+        var run = await RunAsync(fake, ["--file", file], builder =>
+        {
+            builder.Configuration["Llm:Steps:BoardSetup:Model"] = "";
+            builder.Configuration["Llm:Steps:Extraction:Model"] = canary;
+        });
+
+        Assert.Equal(2, run.ExitCode);
+        Assert.Equal(["refused=model_not_configured\tsetting=Llm:Steps:BoardSetup:Model"], run.Lines);
+        Assert.Empty(fake.Addresses);
+        var all = run.StandardOutput + run.StandardError;
+        Assert.DoesNotContain(key, all, StringComparison.Ordinal);
+        Assert.DoesNotContain(canary, all, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AMissingDataFileIsStillRefusedAsFileMissingWhenTheBoardSetupModelIsBlank()
+    {
+        var fake = new FakeBoardSetup { Default = Plan(ReadMethod.JsonApi, 5, OfferPagesStatus.Working, 2, 0.01m) };
+
+        var run = await RunAsync(fake, ["--file", Path.Combine(_root, "absent.json")], builder =>
+            builder.Configuration["Llm:Steps:BoardSetup:Model"] = "");
+
+        Assert.Equal(2, run.ExitCode);
+        Assert.Equal(["refused=file_missing"], run.Lines);
+        Assert.Empty(fake.Addresses);
+    }
+
     [Fact]
     [Trait("Category", "Integration")]
     public async Task ARunWritesNoOfferSourceRowAndItsHostHasNoDatabaseServices()
@@ -241,6 +317,9 @@ public sealed class BoardCheckCommandTests(PostgresContainerFixture postgres) : 
         using var console = new CapturedConsole();
         var exitCode = await WorkerHost.RunAsync(["board-check", .. args], builder =>
         {
+            // Made-up models, so the run gets past the model check; a test's own settings in `more` win.
+            builder.Configuration["Llm:Steps:BoardSetup:Model"] = "example/board-setup-model";
+            builder.Configuration["Llm:Steps:Extraction:Model"] = "example/extraction-model";
             more?.Invoke(builder);
             builder.Services.AddSingleton<IBoardSetupService>(fake);
         });
