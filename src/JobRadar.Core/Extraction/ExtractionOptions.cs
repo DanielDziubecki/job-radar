@@ -26,6 +26,12 @@ public sealed class ExtractionOptions
     /// <summary>The most allowed <see cref="MaxParallel"/>.</summary>
     public const int MaxMaxParallel = 20;
 
+    /// <summary>The fewest allowed <see cref="StopAfterConsecutiveFailures"/>.</summary>
+    public const int MinStopAfterConsecutiveFailures = 1;
+
+    /// <summary>The most allowed <see cref="StopAfterConsecutiveFailures"/>.</summary>
+    public const int MaxStopAfterConsecutiveFailures = 1000;
+
     /// <summary>
     /// The total number of model calls per offer when the answer is not valid JSON or fails validation, from
     /// <see cref="MinMaxAttempts"/> to <see cref="MaxMaxAttempts"/>. Defaults to 2.
@@ -43,6 +49,12 @@ public sealed class ExtractionOptions
     /// same content, from <see cref="MinMaxEmptyAnswerRetries"/> to <see cref="MaxMaxEmptyAnswerRetries"/>. Defaults to 1.
     /// </summary>
     public int MaxEmptyAnswerRetries { get; set; } = 1;
+
+    /// <summary>
+    /// How many offers in a row may end Failed with the same failure code before the run stops and leaves the rest due,
+    /// from <see cref="MinStopAfterConsecutiveFailures"/> to <see cref="MaxStopAfterConsecutiveFailures"/>. Defaults to 10.
+    /// </summary>
+    public int StopAfterConsecutiveFailures { get; set; } = 10;
 }
 
 /// <summary>Rejects invalid extraction settings at startup, naming each wrong setting.</summary>
@@ -69,6 +81,12 @@ public sealed class ExtractionOptionsValidator : IValidateOptions<ExtractionOpti
         {
             failures.Add(
                 $"{ExtractionOptions.SectionName}:{nameof(ExtractionOptions.MaxEmptyAnswerRetries)} must be from {ExtractionOptions.MinMaxEmptyAnswerRetries} to {ExtractionOptions.MaxMaxEmptyAnswerRetries}.");
+        }
+
+        if (options.StopAfterConsecutiveFailures is not (>= ExtractionOptions.MinStopAfterConsecutiveFailures and <= ExtractionOptions.MaxStopAfterConsecutiveFailures))
+        {
+            failures.Add(
+                $"{ExtractionOptions.SectionName}:{nameof(ExtractionOptions.StopAfterConsecutiveFailures)} must be from {ExtractionOptions.MinStopAfterConsecutiveFailures} to {ExtractionOptions.MaxStopAfterConsecutiveFailures}.");
         }
 
         return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
