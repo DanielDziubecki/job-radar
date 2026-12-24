@@ -644,6 +644,25 @@ public sealed partial class SourcesModel(
         return await BoardAsync(cancellationToken);
     }
 
+    public async Task<IActionResult> OnPostCancelRunAsync(CancellationToken cancellationToken)
+    {
+        if (!await IsReadyAsync(cancellationToken))
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+
+        // Clears the pending request and the active stage: a stale stage of a crashed worker goes, and a run-now in
+        // progress sees its request gone at its next cancel check.
+        if (Id is not { } id || !await _store.ResetRunAsync(id, cancellationToken))
+        {
+            return NotFound();
+        }
+
+        LogRunCancelled(logger, id);
+        ResetEditor();
+        return await BoardAsync(cancellationToken);
+    }
+
     public async Task<IActionResult> OnPostDeleteAsync(CancellationToken cancellationToken)
     {
         if (!await IsReadyAsync(cancellationToken))
@@ -867,6 +886,9 @@ public sealed partial class SourcesModel(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "source run requested: id {Id}")]
     private static partial void LogRunRequested(ILogger logger, long id);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "source run cancelled or reset: id {Id}")]
+    private static partial void LogRunCancelled(ILogger logger, long id);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "source run request refused: id {Id}, {Reason}")]
     private static partial void LogRunNowRefused(ILogger logger, long id, string reason);

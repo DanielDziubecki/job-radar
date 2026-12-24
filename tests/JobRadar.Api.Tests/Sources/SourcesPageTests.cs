@@ -545,11 +545,12 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
             using var toggle = await browser.PostFormAsync("/sources?handler=Toggle", idField);
             using var remove = await browser.PostFormAsync("/sources?handler=Delete", idField);
             using var runNow = await browser.PostFormAsync("/sources?handler=RunNow", idField);
+            using var cancelRun = await browser.PostFormAsync("/sources?handler=CancelRun", idField);
             using var board = await browser.GetAsync("/sources?handler=Board");
             using var batch = await browser.PostFormAsync("/sources?handler=Batch", [new("BatchAddresses", "https://fictional.example.test/jobs"), new("FilterChoice", "none")]);
             using var batchStatus = await browser.GetAsync("/sources?handler=BatchStatus&batch=x");
             using var batchPage = await browser.GetAsync("/sources?batch=x");
-            foreach (var response in new[] { get, edit, check, save, toggle, remove, runNow, board, batch, batchStatus, batchPage })
+            foreach (var response in new[] { get, edit, check, save, toggle, remove, runNow, cancelRun, board, batch, batchStatus, batchPage })
             {
                 Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
                 Assert.Equal("/signin?ReturnUrl=%2Fsources", response.Headers.Location?.OriginalString);
@@ -571,6 +572,11 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     {
         var db = await EnglishDatabaseAsync();
         var id = await SeedAsync(db);
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            Assert.True(await new OfferSourceStore(context).RequestRunAsync(id, default));
+        }
+
         var before = Assert.Single(await RowsAsync(db));
         var model = FilterModel();
         await using var google = new FakeGoogle();
@@ -596,6 +602,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         using var toggle = await browser.PostFormAsync("/sources?handler=Toggle", idFields);
         using var delete = await browser.PostFormAsync("/sources?handler=Delete", idFields);
         using var runNow = await browser.PostFormAsync("/sources?handler=RunNow", idFields);
+        using var cancelRun = await browser.PostFormAsync("/sources?handler=CancelRun", idFields);
         List<KeyValuePair<string, string>> batchFields = [new("BatchAddresses", "https://fictional.example.test/jobs"), new("FilterChoice", "none"), new("BatchEnabled", "true")];
         if (sendInvalidToken)
         {
@@ -604,7 +611,7 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
 
         using var batch = await browser.PostFormAsync("/sources?handler=Batch", batchFields);
 
-        foreach (var response in new[] { save, check, toggle, delete, runNow, batch })
+        foreach (var response in new[] { save, check, toggle, delete, runNow, cancelRun, batch })
         {
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         }
@@ -613,7 +620,9 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
 
         var after = Assert.Single(await RowsAsync(db));
         Assert.Equal((before.Id, before.DisplayName, before.Enabled, before.UpdatedAt), (after.Id, after.DisplayName, after.Enabled, after.UpdatedAt));
-        Assert.Null(after.RunRequestedAt);
+        Assert.NotNull(after.RunRequestedAt);
+        Assert.Equal(before.RunRequestedAt, after.RunRequestedAt);
+        Assert.Equal(before.RunStage, after.RunStage);
         Assert.Empty(model.Calls);
     }
 
@@ -638,10 +647,11 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         using var toggle = await browser.PostFormAsync("/sources?handler=Toggle", idFields);
         using var delete = await browser.PostFormAsync("/sources?handler=Delete", idFields);
         using var runNow = await browser.PostFormAsync("/sources?handler=RunNow", idFields);
+        using var cancelRun = await browser.PostFormAsync("/sources?handler=CancelRun", idFields);
         using var batch = await browser.PostFormAsync("/sources?handler=Batch", [new("__RequestVerificationToken", token), new("BatchAddresses", "https://fictional.example.test/jobs"), new("FilterChoice", "none")]);
         using var batchStatus = await browser.GetAsync("/sources?handler=BatchStatus&batch=x");
 
-        foreach (var response in new[] { list, board, check, save, toggle, delete, runNow, batch, batchStatus })
+        foreach (var response in new[] { list, board, check, save, toggle, delete, runNow, cancelRun, batch, batchStatus })
         {
             Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
         }
