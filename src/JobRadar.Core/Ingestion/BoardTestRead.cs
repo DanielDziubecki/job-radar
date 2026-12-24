@@ -543,7 +543,8 @@ public sealed class BoardTestRead
         plan.Items,
         options,
         plan.Detail,
-        plan.Listing);
+        plan.Listing,
+        plan.EmbeddedJsonSelector);
 
     private async Task<ReadResult> ReadAsync(OfferSourceSettings settings, ReadPlan plan, CancellationToken cancellationToken)
     {
