@@ -1,4 +1,4 @@
-# Required checks: "ci / check" and "ci / secrets". Changing this file is risk:high.
+# Required checks: "ci / check" (which needs `build` and every `test` shard) and "ci / secrets". Changing this file is risk:high.
 # Security: pin third-party actions to full commit SHAs in Phase 1 (tags shown for readability).
 name: ci
 
@@ -15,30 +15,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  # Everything of `make check` except running the tests, and the smoke tests against the built stack.
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
-      - name: Restore (locked), format, build (warnings as errors), test, audit
-        run: make check
+      - name: Restore (locked), format, build (warnings as errors), audit
+        run: make restore format build audit
+      - name: List every test (check compares it with what the shards ran)
+        run: make list-tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-list
+          path: TestResults/*.expected.txt
+          if-no-files-found: error
       - name: The Railway images build (src/JobRadar.Api/Dockerfile, src/JobRadar.Worker/Dockerfile)
         run: |
           docker build -q -f src/JobRadar.Api/Dockerfile -t job-radar-api:ci .
           docker build -q -f src/JobRadar.Worker/Dockerfile -t job-radar-worker:ci .
-      - name: Upload test reports
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-results
-          path: TestResults/*.trx
-          if-no-files-found: error
-      - name: Verify test reports (every project reported, all Passed, named health cases Passed)
-        if: ${{ !cancelled() }}
-        run: make verify-test-reports
       - name: Compose smoke test (Postgres + API GET /health == 200)
         run: |
           cp .env.example .env
@@ -48,6 +46,53 @@ jobs:
       - name: Tear down compose stack
         if: always()
         run: docker compose down -v || true
+
+  # The tests, each shard on its own machine: the classes that start an app host see each other's telemetry within
+  # one process, so more of them at once needs more processes (scripts/test-shard.py).
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [worker, api-hosts-1, api-hosts-2, api-rest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Restore (locked) and build
+        run: make restore build
+      - name: Run the shard
+        run: make test-shard SHARD=${{ matrix.shard }}
+      - name: Upload the shard's report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.shard }}
+          path: TestResults/*.trx
+          if-no-files-found: error
+
+  # The required check: passes only when the build and every shard passed and every listed test ran, exactly once.
+  check:
+    needs: [build, test]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: The build and every shard passed
+        run: test "$BUILD" = success && test "$TESTS" = success
+        env:
+          BUILD: ${{ needs.build.result }}
+          TESTS: ${{ needs.test.result }}
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: test-*
+          path: TestResults
+          merge-multiple: true
+      - name: Verify test reports (every test ran once, all Passed, named health cases Passed)
+        run: make verify-test-shards
 
   secrets:
     runs-on: ubuntu-latest
