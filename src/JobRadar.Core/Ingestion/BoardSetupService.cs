@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Xml;
 using JobRadar.Core.Llm;
 using JobRadar.Core.Telemetry;
 using Microsoft.Extensions.AI;
@@ -20,8 +22,14 @@ public sealed record BoardSetupOutcome(string? RefusalCode, IReadOnlyList<BoardS
     /// <summary>The reported USD this setup spent.</summary>
     public decimal SpentUsd { get; init; }
 
+    /// <summary>The internal cause of a refusal (<see cref="BoardSetupRefusalDetails"/>), for the log and span only.</summary>
+    public string? RefusalDetail { get; init; }
+
     /// <summary>A refusal with <paramref name="code"/>.</summary>
     public static BoardSetupOutcome Refuse(string code) => new(code, [], null);
+
+    /// <summary>A refusal with <paramref name="code"/> and its internal <paramref name="detail"/>.</summary>
+    public static BoardSetupOutcome Refuse(string code, string detail) => new(code, [], null) { RefusalDetail = detail };
 }
 
 /// <summary>The fixed refusal codes /sources adds to <see cref="BoardSetupRefusals"/>.</summary>
@@ -49,15 +57,44 @@ public interface IBoardSetupService
 /// <see cref="BoardSetupBudget"/> from <c>Llm:Limits:BoardSetup</c>, shared by the analyzer and the test read; its calls
 /// and spend are returned on the outcome.
 /// </summary>
-public sealed class BoardSetupService(BoardSetupAnalyzer analyzer, BoardTestRead testRead, IOptions<IngestionOptions> options, LlmOptions llmOptions) : IBoardSetupService
+/// <remarks>
+/// Each setup runs in a <see cref="SpanName"/> span with <see cref="BoardSetupAnalyzer.OutcomeTag"/> and, on a refusal,
+/// <see cref="BoardSetupAnalyzer.RefusalReasonTag"/>; each refusal writes one Warning log line with the code, the
+/// detail and the call count only.
+/// </remarks>
+public sealed partial class BoardSetupService(
+    BoardSetupAnalyzer analyzer, BoardTestRead testRead, IOptions<IngestionOptions> options, LlmOptions llmOptions, ILogger<BoardSetupService>? logger = null)
+    : IBoardSetupService
 {
+    /// <summary>The name of the span around the whole setup: the analyzer and the test read.</summary>
+    public const string SpanName = "board-setup-run";
+
     /// <inheritdoc />
     public async Task<BoardSetupOutcome> SetUpAsync(Uri address, SourceCriteria criteria, CancellationToken cancellationToken)
     {
+        using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
         var budget = BoardSetupBudget.Create(llmOptions);
         var outcome = await SetUpAsync(address, criteria, budget, cancellationToken).ConfigureAwait(false);
-        return outcome with { Calls = budget.Calls, SpentUsd = budget.SpentUsd };
+        outcome = outcome with { Calls = budget.Calls, SpentUsd = budget.SpentUsd };
+        activity?.SetTag(BoardSetupAnalyzer.OutcomeTag, outcome.RefusalCode ?? "success");
+        activity?.SetTag("jobradar.board_setup.calls", outcome.Calls);
+        if (outcome.RefusalCode is { } code)
+        {
+            var detail = outcome.RefusalDetail ?? BoardSetupRefusalDetails.Unexpected;
+            outcome = outcome with { RefusalDetail = detail };
+            activity?.SetTag(BoardSetupAnalyzer.RefusalReasonTag, detail);
+            activity?.SetStatus(ActivityStatusCode.Error, code);
+            if (logger is not null)
+            {
+                LogRefusal(logger, code, detail, outcome.Calls);
+            }
+        }
+
+        return outcome;
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Board setup refused: {RefusalCode} ({RefusalDetail}) after {Calls} calls")]
+    private static partial void LogRefusal(ILogger logger, string refusalCode, string refusalDetail, int calls);
 
     private async Task<BoardSetupOutcome> SetUpAsync(Uri address, SourceCriteria criteria, BoardSetupBudget budget, CancellationToken cancellationToken)
     {
@@ -65,17 +102,30 @@ public sealed class BoardSetupService(BoardSetupAnalyzer analyzer, BoardTestRead
         var settings = new OfferSourceSettings(
             BoardSetupAnalyzer.FetcherName, Storage.OfferSource.BoardKind, options.Value.UserAgent ?? string.Empty, defaults.RateLimit, defaults.Cadence, null);
 
-        // The test read of the latest plan the dry read accepted; null after a fetch or parse failure.
+        // The test read of the latest plan the dry read accepted; null after a fetch or parse failure, with its detail.
         BoardTestReadResult? read = null;
+        var readFailure = BoardSetupRefusalDetails.Unexpected;
         async Task<BoardPlanDiagnostic?> CheckAsync(ReadPlan plan, CancellationToken token)
         {
+            read = null;
             try
             {
                 read = await testRead.RunAsync(settings, plan, criteria, budget, token).ConfigureAwait(false);
             }
-            catch (Exception exception) when (exception is SourceFetchFailedException or InvalidDataException)
+            catch (SourceFetchFailedException)
             {
-                read = null;
+                readFailure = BoardSetupRefusalDetails.FetchFailed;
+                return null;
+            }
+            catch (InvalidDataException)
+            {
+                readFailure = BoardSetupRefusalDetails.DataInvalid;
+                return null;
+            }
+            catch (XmlException)
+            {
+                // A feed the test read can't parse (#450): a refusal, never an exception out of the setup.
+                readFailure = BoardSetupRefusalDetails.FeedUnreadable;
                 return null;
             }
 
@@ -87,18 +137,19 @@ public sealed class BoardSetupService(BoardSetupAnalyzer analyzer, BoardTestRead
         var setup = await analyzer.AnalyzeAsync(address, criteria, budget, CheckAsync, cancellationToken).ConfigureAwait(false);
         if (setup.Plan is null)
         {
-            return BoardSetupOutcome.Refuse(setup.RefusalCode ?? BoardSetupRefusals.SetupFailed);
+            return BoardSetupOutcome.Refuse(
+                setup.RefusalCode ?? BoardSetupRefusals.SetupFailed, setup.RefusalDetail ?? BoardSetupRefusalDetails.Unexpected);
         }
 
         if (read is null)
         {
-            return BoardSetupOutcome.Refuse(BoardSetupPageCodes.TestReadFailed);
+            return BoardSetupOutcome.Refuse(BoardSetupPageCodes.TestReadFailed, readFailure);
         }
 
         return read.Status switch
         {
-            BoardTestReadStatus.NoOffers => BoardSetupOutcome.Refuse(BoardSetupRefusals.NoOffers),
-            BoardTestReadStatus.CostLimit => BoardSetupOutcome.Refuse(BoardSetupBudget.CostLimitCode),
+            BoardTestReadStatus.NoOffers => BoardSetupOutcome.Refuse(BoardSetupRefusals.NoOffers, BoardSetupRefusalDetails.NoOffers),
+            BoardTestReadStatus.CostLimit => BoardSetupOutcome.Refuse(BoardSetupBudget.CostLimitCode, BoardSetupRefusalDetails.CostLimit),
             _ => new BoardSetupOutcome(null, setup.Warnings, read),
         };
     }

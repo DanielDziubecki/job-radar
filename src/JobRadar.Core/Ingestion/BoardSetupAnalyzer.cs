@@ -19,7 +19,13 @@ namespace JobRadar.Core.Ingestion;
 /// </summary>
 public sealed record BoardSetupResult(ReadPlan? Plan, IReadOnlyList<BoardSetupWarning> Warnings, string? RefusalCode)
 {
-    internal static BoardSetupResult Refuse(string code) => new(null, [], code);
+    /// <summary>
+    /// The internal cause of a refusal (<see cref="BoardSetupRefusalDetails"/>), for the log and the span only; null on a
+    /// plan. Never shown on /sources.
+    /// </summary>
+    public string? RefusalDetail { get; init; }
+
+    internal static BoardSetupResult Refuse(string code, string detail) => new(null, [], code) { RefusalDetail = detail };
 }
 
 /// <summary>A warning on an accepted plan: a fixed code, never a path.</summary>
@@ -71,6 +77,64 @@ public static class BoardSetupRefusals
     /// <c>no_offers</c>, a repeated or unfetchable page, once the corrections are used up.
     /// </summary>
     public const string SetupFailed = "setup_failed";
+}
+
+/// <summary>
+/// The fixed internal cause of a refusal, next to its public code: written on the span
+/// (<see cref="BoardSetupAnalyzer.RefusalReasonTag"/>) and in the setup's refusal log line, never shown to the owner.
+/// </summary>
+public static class BoardSetupRefusalDetails
+{
+    /// <summary>The address is not an absolute http(s) URL.</summary>
+    public const string AddressInvalid = "address_invalid";
+
+    /// <summary>The board needs a sign-in.</summary>
+    public const string SignInRequired = "sign_in_required";
+
+    /// <summary>The board refused the app (HTTP 403 or 429).</summary>
+    public const string Blocked = "blocked";
+
+    /// <summary>A page could not be fetched.</summary>
+    public const string FetchFailed = "fetch_failed";
+
+    /// <summary>The model's answers were rejected until no correction was left.</summary>
+    public const string AnswerInvalid = "answer_invalid";
+
+    /// <summary>A plan that matched nothing, an early <c>no_offers</c>, a repeated or unfetchable page, once no correction was left.</summary>
+    public const string CorrectionsExhausted = "corrections_exhausted";
+
+    /// <summary>The model saw no job list after exploring.</summary>
+    public const string NoListingFound = "no_listing_found";
+
+    /// <summary>The page cap was reached.</summary>
+    public const string PageCap = "page_cap";
+
+    /// <summary>The setup's budget refused the next model call.</summary>
+    public const string CostLimit = "cost_limit";
+
+    /// <summary>The board-setup model or its key is not configured.</summary>
+    public const string ModelNotConfigured = "model_not_configured";
+
+    /// <summary>The model call failed.</summary>
+    public const string CallFailed = "call_failed";
+
+    /// <summary>The request was over the step's input limit and was not sent.</summary>
+    public const string InputTooLarge = "input_too_large";
+
+    /// <summary>Any other failure.</summary>
+    public const string Unexpected = "unexpected";
+
+    /// <summary>The test read's feed could not be parsed.</summary>
+    public const string FeedUnreadable = "feed_unreadable";
+
+    /// <summary>The test read's response had invalid data.</summary>
+    public const string DataInvalid = "data_invalid";
+
+    /// <summary>The test read read no offers.</summary>
+    public const string NoOffers = "no_offers";
+
+    /// <summary>The test read found items, but none looked like a job offer, once no correction was left.</summary>
+    public const string NotJobOffers = "not_job_offers";
 }
 
 /// <summary>
@@ -136,6 +200,9 @@ public sealed partial class BoardSetupAnalyzer
 
     /// <summary>The span tag holding the outcome: <c>success</c> or a <see cref="BoardSetupRefusals"/> code.</summary>
     public const string OutcomeTag = "jobradar.board_setup.outcome";
+
+    /// <summary>The span tag holding a refusal's <see cref="BoardSetupRefusalDetails"/> code; absent on success.</summary>
+    public const string RefusalReasonTag = "jobradar.board_setup.refusal_reason";
 
     /// <summary>The fetcher's source name: fixed, so the fetch span and logs never carry the address.</summary>
     public const string FetcherName = "board-setup";
@@ -313,6 +380,7 @@ public sealed partial class BoardSetupAnalyzer
         activity?.SetTag("jobradar.board_setup.usd", (double)budget.RoundedSpentUsd);
         if (result.RefusalCode is { } code)
         {
+            activity?.SetTag(RefusalReasonTag, result.RefusalDetail);
             activity?.SetStatus(ActivityStatusCode.Error, code);
         }
 
@@ -325,7 +393,7 @@ public sealed partial class BoardSetupAnalyzer
     {
         if (!address.IsAbsoluteUri || (address.Scheme != Uri.UriSchemeHttp && address.Scheme != Uri.UriSchemeHttps))
         {
-            return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
+            return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed, BoardSetupRefusalDetails.AddressInvalid);
         }
 
         var host = address.IdnHost.ToLowerInvariant();
@@ -340,12 +408,12 @@ public sealed partial class BoardSetupAnalyzer
         }
         catch (SourceFetchFailedException failure)
         {
-            return BoardSetupResult.Refuse(failure.Status switch
+            return failure.Status switch
             {
-                401 => BoardSetupRefusals.SignInRequired,
-                403 or 429 => BoardSetupRefusals.Blocked,
-                _ => BoardSetupRefusals.SetupFailed,
-            });
+                401 => BoardSetupResult.Refuse(BoardSetupRefusals.SignInRequired, BoardSetupRefusalDetails.SignInRequired),
+                403 or 429 => BoardSetupResult.Refuse(BoardSetupRefusals.Blocked, BoardSetupRefusalDetails.Blocked),
+                _ => BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed, BoardSetupRefusalDetails.FetchFailed),
+            };
         }
 
         pages.Add(new Page("address", address, addressPage));
@@ -419,7 +487,7 @@ public sealed partial class BoardSetupAnalyzer
                         continue;
                     }
 
-                    return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
+                    return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed, BoardSetupRefusalDetails.AnswerInvalid);
                 }
 
                 if (answer.Refusal == BoardSetupRefusals.NoOffers)
@@ -432,12 +500,14 @@ public sealed partial class BoardSetupAnalyzer
                         continue;
                     }
 
-                    return BoardSetupResult.Refuse(early ? BoardSetupRefusals.SetupFailed : BoardSetupRefusals.NoListingFound);
+                    return early
+                        ? BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed, BoardSetupRefusalDetails.CorrectionsExhausted)
+                        : BoardSetupResult.Refuse(BoardSetupRefusals.NoListingFound, BoardSetupRefusalDetails.NoListingFound);
                 }
 
                 if (answer.Refusal is { } refusal)
                 {
-                    return BoardSetupResult.Refuse(refusal);
+                    return BoardSetupResult.Refuse(refusal, BoardSetupRefusalDetails.SignInRequired);
                 }
 
                 if (answer.Plan is { } plan)
@@ -459,9 +529,9 @@ public sealed partial class BoardSetupAnalyzer
 
                     if (run.Corrections >= MaxCorrections)
                     {
-                        return BoardSetupResult.Refuse(reason!.Code == BoardPlanDiagnostics.NotJobOffers
-                            ? BoardSetupRefusals.NotJobOffers
-                            : BoardSetupRefusals.PlanMatchedNothing);
+                        return reason!.Code == BoardPlanDiagnostics.NotJobOffers
+                            ? BoardSetupResult.Refuse(BoardSetupRefusals.NotJobOffers, BoardSetupRefusalDetails.NotJobOffers)
+                            : BoardSetupResult.Refuse(BoardSetupRefusals.PlanMatchedNothing, BoardSetupRefusalDetails.CorrectionsExhausted);
                     }
 
                     run.Corrections++;
@@ -477,13 +547,13 @@ public sealed partial class BoardSetupAnalyzer
                         continue;
                     }
 
-                    return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
+                    return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed, BoardSetupRefusalDetails.CorrectionsExhausted);
                 }
 
                 // Until the first dry read, one page of the cap stays free for it.
                 if (run.Fetched >= MaxPages - (run.DryReads == 0 ? 1 : 0))
                 {
-                    return BoardSetupResult.Refuse(BoardSetupRefusals.NoListingFound);
+                    return BoardSetupResult.Refuse(BoardSetupRefusals.NoListingFound, BoardSetupRefusalDetails.PageCap);
                 }
 
                 string openedBody;
@@ -500,7 +570,7 @@ public sealed partial class BoardSetupAnalyzer
                         continue;
                     }
 
-                    return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
+                    return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed, BoardSetupRefusalDetails.CorrectionsExhausted);
                 }
 
                 bodies[next.AbsoluteUri] = openedBody;
@@ -521,17 +591,24 @@ public sealed partial class BoardSetupAnalyzer
         }
         catch (CostLimitReachedException)
         {
-            return BoardSetupResult.Refuse(BoardSetupRefusals.CostLimit);
+            return BoardSetupResult.Refuse(BoardSetupRefusals.CostLimit, BoardSetupRefusalDetails.CostLimit);
         }
         catch (PageCapReachedException)
         {
             // No page left under the cap for a needed dry read.
-            return BoardSetupResult.Refuse(BoardSetupRefusals.PlanMatchedNothing);
+            return BoardSetupResult.Refuse(BoardSetupRefusals.PlanMatchedNothing, BoardSetupRefusalDetails.PageCap);
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             // A failed call, a missing setting or a request over the input limit: never a correction.
-            return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
+            return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed, exception switch
+            {
+                LlmNotConfiguredException => BoardSetupRefusalDetails.ModelNotConfigured,
+                LlmRequestFailedException => BoardSetupRefusalDetails.CallFailed,
+                LlmInputTooLargeException => BoardSetupRefusalDetails.InputTooLarge,
+                SourceFetchFailedException => BoardSetupRefusalDetails.FetchFailed,
+                _ => BoardSetupRefusalDetails.Unexpected,
+            });
         }
     }
 
