@@ -60,7 +60,11 @@ public sealed record ExtractionRunSummary(
 /// <see cref="IChatClient"/> keyed <see cref="LlmSteps.Extraction"/> with the extraction prompt resolved once per run
 /// through <see cref="IPromptProvider"/> (Langfuse, or the embedded extraction.md fallback) and a
 /// JSON-schema response format. An answer that is not valid JSON or fails validation is retried up to
-/// <see cref="ExtractionOptions.MaxAttempts"/> calls in total, then recorded as Failed. A valid answer is stored as
+/// <see cref="ExtractionOptions.MaxAttempts"/> calls in total, then recorded as Failed. An empty or non-JSON answer whose
+/// <c>ChatResponse.FinishReason</c> is <see cref="ChatFinishReason.Length"/> (cut off by the output limit, often after
+/// spending it on reasoning) counts as <see cref="AnswerTruncatedReason"/> instead of the parser's <c>answer_empty</c> or
+/// <c>answer_not_json</c>; the attempt-rejected and failed log lines carry the last finish reason code and the reasoning
+/// tokens (<see cref="LlmUsage.ReasoningTokensKey"/>), both null when the response reported none. A valid answer is stored as
 /// the raw offer's <see cref="Offer"/> with its salary ranges, together with a Succeeded outcome, in one transaction.
 /// An <see cref="LlmInputTooLargeException"/> (the request is over the step's limit; nothing was sent) records the
 /// offer as Failed with reason <c>input_too_large</c> after that one call, so it is skipped until its content changes.
@@ -98,6 +102,9 @@ public sealed partial class ExtractionJob(
 
     /// <summary>The check reason code of an offer dropped by a high-probability 'fails'.</summary>
     public const string FailsHighProbabilityReason = "fails_high_probability";
+
+    /// <summary>The failure code of an empty or non-JSON answer cut off by the output limit (finish reason <c>length</c>).</summary>
+    public const string AnswerTruncatedReason = "answer_truncated";
 
     /// <summary>The check reason code of a source whose stored criteria can't be read.</summary>
     public const string CriteriaInvalidReason = "criteria_invalid";
@@ -410,6 +417,8 @@ public sealed partial class ExtractionJob(
         decimal? offerCost = null;
         var attempts = 0;
         string? failureReason = null;
+        string? finishReason = null;
+        long? reasoningTokens = null;
         ExtractedOffer? extracted = null;
         var messages = Messages(offer.Payload, prompt.Text);
         var chatOptions = new ChatOptions { ResponseFormat = ExtractedOfferParser.ResponseFormat };
@@ -452,6 +461,8 @@ public sealed partial class ExtractionJob(
                 tally.CallsWithoutCost++;
             }
 
+            finishReason = response.FinishReason?.Value;
+            reasoningTokens = ReportedReasoningTokens(response);
             var result = ExtractedOfferParser.Parse(response.Text, offer.Payload);
             if (result.Offer is { } valid)
             {
@@ -460,7 +471,12 @@ public sealed partial class ExtractionJob(
             }
 
             failureReason = result.FailureReason ?? "invalid";
-            LogAttemptRejected(logger, offer.Id, attempts, maxAttempts, failureReason);
+            if (response.FinishReason == ChatFinishReason.Length && failureReason is "answer_empty" or "answer_not_json")
+            {
+                failureReason = AnswerTruncatedReason;
+            }
+
+            LogAttemptRejected(logger, offer.Id, attempts, maxAttempts, failureReason, finishReason, reasoningTokens);
         }
 
         activity?.SetTag("jobradar.extraction.attempts", attempts);
@@ -479,8 +495,18 @@ public sealed partial class ExtractionJob(
         activity?.SetTag("jobradar.extraction.status", nameof(ExtractionStatus.Failed));
         activity?.SetTag(FailureReasonTag, reason);
         activity?.SetStatus(ActivityStatusCode.Error, reason);
-        LogFailed(logger, offer.Id, offer.Source, offer.ExternalId, attempts, reason);
+        LogFailed(logger, offer.Id, offer.Source, offer.ExternalId, attempts, reason, finishReason, reasoningTokens);
     }
+
+    private static long? ReportedReasoningTokens(ChatResponse response) =>
+        response.AdditionalProperties is not null && response.AdditionalProperties.TryGetValue(LlmUsage.ReasoningTokensKey, out var value)
+            ? value switch
+            {
+                long l => l,
+                int i => i,
+                _ => null,
+            }
+            : null;
 
     private async Task SaveSucceededAsync(DueOffer offer, ExtractedOffer extracted, int attempts, decimal? cost, DateTimeOffset extractedAt, CancellationToken cancellationToken)
     {
@@ -608,11 +634,11 @@ public sealed partial class ExtractionJob(
     [LoggerMessage(Level = LogLevel.Warning, Message = "Raw offer {RawOfferId} ({Source}) not checked against its source's criteria: {ReasonCode}; extracting it anyway")]
     private static partial void LogCriteriaNotChecked(ILogger logger, long rawOfferId, string source, string reasonCode);
 
-    [LoggerMessage(Level = LogLevel.Debug, Message = "Extraction of raw offer {RawOfferId}: attempt {Attempt} of {MaxAttempts} rejected ({FailureReason})")]
-    private static partial void LogAttemptRejected(ILogger logger, long rawOfferId, int attempt, int maxAttempts, string failureReason);
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Extraction of raw offer {RawOfferId}: attempt {Attempt} of {MaxAttempts} rejected ({FailureReason}; finish reason {FinishReason}, {ReasoningTokens} reasoning tokens)")]
+    private static partial void LogAttemptRejected(ILogger logger, long rawOfferId, int attempt, int maxAttempts, string failureReason, string? finishReason, long? reasoningTokens);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Extraction of raw offer {RawOfferId} ({Source}/{ExternalId}) failed after {Attempts} attempts: {FailureReason}")]
-    private static partial void LogFailed(ILogger logger, long rawOfferId, string source, string externalId, int attempts, string failureReason);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Extraction of raw offer {RawOfferId} ({Source}/{ExternalId}) failed after {Attempts} attempts: {FailureReason} (finish reason {FinishReason}, {ReasoningTokens} reasoning tokens)")]
+    private static partial void LogFailed(ILogger logger, long rawOfferId, string source, string externalId, int attempts, string failureReason, string? finishReason, long? reasoningTokens);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Extraction of raw offer {RawOfferId} ({Source}/{ExternalId}) deferred: the LLM request failed on attempt {Attempt} (HTTP status {Status})")]
     private static partial void LogDeferred(ILogger logger, long rawOfferId, string source, string externalId, int attempt, int? status);
