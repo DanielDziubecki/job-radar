@@ -103,6 +103,32 @@ public sealed partial class SourcesPageTests
     }
 
     [Fact]
+    public async Task InPolishAnExtractionStoppedRowExplainsTheReasonInPolish()
+    {
+        var db = await PolishDatabaseAsync();
+        var at = new DateTimeOffset(2031, 1, 2, 3, 4, 0, TimeSpan.Zero);
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            var store = new OfferSourceStore(context);
+            var stopped = await store.AddAsync("Fikcyjny zatrzymany kanal", OfferSource.RssKind, FeedUrl, null, true, default);
+            await store.RecordFetchResultAsync(stopped.ArchiveKey, new(at, OfferSourceFetchStatus.Failed, 48, "extraction_stopped") { OffersSaved = 41 }, default);
+        }
+
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = await SignInAsync(factory, google);
+        using var response = await browser.GetAsync("/sources");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = await response.Content.ReadAsStringAsync();
+
+        var row = WebUtility.HtmlDecode(SourceRow(page, "Fikcyjny zatrzymany kanal"));
+        Assert.Contains("Ostatnie pobranie nieudane", row, StringComparison.Ordinal);
+        Assert.Contains("<code class=\"fetch-code\">extraction_stopped</code>", row, StringComparison.Ordinal);
+        Assert.Contains("Ekstrakcja zatrzymała się wcześniej: zbyt wiele ofert z rzędu nie powiodło się w ten sam sposób. Pozostałe oferty czekają na następne uruchomienie.", row, StringComparison.Ordinal);
+        Assert.DoesNotContain("Extraction stopped early", row, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task InPolishRunNowTimeoutAndRunNowFailedRowsExplainTheReasonInPolish()
     {
         var db = await PolishDatabaseAsync();
