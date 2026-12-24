@@ -16,5 +16,8 @@
     <!-- The tracked, non-secret eval baseline (#119), published to Evals/ for the eval commands and the CI eval workflow. -->
     <Content Remove="Evals/**" />
     <Content Include="Evals/eval-config.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- The board-check data files (#416), published to BoardCheck/ (/app/BoardCheck in the image). -->
+    <Content Remove="BoardCheck/*.json" />
+    <Content Include="BoardCheck/*.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
