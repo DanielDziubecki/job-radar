@@ -14,6 +14,12 @@ public sealed class ExtractionOptions
     /// <summary>The most allowed <see cref="MaxAttempts"/>.</summary>
     public const int MaxMaxAttempts = 5;
 
+    /// <summary>The fewest allowed <see cref="MaxEmptyAnswerRetries"/>; 0 turns the retries off.</summary>
+    public const int MinMaxEmptyAnswerRetries = 0;
+
+    /// <summary>The most allowed <see cref="MaxEmptyAnswerRetries"/>.</summary>
+    public const int MaxMaxEmptyAnswerRetries = 5;
+
     /// <summary>The fewest allowed <see cref="MaxParallel"/>.</summary>
     public const int MinMaxParallel = 1;
 
@@ -31,6 +37,12 @@ public sealed class ExtractionOptions
     /// <see cref="MaxMaxParallel"/>; 1 handles one offer at a time. Defaults to 5.
     /// </summary>
     public int MaxParallel { get; set; } = 5;
+
+    /// <summary>
+    /// How many times an offer stored Failed with <c>answer_empty</c> or <c>answer_truncated</c> is extracted again for the
+    /// same content, from <see cref="MinMaxEmptyAnswerRetries"/> to <see cref="MaxMaxEmptyAnswerRetries"/>. Defaults to 1.
+    /// </summary>
+    public int MaxEmptyAnswerRetries { get; set; } = 1;
 }
 
 /// <summary>Rejects invalid extraction settings at startup, naming each wrong setting.</summary>
@@ -51,6 +63,12 @@ public sealed class ExtractionOptionsValidator : IValidateOptions<ExtractionOpti
         {
             failures.Add(
                 $"{ExtractionOptions.SectionName}:{nameof(ExtractionOptions.MaxParallel)} must be from {ExtractionOptions.MinMaxParallel} to {ExtractionOptions.MaxMaxParallel}.");
+        }
+
+        if (options.MaxEmptyAnswerRetries is not (>= ExtractionOptions.MinMaxEmptyAnswerRetries and <= ExtractionOptions.MaxMaxEmptyAnswerRetries))
+        {
+            failures.Add(
+                $"{ExtractionOptions.SectionName}:{nameof(ExtractionOptions.MaxEmptyAnswerRetries)} must be from {ExtractionOptions.MinMaxEmptyAnswerRetries} to {ExtractionOptions.MaxMaxEmptyAnswerRetries}.");
         }
 
         return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);

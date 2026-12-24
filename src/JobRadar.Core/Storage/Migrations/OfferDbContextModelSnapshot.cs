@@ -570,6 +570,10 @@ namespace JobRadar.Core.Storage.Migrations
                         .HasColumnType("numeric")
                         .HasColumnName("cost_usd");
 
+                    b.Property<int>("EmptyAnswerRetries")
+                        .HasColumnType("integer")
+                        .HasColumnName("empty_answer_retries");
+
                     b.Property<DateTimeOffset>("ExtractedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("extracted_at");

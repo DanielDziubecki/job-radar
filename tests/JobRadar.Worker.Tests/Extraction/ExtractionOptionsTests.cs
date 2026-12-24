@@ -74,6 +74,26 @@ public sealed class ExtractionOptionsTests
         Assert.Equal(5, host.Services.GetRequiredService<IOptions<ExtractionOptions>>().Value.MaxParallel);
     }
 
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("6")]
+    public async Task StartupFailsNamingTheSettingWhenMaxEmptyAnswerRetriesIsOutsideZeroToFive(string value)
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["Extraction:MaxEmptyAnswerRetries"] = value });
+
+        var error = await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
+
+        Assert.Contains("Extraction:MaxEmptyAnswerRetries", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MaxEmptyAnswerRetriesIsOneWhenTheSettingIsAbsent()
+    {
+        using var host = BuildHost([]);
+
+        Assert.Equal(1, host.Services.GetRequiredService<IOptions<ExtractionOptions>>().Value.MaxEmptyAnswerRetries);
+    }
+
     [Fact]
     public void TheWorkerHostRegistersTheExtractionJob()
     {

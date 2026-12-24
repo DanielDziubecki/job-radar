@@ -56,7 +56,9 @@ public sealed record ExtractionRunSummary(
     decimal CriteriaJudgeCostUsd = 0m);
 
 /// <summary>
-/// Sends each due raw offer (no <see cref="OfferExtraction"/> row, or one for another content hash) to the
+/// Sends each due raw offer (no <see cref="OfferExtraction"/> row, one for another content hash, or one Failed with
+/// <c>answer_empty</c> or <see cref="AnswerTruncatedReason"/> for the current hash whose
+/// <see cref="OfferExtraction.EmptyAnswerRetries"/> is below <see cref="ExtractionOptions.MaxEmptyAnswerRetries"/>) to the
 /// <see cref="IChatClient"/> keyed <see cref="LlmSteps.Extraction"/> with the extraction prompt resolved once per run
 /// through <see cref="IPromptProvider"/> (Langfuse, or the embedded extraction.md fallback) and a
 /// JSON-schema response format. An answer that is not valid JSON or fails validation is retried up to
@@ -108,7 +110,7 @@ public sealed partial class ExtractionJob(
     public const string FailsHighProbabilityReason = "fails_high_probability";
 
     /// <summary>The failure code of an empty or non-JSON answer cut off by the output limit (finish reason <c>length</c>).</summary>
-    public const string AnswerTruncatedReason = "answer_truncated";
+    public const string AnswerTruncatedReason = OfferExtraction.AnswerTruncatedReason;
 
     /// <summary>The check reason code of a source whose stored criteria can't be read.</summary>
     public const string CriteriaInvalidReason = "criteria_invalid";
@@ -139,11 +141,16 @@ public sealed partial class ExtractionJob(
             await using var snapshotScope = snapshot.ConfigureAwait(false);
             var scoped = archiveKey is null ? context.RawOffers : context.RawOffers.Where(r => r.Source == archiveKey);
             total = await scoped.CountAsync(cancellationToken).ConfigureAwait(false);
+            var maxRetries = options.Value.MaxEmptyAnswerRetries;
             due = await (
                 from raw in scoped
                 join extraction in context.OfferExtractions on raw.Id equals extraction.RawOfferId into extractions
                 from extraction in extractions.DefaultIfEmpty()
-                where extraction == null || extraction.ContentHash != raw.ContentHash
+                where extraction == null
+                    || extraction.ContentHash != raw.ContentHash
+                    || (extraction.Status == ExtractionStatus.Failed
+                        && (extraction.FailureReason == OfferExtraction.AnswerEmptyReason || extraction.FailureReason == OfferExtraction.AnswerTruncatedReason)
+                        && extraction.EmptyAnswerRetries < maxRetries)
                 orderby raw.Id
                 select new DueOffer(raw.Id, raw.Source, raw.ExternalId, raw.Payload, raw.ContentHash))
                 .ToListAsync(cancellationToken).ConfigureAwait(false);
@@ -501,7 +508,7 @@ public sealed partial class ExtractionJob(
             }
 
             failureReason = result.FailureReason ?? "invalid";
-            if (response.FinishReason == ChatFinishReason.Length && failureReason is "answer_empty" or "answer_not_json")
+            if (response.FinishReason == ChatFinishReason.Length && failureReason is OfferExtraction.AnswerEmptyReason or "answer_not_json")
             {
                 failureReason = AnswerTruncatedReason;
             }
