@@ -15,7 +15,8 @@ namespace JobRadar.Core.Ingestion;
 /// JSON). JSON (standalone or embedded) has long arrays shortened to their first <see cref="FirstFew"/> items and a count
 /// of the rest. A page still over the target then loses boilerplate (header, nav, footer, cookie banners), then runs of
 /// repeated sibling items beyond the first few (with a count; linked items, each an <c>a[href]</c> or holding one, match
-/// by tag and the tag path to their first link as well as by class), and as a last resort whole trailing elements, lines
+/// by tag and the tag path to their first link as well as by class; class-less siblings match only when their children
+/// have the same shape, one's set of child tag+class keys containing the other's), and as a last resort whole trailing elements, lines
 /// or items (with a count). The whole first items of the outermost linked runs are kept through that last step, so
 /// filters and other markup go before the offer list. It never cuts at a fixed character offset. Other text (feeds, robots.txt) passes through unless
 /// it is over the target, when whole trailing lines are dropped. Parsing has no loader and no scripting.
@@ -482,13 +483,44 @@ public static class PageReducer
 
     /// <summary>
     /// The same tag and either the same class (any items) or, for linked items, the same tag path to the first link: cards
-    /// with generated per-item classes or an extra badge still form one run.
+    /// with generated per-item classes or an extra badge still form one run. Two class-less siblings match only by the
+    /// shape of their children: both have none, or one's set of child tag+class keys contains the other's, so rows with
+    /// an optional child or a missing cell still form a run while unrelated class-less blocks don't.
     /// </summary>
-    private static bool Similar(IElement a, IElement b) =>
-        SameKind(a, b) || (a.LocalName == b.LocalName && LinkPath(a) is { } path && path == LinkPath(b));
+    private static bool Similar(IElement a, IElement b)
+    {
+        if (a.LocalName != b.LocalName)
+        {
+            return false;
+        }
+
+        if (ClassOf(a).Length == 0 && ClassOf(b).Length == 0)
+        {
+            return SameChildShape(a, b);
+        }
+
+        return SameKind(a, b) || (LinkPath(a) is { } path && path == LinkPath(b));
+    }
+
+    private static string ClassOf(IElement element) => element.GetAttribute("class") ?? string.Empty;
+
+    private static bool SameChildShape(IElement a, IElement b)
+    {
+        var left = ChildKeys(a);
+        var right = ChildKeys(b);
+        if (left.Count == 0 || right.Count == 0)
+        {
+            return left.Count == right.Count;
+        }
+
+        return left.IsSubsetOf(right) || right.IsSubsetOf(left);
+    }
+
+    private static HashSet<string> ChildKeys(IElement element) =>
+        element.Children.Select(c => c.LocalName + "." + ClassOf(c)).ToHashSet(StringComparer.Ordinal);
 
     private static bool SameKind(IElement a, IElement b) =>
-        a.LocalName == b.LocalName && string.Equals(a.GetAttribute("class") ?? string.Empty, b.GetAttribute("class") ?? string.Empty, StringComparison.Ordinal);
+        a.LocalName == b.LocalName && string.Equals(ClassOf(a), ClassOf(b), StringComparison.Ordinal);
 
     /// <summary>The tag names from <paramref name="item"/> down to its first <c>a[href]</c> ("" when it is one), or null when it has none.</summary>
     private static string? LinkPath(IElement item)
