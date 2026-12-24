@@ -743,7 +743,7 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         Assert.All(chat, r => Assert.True(Assert.IsAssignableFrom<JsonValue>(Body(r)["max_tokens"]).GetValue<int>() > 0));
         var embedding = Assert.Single(requests, r => PathOf(r).EndsWith("/embeddings", StringComparison.Ordinal));
         Assert.Equal(3, Assert.IsType<JsonArray>(Body(embedding)["input"]).Count);
-        Assert.Equal(7, requests.Count);
+        Assert.Equal(7, requests.Count(r => !PathOf(r).EndsWith("/models", StringComparison.Ordinal)));
 
         await using var context = JobRadar.Api.Tests.Support.PostgresContainerFixture.NewContext(run.Database);
         Assert.Empty(await context.OfferExtractions.AsNoTracking().Where(e => e.FailureReason == LlmInputTooLargeException.ReasonCode).ToListAsync());
@@ -769,6 +769,12 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
     /// </summary>
     private static HttpResponseMessage OpenRouterAnswer(RecordedLlmRequest request)
     {
+        if (PathOf(request).EndsWith("/models", StringComparison.Ordinal))
+        {
+            // The models list of a step with reasoning off: no model is marked, so no reasoning field is sent.
+            return RecordingHttpHandler.Json(HttpStatusCode.OK, """{"data":[]}""");
+        }
+
         var body = Body(request);
         if (PathOf(request).EndsWith("/embeddings", StringComparison.Ordinal))
         {

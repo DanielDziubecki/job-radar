@@ -39,6 +39,10 @@ public static partial class LlmServiceCollectionExtensions
             provider.GetRequiredService<LlmOptions>(),
             provider.GetRequiredService<ILlmApiKeyProvider>(),
             provider.GetRequiredService<IHttpClientFactory>()));
+        services.TryAddSingleton(provider => new OpenRouterModelCatalog(
+            provider.GetRequiredService<LlmOptions>(),
+            provider.GetRequiredService<IHttpClientFactory>(),
+            TimeProvider.System));
         foreach (var step in new[]
         {
             LlmSteps.Extraction, LlmSteps.Ranking, LlmSteps.Screening, LlmSteps.Tailoring,
@@ -47,7 +51,8 @@ public static partial class LlmServiceCollectionExtensions
         })
         {
             services.AddKeyedSingleton<IChatClient>(step, (provider, _) =>
-                new OpenRouterChatClient(provider.GetRequiredService<OpenRouterConnection>(), step));
+                new OpenRouterChatClient(
+                    provider.GetRequiredService<OpenRouterConnection>(), provider.GetRequiredService<OpenRouterModelCatalog>(), step));
         }
 
         services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(provider =>

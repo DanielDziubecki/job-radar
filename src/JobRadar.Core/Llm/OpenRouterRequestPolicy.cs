@@ -21,6 +21,9 @@ internal sealed class LlmCallContext(string model, bool profileData, bool includ
     /// <summary>The <c>max_tokens</c> to send (the step's cap, or a lower one from the caller), when <see cref="Step"/> is set.</summary>
     public int MaxOutputTokens { get; init; }
 
+    /// <summary>Whether to send <c>reasoning</c> switched off: set only when the step asks for it and the models list confirms support.</summary>
+    public bool ReasoningOff { get; init; }
+
     public bool ProfileData { get; } = profileData;
 
     public bool IncludeUsage { get; } = includeUsage;
@@ -58,7 +61,7 @@ internal sealed class LlmCallContext(string model, bool profileData, bool includ
 /// <summary>
 /// The last say on every OpenRouter request body and the first look at every response. It pins the JSON
 /// <c>model</c> to the configured one, sets or removes the <c>provider</c> privacy policy, asks for usage on
-/// chat calls, sets a chat call's <c>max_tokens</c> to its effective output cap and refuses (with
+/// chat calls, writes <c>reasoning</c> = <c>{"effort":"none"}</c> when the call has reasoning off, sets a chat call's <c>max_tokens</c> to its effective output cap and refuses (with
 /// <see cref="LlmInputTooLargeException"/>, before sending) a chat body larger in UTF-8 bytes than the step's
 /// input limit, reads usage, cost, the finish reason and the reasoning tokens from a successful response, and turns any non-2xx answer (including a
 /// redirect, which is never followed) into an <see cref="LlmRequestFailedException"/> that names the status
@@ -121,6 +124,11 @@ internal sealed class OpenRouterRequestPolicy : PipelinePolicy
         {
             body.Remove("max_completion_tokens");
             body["max_tokens"] = call.MaxOutputTokens;
+        }
+
+        if (call.ReasoningOff)
+        {
+            body["reasoning"] = new JsonObject { ["effort"] = "none" };
         }
 
         var bytes = BinaryData.FromString(body.ToJsonString());

@@ -5,7 +5,8 @@ namespace JobRadar.Core.Llm;
 
 /// <summary>
 /// Settings under <c>Llm</c>: <c>Llm:BaseUrl</c>, <c>Llm:Steps:{Extraction,Ranking,Screening,Tailoring,MarketClassify,MarketFilters,MarketRerank,MarketAnswer,ApplicationHelper,GroundingJudge,SourceFilter,BoardSetup,CriteriaJudge}:Model</c> and
-/// <c>Llm:Embeddings:Model</c>. The API key is not a setting here: it comes only from
+/// <c>Llm:Embeddings:Model</c>, and per chat step <c>Llm:Steps:&lt;Step&gt;:Reasoning</c> (only <c>off</c>, see
+/// <see cref="StepReasoningOff"/>). The API key is not a setting here: it comes only from
 /// <see cref="ILlmApiKeyProvider"/>. Model settings may be blank; a step fails only when it is used.
 /// </summary>
 public sealed class LlmOptions
@@ -74,6 +75,46 @@ public sealed class LlmOptions
             _ => null,
         };
         return string.IsNullOrWhiteSpace(model) ? null : model.Trim();
+    }
+
+    /// <summary>The setting name of a step's reasoning switch.</summary>
+    public static string StepReasoningSetting(string step) => $"Llm:Steps:{StepSection(step)}:Reasoning";
+
+    /// <summary>
+    /// Whether <paramref name="step"/> asks for model reasoning to be switched off (<c>Llm:Steps:&lt;Step&gt;:Reasoning</c>
+    /// = <c>off</c>, case-insensitive, trimmed). An absent setting is false. Any other value, blank included, throws
+    /// <see cref="LlmNotConfiguredException"/> naming the setting; the message never holds the raw value.
+    /// </summary>
+    public bool StepReasoningOff(string step)
+    {
+        var raw = StepSection(step) switch
+        {
+            "Extraction" => Steps.Extraction.Reasoning,
+            "Ranking" => Steps.Ranking.Reasoning,
+            "Screening" => Steps.Screening.Reasoning,
+            "Tailoring" => Steps.Tailoring.Reasoning,
+            "MarketClassify" => Steps.MarketClassify.Reasoning,
+            "MarketFilters" => Steps.MarketFilters.Reasoning,
+            "MarketRerank" => Steps.MarketRerank.Reasoning,
+            "MarketAnswer" => Steps.MarketAnswer.Reasoning,
+            "ApplicationHelper" => Steps.ApplicationHelper.Reasoning,
+            "GroundingJudge" => Steps.GroundingJudge.Reasoning,
+            "SourceFilter" => Steps.SourceFilter.Reasoning,
+            "BoardSetup" => Steps.BoardSetup.Reasoning,
+            "CriteriaJudge" => Steps.CriteriaJudge.Reasoning,
+            _ => null,
+        };
+        if (raw is null)
+        {
+            return false;
+        }
+
+        if (!string.Equals(raw.Trim(), "off", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new LlmNotConfiguredException(StepReasoningSetting(step), "must be off or absent");
+        }
+
+        return true;
     }
 
     /// <summary>The configured embedding model, or null when blank.</summary>
@@ -485,6 +526,9 @@ public sealed class LlmModelOptions
 {
     /// <summary>The OpenRouter model slug or preset, passed through as is.</summary>
     public string? Model { get; set; }
+
+    /// <summary>The raw reasoning switch of a chat step: absent, or <c>off</c>; read through <see cref="LlmOptions.StepReasoningOff"/>.</summary>
+    public string? Reasoning { get; set; }
 }
 
 /// <summary>The step names; each keys one <c>IChatClient</c> registration.</summary>
