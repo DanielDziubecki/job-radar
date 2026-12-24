@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Źródła · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="sources.css">
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, strona główna">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Główna">
+        <a href="/digests/latest">Najnowszy</a>
+        <a href="/digests">Archiwum</a>
+        <a href="/profile">Profil</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Materiały</a>
+        <a href="/sources" aria-current="page">Źródła</a>
+        <a href="/ask">Zapytaj</a>
+      </nav>
+      <div class="session">
+        <span class="who" title="Zalogowano jako">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Wyloguj</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Źródła · 3 z 3 włączonych</p>
+        <h1>Gdzie radar zagląda każdego ranka.</h1>
+        <p class="lead">Wybierz portal z ofertami i napisz jednym zdaniem, czego szukasz. Radar odczyta to jako kryteria, zanim cokolwiek zapisze.</p>
+
+        <!-- Right after pressing Anuluj / zresetuj on the first row: no notice, the row is idle again with Ponów and its last result unchanged.
+             A second row was cancelled mid-run earlier and the worker recorded run_cancelled. The third row still runs. -->
+        <section class="board" aria-labelledby="board-title" data-run-pending="true">
+          <h2 class="board-head" id="board-title">Twoje źródła · <strong>3</strong></h2>
+          <ul class="source-list">
+
+            <!-- Just reset: idle, Ponów is back, the earlier result stays -->
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 4L2.5 8l3 4M10.5 4l3 4-3 4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>justjoin.it</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Włączone</span>
+              </div>
+              <h3 class="source-name">Zdalnie na B2B, od 100 zł/h</h3>
+              <p class="filter-quote">tylko zdalnie, remote zarobki na b2b od 100zł/h</p>
+              <ul class="chips" aria-label="Potwierdzone kryteria">
+                <li class="chip">Tylko zdalnie</li>
+                <li class="chip">Umowa B2B</li>
+                <li class="chip">Co najmniej 100 zł za godzinę</li>
+              </ul>
+              <p class="fetch fetch-ok">
+                <span class="fetch-label"><span class="dot dot-on" aria-hidden="true"></span>Ostatnie pobranie</span>
+                <time datetime="2026-12-23T05:03:00.0000000Z">23 gru 2026, 05:03 UTC</time>
+                <span class="fetch-step">zeskanowane strony: <strong>10</strong></span>
+                <span class="fetch-step"><strong>136</strong> przeczytanych ofert</span>
+                <span class="fetch-step">zapisane oferty: <strong>9</strong></span>
+              </p>
+              <div class="source-actions">
+                <form method="post" action="/sources?handler=RunNow">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="6">
+                  <button class="link-btn link-run" type="submit" aria-label="Ponów źródło: Zdalnie na B2B, od 100 zł/h"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M12.75 8.5A4.75 4.75 0 1 1 11.3 4.6" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><path d="M12.5 2.25V5h-2.75" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>Ponów</button>
+                </form>
+                <a class="link-btn" href="/sources?edit=6#editor" aria-label="Edytuj źródło: Zdalnie na B2B, od 100 zł/h"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edytuj</a>
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="6">
+                  <button class="link-btn link-delete" type="submit" aria-label="Usuń źródło: Zdalnie na B2B, od 100 zł/h"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Usuń</button>
+                </form>
+              </div>
+            </li>
+
+            <!-- Cancelled mid-run: the worker recorded Failed / run_cancelled; offers already saved are kept -->
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="2.5" y="3" width="11" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M2.5 6h11" stroke="currentColor" stroke-width="1.25"/></svg>Portal z ofertami</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Włączone</span>
+              </div>
+              <h3 class="source-name">Kariera w Fabrikam: seniorskie role .NET i AI w Warszawie, Krakowie lub w pełni zdalnie</h3>
+              <p class="filter-none">Bez filtra · cały portal</p>
+              <p class="fetch fetch-failed">
+                <span class="fetch-label"><span class="dot dot-stop" aria-hidden="true"></span>Ostatnie pobranie nieudane</span>
+                <time datetime="2026-12-23T09:31:00.0000000Z">23 gru 2026, 09:31 UTC</time>
+                <span class="fetch-step">zeskanowane strony: <strong>6</strong></span>
+                <span class="fetch-step"><strong>48</strong> przeczytanych ofert</span>
+                <span class="fetch-step">zapisane oferty: <strong>5</strong></span>
+                <span>Powód <code class="fetch-code">run_cancelled</code></span>
+                <span class="fetch-note fetch-note-cancelled"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.25"/><rect x="5.75" y="5.75" width="4.5" height="4.5" rx="0.75" fill="currentColor"/></svg>Anulowano to uruchomienie przed jego końcem. Oferty, które zdążyło zapisać, zostają. Ponów je, gdy zechcesz pełnego odczytu.</span>
+              </p>
+              <div class="source-actions">
+                <form method="post" action="/sources?handler=RunNow">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="9">
+                  <button class="link-btn link-run" type="submit" aria-label="Ponów źródło: Kariera w Fabrikam: seniorskie role .NET i AI w Warszawie, Krakowie lub w pełni zdalnie"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M12.75 8.5A4.75 4.75 0 1 1 11.3 4.6" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><path d="M12.5 2.25V5h-2.75" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>Ponów</button>
+                </form>
+                <a class="link-btn" href="/sources?edit=9#editor" aria-label="Edytuj źródło: Kariera w Fabrikam: seniorskie role .NET i AI w Warszawie, Krakowie lub w pełni zdalnie"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edytuj</a>
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="9">
+                  <button class="link-btn link-delete" type="submit" aria-label="Usuń źródło: Kariera w Fabrikam: seniorskie role .NET i AI w Warszawie, Krakowie lub w pełni zdalnie"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Usuń</button>
+                </form>
+              </div>
+            </li>
+
+            <!-- Another source still requested: Anuluj / zresetuj, no Ponów -->
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 3.5h11L9.5 8.5V13l-3-1.5v-3z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>No Fluff Jobs</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Włączone</span>
+              </div>
+              <h3 class="source-name">.NET i AI, Warszawa lub zdalnie</h3>
+              <p class="filter-none">Bez filtra · cały portal</p>
+              <p class="fetch fetch-running" role="status">
+                <span class="fetch-label"><span class="sweep" aria-hidden="true"></span>W toku…</span>
+                <span>Zlecono <time datetime="2026-12-23T09:50:00.0000000Z">23 gru 2026, 09:50 UTC</time></span>
+              </p>
+              <div class="source-actions">
+                <form method="post" action="/sources?handler=CancelRun">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="7">
+                  <button class="link-btn link-cancel" type="submit" aria-label="Anuluj lub zresetuj uruchomienie źródła: .NET i AI, Warszawa lub zdalnie"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.25"/><rect x="5.75" y="5.75" width="4.5" height="4.5" rx="0.75" fill="currentColor"/></svg>Anuluj / zresetuj</button>
+                </form>
+                <a class="link-btn" href="/sources?edit=7#editor" aria-label="Edytuj źródło: .NET i AI, Warszawa lub zdalnie"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edytuj</a>
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="7">
+                  <button class="link-btn link-delete" type="submit" aria-label="Usuń źródło: .NET i AI, Warszawa lub zdalnie"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Usuń</button>
+                </form>
+              </div>
+            </li>
+          </ul>
+        </section>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/><line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/><circle class="blip" cx="24" cy="24" r="2.5"/></svg>
+          <span class="panel-label" id="usage-title">Jak działa źródło</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Ponów</dt><dd>Czyta to jedno źródło od razu, osobno. Wiersz pokazuje <strong>W toku…</strong>, aż skończy się liczbą ofert albo powodem.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · prywatne, jeden właściciel</div>
+  </footer>
+</body>
+</html>
