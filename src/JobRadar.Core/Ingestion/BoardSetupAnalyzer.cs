@@ -367,7 +367,8 @@ public sealed partial class BoardSetupAnalyzer
     /// As <see cref="AnalyzeAsync(Uri, SourceCriteria, BoardSetupBudget, CancellationToken)"/>, and each plan whose dry read
     /// found offers is passed to <paramref name="planCheck"/>: null accepts it, a diagnostic sends the plan back to the model
     /// with that fixed reason under the same <see cref="MaxCorrections"/>. When the corrections run out after a
-    /// <see cref="BoardPlanDiagnostics.NotJobOffers"/> result, the setup ends with <see cref="BoardSetupRefusals.NotJobOffers"/>.
+    /// <see cref="BoardPlanDiagnostics.NotJobOffers"/> result, the setup ends with <see cref="BoardSetupRefusals.NotJobOffers"/>;
+    /// after a <see cref="BoardPlanDiagnostics.DetailContentEmpty"/> result, the latest plan is accepted (list only).
     /// </summary>
     public async Task<BoardSetupResult> AnalyzeAsync(
         Uri address, SourceCriteria criteria, BoardSetupBudget budget, Func<ReadPlan, CancellationToken, Task<BoardPlanDiagnostic?>>? planCheck,
@@ -553,7 +554,13 @@ public sealed partial class BoardSetupAnalyzer
 
                     if (run.Corrections >= MaxCorrections)
                     {
-                        return reason!.Code == BoardPlanDiagnostics.NotJobOffers
+                        if (reason!.Code == BoardPlanDiagnostics.DetailContentEmpty)
+                        {
+                            // Offer pages answered but gave no text (#476): accepted as list only, as before the correction.
+                            return new BoardSetupResult(plan, Warnings(plan, offer?.Uri, robots), null);
+                        }
+
+                        return reason.Code == BoardPlanDiagnostics.NotJobOffers
                             ? BoardSetupResult.Refuse(BoardSetupRefusals.NotJobOffers, BoardSetupRefusalDetails.NotJobOffers)
                             : BoardSetupResult.Refuse(BoardSetupRefusals.PlanMatchedNothing, BoardSetupRefusalDetails.CorrectionsExhausted);
                     }
@@ -741,9 +748,12 @@ public sealed partial class BoardSetupAnalyzer
         if (correction is not null)
         {
             builder.Append("previous_plan: ").Append(correction.Plan.ToJson()).Append('\n');
-            builder.Append(correction.Reason.Code == BoardPlanDiagnostics.NotJobOffers
-                    ? "previous_plan_result: its test read found items, but not job offers: "
-                    : "previous_plan_result: its first listing page gave no offers: ")
+            builder.Append(correction.Reason.Code switch
+            {
+                BoardPlanDiagnostics.NotJobOffers => "previous_plan_result: its test read found items, but not job offers: ",
+                BoardPlanDiagnostics.DetailContentEmpty => "previous_plan_result: its offer pages were read, but gave no text: ",
+                _ => "previous_plan_result: its first listing page gave no offers: ",
+            })
                 .Append(correction.Reason.Sentence()).Append('\n');
         }
 
