@@ -8,6 +8,7 @@ namespace JobRadar.Api.Tests.Support;
 /// <summary>
 /// #394: CreateMigratedDatabaseAsync copies a template migrated once per container; each copy is its own database at the
 /// newest migration. CreateEmptyDatabaseAsync and CreateDatabaseMigratedToAsync still build their databases themselves.
+/// #395: every fixture instance in a test process shares one container and one template.
 /// </summary>
 public sealed class PostgresContainerFixtureTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
@@ -66,7 +67,7 @@ public sealed class PostgresContainerFixtureTests(PostgresContainerFixture postg
             await postgres.CreateMigratedDatabaseAsync();
         }
 
-        Assert.Equal(1, postgres.TemplateBuilds);
+        Assert.Equal(1, PostgresContainerFixture.TemplateBuilds);
     }
 
     [Fact]
@@ -112,7 +113,72 @@ public sealed class PostgresContainerFixtureTests(PostgresContainerFixture postg
             Assert.NotEmpty(await context.Database.GetPendingMigrationsAsync());
         }
 
-        Assert.Equal(1, postgres.TemplateBuilds);
+        Assert.Equal(1, PostgresContainerFixture.TemplateBuilds);
+    }
+
+    // ---- #395: one container and one template per test process --------------------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task SeparateFixtureInstancesReachTheSameServer()
+    {
+        var other = new PostgresContainerFixture();
+
+        var mine = new NpgsqlConnectionStringBuilder(await postgres.GetConnectionStringAsync());
+        var theirs = new NpgsqlConnectionStringBuilder(await other.GetConnectionStringAsync());
+
+        Assert.Equal(mine.Host, theirs.Host);
+        Assert.Equal(mine.Port, theirs.Port);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task DisposingOneFixtureInstanceLeavesTheSharedContainerRunning()
+    {
+        var finishedClass = new PostgresContainerFixture();
+        await finishedClass.CreateMigratedDatabaseAsync();
+
+        await finishedClass.DisposeAsync();
+
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        Assert.Equal(0, await RawOfferCountAsync(connectionString));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task DatabasesFromDifferentFixtureInstancesAreSeparate()
+    {
+        var other = new PostgresContainerFixture();
+        var first = await postgres.CreateMigratedDatabaseAsync();
+        var second = await other.CreateMigratedDatabaseAsync();
+
+        await using (var context = PostgresContainerFixture.NewContext(first))
+        {
+            context.RawOffers.Add(new RawOffer("fixture", "S1", FetchedAt, "Made-up payload", new string('a', 64)));
+            await context.SaveChangesAsync();
+        }
+
+        Assert.NotEqual(new NpgsqlConnectionStringBuilder(first).Database, new NpgsqlConnectionStringBuilder(second).Database);
+        Assert.Equal(1, await RawOfferCountAsync(first));
+        Assert.Equal(0, await RawOfferCountAsync(second));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ConcurrentFirstCallsFromSeparateFixtureInstancesEachGetAFullyMigratedDatabase()
+    {
+        var fixtures = Enumerable.Range(0, 8).Select(_ => new PostgresContainerFixture()).ToList();
+
+        var connectionStrings = await Task.WhenAll(fixtures.Select(fixture => fixture.CreateMigratedDatabaseAsync()));
+
+        Assert.Equal(8, connectionStrings.Select(c => new NpgsqlConnectionStringBuilder(c).Database).Distinct().Count());
+        foreach (var connectionString in connectionStrings)
+        {
+            await using var context = PostgresContainerFixture.NewContext(connectionString);
+            Assert.Equal(CompiledMigrationCount, (await context.Database.GetAppliedMigrationsAsync()).Count());
+        }
+
+        Assert.Equal(1, PostgresContainerFixture.TemplateBuilds);
     }
 
     private static int CompiledMigrationCount
