@@ -31,20 +31,27 @@ public sealed class BoardSetupTelemetryCanaryTests
         {
             [address.AbsoluteUri] = $"<html><body>Engineer {canary.Value}</body></html>",
             [$"https://{host}/robots.txt"] = $"User-agent: *\nDisallow: /{canary.Value}\n",
+            [$"https://{host}/jobs-{canary.Value}"] = $"<html><body>Jobs {canary.Value}</body></html>",
+            [$"https://{host}/offer-{canary.Value}"] = $"<html><body>Offer {canary.Value}</body></html>",
         };
         var valid = $$"""
             {
               "outcome": "plan",
-              "sample_offer_url": null,
+              "open_url": null,
+              "open_kind": null,
               "plan": {
                 "method": "HtmlListing", "listingUrlTemplate": "https://{{host}}/{{canary.Value}}?p={page}",
                 "paging": { "start": 1, "step": 1, "maxPages": 2 }, "items": null, "searchOptions": [], "detail": null,
-                "listing": { "itemSelector": "li.offer", "linkSelector": "a", "titleSelector": "h2", "contentSelector": "p", "nextPageSelector": null }
+                "listing": { "itemSelector": "li.offer", "linkSelector": "a", "titleSelector": "h2", "contentSelector": "p", "nextPageSelector": null },
+                "embeddedJsonSelector": null
               }
             }
             """;
         var invalid = $"not json {canary.Value}";
-        var answers = new Queue<string>([valid, invalid]);
+        var openJobs = $$"""{"outcome":"open_page","plan":null,"open_url":"https://{{host}}/jobs-{{canary.Value}}","open_kind":"listing"}""";
+        var openOffer = $$"""{"outcome":"open_page","plan":null,"open_url":"https://{{host}}/offer-{{canary.Value}}","open_kind":"offer"}""";
+        var noOffers = """{"outcome":"no_offers","plan":null,"open_url":null,"open_kind":null}""";
+        var answers = new Queue<string>([valid, invalid, openJobs, openOffer, noOffers]);
         var handler = new RecordingHttpHandler
         {
             Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.ChatJson(answers.Dequeue(), null)),
@@ -60,21 +67,23 @@ public sealed class BoardSetupTelemetryCanaryTests
 
             var succeeded = await analyzer.AnalyzeAsync(address, criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
             var failed = await analyzer.AnalyzeAsync(address, criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+            var explored = await analyzer.AnalyzeAsync(address, criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
             // Positive proof first: both calls carried the canary, and both outcomes came back.
             Assert.Null(succeeded.RefusalCode);
             Assert.Equal([BoardSetupWarning.RobotsDisallowsListing], succeeded.Warnings.Select(w => w.Code));
             Assert.Equal(BoardSetupRefusals.SetupFailed, failed.RefusalCode);
-            Assert.Equal(2, handler.Requests.Count);
+            Assert.Equal(BoardSetupRefusals.NoListingFound, explored.RefusalCode);
+            Assert.Equal(5, handler.Requests.Count);
             Assert.All(handler.Requests, r => Assert.Contains(canary.Value, r.Body, StringComparison.Ordinal));
 
             app.Services.GetRequiredService<TracerProvider>().ForceFlush();
             app.Services.GetRequiredService<LoggerProvider>().ForceFlush();
             Assert.True(
-                await otlp.WaitUntilAsync(r => Spans(r, BoardSetupAnalyzer.SpanName).Count() >= 2 && Spans(r, $"chat {Model}").Count() >= 2),
+                await otlp.WaitUntilAsync(r => Spans(r, BoardSetupAnalyzer.SpanName).Count() >= 3 && Spans(r, $"chat {Model}").Count() >= 5),
                 "the analyzer's and the chat spans never reached OTLP");
             Assert.True(
-                await langfuse.WaitUntilAsync(r => Otlp.Spans(r).Count(s => s.Name == BoardSetupAnalyzer.SpanName) >= 2),
+                await langfuse.WaitUntilAsync(r => Otlp.Spans(r).Count(s => s.Name == BoardSetupAnalyzer.SpanName) >= 3),
                 "the analyzer's spans never reached Langfuse");
             await app.StopAsync();
         }
@@ -83,6 +92,9 @@ public sealed class BoardSetupTelemetryCanaryTests
         var outcomes = spans.Select(s => s.Attributes[BoardSetupAnalyzer.OutcomeTag]).ToList();
         Assert.Contains("success", outcomes);
         Assert.Contains(BoardSetupRefusals.SetupFailed, outcomes);
+        var exploring = Assert.Single(spans, s => s.Attributes[BoardSetupAnalyzer.OutcomeTag] == BoardSetupRefusals.NoListingFound);
+        Assert.Equal("2", exploring.Attributes[BoardSetupAnalyzer.RequestedPagesTag]);
+        Assert.Equal("4", exploring.Attributes["jobradar.board_setup.pages"]);
         Assert.Contains(spans, s => s.Attributes.TryGetValue("jobradar.board_setup.plan_kind", out var kind) && kind == "HtmlListing");
         canary.AssertAbsentFrom(langfuse, otlp);
         canary.AssertAbsentFrom(output);
