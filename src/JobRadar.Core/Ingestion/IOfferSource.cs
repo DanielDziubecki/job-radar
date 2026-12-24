@@ -60,10 +60,6 @@ public sealed record OfferSourceSettings(
     string? Address = null,
     string? Filter = null,
     string? Url = null,
-    string? Technology = null,
-    string? City = null,
-    string? Technologies = null,
-    string? Cities = null,
     string? Criteria = null,
     string? ReadPlan = null);
 

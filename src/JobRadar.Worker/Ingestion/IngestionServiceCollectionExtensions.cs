@@ -26,8 +26,6 @@ public static class IngestionServiceCollectionExtensions
             .ValidateOnStart();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IOfferSourceFactory, FixtureOfferSourceFactory>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IOfferSourceFactory, RssOfferSourceFactory>());
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IOfferSourceFactory, NoFluffJobsOfferSourceFactory>());
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IOfferSourceFactory, JustJoinItOfferSourceFactory>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IOfferSourceFactory, GenericBoardOfferSourceFactory>());
         services.TryAddSingleton<OfferSourceRegistry>();
         // One fetcher per source (PublicSourceFetcherFactory.Create), each resolving hosts through this resolver.

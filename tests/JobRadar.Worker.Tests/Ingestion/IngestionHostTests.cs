@@ -165,40 +165,6 @@ public sealed class IngestionHostTests
     }
 
     [Fact]
-    public async Task HostStartsWithAnEnabledJustJoinItSourceWithoutADirectory()
-    {
-        using var host = BuildHost(new FakeTimeProvider(), new RecordingIngestionJob(), new Dictionary<string, string?>
-        {
-            ["Ingestion:Sources:board:Enabled"] = "true",
-            ["Ingestion:Sources:board:Kind"] = "JustJoinIt",
-        });
-
-        await host.StartAsync();
-        var configured = Assert.Single(host.Services.GetRequiredService<OfferSourceRegistry>().GetEnabledSources());
-        var source = Assert.IsType<JustJoinItOfferSource>(configured.Create());
-        Assert.Null(source.Settings.Directory);
-        await host.StopAsync();
-    }
-
-    [Theory]
-    [InlineData("RateLimit", "0")]
-    [InlineData("Cadence", "00:00:00")]
-    public async Task StartupRejectsInvalidJustJoinItRateLimitOrCadence(string setting, string value)
-    {
-        using var host = BuildHost(new FakeTimeProvider(), new RecordingIngestionJob(), new Dictionary<string, string?>
-        {
-            ["Ingestion:Sources:board:Enabled"] = "true",
-            ["Ingestion:Sources:board:Kind"] = "JustJoinIt",
-            [$"Ingestion:Sources:board:{setting}"] = value,
-        });
-
-        var error = await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
-
-        Assert.Contains($"Ingestion:Sources:board:{setting}", error.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("Ingestion:Sources:board:Kind", error.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task HostStartsWithTheShippedSettingsAndTheFixtureSourceDisabled()
     {
         var job = new RecordingIngestionJob();
@@ -213,7 +179,7 @@ public sealed class IngestionHostTests
     }
 
     [Fact]
-    public async Task HostStartsWithNoFluffJobsRegisteredButDisabledInShippedSettings()
+    public async Task HostStartsWithTheShippedSettingsWithoutANoFluffJobsEntryAndOnlyFixtureRssAndBoardFactories()
     {
         using var host = BuildHost(new FakeTimeProvider(), new RecordingIngestionJob(), []);
 
@@ -221,30 +187,31 @@ public sealed class IngestionHostTests
         await host.StopAsync();
 
         var options = host.Services.GetRequiredService<IOptions<IngestionOptions>>().Value;
-        Assert.False(options.Sources["nofluffjobs"].Enabled);
-        Assert.Single(host.Services.GetServices<IOfferSourceFactory>(), factory => factory.Kind == "NoFluffJobs");
-        Assert.Empty(host.Services.GetRequiredService<OfferSourceRegistry>().GetEnabledSources());
+        Assert.True(options.Sources.ContainsKey("fixture"));
+        Assert.False(options.Sources.ContainsKey("nofluffjobs"));
+        Assert.Equal(["Board", "Fixture", "Rss"], host.Services.GetServices<IOfferSourceFactory>().Select(f => f.Kind).Order(StringComparer.Ordinal));
     }
 
     [Fact]
-    public async Task HostStartsWithAnEnabledNoFluffJobsSourceWithoutADirectory()
+    public async Task HostStartsWithAnRssSourceThatSetsTheRemovedTechnologyAndCitySettingsAndItsSettingsCarryNone()
     {
+        const string url = "https://feeds.example.test/jobs.xml";
         using var host = BuildHost(new FakeTimeProvider(), new RecordingIngestionJob(), new Dictionary<string, string?>
         {
-            ["Ingestion:Sources:nofluffjobs:Enabled"] = "true",
-            ["Ingestion:Sources:nofluffjobs:Kind"] = "NoFluffJobs",
-            ["Ingestion:Sources:nofluffjobs:Technology"] = "net",
-            ["Ingestion:Sources:nofluffjobs:City"] = "warszawa",
+            ["Ingestion:Sources:feed:Enabled"] = "true",
+            ["Ingestion:Sources:feed:Kind"] = "Rss",
+            ["Ingestion:Sources:feed:Url"] = url,
+            ["Ingestion:Sources:feed:Technology"] = "net",
+            ["Ingestion:Sources:feed:City"] = "warszawa",
+            ["Ingestion:Sources:feed:Technologies"] = "net,python",
+            ["Ingestion:Sources:feed:Cities"] = "Warszawa",
         });
 
         await host.StartAsync();
         await host.StopAsync();
 
         var source = Assert.Single(host.Services.GetRequiredService<OfferSourceRegistry>().GetEnabledSources()).Create();
-        Assert.Equal("NoFluffJobs", source.Settings.Kind);
-        Assert.Null(source.Settings.Directory);
-        Assert.Equal("net", source.Settings.Technology);
-        Assert.Equal("warszawa", source.Settings.City);
+        Assert.Equal(new OfferSourceSettings("feed", "Rss", source.Settings.UserAgent, 10, TimeSpan.FromHours(24), null, Url: url), source.Settings);
     }
 
     [Fact]

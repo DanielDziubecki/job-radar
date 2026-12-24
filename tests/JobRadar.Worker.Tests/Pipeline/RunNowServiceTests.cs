@@ -46,7 +46,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
             ? [Item("a01"), Item("a02"), SourceItem.Failed("broken", "invalid")]
             : [Item("b01")]);
         var fixture = new FakeBoard(FixtureOfferSource.KindName, _ => [Item("f01")]);
-        var time = new FakeTimeProvider(Start);
+        var time = new PollClock(Start);
         var logs = new CollectingLoggerProvider();
         await using var context = PostgresContainerFixture.NewContext(database);
         var store = new OfferSourceStore(context);
@@ -55,7 +55,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         Assert.True(await store.RequestRunAsync(a.Id, CancellationToken.None));
         using var host = BuildHost(database, time, logs, [board, fixture]);
         await host.StartAsync();
-        await Task.Delay(Settle);
+        await time.WaitForPollTimerAsync(1).WaitAsync(WaitLimit);
 
         time.Advance(RunNowService.PollInterval);
         await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the request was never cleared");
@@ -96,7 +96,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         }
 
         var board = new FakeBoard(OfferSource.RssKind, Fetch);
-        var time = new FakeTimeProvider(Start);
+        var time = new PollClock(Start);
         var extraction = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("{}"));
         await using var context = PostgresContainerFixture.NewContext(database);
         var store = new OfferSourceStore(context);
@@ -104,7 +104,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         Assert.True(await store.RequestRunAsync(a.Id, CancellationToken.None));
         using var host = BuildHost(database, time, new CollectingLoggerProvider(), [board], extraction);
         await host.StartAsync();
-        await Task.Delay(Settle);
+        await time.WaitForPollTimerAsync(1).WaitAsync(WaitLimit);
 
         time.Advance(RunNowService.PollInterval);
         await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the request was never cleared");
@@ -129,7 +129,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         IEnumerable<SourceItem> Fetch(OfferSourceSettings _) => throw new SourceFetchFailedException(reason);
 
         var board = new FakeBoard(kind, Fetch);
-        var time = new FakeTimeProvider(Start);
+        var time = new PollClock(Start);
         var logs = new CollectingLoggerProvider();
         var extraction = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("{}"));
         await using var context = PostgresContainerFixture.NewContext(database);
@@ -138,7 +138,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         Assert.True(await store.RequestRunAsync(a.Id, CancellationToken.None));
         using var host = BuildHost(database, time, logs, [board], extraction);
         await host.StartAsync();
-        await Task.Delay(Settle);
+        await time.WaitForPollTimerAsync(1).WaitAsync(WaitLimit);
 
         time.Advance(RunNowService.PollInterval);
         await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the request was never cleared");
@@ -167,7 +167,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         var database = await ShortTimeoutDatabaseAsync();
         var board = new FakeBoard(OfferSource.RssKind, _ => [Item("a01")]);
         var pipeline = new BlockingPipeline("runnow", new ConcurrentQueue<string>(), block: false);
-        var time = new FakeTimeProvider(Start);
+        var time = new PollClock(Start);
         await using var context = PostgresContainerFixture.NewContext(database);
         var store = new OfferSourceStore(context);
         var a = await store.AddAsync("Board A", OfferSource.RssKind, "https://a.example.test/", null, true, CancellationToken.None);
@@ -175,7 +175,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         using var host = BuildHost(database, time, new CollectingLoggerProvider(), [board], pipeline: pipeline);
         await host.Services.GetRequiredService<IPipelineRunGate>().SetPausedAsync(true, CancellationToken.None);
         await host.StartAsync();
-        await Task.Delay(Settle);
+        await time.WaitForPollTimerAsync(1).WaitAsync(WaitLimit);
 
         time.Advance(RunNowService.PollInterval);
         await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the request was never cleared");
@@ -206,7 +206,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
                 .GetAwaiter().GetResult());
             return [];
         });
-        var time = new FakeTimeProvider(Start);
+        var time = new PollClock(Start);
         var logs = new CollectingLoggerProvider();
         await using (var context = PostgresContainerFixture.NewContext(database))
         {
@@ -217,7 +217,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
 
         using var host = BuildHost(database, time, logs, [board]);
         await host.StartAsync();
-        await Task.Delay(Settle);
+        await time.WaitForPollTimerAsync(1).WaitAsync(WaitLimit);
 
         time.Advance(RunNowService.PollInterval);
         await WaitFor(() => Task.FromResult(logs.Entries.Any(IsFinished)), "the run-now never finished");
@@ -237,7 +237,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         var database = await ShortTimeoutDatabaseAsync();
         var board = new FakeBoard(OfferSource.RssKind, _ => [Item("a01")]);
         var pipeline = new BlockingPipeline("runnow", new ConcurrentQueue<string>(), block: false);
-        var time = new FakeTimeProvider(Start);
+        var time = new PollClock(Start);
         await using var context = PostgresContainerFixture.NewContext(database);
         var store = new OfferSourceStore(context);
         var a = await store.AddAsync("Board A", OfferSource.RssKind, "https://a.example.test/", null, false, CancellationToken.None);
@@ -246,7 +246,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         Assert.True(await store.RequestRunAsync(a.Id, CancellationToken.None));
         using var host = BuildHost(database, time, new CollectingLoggerProvider(), [board], pipeline: pipeline);
         await host.StartAsync();
-        await Task.Delay(Settle);
+        await time.WaitForPollTimerAsync(1).WaitAsync(WaitLimit);
 
         time.Advance(RunNowService.PollInterval);
         await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the request was never cleared");
@@ -267,7 +267,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         var database = await ShortTimeoutDatabaseAsync();
         var board = new FakeBoard(OfferSource.JustJoinItKind, _ => [Item("a01")]);
         var pipeline = new BlockingPipeline("runnow", new ConcurrentQueue<string>(), block: false);
-        var time = new FakeTimeProvider(Start);
+        var time = new PollClock(Start);
         var logs = new CollectingLoggerProvider();
         await using var context = PostgresContainerFixture.NewContext(database);
         var store = new OfferSourceStore(context);
@@ -277,7 +277,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         Assert.True(await store.RequestRunAsync(legacy.Id, CancellationToken.None));
         using var host = BuildHost(database, time, logs, [board], pipeline: pipeline);
         await host.StartAsync();
-        await Task.Delay(Settle);
+        await time.WaitForPollTimerAsync(1).WaitAsync(WaitLimit);
 
         time.Advance(RunNowService.PollInterval);
         await WaitFor(async () => (await FindAsync(database, legacy.Id)).RunRequestedAt is null, "the request was never cleared");
@@ -303,7 +303,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         var database = await ShortTimeoutDatabaseAsync();
         var board = new FakeBoard(OfferSource.NoFluffJobsKind, _ => [Item("a01")]);
         var pipeline = new BlockingPipeline("runnow", new ConcurrentQueue<string>(), block: false);
-        var time = new FakeTimeProvider(Start);
+        var time = new PollClock(Start);
         await using var context = PostgresContainerFixture.NewContext(database);
         var store = new OfferSourceStore(context);
         var legacy = await store.AddAsync("Legacy", OfferSource.NoFluffJobsKind, "https://legacy.example.test/", null, true, CancellationToken.None);
@@ -313,7 +313,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         using var host = BuildHost(database, time, new CollectingLoggerProvider(), [board], pipeline: pipeline);
         await host.Services.GetRequiredService<IPipelineRunGate>().SetPausedAsync(true, CancellationToken.None);
         await host.StartAsync();
-        await Task.Delay(Settle);
+        await time.WaitForPollTimerAsync(1).WaitAsync(WaitLimit);
 
         time.Advance(RunNowService.PollInterval);
         await WaitFor(async () => (await FindAsync(database, legacy.Id)).RunRequestedAt is null, "the request was never cleared");
@@ -335,13 +335,13 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         var database = await ShortTimeoutDatabaseAsync();
         var events = new ConcurrentQueue<string>();
         var pipeline = new BlockingPipeline("runnow", events, block: false);
-        var time = new FakeTimeProvider(Start);
+        var time = new PollClock(Start);
         var logs = new CollectingLoggerProvider();
         var a = await AddRequestedAsync(database);
         var holder = await HoldLockAsync(database);
         using var host = BuildHost(database, time, logs, [], pipeline: pipeline);
         await host.StartAsync();
-        await Task.Delay(Settle);
+        await time.WaitForPollTimerAsync(1).WaitAsync(WaitLimit);
 
         time.Advance(RunNowService.PollInterval);
         await Task.Delay(LongerThanCommandTimeout);
@@ -366,14 +366,14 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
     {
         var database = await ShortTimeoutDatabaseAsync();
         var pipeline = new BlockingPipeline("runnow", new ConcurrentQueue<string>(), block: false);
-        var time = new FakeTimeProvider(Start);
+        var time = new PollClock(Start);
         var a = await AddRequestedAsync(database);
         var holder = await HoldLockAsync(database);
         try
         {
             using var host = BuildHost(database, time, new CollectingLoggerProvider(), [], pipeline: pipeline);
             await host.StartAsync();
-            await Task.Delay(Settle);
+            await time.WaitForPollTimerAsync(1).WaitAsync(WaitLimit);
             time.Advance(RunNowService.PollInterval);
             await Task.Delay(LongerThanCommandTimeout);
 
@@ -398,7 +398,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
     {
         var database = await ShortTimeoutDatabaseAsync();
         var timeout = TimeSpan.FromMinutes(5);
-        var time = new FakeTimeProvider(Start);
+        var time = new PollClock(Start);
         var logs = new CollectingLoggerProvider();
         var firstToken = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         var pipeline = new DelegatePipeline(async (call, token) =>
@@ -418,7 +418,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
 
         using var host = BuildHost(database, time, logs, [], pipeline: pipeline, settings: new() { ["Pipeline:RunNow:Timeout"] = "00:05:00" });
         await host.StartAsync();
-        await Task.Delay(Settle);
+        await time.WaitForPollTimerAsync(1).WaitAsync(WaitLimit);
 
         time.Advance(RunNowService.PollInterval);
         var token = await firstToken.Task.WaitAsync(WaitLimit);
@@ -438,12 +438,10 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
             Assert.True(await new OfferSourceStore(context).RequestRunAsync(a.Id, CancellationToken.None));
         }
 
-        // The next poll's delay starts once the last run-now has ended; keep moving the clock until it fires.
-        await WaitFor(() =>
-        {
-            time.Advance(RunNowService.PollInterval);
-            return Task.FromResult(pipeline.Finished == 1);
-        }, "the next run-now never finished");
+        // The next poll's delay starts once the last run-now has ended: wait for that timer, then fire it.
+        await time.WaitForPollTimerAsync(2).WaitAsync(WaitLimit);
+        time.Advance(RunNowService.PollInterval);
+        await WaitFor(() => Task.FromResult(pipeline.Finished == 1), "the next run-now never finished");
         await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the next request was never cleared");
         await host.StopAsync();
 
@@ -466,7 +464,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
     public async Task APipelineThatThrowsRecordsRunNowFailedClearsTheRequestLogsOneFailedLineAndPollingGoesOn()
     {
         var database = await ShortTimeoutDatabaseAsync();
-        var time = new FakeTimeProvider(Start);
+        var time = new PollClock(Start);
         var logs = new CollectingLoggerProvider();
         var pipeline = new DelegatePipeline((call, _) => call == 1
             ? throw new InvalidOperationException("exception message canary")
@@ -480,7 +478,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
 
         using var host = BuildHost(database, time, logs, [], pipeline: pipeline);
         await host.StartAsync();
-        await Task.Delay(Settle);
+        await time.WaitForPollTimerAsync(1).WaitAsync(WaitLimit);
 
         time.Advance(RunNowService.PollInterval);
         await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the failed request was never cleared");
@@ -494,12 +492,10 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
             Assert.True(await new OfferSourceStore(context).RequestRunAsync(a.Id, CancellationToken.None));
         }
 
-        // The next poll's delay starts once the last run-now has ended; keep moving the clock until it fires.
-        await WaitFor(() =>
-        {
-            time.Advance(RunNowService.PollInterval);
-            return Task.FromResult(pipeline.Finished == 1);
-        }, "the service stopped polling after the failure");
+        // The next poll's delay starts once the last run-now has ended: wait for that timer, then fire it.
+        await time.WaitForPollTimerAsync(2).WaitAsync(WaitLimit);
+        time.Advance(RunNowService.PollInterval);
+        await WaitFor(() => Task.FromResult(pipeline.Finished == 1), "the service stopped polling after the failure");
         await host.StopAsync();
 
         var failed = Assert.Single(logs.Entries, e => IsFromRunNow(e) && e.Level == LogLevel.Error);
@@ -521,7 +517,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
     public async Task ASuccessfulRunNowLogsStartedThenFinishedWithItsDurationAndRecordsNoRunNowReason()
     {
         var database = await ShortTimeoutDatabaseAsync();
-        var time = new FakeTimeProvider(Start);
+        var time = new PollClock(Start);
         var logs = new CollectingLoggerProvider();
         var pipeline = new DelegatePipeline((_, _) =>
         {
@@ -531,7 +527,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         var a = await AddRequestedAsync(database);
         using var host = BuildHost(database, time, logs, [], pipeline: pipeline);
         await host.StartAsync();
-        await Task.Delay(Settle);
+        await time.WaitForPollTimerAsync(1).WaitAsync(WaitLimit);
 
         time.Advance(RunNowService.PollInterval);
         await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the request was never cleared");
@@ -558,12 +554,12 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
     {
         var database = await ShortTimeoutDatabaseAsync();
         var pipeline = new BlockingPipeline("runnow", new ConcurrentQueue<string>(), block: true);
-        var time = new FakeTimeProvider(Start);
+        var time = new PollClock(Start);
         var logs = new CollectingLoggerProvider();
         var a = await AddRequestedAsync(database);
         using var host = BuildHost(database, time, logs, [], pipeline: pipeline);
         await host.StartAsync();
-        await Task.Delay(Settle);
+        await time.WaitForPollTimerAsync(1).WaitAsync(WaitLimit);
         time.Advance(RunNowService.PollInterval);
         await WaitFor(() => Task.FromResult(!pipeline.Calls.IsEmpty), "the run-now never started");
 
@@ -584,7 +580,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
     {
         var database = await ShortTimeoutDatabaseAsync();
         var board = new FakeBoard(OfferSource.RssKind, _ => [Item("a01"), Item("a02"), SourceItem.Failed("broken", "invalid")]);
-        var time = new FakeTimeProvider(Start);
+        var time = new PollClock(Start);
         var logs = new CollectingLoggerProvider();
         var extraction = new BlockingChatClient();
         await using var context = PostgresContainerFixture.NewContext(database);
@@ -593,7 +589,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         Assert.True(await store.RequestRunAsync(a.Id, CancellationToken.None));
         using var host = BuildHost(database, time, logs, [board], extraction);
         await host.StartAsync();
-        await Task.Delay(Settle);
+        await time.WaitForPollTimerAsync(1).WaitAsync(WaitLimit);
 
         time.Advance(RunNowService.PollInterval);
         await extraction.Entered.Task.WaitAsync(WaitLimit);
@@ -623,7 +619,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
     public async Task ARunNowThatThrowsOrTimesOutEndsWithNoActiveStageAndKeepsTheCountsWrittenBeforeTheFailure(bool timesOut)
     {
         var database = await ShortTimeoutDatabaseAsync();
-        var time = new FakeTimeProvider(Start);
+        var time = new PollClock(Start);
         var logs = new CollectingLoggerProvider();
         var processing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         OfferSource a;
@@ -647,7 +643,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         });
         using var host = BuildHost(database, time, logs, [], pipeline: pipeline, settings: new() { ["Pipeline:RunNow:Timeout"] = "00:05:00" });
         await host.StartAsync();
-        await Task.Delay(Settle);
+        await time.WaitForPollTimerAsync(1).WaitAsync(WaitLimit);
 
         time.Advance(RunNowService.PollInterval);
         await processing.Task.WaitAsync(WaitLimit);
@@ -677,7 +673,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
     public async Task ARunNowRequestedRightAfterATimedOutOneKeepsItsActiveStageWhileItRuns()
     {
         var database = await ShortTimeoutDatabaseAsync();
-        var time = new FakeTimeProvider(Start);
+        var time = new PollClock(Start);
         var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -703,7 +699,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         });
         using var host = BuildHost(database, time, new CollectingLoggerProvider(), [], pipeline: pipeline, settings: new() { ["Pipeline:RunNow:Timeout"] = "00:05:00" });
         await host.StartAsync();
-        await Task.Delay(Settle);
+        await time.WaitForPollTimerAsync(1).WaitAsync(WaitLimit);
 
         time.Advance(RunNowService.PollInterval);
         await firstStarted.Task.WaitAsync(WaitLimit);
@@ -713,6 +709,245 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         {
             Assert.True(await new OfferSourceStore(context).RequestRunAsync(a.Id, CancellationToken.None));
         }
+
+        await time.WaitForPollTimerAsync(2).WaitAsync(WaitLimit);
+        time.Advance(RunNowService.PollInterval);
+        await WaitFor(() => Task.FromResult(secondStarted.Task.IsCompleted), "the second run-now never started");
+        await Task.Delay(Settle);
+        var during = await FindAsync(database, a.Id);
+        releaseSecond.TrySetResult();
+        await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the second request was never cleared");
+        await host.StopAsync();
+
+        Assert.Equal(OfferSource.RunStageIngestion, during.RunStage);
+        Assert.Null((await FindAsync(database, a.Id)).RunStage);
+    }
+
+    // ---- #372 AC6 / AC11: a cancelled run-now stops, ends run_cancelled and the next source still runs ----------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ACancelledRunNowIsStoppedRecordedAsRunCancelledAndTheNextRequestedSourceStillRuns()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var time = new FakeTimeProvider(Start);
+        var logs = new CollectingLoggerProvider();
+        var aToken = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        OfferSource a;
+        OfferSource b;
+        await using (var context = PostgresContainerFixture.NewContext(database))
+        {
+            var store = new OfferSourceStore(context);
+            a = await store.AddAsync("Board A display canary", OfferSource.RssKind, "https://a.example.test/", "filter-a-canary", true, CancellationToken.None);
+            b = await store.AddAsync("Board B display canary", OfferSource.RssKind, "https://b.example.test/", null, true, CancellationToken.None);
+            Assert.True(await store.RequestRunAsync(a.Id, CancellationToken.None));
+            await Task.Delay(TimeSpan.FromMilliseconds(5));
+            Assert.True(await store.RequestRunAsync(b.Id, CancellationToken.None));
+        }
+
+        var keys = new ConcurrentQueue<string?>();
+        var pipeline = new DelegatePipelineWithOptions(async (options, token) =>
+        {
+            keys.Enqueue(options.ManagedSourceKey);
+            if (options.ManagedSourceKey == a.ArchiveKey)
+            {
+                await using (var context = PostgresContainerFixture.NewContext(database))
+                {
+                    Assert.True(await new OfferSourceStore(context).StartRunAsync(a.ArchiveKey, time.GetUtcNow().ToUniversalTime(), CancellationToken.None));
+                }
+
+                aToken.TrySetResult(token);
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            }
+        });
+        using var host = BuildHost(database, time, logs, [], pipeline: pipeline);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        var token = await aToken.Task.WaitAsync(WaitLimit);
+        await using (var context = PostgresContainerFixture.NewContext(database))
+        {
+            Assert.True(await new OfferSourceStore(context).ResetRunAsync(a.Id, CancellationToken.None));
+        }
+
+        Assert.False(token.IsCancellationRequested);
+        time.Advance(RunNowService.CancelCheckInterval);
+        await WaitFor(async () => (await FindAsync(database, a.Id)).FailureReason == RunNowService.RunCancelledReason, "the cancelled run was never recorded");
+        await WaitFor(async () => (await FindAsync(database, b.Id)).RunRequestedAt is null, "B's request was never cleared");
+        await host.StopAsync();
+
+        Assert.True(token.IsCancellationRequested);
+        var row = await FindAsync(database, a.Id);
+        Assert.Equal("run_cancelled", RunNowService.RunCancelledReason);
+        Assert.Equal(OfferSourceFetchStatus.Failed, row.LastStatus);
+        Assert.Null(row.RunStage);
+        Assert.Null(row.RunRequestedAt);
+        Assert.Equal([a.ArchiveKey, b.ArchiveKey], keys);
+        Assert.Equal(1, pipeline.Finished);
+        foreach (var marker in new[] { "display canary", "a.example.test", "b.example.test", "filter-a-canary" })
+        {
+            Assert.All(logs.Entries.SelectMany(e => e.AllText()), text => Assert.DoesNotContain(marker, text, StringComparison.Ordinal));
+        }
+    }
+
+    // ---- #372 AC7: a cancel while the stage is 'processing' overrides the fetch result and keeps OffersSaved ------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ACancelDuringProcessingRecordsRunCancelledAndKeepsTheOffersSavedByIngestion()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var time = new FakeTimeProvider(Start);
+        var processing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var a = await AddRequestedAsync(database);
+        var pipeline = new DelegatePipeline(async (_, token) =>
+        {
+            await SeedIngestedAsync(database, a.ArchiveKey, time.GetUtcNow());
+            processing.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+        });
+        using var host = BuildHost(database, time, new CollectingLoggerProvider(), [], pipeline: pipeline);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        await processing.Task.WaitAsync(WaitLimit);
+        Assert.Equal(OfferSourceFetchStatus.Succeeded, (await FindAsync(database, a.Id)).LastStatus);
+        await using (var context = PostgresContainerFixture.NewContext(database))
+        {
+            // The board's reset clears the request; this row's stage is cleared as well.
+            Assert.True(await new OfferSourceStore(context).ResetRunAsync(a.Id, CancellationToken.None));
+        }
+
+        time.Advance(RunNowService.CancelCheckInterval);
+        await WaitFor(async () => (await FindAsync(database, a.Id)).FailureReason == RunNowService.RunCancelledReason, "the cancel was never recorded");
+        await host.StopAsync();
+
+        var row = await FindAsync(database, a.Id);
+        Assert.Equal(OfferSourceFetchStatus.Failed, row.LastStatus);
+        Assert.Equal(5, row.OffersSaved);
+        Assert.Null(row.RunStage);
+    }
+
+    // ---- #372 AC8: an uncancelled run-now passes ingestion and 'processing' and is never cancelled by the watcher ------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnUncancelledRunNowStaysInProcessingAcrossSeveralCancelChecksAndCompletesSucceeded()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var board = new FakeBoard(OfferSource.RssKind, _ => [Item("a01"), Item("a02")]);
+        var time = new FakeTimeProvider(Start);
+        var extraction = new BlockingChatClient();
+        var a = await AddRequestedAsync(database);
+        using var host = BuildHost(database, time, new CollectingLoggerProvider(), [board], extraction);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        await extraction.Entered.Task.WaitAsync(WaitLimit);
+        for (var i = 0; i < 3; i++)
+        {
+            await Task.Delay(Settle);
+            time.Advance(RunNowService.CancelCheckInterval);
+        }
+
+        await Task.Delay(Settle);
+        var during = await FindAsync(database, a.Id);
+        extraction.Release();
+        await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the request was never cleared");
+        await host.StopAsync();
+
+        Assert.Equal(OfferSource.RunStageProcessing, during.RunStage);
+        var row = await FindAsync(database, a.Id);
+        Assert.Equal(OfferSourceFetchStatus.Succeeded, row.LastStatus);
+        Assert.Null(row.FailureReason);
+        Assert.Null(row.RunStage);
+        Assert.Null(row.RunRequestedAt);
+    }
+
+    // ---- #372 AC9: a request cancelled while it waits for the lock never runs ----------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ARequestCancelledWhileWaitingForTheLockNeverRunsAndRecordsNothing()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var pipeline = new BlockingPipeline("runnow", new ConcurrentQueue<string>(), block: false);
+        var time = new FakeTimeProvider(Start);
+        var a = await AddRequestedAsync(database);
+        var holder = await HoldLockAsync(database);
+        using var host = BuildHost(database, time, new CollectingLoggerProvider(), [], pipeline: pipeline);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        await Task.Delay(LongerThanCommandTimeout);
+        await using (var context = PostgresContainerFixture.NewContext(database))
+        {
+            Assert.True(await new OfferSourceStore(context).ResetRunAsync(a.Id, CancellationToken.None));
+        }
+
+        await holder.DisposeAsync();
+        await Task.Delay(LongerThanCommandTimeout);
+        await host.StopAsync();
+
+        Assert.Empty(pipeline.Calls);
+        var row = await FindAsync(database, a.Id);
+        Assert.Null(row.LastRunAt);
+        Assert.Null(row.LastStatus);
+        Assert.Null(row.RunRequestedAt);
+    }
+
+    // ---- #372 AC10: cancel then 'Run again' keeps the newer request, which runs with its own stage -----------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RunAgainRightAfterACancelKeepsTheNewerRequestWhichRunsLaterWithItsOwnStage()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var time = new FakeTimeProvider(Start);
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var a = await AddRequestedAsync(database);
+        var pipeline = new DelegatePipeline(async (call, token) =>
+        {
+            await using (var context = PostgresContainerFixture.NewContext(database))
+            {
+                Assert.True(await new OfferSourceStore(context).StartRunAsync(a.ArchiveKey, time.GetUtcNow().ToUniversalTime(), CancellationToken.None));
+            }
+
+            if (call == 1)
+            {
+                firstStarted.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            }
+
+            secondStarted.TrySetResult();
+            await releaseSecond.Task.WaitAsync(token);
+        });
+        using var host = BuildHost(database, time, new CollectingLoggerProvider(), [], pipeline: pipeline);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        await firstStarted.Task.WaitAsync(WaitLimit);
+        DateTimeOffset? newer;
+        await using (var context = PostgresContainerFixture.NewContext(database))
+        {
+            var store = new OfferSourceStore(context);
+            Assert.True(await store.ResetRunAsync(a.Id, CancellationToken.None));
+            Assert.True(await store.RequestRunAsync(a.Id, CancellationToken.None));
+            newer = (await store.FindAsync(a.Id, CancellationToken.None))!.RunRequestedAt;
+        }
+
+        Assert.NotNull(newer);
+        time.Advance(RunNowService.CancelCheckInterval);
+        await WaitFor(async () => (await FindAsync(database, a.Id)).FailureReason == RunNowService.RunCancelledReason, "the first run was never recorded as cancelled");
+        await Task.Delay(Settle);
+        Assert.Equal(newer, (await FindAsync(database, a.Id)).RunRequestedAt);
 
         await WaitFor(() =>
         {
@@ -845,6 +1080,56 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         }
     }
 
+    /// <summary>
+    /// A fake clock that counts the run-now service's poll timers as they are created: one-shot timers due in
+    /// <see cref="RunNowService.PollInterval"/>. The heartbeat's periodic timer has the same due time but a period, and
+    /// the scheduler's delay until RunAt, the run-now timeout and the CV tailoring poll have other due times.
+    /// </summary>
+    private sealed class PollClock(DateTimeOffset start) : FakeTimeProvider(start)
+    {
+        private readonly object _gate = new();
+        private readonly Dictionary<int, TaskCompletionSource> _waiters = [];
+        private int _pollTimers;
+
+        /// <summary>Completes once the <paramref name="count"/>-th poll timer has been created, at once if it already was.</summary>
+        public Task WaitForPollTimerAsync(int count)
+        {
+            lock (_gate)
+            {
+                if (_pollTimers >= count)
+                {
+                    return Task.CompletedTask;
+                }
+
+                if (!_waiters.TryGetValue(count, out var waiter))
+                {
+                    waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _waiters[count] = waiter;
+                }
+
+                return waiter.Task;
+            }
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            if (dueTime == RunNowService.PollInterval && period == Timeout.InfiniteTimeSpan)
+            {
+                lock (_gate)
+                {
+                    _pollTimers++;
+                    if (_waiters.Remove(_pollTimers, out var waiter))
+                    {
+                        waiter.TrySetResult();
+                    }
+                }
+            }
+
+            return timer;
+        }
+    }
+
     /// <summary>A source factory whose adapters record their settings and yield the scripted items.</summary>
     private sealed class FakeBoard(string kind, Func<OfferSourceSettings, IEnumerable<SourceItem>> read) : IOfferSourceFactory
     {
@@ -926,6 +1211,24 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
 
         public void Dispose()
         {
+        }
+    }
+
+    /// <summary>A pipeline whose calls run <c>body</c> with their options; counts the calls that returned a summary.</summary>
+    private sealed class DelegatePipelineWithOptions(Func<PipelineRunOptions, CancellationToken, Task> body) : IDailyPipeline
+    {
+        private int _finished;
+
+        public int Finished => Volatile.Read(ref _finished);
+
+        public Task<PipelineRunSummary> RunAsync(DateTimeOffset deadline, CancellationToken cancellationToken) =>
+            RunAsync(deadline, PipelineRunOptions.Default, cancellationToken);
+
+        public async Task<PipelineRunSummary> RunAsync(DateTimeOffset deadline, PipelineRunOptions options, CancellationToken cancellationToken)
+        {
+            await body(options, cancellationToken);
+            Interlocked.Increment(ref _finished);
+            return new PipelineRunSummary([], 0m, null, null, Delivered: false, OnTime: true, deadline);
         }
     }
 

@@ -1,0 +1,125 @@
+@model SourcesModel
+@using JobRadar.Api.Sources
+@using JobRadar.Core.Ingestion
+@using System.Globalization
+@inject Microsoft.AspNetCore.Mvc.Localization.IViewLocalizer L
+@{
+    var culture = CultureInfo.CurrentCulture;
+    string Count(int n) => n.ToString("N0", culture);
+    var addressesError = Model.BatchAddressesError;
+    var choiceError = Model.BatchFilterChoiceError;
+    var max = Count(BoardBatchParser.MaxAddresses);
+    var over = addressesError is { Reason: "too_many_addresses" };
+    static IReadOnlyList<SourceCriterion>? TryCriteria(string json)
+    {
+        try
+        {
+            return SourceCriteria.FromJson(json).Criteria;
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+    }
+}
+<form class="source-form batch-form" id="batch" method="post" action="/sources?handler=Batch" asp-antiforgery="true">
+  <div class="panel">
+    <div class="form-head">
+      <h2 class="form-title">@L["Title"]</h2>
+      <span class="panel-label">@(Model.BatchRejected ? L["NothingStarted"] : L["UpTo", max])</span>
+    </div>
+    <p class="batch-intro">@L["Intro"]</p>
+
+    <div class="input-row">
+      <label class="input-label" for="batch-addresses">@L["AddressesLabel"]</label>
+      <textarea class="field batch-list" id="batch-addresses" name="BatchAddresses" rows="@(over ? 8 : 6)" spellcheck="false" autocapitalize="off" aria-invalid="@(addressesError is null ? null : "true")" aria-describedby="@(addressesError is null ? "batch-hint batch-limit" : "batch-addresses-error")">@Model.BatchAddresses</textarea>
+      @if (addressesError is not null)
+      {
+        <partial name="_SourceFieldError" model='("batch-addresses", addressesError, (int?)null)' />
+      }
+      <div class="input-meta">
+        @if (addressesError is null)
+        {
+          <span class="hint" id="batch-hint">@L["AddressesHint"]</span>
+        }
+        @if (over)
+        {
+          <span class="batch-limit batch-limit-over" id="batch-limit"><strong>@Count(addressesError!.Length)</strong> / @max</span>
+        }
+        else
+        {
+          <span class="batch-limit" id="batch-limit">@L["AtMost"] <strong>@max</strong></span>
+        }
+      </div>
+    </div>
+
+    <fieldset class="filter-choice" aria-invalid="@(choiceError is null ? null : "true")" aria-describedby="@(choiceError is null ? null : "batch-filter-choice-error")">
+      <legend>@L["FilterChoice"]</legend>
+      @if (Model.SavedFilters.Count > 0)
+      {
+        <p class="choice-group">@L["SavedFilters", Count(Model.SavedFilters.Count)]</p>
+        <div class="choice-list">
+          @foreach (var listing in Model.SavedFilters)
+          {
+            var value = listing.Filter.Id.ToString(CultureInfo.InvariantCulture);
+            var saved = TryCriteria(listing.Filter.Criteria);
+            <label class="choice">
+              <input type="radio" name="FilterChoice" value="@value" checked="@(Model.BatchFilterChoice == value)" aria-describedby="batch-choice-@(value)-users">
+              <span class="choice-card">
+                <span class="choice-ring" aria-hidden="true"></span>
+                <span class="choice-name">@listing.Filter.Name</span>
+                <span class="choice-users" id="batch-choice-@(value)-users">@if (listing.Sources.Count > 0) { @L["UsedBy"] <strong>@string.Join(", ", listing.Sources.Select(u => u.DisplayName))</strong> } else { <span class="unused">@L["NotUsed"]</span> }</span>
+                <span class="choice-preview">
+                  <span class="filter-quote">@listing.Filter.Sentence</span>
+                  @if (saved is { Count: > 0 })
+                  {
+                    <span class="chips" aria-label="@L["FilterCriteria"]">
+                      @foreach (var criterion in saved)
+                      {
+                        <span class="chip">@criterion.Description</span>
+                      }
+                    </span>
+                  }
+                </span>
+              </span>
+            </label>
+          }
+        </div>
+      }
+      <div class="choice-specials">
+        <label class="choice">
+          <input type="radio" name="FilterChoice" value="@SourcesModel.NoFilterChoice" checked="@(Model.BatchFilterChoice == SourcesModel.NoFilterChoice)" aria-describedby="batch-choice-none-hint">
+          <span class="choice-card">
+            <span class="choice-ring" aria-hidden="true"></span>
+            <span class="choice-name choice-icon"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M4.2 11.8l7.6-7.6" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>@L["NoFilterChoice"]</span>
+            <span class="choice-users" id="batch-choice-none-hint">@L["NoFilterHint"]</span>
+          </span>
+        </label>
+      </div>
+      @if (choiceError is not null)
+      {
+        <partial name="_SourceFieldError" model='("batch-filter-choice", choiceError, (int?)null)' />
+      }
+    </fieldset>
+
+    <div class="switches">
+      <div class="switch-row">
+        <div class="switch-text">
+          <strong id="batch-enabled-label">@L["Enabled"]</strong>
+          <span id="batch-enabled-hint">@L["EnabledHint"]</span>
+        </div>
+        <label class="switch">
+          <input type="checkbox" name="BatchEnabled" value="true" checked="@Model.BatchEnabled" aria-labelledby="batch-enabled-label" aria-describedby="batch-enabled-hint">
+          <span class="switch-track" aria-hidden="true"></span>
+        </label>
+      </div>
+    </div>
+
+    <div class="editor-foot">
+      <span class="count">@L["Foot"]</span>
+      <div class="form-actions">
+        <button class="btn btn-primary btn-batch" type="submit"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 8l3.5-2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="8" r="1.25" fill="currentColor"/></svg>@L["Submit"]</button>
+      </div>
+    </div>
+  </div>
+</form>
