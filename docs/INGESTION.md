@@ -103,7 +103,11 @@ Adding a board works in this order:
    nothing is resolved); a feed that is still unreadable goes back with the fixed reason `feed_unreadable`. A plan whose
    first page gives offers is then test-read (step 3): when its checked samples have a valid extraction answer but none
    has a company, location, required skill or salary, the plan goes back as not job offers within the same two
-   corrections, and the setup ends with `not_job_offers`.
+   corrections, and the setup ends with `not_job_offers`. When the plan's detail content is a CSS selector, its sampled
+   offer pages answered (2xx) and none gave text, the plan goes back with `detail_content_empty`: the selector and how
+   many elements each step of it matches on one sample page (never page text), within the same two corrections; when
+   they run out, the latest plan is accepted list only, as before. Offer pages fetched once in a setup are kept in
+   memory for that setup only and never requested again by a later test read.
    A refusal on /sources (the single form and each failed batch row) is one plain sentence per code that says what
    was tried: the pages opened and, after a plan was tried (`plan_matched_nothing`, `setup_cost_limit`), the reading
    attempts. `no_offers` now means only that the test read found the job list empty. See "What `/sources` says

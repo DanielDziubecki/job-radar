@@ -148,6 +148,193 @@ public sealed class BoardSetupServiceTests
         Assert.Equal(2, setup.Calls.Count);
     }
 
+    // ---- #476: an offer-page selector that reads no text ----------------------------------------------
+
+    private const string StreamedMarker = "MADE-UP-OFFER-TEXT";
+
+    /// <summary>An invented streamed offer page: an empty main, then the offer in an article after it.</summary>
+    private const string StreamedOfferPage =
+        $"<html><body><main></main><article><h1>{StreamedMarker} Engineer</h1><p>{StreamedMarker} We pay well.</p></article></body></html>";
+
+    [Fact]
+    public async Task AStreamedOfferPageSelectorCorrectedToTheArticleIsAcceptedWithOfferText()
+    {
+        await using var board = StreamedBoard();
+        var setup = new ScriptedChatClient()
+            .On("previous_plan", ScriptedAnswer.Reply(DetailPlanAnswer(board.Port, "article"), (double)SetupCost))
+            .Respond(_ => ScriptedAnswer.Reply(DetailPlanAnswer(board.Port, "main article"), (double)SetupCost));
+        var service = StreamedService(board, setup);
+
+        var outcome = await service.SetUpAsync(Address(board), new SourceCriteria([]), CancellationToken.None);
+
+        Assert.Null(outcome.RefusalCode);
+        var read = Assert.IsType<BoardTestReadResult>(outcome.TestRead);
+        Assert.Equal(OfferPagesStatus.Working, read.OfferPages);
+        Assert.Contains(read.FieldChecks, c => c is { FromPage: true, PageReason: null });
+        Assert.Equal(2, setup.Calls.Count);
+    }
+
+    [Fact]
+    public async Task TheDetailContentEmptyCorrectionCarriesTheSelectorAndItsPartCountsButNoOfferPageText()
+    {
+        await using var board = StreamedBoard();
+        var setup = new ScriptedChatClient()
+            .On("previous_plan", ScriptedAnswer.Reply(DetailPlanAnswer(board.Port, "article"), (double)SetupCost))
+            .Respond(_ => ScriptedAnswer.Reply(DetailPlanAnswer(board.Port, "main article"), (double)SetupCost));
+        var service = StreamedService(board, setup);
+
+        await service.SetUpAsync(Address(board), new SourceCriteria([]), CancellationToken.None);
+
+        var second = string.Join('\n', setup.Calls[1].Messages.Where(m => m.Role == Microsoft.Extensions.AI.ChatRole.User).Select(m => m.Text));
+        Assert.Contains("previous_plan: {", second, StringComparison.Ordinal);
+        var result = second.Split('\n').First(l => l.StartsWith("previous_plan_result", StringComparison.Ordinal));
+        Assert.Equal(
+            "previous_plan_result: its offer pages were read, but gave no text: "
+                + "the offer pages answered, but the detail content selector \"main article\" gave no text on any of them. "
+                + "On one sample offer page its parts match: \"main\" 1 element, \"main article\" 0 elements. "
+                + "An element may sit outside its visual parent in the HTML (for example on a streamed page), "
+                + "so a short selector on the content itself is safer than one through its ancestors.",
+            result);
+        Assert.Contains("detail_content_empty", BoardPlanDiagnostics.DetailContentEmpty, StringComparison.Ordinal);
+        Assert.All(setup.Calls, call => Assert.All(call.Messages, m => Assert.DoesNotContain(StreamedMarker, m.Text, StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task AStreamedOfferPageSelectorAnsweredEveryTimeIsAcceptedAsListOnlyAfterTheCorrections()
+    {
+        await using var board = StreamedBoard();
+        var setup = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(DetailPlanAnswer(board.Port, "main article"), (double)SetupCost));
+        var service = StreamedService(board, setup);
+
+        var outcome = await service.SetUpAsync(Address(board), new SourceCriteria([]), CancellationToken.None);
+
+        Assert.Null(outcome.RefusalCode);
+        var read = Assert.IsType<BoardTestReadResult>(outcome.TestRead);
+        Assert.Equal(BoardTestReadStatus.Read, read.Status);
+        Assert.Equal(OfferPagesStatus.NotWorking, read.OfferPages);
+        Assert.Equal(1 + BoardSetupAnalyzer.MaxCorrections, setup.Calls.Count);
+    }
+
+    [Fact]
+    public async Task OfferPagesThatAllAnswer403SendNoCorrectionAndAreAcceptedWithFetchFailed()
+    {
+        await using var board = StreamedBoard(forbidden: _ => true);
+        var setup = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(DetailPlanAnswer(board.Port, "main article"), (double)SetupCost));
+        var service = StreamedService(board, setup);
+
+        var outcome = await service.SetUpAsync(Address(board), new SourceCriteria([]), CancellationToken.None);
+
+        Assert.Single(setup.Calls);
+        Assert.Null(outcome.RefusalCode);
+        var read = Assert.IsType<BoardTestReadResult>(outcome.TestRead);
+        Assert.Equal(OfferPagesStatus.NotWorking, read.OfferPages);
+        Assert.All(read.FieldChecks, c => Assert.Equal(BoardOfferPageReader.FetchFailedReason, c.PageReason));
+    }
+
+    [Fact]
+    public async Task AMixedSampleWithOne403PageAndOneEmpty200PageSendsTheCorrectionWithCountsFromThe200Page()
+    {
+        await using var board = StreamedBoard(forbidden: path => path == "/o/o1");
+        var setup = new ScriptedChatClient()
+            .On("previous_plan", ScriptedAnswer.Reply(DetailPlanAnswer(board.Port, "article"), (double)SetupCost))
+            .Respond(_ => ScriptedAnswer.Reply(DetailPlanAnswer(board.Port, "main article"), (double)SetupCost));
+        var service = StreamedService(board, setup);
+
+        var outcome = await service.SetUpAsync(Address(board), new SourceCriteria([]), CancellationToken.None);
+
+        Assert.Equal(2, setup.Calls.Count);
+        var second = string.Join('\n', setup.Calls[1].Messages.Where(m => m.Role == Microsoft.Extensions.AI.ChatRole.User).Select(m => m.Text));
+        Assert.Contains(
+            "its parts match: \"main\" 1 element, \"main article\" 0 elements.", second, StringComparison.Ordinal);
+        Assert.Equal(OfferPagesStatus.Working, Assert.IsType<BoardTestReadResult>(outcome.TestRead).OfferPages);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NoSampledOfferPageIsRequestedTwiceAcrossTheCorrection(bool firstForbidden)
+    {
+        await using var board = StreamedBoard(forbidden: path => firstForbidden && path == "/o/o1");
+        var setup = new ScriptedChatClient()
+            .On("previous_plan", ScriptedAnswer.Reply(DetailPlanAnswer(board.Port, "article"), (double)SetupCost))
+            .Respond(_ => ScriptedAnswer.Reply(DetailPlanAnswer(board.Port, "main article"), (double)SetupCost));
+        var service = StreamedService(board, setup);
+
+        await service.SetUpAsync(Address(board), new SourceCriteria([]), CancellationToken.None);
+
+        Assert.Equal(2, setup.Calls.Count);
+        var offerRequests = board.Requests.Where(r => r.Path.StartsWith("/o/", StringComparison.Ordinal)).GroupBy(r => r.Target).ToList();
+        Assert.NotEmpty(offerRequests);
+        Assert.All(offerRequests, g => Assert.Single(g));
+    }
+
+    [Fact]
+    public async Task AJsonPathDetailContentThatReadsNothingSendsNoCorrectionAndIsAcceptedAsListOnly()
+    {
+        await using var board = StreamedBoard();
+        var setup = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(
+            DetailPlanAnswer(board.Port, "main article").Replace("\"CssSelector\", \"value\": \"main article\"", "\"JsonPath\", \"value\": \"$.description\"", StringComparison.Ordinal),
+            (double)SetupCost));
+        var service = StreamedService(board, setup);
+
+        var outcome = await service.SetUpAsync(Address(board), new SourceCriteria([]), CancellationToken.None);
+
+        Assert.Single(setup.Calls);
+        Assert.Null(outcome.RefusalCode);
+        Assert.Equal(OfferPagesStatus.NotWorking, Assert.IsType<BoardTestReadResult>(outcome.TestRead).OfferPages);
+    }
+
+    private static string DetailPlanAnswer(int port, string contentSelector) => $$"""
+        {
+          "outcome": "plan",
+          "open_url": null,
+          "open_kind": null,
+          "plan": {
+            "method": "JsonApi",
+            "listingUrlTemplate": "http://{{BoardHost}}:{{port}}/api?page={page}",
+            "paging": { "start": 1, "step": 1, "maxPages": 3 },
+            "items": { "itemsPath": "$.items", "idPath": "$.id", "urlPath": "$.url", "titlePath": "$.title", "contentPath": "$.content" },
+            "searchOptions": [],
+            "detail": { "urlPath": "$.url", "urlTemplate": null, "content": { "kind": "CssSelector", "value": "{{contentSelector}}" } },
+            "listing": null,
+            "embeddedJsonSelector": null
+          }
+        }
+        """;
+
+    /// <summary>
+    /// The JSON API of <see cref="Board()"/>, with offer URLs on the server's port; each <c>/o/oN</c> is the streamed page, or
+    /// 403 when <paramref name="forbidden"/> says so for its path.
+    /// </summary>
+    private static LoopbackHttpServer StreamedBoard(Func<string, bool>? forbidden = null)
+    {
+        LoopbackHttpServer? server = null;
+        server = new LoopbackHttpServer(request =>
+            request.Path.StartsWith("/o/", StringComparison.Ordinal)
+                ? forbidden?.Invoke(request.Path) == true ? new ServedResponse(403, "forbidden") : ServedResponse.Ok(StreamedOfferPage)
+                : ServedResponse.Ok(request.Target.Contains("page=1", StringComparison.Ordinal)
+                    ? "{\"items\":[" + string.Join(',', Enumerable.Range(1, 5).Select(i =>
+                        $$"""{"id":"o{{i}}","url":"http://{{BoardHost}}:{{server!.Port}}/o/o{{i}}","title":"Offer o{{i}}","content":"snippet"}""")) + "]}"
+                    : "{\"items\":[]}"));
+        return server;
+    }
+
+    /// <summary>The service over <paramref name="board"/>; the extraction answer echoes the offer URL its payload carries.</summary>
+    private static BoardSetupService StreamedService(LoopbackHttpServer board, ScriptedChatClient setup)
+    {
+        var pages = new PageFetcher($"<html><body><script src=\"/api?page=1\"></script>Offers on port {board.Port}</body></html>");
+        var analyzer = new BoardSetupAnalyzer(setup, new EmbeddedOnlyPrompts(), "JobRadarTest/1.0", _ => pages);
+        var extraction = new ScriptedChatClient().Respond(user =>
+        {
+            var url = System.Text.RegularExpressions.Regex.Match(user, $@"http://{BoardHost}:\d+/o/o\d").Value;
+            return ScriptedAnswer.Reply(ExtractionAnswer.Replace("http://board.jobs.test/o/o1", url, StringComparison.Ordinal), (double)ExtractionCost);
+        });
+        var resolver = new StrictHostResolver().Map(BoardHost, BoardAddress);
+        var testRead = new BoardTestRead(
+            new NeverJudge(), extraction, new EmbeddedOnlyPrompts(), resolver, TimeProvider.System, connector: new RecordingConnector());
+        return new BoardSetupService(analyzer, testRead, Options.Create(new IngestionOptions { UserAgent = "JobRadarTest/1.0" }), new LlmOptions());
+    }
+
     private static string FeedPlanAnswer(int port) => $$"""
         {
           "outcome": "plan",

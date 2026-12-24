@@ -110,13 +110,14 @@ public sealed partial class BoardSetupService(
 
         // The test read of the latest plan the dry read accepted; null after a fetch or parse failure, with its detail.
         BoardTestReadResult? read = null;
+        var offerPages = new OfferPageCache();
         var readFailure = BoardSetupRefusalDetails.Unexpected;
         async Task<BoardPlanDiagnostic?> CheckAsync(ReadPlan plan, CancellationToken token)
         {
             read = null;
             try
             {
-                read = await testRead.RunAsync(settings, plan, criteria, budget, token).ConfigureAwait(false);
+                read = await testRead.RunAsync(settings, plan, criteria, budget, offerPages, token).ConfigureAwait(false);
             }
             catch (SourceFetchFailedException)
             {
@@ -135,8 +136,14 @@ public sealed partial class BoardSetupService(
                 return null;
             }
 
-            return read is { Status: BoardTestReadStatus.Read, NotJobOffers: true }
-                ? new BoardPlanDiagnostic(BoardPlanDiagnostics.NotJobOffers, Count: read.ExtractedSamples)
+            if (read is { Status: BoardTestReadStatus.Read, NotJobOffers: true })
+            {
+                return new BoardPlanDiagnostic(BoardPlanDiagnostics.NotJobOffers, Count: read.ExtractedSamples);
+            }
+
+            // Offer pages answered but the CSS detail content read no text on any (#476); `read` stays this plan's.
+            return read is { Status: BoardTestReadStatus.Read, OfferPages: OfferPagesStatus.NotWorking, DetailContentEmpty: { } empty }
+                ? empty
                 : null;
         }
 
