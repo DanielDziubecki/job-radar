@@ -182,6 +182,7 @@ public sealed partial class SourcesPageTests
     [InlineData("setup_cost_limit", 9, 2, "Setting up this board reached its cost limit before it finished (pages opened: 9, reading attempts: 2). Nothing was saved.")]
     [InlineData("setup_failed", 3, 0, "The radar couldn't work out how to read this board (pages opened: 3). Nothing was saved; try again in a moment.")]
     [InlineData("test_read_failed", 5, 1, "The test read of this board failed (pages opened: 5). Nothing was saved; try again in a moment.")]
+    [InlineData("not_job_offers", 5, 3, "The radar found a list on this board, but what its reading attempts read were not job offers (pages opened: 5, reading attempts: 3). Nothing was saved.")]
     [InlineData("some_new_code", 0, 0, "The radar couldn't set up this board. Nothing was saved.")]
     public async Task ARefusedBoardShowsThePlainMessageOfItsCodeSavesNothingAndLogsNoAddressOrFilter(string code, int pages, int plans, string message)
     {
@@ -222,7 +223,7 @@ public sealed partial class SourcesPageTests
     [InlineData("pl")]
     public async Task EachRefusalCodeShowsItsOwnSentenceInTheCurrentLanguage(string language)
     {
-        string[] codes = ["no_listing_found", "plan_matched_nothing", "no_offers", "blocked", "sign_in_required", "setup_cost_limit", "setup_failed", "test_read_failed"];
+        string[] codes = ["no_listing_found", "plan_matched_nothing", "no_offers", "blocked", "sign_in_required", "setup_cost_limit", "setup_failed", "test_read_failed", "not_job_offers"];
         var db = language == "pl" ? await PolishDatabaseAsync() : await EnglishDatabaseAsync();
         var code = codes[0];
         var setup = new FakeBoardSetup { Answer = (_, _) => BoardSetupOutcome.Refuse(code) with { PagesOpened = 4, PlansTried = 2 } };
@@ -247,6 +248,7 @@ public sealed partial class SourcesPageTests
         Assert.All(sentences.Take(codes.Length), s => Assert.DoesNotContain(unknown, s, StringComparison.Ordinal));
         Assert.StartsWith(unknown, sentences[^1], StringComparison.Ordinal);
         Assert.Contains(language == "pl" ? "próby odczytu: 2" : "reading attempts: 2", sentences[1], StringComparison.Ordinal);
+        Assert.Contains(language == "pl" ? "próby odczytu: 2" : "reading attempts: 2", sentences[8], StringComparison.Ordinal);
         if (language == "pl")
         {
             Assert.DoesNotContain(sentences, s => s.Contains("The radar", StringComparison.Ordinal) || s.Contains("pages opened", StringComparison.Ordinal));

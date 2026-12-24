@@ -218,7 +218,7 @@ public sealed partial class SourcesModel(
             counts.Add(string.Format(CultureInfo.CurrentCulture, localizer["RefusalPagesOpened"].Value, pagesOpened));
         }
 
-        if (plansTried > 0 && code is BoardSetupRefusals.PlanMatchedNothing or BoardSetupRefusals.CostLimit)
+        if (plansTried > 0 && code is BoardSetupRefusals.PlanMatchedNothing or BoardSetupRefusals.NotJobOffers or BoardSetupRefusals.CostLimit)
         {
             counts.Add(string.Format(CultureInfo.CurrentCulture, localizer["RefusalReadingAttempts"].Value, plansTried));
         }

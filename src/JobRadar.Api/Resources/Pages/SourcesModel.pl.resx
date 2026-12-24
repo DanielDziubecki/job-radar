@@ -25,6 +25,7 @@
   <data name="Refusal_not_configured" xml:space="preserve"><value>Radar nie mógł ustawić tego portalu: krok filtra nie jest skonfigurowany{0}. Nic nie zostało zapisane.</value></data>
   <data name="Refusal_no_listing_found" xml:space="preserve"><value>Radar otwierał strony tego portalu w poszukiwaniu listy ofert i jej nie znalazł{0}. Nic nie zostało zapisane.</value></data>
   <data name="Refusal_plan_matched_nothing" xml:space="preserve"><value>Radar znalazł coś, co wyglądało na listę ofert portalu, ale żadna próba odczytu nie dała ofert{0}. Nic nie zostało zapisane.</value></data>
+  <data name="Refusal_not_job_offers" xml:space="preserve"><value>Radar znalazł listę na tym portalu, ale próby odczytu nie dały ofert pracy{0}. Nic nie zostało zapisane.</value></data>
   <data name="RefusalPagesOpened" xml:space="preserve"><value>otwarte strony: {0}</value></data>
   <data name="RefusalReadingAttempts" xml:space="preserve"><value>próby odczytu: {0}</value></data>
   <data name="RefusalUnknown" xml:space="preserve"><value>Radar nie mógł ustawić tego portalu{0}. Nic nie zostało zapisane.</value></data>

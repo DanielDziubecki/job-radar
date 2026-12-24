@@ -25,6 +25,7 @@
   <data name="Refusal_not_configured" xml:space="preserve"><value>The radar couldn't set up this board: the filter step is not configured{0}. Nothing was saved.</value></data>
   <data name="Refusal_no_listing_found" xml:space="preserve"><value>The radar opened pages of this board looking for its job list and found none{0}. Nothing was saved.</value></data>
   <data name="Refusal_plan_matched_nothing" xml:space="preserve"><value>The radar found what looked like this board's job list, but none of its reading attempts read any offers{0}. Nothing was saved.</value></data>
+  <data name="Refusal_not_job_offers" xml:space="preserve"><value>The radar found a list on this board, but what its reading attempts read were not job offers{0}. Nothing was saved.</value></data>
   <data name="RefusalPagesOpened" xml:space="preserve"><value>pages opened: {0}</value></data>
   <data name="RefusalReadingAttempts" xml:space="preserve"><value>reading attempts: {0}</value></data>
   <data name="RefusalUnknown" xml:space="preserve"><value>The radar couldn't set up this board{0}. Nothing was saved.</value></data>
