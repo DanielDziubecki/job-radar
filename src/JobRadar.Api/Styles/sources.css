@@ -191,6 +191,12 @@
 .fetch-note svg { flex: none; width: var(--space-md); height: var(--space-md); margin-top: var(--space-xs); color: var(--color-stop); }
 /* #372 run_cancelled: the owner stopped it, so the note's glyph is muted, not alarm-red */
 .fetch-note-cancelled svg { color: var(--color-ink-soft); }
+/* #430 run_cost_limit: the fetch succeeded and the spending limit is a brake that worked, so a neutral hairline and a muted gauge */
+.source .fetch .fetch-note-limit {
+  border-top-color: var(--color-line-strong);
+  color: var(--color-ink);
+}
+.fetch-note-limit svg { color: var(--color-ink-soft); }
 
 /* ---------- New in #431: how far a timed-out run got ----------
    One full-width row inside the red strip, between the reason code and the timeout note.
