@@ -1,0 +1,20 @@
+[
+  { "address": "https://remoteok.com", "accept": ["plan:JsonApi"] },
+  { "address": "https://workingnomads.com", "accept": ["plan"], "warnings": ["robots_disallows_listing"] },
+  { "address": "https://devitjobs.com", "accept": ["no_offers", "no_listing_found", "plan"] },
+  { "address": "https://himalayas.app", "accept": ["blocked", "plan", "test_read_failed"] },
+  { "address": "https://remoterocketship.com", "accept": ["blocked"] },
+  { "address": "https://remoto.fyi", "accept": ["sign_in_required"] },
+  { "address": "https://apply.g3infotech.app", "accept": ["sign_in_required", "no_offers", "no_listing_found"] },
+  { "address": "https://justjoin.it", "accept": ["plan"] },
+  { "address": "https://nofluffjobs.com", "accept": ["plan"] },
+  { "address": "https://remoteli.io", "accept": ["plan"] },
+  { "address": "https://www.remotera.ai", "accept": ["plan"] },
+  { "address": "https://www.wearedevelopers.com", "accept": ["plan"] },
+  { "address": "https://euremotejobs.com", "accept": ["plan"] },
+  { "address": "https://weworkremotely.com", "accept": ["plan"] },
+  { "address": "https://landing.jobs", "accept": ["plan"] },
+  { "address": "https://djinni.co", "accept": ["plan"] },
+  { "address": "https://theprotocol.it", "accept": ["plan"] },
+  { "address": "https://bulldogjob.pl", "accept": ["plan"] }
+]
