@@ -84,8 +84,10 @@ the outcome is `open_page`). A plan has exactly the keys:
   slices, negative indexes and `..` are not allowed;
 - `searchOptions`: a list of `parameter`, `value` and `criterionId`, possibly empty;
 - `detail`: null when the listing carries full content, else `urlPath` (an item-relative JSON path of the offer
-  page's URL) or `urlTemplate` (an absolute URL with an `{id}` token), the other one null, and `content` with `kind`
-  (`JsonPath` or `CssSelector`) and `value`.
+  page's URL) and `urlTemplate` (an absolute URL with an `{id}` token), and `content` with `kind` (`JsonPath` or
+  `CssSelector`) and `value`. Of the two URL fields, for `JsonApi` and `Feed` give exactly one of them, the other
+  null; for `HtmlListing` both `urlPath` and `urlTemplate` stay null and each item's link (from `linkSelector`) is
+  opened as its offer page.
 - `listing`: for `HtmlListing` only, else null: CSS selectors `itemSelector` (one offer item, from the page root),
   `linkSelector` (within an item, the element whose `href` is the offer's link), `titleSelector` and
   `contentSelector` (within an item, may be null) and `nextPageSelector` (the next page's link, or null; when it is
