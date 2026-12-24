@@ -158,7 +158,11 @@ public static class BoardSetupCorrections
     /// <summary>The plan broke a <see cref="ReadPlan"/> rule, or a search option named an unknown criterion id.</summary>
     public const string PlanInvalid = "plan_invalid";
 
-    /// <summary>The <c>open_url</c> was already opened (or fetched before the first call).</summary>
+    /// <summary>
+    /// The <c>open_url</c> is the address, the latest listing or offer page, robots.txt, a page fetched with no body (a
+    /// failed fetch or hint), or any page already fetched once <see cref="BoardSetupAnalyzer.MaxPagesFromMemory"/> pages were
+    /// served from memory. Other pages already fetched come back from memory instead.
+    /// </summary>
     public const string PageAlreadyOpened = "page_already_opened";
 
     /// <summary>The requested page could not be fetched.</summary>
@@ -176,8 +180,10 @@ public static class BoardSetupCorrections
 /// (marked as profile data, so ZDR). It fetches at most <see cref="MaxPages"/> pages through
 /// <see cref="PublicSourceFetcher"/>: the address, robots.txt, at most <see cref="MaxHints"/> same-host feed and API hints,
 /// and then, one at a time, the same-host pages the model asks to open (a job list, an offer page) until it answers with a
-/// plan or a refusal. Calls after the first carry only the address page, the latest listing and offer pages opened and the
-/// list of opened URLs. Page text reaches the model only inside an untrusted-data fence. Only a plan that is schema-valid,
+/// plan or a refusal. Calls after the first carry the address page, the latest listing and offer pages opened, then the
+/// feed and API hint pages, up to <see cref="MaxPagesPerCall"/>, with the hints left out listed as <c>available_pages</c>,
+/// and the list of opened URLs. A page already fetched but not in those slots is served from memory when asked for again,
+/// at most <see cref="MaxPagesFromMemory"/> times. Page text reaches the model only inside an untrusted-data fence. Only a plan that is schema-valid,
 /// passes <see cref="ReadPlan"/> validation, stays on the address's host and maps its search options to the owner's
 /// criterion ids is accepted. Never throws except on the caller's own cancellation. Its span carries codes and counts only.
 /// </summary>
@@ -223,6 +229,12 @@ public sealed partial class BoardSetupAnalyzer
     /// calls that were not page openings.
     /// </summary>
     public const int MaxCorrections = 2;
+
+    /// <summary>
+    /// The most <c>open_page</c> requests in one setup answered from a page already fetched (no fetch, no page of the cap,
+    /// no correction); later ones get <see cref="BoardSetupCorrections.PageAlreadyOpened"/>.
+    /// </summary>
+    public const int MaxPagesFromMemory = 3;
 
     /// <summary>The span tag holding how many correction messages were sent.</summary>
     public const string CorrectionsTag = "jobradar.board_setup.corrections";
@@ -468,6 +480,8 @@ public sealed partial class BoardSetupAnalyzer
             Page? listing = null;
             Page? offer = null;
             var carried = (IReadOnlyList<Page>)pages;
+            IReadOnlyList<Uri> available = [];
+            var hints = pages.Where(p => p.Kind is not ("address" or "robots")).ToList();
             Correction? correction = null;
             string? correctionCode = null;
             var dryReadFetcher = new DryReadFetcher(fetcher, bodies, run);
@@ -487,7 +501,7 @@ public sealed partial class BoardSetupAnalyzer
 
             while (true)
             {
-                var text = await AskAsync(prompt.Text, address, criteria, carried, opened, correction, correctionCode, run.Budget, cancellationToken).ConfigureAwait(false);
+                var text = await AskAsync(prompt.Text, address, criteria, carried, opened, available, correction, correctionCode, run.Budget, cancellationToken).ConfigureAwait(false);
                 correctionCode = null;
                 var answer = Parse(text, host, criteria);
                 if (answer.Rejection is { } rejection)
@@ -550,6 +564,33 @@ public sealed partial class BoardSetupAnalyzer
                 }
 
                 var next = answer.OpenUrl!;
+                if (fetched.Contains(next)
+                    && next != address && next != listing?.Uri && next != offer?.Uri && next != robotsUri
+                    && run.FromMemory < MaxPagesFromMemory
+                    && bodies.TryGetValue(next.AbsoluteUri, out var remembered))
+                {
+                    // A page already fetched but not in this message's slots comes back from memory: no fetch, no page, no correction.
+                    run.FromMemory++;
+                    var hintIndex = hints.FindIndex(h => h.Uri == next);
+                    if (hintIndex >= 0)
+                    {
+                        var hintPage = hints[hintIndex];
+                        hints.RemoveAt(hintIndex);
+                        hints.Insert(0, hintPage);
+                    }
+                    else if (answer.OpenKind == OfferKind)
+                    {
+                        offer = new Page(OfferKind, next, remembered);
+                    }
+                    else
+                    {
+                        listing = new Page(ListingKind, next, remembered);
+                    }
+
+                    (carried, available) = Carry(addressAsPage, listing, offer, hints);
+                    continue;
+                }
+
                 if (!fetched.Add(next))
                 {
                     if (Correct(BoardSetupCorrections.PageAlreadyOpened))
@@ -596,7 +637,7 @@ public sealed partial class BoardSetupAnalyzer
                     listing = page;
                 }
 
-                carried = new[] { addressAsPage, listing, offer }.OfType<Page>().ToList();
+                (carried, available) = Carry(addressAsPage, listing, offer, hints);
             }
         }
         catch (CostLimitReachedException)
@@ -622,6 +663,18 @@ public sealed partial class BoardSetupAnalyzer
         }
     }
 
+    /// <summary>
+    /// The pages of a call after the first: the address, the latest listing, the latest offer, then the hint pages in their
+    /// order, up to <see cref="MaxPagesPerCall"/>; the hints left out are listed by URL as available.
+    /// </summary>
+    private static (IReadOnlyList<Page> Carried, IReadOnlyList<Uri> Available) Carry(Page address, Page? listing, Page? offer, List<Page> hints)
+    {
+        var carried = new[] { address, listing, offer }.OfType<Page>().ToList();
+        var slots = Math.Max(0, MaxPagesPerCall - carried.Count);
+        carried.AddRange(hints.Take(slots));
+        return (carried, hints.Skip(slots).Select(h => h.Uri).ToList());
+    }
+
     private static async Task<string> FetchAsync(IPublicSourceFetcher fetcher, Uri uri, Run run, CancellationToken cancellationToken)
     {
         if (run.Fetched >= MaxPages)
@@ -634,15 +687,15 @@ public sealed partial class BoardSetupAnalyzer
     }
 
     private async Task<string?> AskAsync(
-        string systemPrompt, Uri address, SourceCriteria criteria, IReadOnlyList<Page> pages, IReadOnlyList<Uri> opened, Correction? correction,
-        string? correctionCode, BoardSetupBudget budget, CancellationToken cancellationToken)
+        string systemPrompt, Uri address, SourceCriteria criteria, IReadOnlyList<Page> pages, IReadOnlyList<Uri> opened, IReadOnlyList<Uri> available,
+        Correction? correction, string? correctionCode, BoardSetupBudget budget, CancellationToken cancellationToken)
     {
         if (!budget.TryStartCall())
         {
             throw new CostLimitReachedException();
         }
 
-        ChatMessage[] messages = [new(ChatRole.System, systemPrompt), new(ChatRole.User, UserMessage(address, criteria, pages, opened, correction, correctionCode))];
+        ChatMessage[] messages = [new(ChatRole.System, systemPrompt), new(ChatRole.User, UserMessage(address, criteria, pages, opened, correction, correctionCode, available))];
         var options = new ChatOptions { ResponseFormat = ResponseFormat }.WithProfileData();
         var response = await _client.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
         budget.Record(response);
@@ -650,15 +703,16 @@ public sealed partial class BoardSetupAnalyzer
     }
 
     /// <summary>
-    /// The user message: the address, the criteria as JSON, the URLs already opened on the model's request (when any) and
-    /// each reduced page inside an untrusted-data fence. After a plan whose first listing page gave no offers it also carries
+    /// The user message: the address, the criteria as JSON, the URLs already opened on the model's request (when any), the
+    /// hint pages already fetched but not carried (<c>available_pages</c>, when any) and each reduced page inside an
+    /// untrusted-data fence. After a plan whose first listing page gave no offers it also carries
     /// that plan's JSON and the fixed reason (<see cref="BoardPlanDiagnostic.Sentence"/>), outside the fences, never page text.
     /// After an answer the app couldn't use it carries a <c>correction:</c> line with a <see cref="BoardSetupCorrections"/>
     /// code, never the rejected answer.
     /// </summary>
     internal static string UserMessage(
         Uri address, SourceCriteria criteria, IReadOnlyList<Page> pages, IReadOnlyList<Uri>? opened = null, Correction? correction = null,
-        string? correctionCode = null)
+        string? correctionCode = null, IReadOnlyList<Uri>? available = null)
     {
         var texts = pages.Select(p => PageReducer.Reduce(p.Text, PageCharTarget)).ToList();
         string boundary;
@@ -668,7 +722,8 @@ public sealed partial class BoardSetupAnalyzer
         }
         while (texts.Any(t => t.Contains(boundary, StringComparison.OrdinalIgnoreCase))
             || address.AbsoluteUri.Contains(boundary, StringComparison.OrdinalIgnoreCase)
-            || pages.Any(p => p.Uri.AbsoluteUri.Contains(boundary, StringComparison.OrdinalIgnoreCase)));
+            || pages.Any(p => p.Uri.AbsoluteUri.Contains(boundary, StringComparison.OrdinalIgnoreCase))
+            || (available?.Any(u => u.AbsoluteUri.Contains(boundary, StringComparison.OrdinalIgnoreCase)) ?? false));
 
         var builder = new StringBuilder();
         builder.Append("address: ").Append(address.AbsoluteUri).Append('\n');
@@ -676,6 +731,11 @@ public sealed partial class BoardSetupAnalyzer
         if (opened is { Count: > 0 })
         {
             builder.Append("opened_pages: ").Append(JsonSerializer.Serialize(opened.Select(u => u.AbsoluteUri))).Append('\n');
+        }
+
+        if (available is { Count: > 0 })
+        {
+            builder.Append("available_pages: ").Append(JsonSerializer.Serialize(available.Select(u => u.AbsoluteUri))).Append('\n');
         }
 
         if (correction is not null)
@@ -963,6 +1023,8 @@ public sealed partial class BoardSetupAnalyzer
         public int DryReads { get; set; }
 
         public int Corrections { get; set; }
+
+        public int FromMemory { get; set; }
 
         public string? LastDryRead { get; set; }
     }
