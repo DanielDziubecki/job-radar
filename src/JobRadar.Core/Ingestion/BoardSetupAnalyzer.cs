@@ -46,7 +46,8 @@ public static class BoardSetupRefusals
 
     /// <summary>
     /// The analyzer found no job list after exploring: the model saw no offers after it opened at least one further page
-    /// (or the address had no same-host link to follow), or the page cap was reached without a plan.
+    /// (or the address had no same-host link to follow) and no <see cref="BoardSetupCorrections.ExploreFurther"/> correction
+    /// or page was left, or the page cap was reached without a plan.
     /// </summary>
     public const string NoListingFound = "no_listing_found";
 
@@ -59,8 +60,39 @@ public static class BoardSetupRefusals
     /// <summary>The setup's <see cref="BoardSetupBudget"/> refused the next model call.</summary>
     public const string CostLimit = BoardSetupBudget.CostLimitCode;
 
-    /// <summary>Anything else: a failed fetch or call, a missing setting, or an answer that is invalid or off the board.</summary>
+    /// <summary>
+    /// Anything else: a failed address fetch or call, a missing setting, or an answer that is invalid, off the board, an early
+    /// <c>no_offers</c>, a repeated or unfetchable page, once the corrections are used up.
+    /// </summary>
     public const string SetupFailed = "setup_failed";
+}
+
+/// <summary>
+/// The fixed reasons on the <c>correction:</c> line of the next board-setup call, sent instead of ending the setup while
+/// <see cref="BoardSetupAnalyzer.MaxCorrections"/> lasts. Never page text or the rejected answer.
+/// </summary>
+public static class BoardSetupCorrections
+{
+    /// <summary>The answer was not valid JSON, had extra or missing keys, or an unknown outcome or open_kind.</summary>
+    public const string AnswerInvalid = "answer_invalid";
+
+    /// <summary>An <c>open_url</c> or a plan URL was not on the address's host.</summary>
+    public const string UrlOffHost = "url_off_host";
+
+    /// <summary>The plan broke a <see cref="ReadPlan"/> rule, or a search option named an unknown criterion id.</summary>
+    public const string PlanInvalid = "plan_invalid";
+
+    /// <summary>The <c>open_url</c> was already opened (or fetched before the first call).</summary>
+    public const string PageAlreadyOpened = "page_already_opened";
+
+    /// <summary>The requested page could not be fetched.</summary>
+    public const string PageFetchFailed = "page_fetch_failed";
+
+    /// <summary><c>no_offers</c> came before a likely listing link was opened, with pages left.</summary>
+    public const string ExploreFurther = "explore_further";
+
+    /// <summary>Every code, in a fixed order.</summary>
+    public static IReadOnlyList<string> All { get; } = [AnswerInvalid, UrlOffHost, PlanInvalid, PageAlreadyOpened, PageFetchFailed, ExploreFurther];
 }
 
 /// <summary>
@@ -104,8 +136,10 @@ public sealed partial class BoardSetupAnalyzer
     public const string RequestedPagesTag = "jobradar.board_setup.requested_pages";
 
     /// <summary>
-    /// The most correction messages in one setup (#410): a plan whose first listing page gives no offers goes back to the
-    /// model with a fixed reason at most this many times, so at most <c>1 + MaxCorrections</c> plans are dry-read.
+    /// The most correction messages in one setup, shared by every kind (#410, #449): a plan whose first listing page gives
+    /// no offers, an answer the app rejects, an early <c>no_offers</c>, a repeated or unfetchable page each go back to the
+    /// model with a fixed reason, at most this many times in all, so a setup makes at most <c>1 + MaxCorrections</c>
+    /// calls that were not page openings.
     /// </summary>
     public const int MaxCorrections = 2;
 
@@ -336,21 +370,48 @@ public sealed partial class BoardSetupAnalyzer
             Page? offer = null;
             var carried = (IReadOnlyList<Page>)pages;
             Correction? correction = null;
+            string? correctionCode = null;
             var dryReadFetcher = new DryReadFetcher(fetcher, bodies, run);
+
+            // One more call with a fixed reason, while the corrections shared with the dry read (#410) last.
+            bool Correct(string code)
+            {
+                if (run.Corrections >= MaxCorrections)
+                {
+                    return false;
+                }
+
+                run.Corrections++;
+                correctionCode = code;
+                return true;
+            }
+
             while (true)
             {
-                var answer = Parse(await AskAsync(prompt.Text, address, criteria, carried, opened, correction, run.Budget, cancellationToken).ConfigureAwait(false), host, criteria);
-                if (answer is null)
+                var text = await AskAsync(prompt.Text, address, criteria, carried, opened, correction, correctionCode, run.Budget, cancellationToken).ConfigureAwait(false);
+                correctionCode = null;
+                var answer = Parse(text, host, criteria);
+                if (answer.Rejection is { } rejection)
                 {
+                    if (Correct(rejection))
+                    {
+                        continue;
+                    }
+
                     return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
                 }
 
                 if (answer.Refusal == BoardSetupRefusals.NoOffers)
                 {
                     // "No offers" counts only after the model followed a link, or when there was none to follow.
-                    return BoardSetupResult.Refuse(run.Requested == 0 && HasSameHostLink(addressPage, address, host)
-                        ? BoardSetupRefusals.SetupFailed
-                        : BoardSetupRefusals.NoListingFound);
+                    var early = run.Requested == 0 && HasSameHostLink(addressPage, address, host);
+                    var pageLeft = run.Fetched < MaxPages - (run.DryReads == 0 ? 1 : 0);
+                    if ((early || run.Requested == 1) && pageLeft && Correct(BoardSetupCorrections.ExploreFurther))
+                    {
+                        continue;
+                    }
+
+                    return BoardSetupResult.Refuse(early ? BoardSetupRefusals.SetupFailed : BoardSetupRefusals.NoListingFound);
                 }
 
                 if (answer.Refusal is { } refusal)
@@ -382,6 +443,11 @@ public sealed partial class BoardSetupAnalyzer
                 var next = answer.OpenUrl!;
                 if (!fetched.Add(next))
                 {
+                    if (Correct(BoardSetupCorrections.PageAlreadyOpened))
+                    {
+                        continue;
+                    }
+
                     return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
                 }
 
@@ -391,7 +457,23 @@ public sealed partial class BoardSetupAnalyzer
                     return BoardSetupResult.Refuse(BoardSetupRefusals.NoListingFound);
                 }
 
-                var openedBody = await FetchAsync(fetcher, next, run, cancellationToken).ConfigureAwait(false);
+                string openedBody;
+                try
+                {
+                    openedBody = await FetchAsync(fetcher, next, run, cancellationToken).ConfigureAwait(false);
+                }
+                catch (SourceFetchFailedException)
+                {
+                    // The failed page still counts against the cap and stays in `fetched`; the model sees it was tried.
+                    opened.Add(next);
+                    if (Correct(BoardSetupCorrections.PageFetchFailed))
+                    {
+                        continue;
+                    }
+
+                    return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
+                }
+
                 bodies[next.AbsoluteUri] = openedBody;
                 var page = new Page(answer.OpenKind!, next, openedBody);
                 run.Requested++;
@@ -419,7 +501,7 @@ public sealed partial class BoardSetupAnalyzer
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            // A failed fetch of a requested page, a failed call, a missing setting or a request over the input limit.
+            // A failed call, a missing setting or a request over the input limit: never a correction.
             return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
         }
     }
@@ -437,14 +519,14 @@ public sealed partial class BoardSetupAnalyzer
 
     private async Task<string?> AskAsync(
         string systemPrompt, Uri address, SourceCriteria criteria, IReadOnlyList<Page> pages, IReadOnlyList<Uri> opened, Correction? correction,
-        BoardSetupBudget budget, CancellationToken cancellationToken)
+        string? correctionCode, BoardSetupBudget budget, CancellationToken cancellationToken)
     {
         if (!budget.TryStartCall())
         {
             throw new CostLimitReachedException();
         }
 
-        ChatMessage[] messages = [new(ChatRole.System, systemPrompt), new(ChatRole.User, UserMessage(address, criteria, pages, opened, correction))];
+        ChatMessage[] messages = [new(ChatRole.System, systemPrompt), new(ChatRole.User, UserMessage(address, criteria, pages, opened, correction, correctionCode))];
         var options = new ChatOptions { ResponseFormat = ResponseFormat }.WithProfileData();
         var response = await _client.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
         budget.Record(response);
@@ -455,9 +537,12 @@ public sealed partial class BoardSetupAnalyzer
     /// The user message: the address, the criteria as JSON, the URLs already opened on the model's request (when any) and
     /// each reduced page inside an untrusted-data fence. After a plan whose first listing page gave no offers it also carries
     /// that plan's JSON and the fixed reason (<see cref="BoardPlanDiagnostic.Sentence"/>), outside the fences, never page text.
+    /// After an answer the app couldn't use it carries a <c>correction:</c> line with a <see cref="BoardSetupCorrections"/>
+    /// code, never the rejected answer.
     /// </summary>
     internal static string UserMessage(
-        Uri address, SourceCriteria criteria, IReadOnlyList<Page> pages, IReadOnlyList<Uri>? opened = null, Correction? correction = null)
+        Uri address, SourceCriteria criteria, IReadOnlyList<Page> pages, IReadOnlyList<Uri>? opened = null, Correction? correction = null,
+        string? correctionCode = null)
     {
         var texts = pages.Select(p => PageReducer.Reduce(p.Text, PageCharTarget)).ToList();
         string boundary;
@@ -481,6 +566,11 @@ public sealed partial class BoardSetupAnalyzer
         {
             builder.Append("previous_plan: ").Append(correction.Plan.ToJson()).Append('\n');
             builder.Append("previous_plan_result: its first listing page gave no offers: ").Append(correction.Reason.Sentence()).Append('\n');
+        }
+
+        if (correctionCode is not null)
+        {
+            builder.Append("correction: ").Append(correctionCode).Append('\n');
         }
 
         builder.Append('\n');
@@ -561,15 +651,21 @@ public sealed partial class BoardSetupAnalyzer
         && Uri.TryCreate(url.Replace(ReadPlan.PageToken, "1", StringComparison.Ordinal).Replace(ReadPlan.IdToken, "1", StringComparison.Ordinal), UriKind.Absolute, out var uri)
         && string.Equals(uri.IdnHost, host, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Whether <paramref name="url"/> is an absolute URL whose host is not exactly <paramref name="host"/>.</summary>
+    private static bool OffHost(string url, string host) =>
+        Uri.TryCreate(url.Replace(ReadPlan.PageToken, "1", StringComparison.Ordinal).Replace(ReadPlan.IdToken, "1", StringComparison.Ordinal), UriKind.Absolute, out var uri)
+        && !string.Equals(uri.IdnHost, host, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
-    /// Validates one answer; null when it breaks the schema, a ReadPlan rule, the host or the criterion ids, or asks to open
-    /// a URL that is not http(s) on exactly the address's host.
+    /// Validates one answer. One that breaks the schema, a ReadPlan rule, the host or the criterion ids, or asks to open a
+    /// URL that is not http(s) on exactly the address's host, comes back with only its <see cref="Answer.Rejection"/> code
+    /// (<see cref="BoardSetupCorrections"/>).
     /// </summary>
-    internal static Answer? Parse(string? text, string host, SourceCriteria criteria)
+    internal static Answer Parse(string? text, string host, SourceCriteria criteria)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
-            return null;
+            return Answer.Reject(BoardSetupCorrections.AnswerInvalid);
         }
 
         try
@@ -581,62 +677,84 @@ public sealed partial class BoardSetupAnalyzer
                 || !root.TryGetPropertyValue("open_url", out var urlNode)
                 || !root.TryGetPropertyValue("open_kind", out var kindNode))
             {
-                return null;
+                return Answer.Reject(BoardSetupCorrections.AnswerInvalid);
             }
 
             var outcome = outcomeNode is JsonValue o && o.TryGetValue<string>(out var s) ? s : null;
             switch (outcome)
             {
                 case BoardSetupRefusals.SignInRequired or BoardSetupRefusals.NoOffers:
-                    return planNode is null && urlNode is null && kindNode is null ? new Answer(null, outcome, null, null) : null;
+                    return planNode is null && urlNode is null && kindNode is null
+                        ? new Answer(null, outcome, null, null)
+                        : Answer.Reject(BoardSetupCorrections.AnswerInvalid);
                 case OpenPageOutcome:
                     var kind = kindNode is JsonValue k && k.TryGetValue<string>(out var kindText) ? kindText : null;
                     if (planNode is not null || kind is not (ListingKind or OfferKind)
                         || urlNode is not JsonValue v || !v.TryGetValue<string>(out var url)
-                        || !Uri.TryCreate(url, UriKind.Absolute, out var open)
-                        || (open.Scheme != Uri.UriSchemeHttp && open.Scheme != Uri.UriSchemeHttps)
+                        || !Uri.TryCreate(url, UriKind.Absolute, out var open))
+                    {
+                        return Answer.Reject(BoardSetupCorrections.AnswerInvalid);
+                    }
+
+                    if ((open.Scheme != Uri.UriSchemeHttp && open.Scheme != Uri.UriSchemeHttps)
                         || open.UserInfo.Length > 0
                         || !string.Equals(open.IdnHost, host, StringComparison.OrdinalIgnoreCase))
                     {
-                        return null;
+                        return Answer.Reject(BoardSetupCorrections.UrlOffHost);
                     }
 
                     return new Answer(null, null, open, kind);
                 case "plan":
                     if (urlNode is not null || kindNode is not null)
                     {
-                        return null;
+                        return Answer.Reject(BoardSetupCorrections.AnswerInvalid);
                     }
 
                     break;
                 default:
-                    return null;
+                    return Answer.Reject(BoardSetupCorrections.AnswerInvalid);
             }
 
             if (planNode is not JsonObject planObject || !HasExactKeys(planObject))
             {
-                return null;
+                return Answer.Reject(BoardSetupCorrections.AnswerInvalid);
             }
 
-            var withHost = (JsonObject)planObject.DeepClone();
-            withHost["boardHost"] = host;
-            var plan = ReadPlan.FromJson(withHost.ToJsonString());
+            // The host is checked before the plan's own rules, so an off-host URL gets its own reason.
+            if ((planObject["listingUrlTemplate"] is JsonValue listingValue && listingValue.TryGetValue<string>(out var listingUrl) && OffHost(listingUrl, host))
+                || (planObject["detail"]?["urlTemplate"] is JsonValue templateValue && templateValue.TryGetValue<string>(out var detailUrl) && OffHost(detailUrl, host)))
+            {
+                return Answer.Reject(BoardSetupCorrections.UrlOffHost);
+            }
+
+            ReadPlan plan;
+            try
+            {
+                var withHost = (JsonObject)planObject.DeepClone();
+                withHost["boardHost"] = host;
+                plan = ReadPlan.FromJson(withHost.ToJsonString());
+            }
+            catch (Exception exception) when (exception is JsonException or FormatException or InvalidOperationException or ArgumentException)
+            {
+                return Answer.Reject(BoardSetupCorrections.PlanInvalid);
+            }
+
             if (!OnHost(plan.ListingUrlTemplate, host) || (plan.Detail?.UrlTemplate is { } template && !OnHost(template, host)))
             {
-                return null;
+                return Answer.Reject(BoardSetupCorrections.UrlOffHost);
             }
 
             var ids = criteria.Criteria.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
             if (plan.SearchOptions.Any(option => !ids.Contains(option.CriterionId)))
             {
-                return null;
+                return Answer.Reject(BoardSetupCorrections.PlanInvalid);
             }
 
             return new Answer(plan, null, null, null);
         }
         catch (Exception exception) when (exception is JsonException or FormatException or InvalidOperationException or ArgumentException)
         {
-            return null;
+            return Answer.Reject(BoardSetupCorrections.AnswerInvalid);
         }
     }
 
@@ -699,7 +817,11 @@ public sealed partial class BoardSetupAnalyzer
 
     internal sealed record Page(string Kind, Uri Uri, string Text);
 
-    internal sealed record Answer(ReadPlan? Plan, string? Refusal, Uri? OpenUrl, string? OpenKind);
+    /// <summary>One answer: a plan, a refusal, a page to open, or only the <see cref="Rejection"/> code of an answer the app can't use.</summary>
+    internal sealed record Answer(ReadPlan? Plan, string? Refusal, Uri? OpenUrl, string? OpenKind, string? Rejection = null)
+    {
+        public static Answer Reject(string code) => new(null, null, null, null, code);
+    }
 
     /// <summary>The previous plan and why its first listing page gave no offers.</summary>
     internal sealed record Correction(ReadPlan Plan, BoardPlanDiagnostic Reason);
