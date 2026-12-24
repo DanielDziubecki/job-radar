@@ -630,9 +630,16 @@ public sealed partial class BoardSetupAnalyzer
         return false;
     }
 
-    private static bool IsApiHint(Uri uri) =>
-        uri.AbsolutePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
-        || uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries).Contains("api", StringComparer.OrdinalIgnoreCase);
+    /// <summary>Path segments of links that apply for an offer or redirect elsewhere: never an API hint.</summary>
+    private static readonly string[] ActionSegments = ["apply", "go", "redirect", "out", "click"];
+
+    /// <summary>Whether a link looks like an API (a <c>.json</c> ending or an <c>api</c> segment) and not like an apply or redirect action.</summary>
+    private static bool IsApiHint(Uri uri)
+    {
+        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return (uri.AbsolutePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase) || segments.Contains("api", StringComparer.OrdinalIgnoreCase))
+            && !segments.Any(s => ActionSegments.Contains(s, StringComparer.OrdinalIgnoreCase));
+    }
 
     private static string? Attribute(string tag, string name)
     {
