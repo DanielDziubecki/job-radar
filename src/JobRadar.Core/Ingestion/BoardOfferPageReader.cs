@@ -5,7 +5,8 @@ namespace JobRadar.Core.Ingestion;
 /// <summary>
 /// Reads one listing offer's full content from its own page with the plan's <see cref="DetailPart"/>, with no model
 /// call. The page URL is the part's URL template with <c>{id}</c> replaced by the escaped external id, or, for a part
-/// with a <see cref="DetailPart.UrlPath"/>, the listing payload's <c>url</c> (the listing item's raw JSON is not kept).
+/// with a <see cref="DetailPart.UrlPath"/> or (in an HTML listing plan) with neither URL field, the listing payload's
+/// <c>url</c>: the listing item's own link (the listing item's raw JSON is not kept).
 /// The URL must be an http(s) URL without user info on the plan's board host or a subdomain, else nothing is fetched.
 /// The page is fetched once through the source's <see cref="IPublicSourceFetcher"/> (pacing, public addresses,
 /// redirects), which the reader does not dispose. A failure is only a fixed reason code: no URL, host or page text.

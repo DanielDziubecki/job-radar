@@ -313,6 +313,16 @@ public sealed class LangfusePromptProviderTests
         Assert.Contains("the plan must include the\ndetail part", prompt.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void TheBoardSetupPromptSaysAnHtmlListingsDetailLeavesBothUrlFieldsNullAndOpensTheItemsLink()
+    {
+        var prompt = BoardSetupAnalyzer.SystemPrompt.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n  ", " ", StringComparison.Ordinal);
+
+        Assert.Contains("for `HtmlListing` both `urlPath` and `urlTemplate` stay null", prompt, StringComparison.Ordinal);
+        Assert.Contains("each item's link (from `linkSelector`) is opened as its offer page", prompt, StringComparison.Ordinal);
+        Assert.Contains("for `JsonApi` and `Feed` give exactly one of them", prompt, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("justjoin")]
     [InlineData("nofluffjobs")]

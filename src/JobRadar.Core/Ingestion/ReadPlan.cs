@@ -183,9 +183,11 @@ public sealed record ContentLocator
 }
 
 /// <summary>
-/// How to open an offer's own page: exactly one of an item-relative JSON path to its URL or a URL template with an
-/// <c>{id}</c> token, plus where the page's content is. Run by <see cref="BoardOfferPageReader"/>, which for a
-/// <see cref="UrlPath"/> part opens the listing payload's <c>url</c> (the listing item's raw JSON is not kept).
+/// How to open an offer's own page: at most one of an item-relative JSON path to its URL or a URL template with an
+/// <c>{id}</c> token, plus where the page's content is. Neither is allowed only in an <see cref="ReadMethod.HtmlListing"/>
+/// plan (checked by <see cref="ReadPlan"/>): the page is then the item's own link from the listing's link selector. Run by
+/// <see cref="BoardOfferPageReader"/>, which for a part without a <see cref="UrlTemplate"/> opens the listing payload's
+/// <c>url</c> (the listing item's raw JSON is not kept).
 /// </summary>
 public sealed record DetailPart
 {
@@ -193,9 +195,9 @@ public sealed record DetailPart
     public DetailPart(string? urlPath, string? urlTemplate, ContentLocator content)
     {
         ArgumentNullException.ThrowIfNull(content);
-        if ((urlPath is null) == (urlTemplate is null))
+        if (urlPath is not null && urlTemplate is not null)
         {
-            throw new ArgumentException("A detail part needs exactly one of a URL path or a URL template.", nameof(urlPath));
+            throw new ArgumentException("A detail part has at most one of a URL path or a URL template.", nameof(urlPath));
         }
 
         if (urlTemplate is not null && !urlTemplate.Contains(ReadPlan.IdToken, StringComparison.Ordinal))
@@ -320,6 +322,11 @@ public sealed partial class ReadPlan : IEquatable<ReadPlan>
         if (options.Select(o => o.Parameter).Distinct(StringComparer.Ordinal).Count() != options.Count)
         {
             throw new ArgumentException("Search option parameters must be unique.", nameof(searchOptions));
+        }
+
+        if (detail is { UrlPath: null, UrlTemplate: null } && method != ReadMethod.HtmlListing)
+        {
+            throw new ArgumentException("Only an HTML listing plan may open the item's own link as its offer page.", nameof(detail));
         }
 
         if (detail?.UrlTemplate is { } template && !IsOnBoard(template, boardHost))

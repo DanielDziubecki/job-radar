@@ -18,6 +18,7 @@ public sealed class ReadPlanJsonTests
         nameof(ReadMethod.Feed) + "+detail",
         nameof(ReadMethod.HtmlListing),
         nameof(ReadMethod.HtmlListing) + "+detail",
+        nameof(ReadMethod.HtmlListing) + "+link",
     };
 
     [Theory]
@@ -43,6 +44,7 @@ public sealed class ReadPlanJsonTests
         """{"boardHost":"board.example.test","detail":{"content":{"kind":"CssSelector","value":"#description"},"urlTemplate":"https://board.example.test/o/{id}"},"listingUrlTemplate":"https://board.example.test/feed?page={page}","method":"Feed","paging":{"maxPages":2,"start":1,"step":1},"searchOptions":[]}""",
         """{"boardHost":"board.example.test","listing":{"itemSelector":"li.offer","linkSelector":"a","titleSelector":"h3"},"listingUrlTemplate":"https://board.example.test/jobs/{page}","method":"HtmlListing","paging":{"maxPages":5,"start":1,"step":1},"searchOptions":[]}""",
         """{"boardHost":"board.example.test","detail":{"content":{"kind":"JsonPath","value":"$.description"},"urlPath":"$.href"},"listing":{"itemSelector":"li.offer","linkSelector":"a","nextPageSelector":"a.next"},"listingUrlTemplate":"https://board.example.test/jobs","method":"HtmlListing","paging":{"maxPages":5,"start":1,"step":1},"searchOptions":[]}""",
+        """{"boardHost":"board.example.test","detail":{"content":{"kind":"CssSelector","value":"#description"}},"listing":{"itemSelector":"li.offer","linkSelector":"a","titleSelector":"h2"},"listingUrlTemplate":"https://board.example.test/jobs","method":"HtmlListing","paging":{"maxPages":1,"start":1,"step":1},"searchOptions":[]}""",
     };
 
     [Theory]
@@ -106,6 +108,40 @@ public sealed class ReadPlanJsonTests
             method == ReadMethod.HtmlListing ? new ListingSelectors("li", "a", null, null, null) : null, selector));
 
         Assert.DoesNotContain("secret-selector", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnHtmlListingPlanWhoseDetailHasNeitherUrlFieldIsAcceptedAndKeepsOnlyItsContent()
+    {
+        var plan = Plan("HtmlListing+link");
+
+        Assert.NotNull(plan.Detail);
+        Assert.Null(plan.Detail.UrlPath);
+        Assert.Null(plan.Detail.UrlTemplate);
+        Assert.Equal(new ContentLocator(ContentLocatorKind.CssSelector, "#description"), plan.Detail.Content);
+        Assert.Contains(""""detail":{"content":{"kind":"CssSelector","value":"#description"}}"""", plan.ToJson(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnHtmlListingPlanWithBothDetailUrlFieldsExplicitlyNullIsReadWithBothNull()
+    {
+        var read = ReadPlan.FromJson("""{"method":"HtmlListing","boardHost":"board.example.test","listingUrlTemplate":"https://board.example.test/jobs","paging":{"start":1,"step":1,"maxPages":1},"listing":{"itemSelector":"li.offer","linkSelector":"a"},"searchOptions":[],"detail":{"urlPath":null,"urlTemplate":null,"content":{"kind":"CssSelector","value":"section.description"}}}""");
+
+        Assert.NotNull(read.Detail);
+        Assert.Null(read.Detail.UrlPath);
+        Assert.Null(read.Detail.UrlTemplate);
+        Assert.Equal(new ContentLocator(ContentLocatorKind.CssSelector, "section.description"), read.Detail.Content);
+    }
+
+    [Theory]
+    [InlineData("""{"method":"JsonApi","boardHost":"board.example.test","listingUrlTemplate":"https://board.example.test/jobs","paging":{"start":1,"step":1,"maxPages":1},"items":{"itemsPath":"$.data","idPath":"$.id","urlPath":"$.url"},"searchOptions":[],"detail":{"urlPath":null,"urlTemplate":null,"content":{"kind":"CssSelector","value":"main"}}}""")]
+    [InlineData("""{"method":"Feed","boardHost":"board.example.test","listingUrlTemplate":"https://board.example.test/feed","paging":{"start":1,"step":1,"maxPages":1},"searchOptions":[],"detail":{"content":{"kind":"CssSelector","value":"main"}}}""")]
+    public void AJsonApiOrFeedPlanWhoseDetailHasNeitherUrlFieldIsRejectedWithTheFixedMessage(string json)
+    {
+        var error = Assert.Throws<FormatException>(() => ReadPlan.FromJson(json));
+
+        Assert.Equal("The read plan JSON breaks a domain rule.", error.Message);
+        Assert.DoesNotContain("example.test", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -331,11 +367,24 @@ public sealed class ReadPlanJsonTests
         Assert.ThrowsAny<ArgumentException>(() => new PlanSearchOption("q", "a", ""));
         Assert.ThrowsAny<ArgumentException>(() => new ReadPlan(ReadMethod.JsonApi, Host, "https://board.example.test/?p={page}", new ReadPaging(1, 1, 2), null, [], null));
         Assert.ThrowsAny<ArgumentException>(() => new ReadPlan(ReadMethod.Feed, Host, "https://board.example.test/feed", new ReadPaging(1, 1, 2), null, [], null));
+        var noUrl = new DetailPart(null, null, new ContentLocator(ContentLocatorKind.CssSelector, "main"));
+        Assert.ThrowsAny<ArgumentException>(() => new ReadPlan(ReadMethod.JsonApi, Host, "https://board.example.test/jobs", new ReadPaging(1, 1, 1),
+            new ItemLocators("$.data", "$.id", "$.url", null, null), [], noUrl));
+        Assert.ThrowsAny<ArgumentException>(() => new ReadPlan(ReadMethod.Feed, Host, "https://board.example.test/feed", new ReadPaging(1, 1, 1), null, [], noUrl));
+        Assert.ThrowsAny<ArgumentException>(() => new DetailPart("$.href", "https://board.example.test/o/{id}", new ContentLocator(ContentLocatorKind.CssSelector, "main")));
+        Assert.ThrowsAny<ArgumentException>(() => new DetailPart(null, "https://board.example.test/o/1", new ContentLocator(ContentLocatorKind.CssSelector, "main")));
     }
 
     private static ReadPlan Plan(string variant)
     {
         var withDetail = variant.EndsWith("+detail", StringComparison.Ordinal);
+        if (variant == nameof(ReadMethod.HtmlListing) + "+link")
+        {
+            return new ReadPlan(ReadMethod.HtmlListing, Host, "https://board.example.test/jobs", new ReadPaging(1, 1, 1), null, [],
+                new DetailPart(null, null, new ContentLocator(ContentLocatorKind.CssSelector, "#description")),
+                new ListingSelectors("li.offer", "a", "h2", null, null));
+        }
+
         var embedded = variant.Contains("+embedded", StringComparison.Ordinal) ? "script[type=\"application/ld+json\"]" : null;
         var method = Enum.Parse<ReadMethod>(variant.Split('+')[0]);
         PlanSearchOption[] options = [new PlanSearchOption("category", "net", "c1"), new PlanSearchOption("remote", "true", "c2")];
