@@ -90,6 +90,27 @@ public sealed class BoardBatchFlowTests(PostgresContainerFixture postgres) : ICl
     }
 
     [Fact]
+    public async Task ARefusedAddressKeepsItsCodeAndTheSetupsPagesAndPlansCounts()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var setup = new FakeBoardSetup
+        {
+            Answer = address => address.Host switch
+            {
+                "one.example.test" => BoardSetupOutcome.Refuse(BoardSetupRefusals.PlanMatchedNothing) with { PagesOpened = 4, PlansTried = 2 },
+                _ => BoardSetupOutcome.Refuse(BoardSetupRefusals.NoListingFound) with { PagesOpened = 5 },
+            },
+        };
+        await using var factory = CreateFactory(db, setup);
+
+        var snapshot = await RunAsync(factory, "https://one.example.test/jobs\nhttps://two.example.test/jobs", BoardBatchFilter.None);
+
+        Assert.Equal(
+            [("plan_matched_nothing", 4, 2), ("no_listing_found", 5, 0)],
+            snapshot.Addresses.Select(a => (a.Code!, a.PagesOpened, a.PlansTried)));
+    }
+
+    [Fact]
     public async Task EachAddedAddressIsItsOwnEnabledBoardRowWithItsOwnKeyAndPlanAndTheSharedFilter()
     {
         var db = await postgres.CreateMigratedDatabaseAsync();
