@@ -9,72 +9,13 @@ using Microsoft.EntityFrameworkCore;
 namespace JobRadar.Api.Tests.Sources;
 
 /// <summary>
-/// /sources adds only a job board by its address (#364): a posted justjoin.it or No Fluff Jobs website is refused, and
-/// existing justjoin.it and No Fluff Jobs rows are older rows, listed and removable but never edited or toggled.
+/// Existing justjoin.it and No Fluff Jobs rows (#364) are older rows, listed and removable but never edited or toggled.
+/// A posted non-Board website is refused by ASaveOrCheckForAWebsiteTheFormDoesNotOfferIsRefusedAndCreatesNoRow.
 /// </summary>
 public sealed partial class SourcesPageTests
 {
     private const string JustJoinItUrl = "https://justjoin.it/api/offers/search";
     private const string NoFluffJobsUrl = "https://nofluffjobs.com/api/posting";
-
-    public static TheoryData<string, string, bool> RemovedWebsites => new()
-    {
-        { "/sources", "JustJoinIt", false },
-        { "/sources", "NoFluffJobs", true },
-        { "/sources", "justjoinit", false },
-        { "/sources?handler=Check", "JustJoinIt", true },
-        { "/sources?handler=Check", "NoFluffJobs", false },
-        { "/sources?handler=Check", "justjoinit", true },
-    };
-
-    [Theory]
-    [MemberData(nameof(RemovedWebsites))]
-    public async Task APostedJustJoinItOrNoFluffJobsWebsiteIsRefusedAsUnknownAndSavesNothingWithoutAModelCall(string action, string website, bool withFilter)
-    {
-        var db = await EnglishDatabaseAsync();
-        var model = FilterModel();
-        var setup = new FakeBoardSetup();
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model, boardSetup: setup);
-        var browser = await SignInAsync(factory, google);
-        var token = await EditorTokenAsync(browser, "/sources");
-
-        using var response = await browser.PostFormAsync(action, Fields(token, "Fictional remote", website, withFilter ? PolishFilter : ""));
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var page = await response.Content.ReadAsStringAsync();
-        var form = EditorForm(page);
-        Assert.Contains("<p class=\"form-error\" id=\"website-error\" role=\"alert\">", form, StringComparison.Ordinal);
-        Assert.Contains("Add a job board by its address.", form, StringComparison.Ordinal);
-        Assert.Contains("Nothing was saved.", page, StringComparison.Ordinal);
-        Assert.Contains("<input type=\"hidden\" name=\"Website\" value=\"Board\">", form, StringComparison.Ordinal);
-        Assert.Empty(await RowsAsync(db));
-        Assert.Empty(await SavedFiltersAsync(db));
-        Assert.Empty(model.Calls);
-        Assert.Empty(setup.Calls);
-    }
-
-    [Fact]
-    public async Task InPolishAPostedJustJoinItWebsiteIsRefusedWithThePolishText()
-    {
-        var db = await PolishDatabaseAsync();
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: FilterModel());
-        var browser = await SignInAsync(factory, google);
-        var token = await EditorTokenAsync(browser, "/sources");
-
-        using var save = await browser.PostFormAsync("/sources", Fields(token, "Fikcyjne", "JustJoinIt", ""));
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fikcyjne", "NoFluffJobs", PolishFilter));
-
-        foreach (var response in new[] { save, check })
-        {
-            var form = WebUtility.HtmlDecode(EditorForm(await response.Content.ReadAsStringAsync()));
-            Assert.Contains("Dodaj portal po jego adresie.", form, StringComparison.Ordinal);
-            Assert.DoesNotContain("Add a job board by its address.", form, StringComparison.Ordinal);
-        }
-
-        Assert.Empty(await RowsAsync(db));
-    }
 
     [Fact]
     public async Task JustJoinItAndNoFluffJobsRowsAreListedAsOlderRowsWithTheirUrlAndRemoveButNoEditOrToggle()

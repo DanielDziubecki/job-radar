@@ -285,14 +285,11 @@ public sealed partial class TelemetryTests(PostgresContainerFixture postgres) : 
         Assert.Empty(ambient.Requests);
     }
 
+    // One case per setting; TelemetryOptionsTests.InvalidLangfuseEndpoints and InvalidOtlpEndpoints reject every form.
     public static TheoryData<string, string> RejectedEndpointForms => new()
     {
         { "userinfo", "Telemetry:Langfuse:Endpoint" },
-        { "query", "Telemetry:Langfuse:Endpoint" },
-        { "fragment", "Telemetry:Langfuse:Endpoint" },
-        { "userinfo", "Telemetry:Otlp:Endpoint" },
         { "query", "Telemetry:Otlp:Endpoint" },
-        { "fragment", "Telemetry:Otlp:Endpoint" },
     };
 
     [Theory]
