@@ -31,7 +31,9 @@ for pages already fetched this way is limited too. The number of pages is limite
 
 When the listing lacks an offer's full content (it carries only titles or short snippets), the plan must include the
 detail part: how to open each offer's own page and where its content is. When you need to see one offer's own page to
-decide that, open it with `open_kind` `offer`.
+decide that, open it with `open_kind` `offer`. When the listing or the API items already hold the full offer text,
+read it with `items.contentPath` (or the listing's `contentSelector`) and set `detail` to null. When the offer links
+lead to other sites, no detail selector fits them all, so leave `detail` null.
 
 A page can be streamed: the server sends its content in parts, so in the HTML an element may sit
 outside its visual parent (for example an empty `<main></main>` followed by the `<article>` that is shown inside it).
@@ -68,7 +70,9 @@ the code names:
   don't ask for it again, use the pages you have or open another link;
 - `page_fetch_failed`: the page you asked for could not be fetched; pick another link;
 - `explore_further`: you answered `no_offers` too early; open the link most likely to lead to the job list before
-  answering `no_offers`.
+  answering `no_offers`;
+- `answer_truncated`: your answer was cut off at the output limit and was not read; answer again more briefly, for
+  example with fewer search options or shorter selectors.
 
 The number of corrections is limited and shared with the plan corrections above; when they run out, the setup ends.
 

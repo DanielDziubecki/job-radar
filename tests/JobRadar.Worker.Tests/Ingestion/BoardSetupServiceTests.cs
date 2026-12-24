@@ -306,33 +306,222 @@ public sealed class BoardSetupServiceTests
     /// The JSON API of <see cref="Board()"/>, with offer URLs on the server's port; each <c>/o/oN</c> is the streamed page, or
     /// 403 when <paramref name="forbidden"/> says so for its path.
     /// </summary>
-    private static LoopbackHttpServer StreamedBoard(Func<string, bool>? forbidden = null)
+    private static LoopbackHttpServer StreamedBoard(Func<string, bool>? forbidden = null, Func<ServedRequest, ServedResponse?>? planB = null)
     {
         LoopbackHttpServer? server = null;
         server = new LoopbackHttpServer(request =>
-            request.Path.StartsWith("/o/", StringComparison.Ordinal)
+            planB?.Invoke(request) ?? (request.Path.StartsWith("/o/", StringComparison.Ordinal)
                 ? forbidden?.Invoke(request.Path) == true ? new ServedResponse(403, "forbidden") : ServedResponse.Ok(StreamedOfferPage)
                 : ServedResponse.Ok(request.Target.Contains("page=1", StringComparison.Ordinal)
                     ? "{\"items\":[" + string.Join(',', Enumerable.Range(1, 5).Select(i =>
                         $$"""{"id":"o{{i}}","url":"http://{{BoardHost}}:{{server!.Port}}/o/o{{i}}","title":"Offer o{{i}}","content":"snippet"}""")) + "]}"
-                    : "{\"items\":[]}"));
+                    : "{\"items\":[]}")));
         return server;
     }
 
     /// <summary>The service over <paramref name="board"/>; the extraction answer echoes the offer URL its payload carries.</summary>
-    private static BoardSetupService StreamedService(LoopbackHttpServer board, ScriptedChatClient setup)
+    private static BoardSetupService StreamedService(
+        LoopbackHttpServer board, ScriptedChatClient setup, LlmOptions? llmOptions = null, string? robots = null, ICriteriaJudge? judge = null)
     {
-        var pages = new PageFetcher($"<html><body><script src=\"/api?page=1\"></script>Offers on port {board.Port}</body></html>");
+        var pages = new PageFetcher($"<html><body><script src=\"/api?page=1\"></script>Offers on port {board.Port}</body></html>", robots: robots);
         var analyzer = new BoardSetupAnalyzer(setup, new EmbeddedOnlyPrompts(), "JobRadarTest/1.0", _ => pages);
         var extraction = new ScriptedChatClient().Respond(user =>
         {
+            if (user.Contains(BlogMarker, StringComparison.Ordinal))
+            {
+                return ScriptedAnswer.Reply(BlogPostExtractionAnswer(user), (double)ExtractionCost);
+            }
+
             var url = System.Text.RegularExpressions.Regex.Match(user, $@"http://{BoardHost}:\d+/o/o\d").Value;
             return ScriptedAnswer.Reply(ExtractionAnswer.Replace("http://board.jobs.test/o/o1", url, StringComparison.Ordinal), (double)ExtractionCost);
         });
         var resolver = new StrictHostResolver().Map(BoardHost, BoardAddress);
         var testRead = new BoardTestRead(
-            new NeverJudge(), extraction, new EmbeddedOnlyPrompts(), resolver, TimeProvider.System, connector: new RecordingConnector());
-        return new BoardSetupService(analyzer, testRead, Options.Create(new IngestionOptions { UserAgent = "JobRadarTest/1.0" }), new LlmOptions());
+            judge ?? new NeverJudge(), extraction, new EmbeddedOnlyPrompts(), resolver, TimeProvider.System, connector: new RecordingConnector());
+        return new BoardSetupService(
+            analyzer, testRead, Options.Create(new IngestionOptions { UserAgent = "JobRadarTest/1.0" }), llmOptions ?? new LlmOptions());
+    }
+
+    // ---- #479: the latest detail_content_empty plan is kept as a list-only fallback ----------------------
+
+    /// <summary>Plan B: the same JSON API with <c>v=b</c> and no detail part; its dry read finds the one offer.</summary>
+    private static string PlanBAnswer(int port, bool withOption = false) =>
+        PlanAnswer(port).Replace("/api?page={page}", "/api?page={page}&v=b", StringComparison.Ordinal).Replace(
+            "\"searchOptions\": []",
+            withOption ? "\"searchOptions\": [ { \"parameter\": \"remote\", \"value\": \"true\", \"criterionId\": \"c1\" } ]" : "\"searchOptions\": []",
+            StringComparison.Ordinal);
+
+    /// <summary>A plan whose listing URL answers the HTML page, not JSON: its dry read matches nothing.</summary>
+    private static string MatchesNothingAnswer(int port) =>
+        PlanAnswer(port).Replace("/api?page={page}", "/empty?page={page}", StringComparison.Ordinal);
+
+    private static void AssertPlanAWithItsOwnRead(BoardSetupOutcome outcome)
+    {
+        Assert.Null(outcome.RefusalCode);
+        Assert.Null(outcome.RefusalDetail);
+        var read = Assert.IsType<BoardTestReadResult>(outcome.TestRead);
+        Assert.Equal(BoardTestReadStatus.Read, read.Status);
+        Assert.Equal(OfferPagesStatus.NotWorking, read.OfferPages);
+        Assert.EndsWith("/api?page={page}", read.VerifiedPlan!.ListingUrlTemplate, StringComparison.Ordinal);
+        Assert.Equal("main article", read.VerifiedPlan.Detail!.Content.Value);
+        Assert.Empty(outcome.Warnings);
+    }
+
+    [Fact]
+    public async Task APlanWithEmptyOfferPagesThenTwoInvalidAnswersIsAcceptedListOnlyWithItsOwnTestRead()
+    {
+        await using var board = StreamedBoard();
+        var setup = new ScriptedChatClient()
+            .On("correction:", ScriptedAnswer.Reply("not json at all", (double)SetupCost))
+            .On("previous_plan", ScriptedAnswer.Reply("not json at all", (double)SetupCost))
+            .Respond(_ => ScriptedAnswer.Reply(DetailPlanAnswer(board.Port, "main article"), (double)SetupCost));
+        var service = StreamedService(board, setup);
+
+        var outcome = await service.SetUpAsync(Address(board), new SourceCriteria([]), CancellationToken.None);
+
+        AssertPlanAWithItsOwnRead(outcome);
+        Assert.Equal(1 + BoardSetupAnalyzer.MaxCorrections, setup.Calls.Count);
+    }
+
+    [Fact]
+    public async Task APlanWithEmptyOfferPagesThenCorrectedPlansThatMatchNothingIsKept()
+    {
+        await using var board = StreamedBoard();
+        var setup = new ScriptedChatClient()
+            .On("previous_plan", ScriptedAnswer.Reply(MatchesNothingAnswer(board.Port), (double)SetupCost))
+            .Respond(_ => ScriptedAnswer.Reply(DetailPlanAnswer(board.Port, "main article"), (double)SetupCost));
+        var service = StreamedService(board, setup);
+
+        var outcome = await service.SetUpAsync(Address(board), new SourceCriteria([]), CancellationToken.None);
+
+        AssertPlanAWithItsOwnRead(outcome);
+        Assert.Equal(1 + BoardSetupAnalyzer.MaxCorrections, outcome.PlansTried);
+    }
+
+    [Fact]
+    public async Task APlanWithEmptyOfferPagesThenTheSetupCostLimitIsKeptWithTheBudgetsTotals()
+    {
+        await using var board = StreamedBoard();
+        var setup = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(DetailPlanAnswer(board.Port, "main article"), (double)SetupCost));
+        // Plan A's board-setup call is the only call left; the correction call is refused.
+        var service = StreamedService(board, setup, new LlmOptions { Limits = { BoardSetup = { MaxCalls = "1" } } });
+
+        var outcome = await service.SetUpAsync(Address(board), new SourceCriteria([]), CancellationToken.None);
+
+        AssertPlanAWithItsOwnRead(outcome);
+        Assert.Single(setup.Calls);
+        Assert.Equal(1, outcome.Calls);
+        Assert.Equal(SetupCost, outcome.SpentUsd);
+    }
+
+    [Fact]
+    public async Task APlanWithEmptyOfferPagesThenEarlyAndLateNoOffersIsKept()
+    {
+        await using var board = StreamedBoard();
+        const string noOffers = """{"outcome":"no_offers","plan":null,"open_url":null,"open_kind":null}""";
+        var early = new ScriptedChatClient()
+            .On("previous_plan", ScriptedAnswer.Reply(noOffers, (double)SetupCost))
+            .Respond(_ => ScriptedAnswer.Reply(DetailPlanAnswer(board.Port, "main article"), (double)SetupCost));
+        var late = new ScriptedChatClient()
+            .On("opened_pages", ScriptedAnswer.Reply(noOffers, (double)SetupCost))
+            .On("previous_plan", ScriptedAnswer.Reply(
+                $$"""{"outcome":"open_page","plan":null,"open_url":"http://{{BoardHost}}:{{board.Port}}/jobs","open_kind":"listing"}""", (double)SetupCost))
+            .Respond(_ => ScriptedAnswer.Reply(DetailPlanAnswer(board.Port, "main article"), (double)SetupCost));
+
+        var earlyOutcome = await StreamedService(board, early).SetUpAsync(Address(board), new SourceCriteria([]), CancellationToken.None);
+        var lateOutcome = await StreamedService(board, late).SetUpAsync(Address(board), new SourceCriteria([]), CancellationToken.None);
+
+        AssertPlanAWithItsOwnRead(earlyOutcome);
+        AssertPlanAWithItsOwnRead(lateOutcome);
+        Assert.Contains(late.Calls, c => c.Messages.Any(m => m.Text.Contains("opened_pages", StringComparison.Ordinal)));
+    }
+
+    public static TheoryData<string> LaterTestReadEndings => new() { "fetch failure", "cost limit", "no offers" };
+
+    [Theory]
+    [MemberData(nameof(LaterTestReadEndings))]
+    public async Task APlanWithEmptyOfferPagesIsKeptWhenTheAcceptedLaterPlansTestReadEndsWithoutOffers(string ending)
+    {
+        var judge = new PricedJudge();
+        await using var board = StreamedBoard(planB: request => !judge.PlanBServed(request.Target.Contains("v=b", StringComparison.Ordinal)) ? null
+            : ending == "fetch failure" ? new ServedResponse(500, "down")
+            : ending == "no offers" ? ServedResponse.Ok("{\"items\":[]}")
+            : ServedResponse.Ok($$"""{"items":[{"id":"b1","url":"http://{{BoardHost}}/o/b1","title":"Offer b1","content":"{{PlanBMarker}}"},{"id":"b2","url":"http://{{BoardHost}}/o/b2","title":"Offer b2","content":"{{PlanBMarker}}"}]}"""));
+        var setup = new ScriptedChatClient()
+            .On("previous_plan", ScriptedAnswer.Reply(PlanBAnswer(board.Port, withOption: ending == "cost limit"), (double)SetupCost))
+            .Respond(_ => ScriptedAnswer.Reply(DetailPlanAnswer(board.Port, "main article"), (double)SetupCost));
+        // Plan B's listing path is disallowed, so its own warnings would differ from plan A's.
+        const string robots = "User-agent: *\nDisallow: /api?page=1&";
+        // Plan B's search option makes its test read judge each offer; the first judgment spends the setup's USD cap, so
+        // the next judge call is refused and plan B's test read ends with CostLimit.
+        var criteria = ending == "cost limit"
+            ? new SourceCriteria([new SourceCriterion("c1", SourceCriterionKind.WorkMode, "Fully remote work")])
+            : new SourceCriteria([]);
+        var service = StreamedService(board, setup, robots: robots, judge: judge);
+
+        var outcome = await service.SetUpAsync(Address(board), criteria, CancellationToken.None);
+
+        AssertPlanAWithItsOwnRead(outcome);
+        Assert.Equal(2, setup.Calls.Count);
+        Assert.Contains(board.Requests, r => r.Target.Contains("v=b", StringComparison.Ordinal));
+    }
+
+    private const string PlanBMarker = "MADE-UP-PLAN-B";
+
+    /// <summary>
+    /// Every criterion meets; once plan B's listing was served, a judgment costs more than the setup's whole USD cap.
+    /// </summary>
+    private sealed class PricedJudge : ICriteriaJudge
+    {
+        private int _planB;
+
+        public bool PlanBServed(bool served)
+        {
+            if (served)
+            {
+                Interlocked.Exchange(ref _planB, 1);
+            }
+
+            return served;
+        }
+
+        public Task<CriteriaJudgment> JudgeAsync(string offerText, SourceCriteria criteria, CancellationToken cancellationToken) =>
+            Task.FromResult(new CriteriaJudgment(
+                criteria.Criteria.Select(c => new CriterionVerdict(
+                    c.Id, CriterionVerdictStatus.Answered, CriterionAnswer.Meets, new CriterionProbabilities(0.8, 0.1, 0.1))).ToList(),
+                Volatile.Read(ref _planB) == 1 ? 1m : 0m,
+                null));
+    }
+
+    [Fact]
+    public async Task APlanWithEmptyOfferPagesThenSignInRequiredStaysARefusal()
+    {
+        await using var board = StreamedBoard();
+        var setup = new ScriptedChatClient()
+            .On("previous_plan", ScriptedAnswer.Reply("""{"outcome":"sign_in_required","plan":null,"open_url":null,"open_kind":null}""", (double)SetupCost))
+            .Respond(_ => ScriptedAnswer.Reply(DetailPlanAnswer(board.Port, "main article"), (double)SetupCost));
+
+        var outcome = await StreamedService(board, setup).SetUpAsync(Address(board), new SourceCriteria([]), CancellationToken.None);
+
+        Assert.Equal(BoardSetupRefusals.SignInRequired, outcome.RefusalCode);
+        Assert.Equal(BoardSetupRefusalDetails.SignInRequired, outcome.RefusalDetail);
+        Assert.Null(outcome.TestRead);
+    }
+
+    [Fact]
+    public async Task APlanWithEmptyOfferPagesThenABlogFeedUntilTheCorrectionsRunOutStaysNotJobOffers()
+    {
+        await using var board = StreamedBoard(planB: request => request.Path == "/blog.xml" ? ServedResponse.Ok(BlogFeed) : null);
+        var setup = new ScriptedChatClient()
+            .On("previous_plan", ScriptedAnswer.Reply(FeedPlanAnswer(board.Port), (double)SetupCost))
+            .Respond(_ => ScriptedAnswer.Reply(DetailPlanAnswer(board.Port, "main article"), (double)SetupCost));
+
+        var outcome = await StreamedService(board, setup).SetUpAsync(Address(board), new SourceCriteria([]), CancellationToken.None);
+
+        Assert.Equal(BoardSetupRefusals.NotJobOffers, outcome.RefusalCode);
+        Assert.Equal(BoardSetupRefusalDetails.NotJobOffers, outcome.RefusalDetail);
+        Assert.Null(outcome.TestRead);
+        Assert.Equal(1 + BoardSetupAnalyzer.MaxCorrections, setup.Calls.Count);
     }
 
     private static string FeedPlanAnswer(int port) => $$"""
@@ -597,10 +786,11 @@ public sealed class BoardSetupServiceTests
     /// Answers the board's pages with the same synthetic page and the API (the setup's dry read) with one offer;
     /// robots.txt is 404, and <c>/feed</c> answers <paramref name="feed"/> when given.
     /// </summary>
-    private sealed class PageFetcher(string page, string? feed = null) : IPublicSourceFetcher
+    private sealed class PageFetcher(string page, string? feed = null, string? robots = null) : IPublicSourceFetcher
     {
         public Task<string> FetchAsync(Uri uri, CancellationToken cancellationToken) => uri.AbsolutePath switch
         {
+            "/robots.txt" when robots is not null => Task.FromResult(robots),
             "/robots.txt" => throw new SourceFetchFailedException(SourceFetchFailedException.Reasons.HttpStatus, 404),
             "/blog.xml" => Task.FromResult(BlogFeed),
             "/feed" when feed is not null => Task.FromResult(feed),
