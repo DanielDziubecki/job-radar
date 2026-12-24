@@ -5,6 +5,7 @@ using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Criteria;
 using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
+using Microsoft.Extensions.AI;
 
 namespace JobRadar.Worker.Tests.Ingestion;
 
@@ -166,6 +167,43 @@ public sealed class BoardPageShapeTests
         board.AssertStayedOnTestHosts();
     }
 
+    // ---- (e) a search form and a filter panel before 200 linked cards (#455) -------------------------------------
+
+    [Fact]
+    public async Task ASearchFormAndAFilterPanelBeforeTwoHundredCardsStillLetTheFirstCallSeeTheOfferLinksAndGiveAPlan()
+    {
+        const string host = "filtersfirst.example.test";
+        var titles = Enumerable.Range(1, 200).Select(i => $"Invented Filtered Role {i}").ToArray();
+        var head = LargeHead();
+        var cards = string.Concat(titles.Select((t, i) =>
+            $"<div class=\"card-{(i + 1) * 7919 % 4096:x3}\"><a href=\"/offers/{i + 1}\"><img src=\"/c/{i + 1}.png\" alt=\"\"></a>"
+            + $"<div><div><h3><a href=\"/offers/{i + 1}\">{t}</a></h3></div></div><p>Remote, invented team</p></div>"));
+        var search = "<form role=\"search\"><input type=\"text\" name=\"q\" aria-label=\"Search\"><button type=\"submit\">Search</button></form>";
+        var filters = "<aside class=\"filters\"><form>" + string.Concat(Enumerable.Range(1, 220).Select(i =>
+            $"<label class=\"flt-{i}\"><input type=\"checkbox\" name=\"tech{i}\">Invented technology {i}</label>")) + "</form></aside>";
+        Assert.True(filters.Length > 10_000);
+        await using var board = new Board(host, new Dictionary<string, string>
+        {
+            ["/"] = $"<!doctype html><html><head>{head}</head><body>{search}{filters}<main><div class=\"offers\">{cards}</div></main></body></html>",
+        });
+        var model = new ScriptedChatClient()
+            .On("href=\"/offers/1\"", ScriptedAnswer.Reply(HtmlPlan(board.Url("/"), "div.offers > div", "h3", "p")))
+            .Respond(_ => ScriptedAnswer.Reply(NoOffers));
+        var budget = BoardSetupBudget.Create(new LlmOptions());
+
+        var setup = await board.Analyzer(model).AnalyzeAsync(new Uri(board.Url("/")), Criteria, budget, CancellationToken.None);
+
+        var firstCall = UserText(model.Calls[0]);
+        Assert.Contains("href=\"/offers/1\"", firstCall, StringComparison.Ordinal);
+        Assert.Contains("href=\"/offers/2\"", firstCall, StringComparison.Ordinal);
+        Assert.Null(setup.RefusalCode);
+        var plan = Assert.IsType<ReadPlan>(setup.Plan);
+        Assert.Equal(ReadMethod.HtmlListing, plan.Method);
+        var read = await board.TestRead().RunAsync(Settings(), plan, Criteria, budget, CancellationToken.None);
+        AssertReadFinds(read, titles[..2]);
+        board.AssertStayedOnTestHosts();
+    }
+
     // ---- helpers -----------------------------------------------------------------------------------------------
 
     private static void AssertReadFinds(BoardTestReadResult read, string[] titles)
@@ -205,7 +243,9 @@ public sealed class BoardPageShapeTests
         ["open_kind"] = "listing",
     }.ToJsonString();
 
-    private static string HtmlPlan(string listingUrl) => new JsonObject
+    private static string UserText(FakeChatCall call) => string.Join('\n', call.Messages.Where(m => m.Role == ChatRole.User).Select(m => m.Text));
+
+    private static string HtmlPlan(string listingUrl, string itemSelector = "li.offer", string titleSelector = "h2", string contentSelector = "p") => new JsonObject
     {
         ["outcome"] = "plan",
         ["open_url"] = null,
@@ -221,10 +261,10 @@ public sealed class BoardPageShapeTests
             ["embeddedJsonSelector"] = null,
             ["listing"] = new JsonObject
             {
-                ["itemSelector"] = "li.offer",
+                ["itemSelector"] = itemSelector,
                 ["linkSelector"] = "a",
-                ["titleSelector"] = "h2",
-                ["contentSelector"] = "p",
+                ["titleSelector"] = titleSelector,
+                ["contentSelector"] = contentSelector,
                 ["nextPageSelector"] = null,
             },
         },
