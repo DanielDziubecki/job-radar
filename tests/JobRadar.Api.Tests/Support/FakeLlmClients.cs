@@ -278,6 +278,153 @@ public sealed class ScriptedChatClient : IChatClient
 }
 
 /// <summary>
+/// Holds every call that enters it until the test releases it, one at a time, and counts the calls in flight and the
+/// highest number in flight at once. One gate can be shared by several fakes (a judge and a chat client) to count all
+/// their calls together.
+/// </summary>
+public sealed class CallGate
+{
+    private readonly Lock _gate = new();
+    private readonly Queue<TaskCompletionSource> _waiting = new();
+    private int _inFlight;
+    private int _peak;
+    private int _entered;
+
+    /// <summary>The calls in flight now (entered and not yet returned).</summary>
+    public int InFlight
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _inFlight;
+            }
+        }
+    }
+
+    /// <summary>The highest number of calls in flight at the same time so far.</summary>
+    public int Peak
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _peak;
+            }
+        }
+    }
+
+    /// <summary>Every call that entered the gate.</summary>
+    public int Entered
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _entered;
+            }
+        }
+    }
+
+    /// <summary>Runs <paramref name="call"/> once the test has released this call; counts it in flight until it returns.</summary>
+    public async Task<T> PassAsync<T>(Func<Task<T>> call, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(call);
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+        {
+            _inFlight++;
+            _entered++;
+            _peak = Math.Max(_peak, _inFlight);
+            _waiting.Enqueue(released);
+        }
+
+        try
+        {
+            await released.Task.WaitAsync(cancellationToken);
+            return await call();
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _inFlight--;
+            }
+        }
+    }
+
+    /// <summary>Releases the longest-waiting call; false when no call is waiting.</summary>
+    public bool ReleaseOne()
+    {
+        TaskCompletionSource next;
+        lock (_gate)
+        {
+            if (!_waiting.TryDequeue(out next!))
+            {
+                return false;
+            }
+        }
+
+        next.TrySetResult();
+        return true;
+    }
+
+    /// <summary>Waits until <paramref name="count"/> calls are in flight together; fails after <paramref name="timeout"/>.</summary>
+    public async Task WaitForInFlightAsync(int count, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (InFlight < count)
+        {
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException($"Only {InFlight} of {count} calls were in flight.");
+            }
+
+            await Task.Delay(10);
+        }
+    }
+
+    /// <summary>Releases waiting calls one at a time until <paramref name="run"/> ends; fails after <paramref name="timeout"/>.</summary>
+    public async Task ReleaseOneByOneUntilAsync(Task run, TimeSpan timeout)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        var deadline = DateTime.UtcNow + timeout;
+        while (!run.IsCompleted)
+        {
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException("The run did not end.");
+            }
+
+            if (!ReleaseOne())
+            {
+                await Task.Delay(5);
+            }
+            else
+            {
+                await Task.Delay(1);
+            }
+        }
+    }
+}
+
+/// <summary>An <see cref="IChatClient"/> that passes every call through a <see cref="CallGate"/> to an inner client.</summary>
+public sealed class GatedChatClient(IChatClient inner, CallGate gate) : IChatClient
+{
+    public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+        gate.PassAsync(() => inner.GetResponseAsync(messages, options, cancellationToken), cancellationToken);
+
+    public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("The gated chat client does not stream.");
+
+    public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+    public void Dispose()
+    {
+    }
+}
+
+/// <summary>
 /// A scripted <see cref="IEmbeddingGenerator{TInput, TEmbedding}"/> for deduplication tests: an input that
 /// contains a scripted marker gets that marker's vector; any other input gets a one-hot vector of its own (the
 /// same input always the same one), so unscripted inputs are mutually orthogonal. Can throw on its Nth call
