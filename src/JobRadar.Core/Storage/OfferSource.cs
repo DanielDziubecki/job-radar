@@ -65,6 +65,12 @@ public sealed class OfferSource
     /// <summary>The run stage while a managed source's offers are being fetched (#368).</summary>
     public const string RunStageIngestion = "ingestion";
 
+    /// <summary>The run stage while a managed source's listing, API or feed pages are read (#369).</summary>
+    public const string RunStageListing = "listing";
+
+    /// <summary>The run stage while a managed Board source opens an offer's own page (#369).</summary>
+    public const string RunStageOfferPages = "offer_pages";
+
     /// <summary>The run stage after the fetch, while a run-now processes the source's offers (#368).</summary>
     public const string RunStageProcessing = "processing";
 

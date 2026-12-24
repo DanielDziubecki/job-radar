@@ -210,6 +210,7 @@ public sealed partial class PublicSourceFetcher : IPublicSourceFetcher
             activity?.SetTag("jobradar.fetch.outcome", "success");
             activity?.SetTag("http.response.status_code", status);
             LogSucceeded(_logger, _settings.Name, status);
+            FetchedPages.Fetched();
             return body;
         }
         catch (SourceFetchFailedException failure)
