@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using JobRadar.Core.Ingestion;
+using JobRadar.Core.Llm;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace JobRadar.Worker.BoardCheck;
@@ -13,8 +14,10 @@ namespace JobRadar.Worker.BoardCheck;
 /// the spend so far with <c>--max-usd</c> (default 1); at or above it no further board is set up and the rest are
 /// listed as not reached, so a run can go over the cap by at most one board's spend. A setup that throws is an
 /// <c>error:&lt;type&gt;</c> row and adds no spend to the cap. Only the data file's addresses, fixed codes and numbers are
-/// printed. Exits 0 when every row is ok, 1 on a mismatch or a board not reached, 2 for bad arguments or a missing or
-/// invalid data file.
+/// printed. Before the header and any board it checks the board-setup and extraction step models; each blank one is a
+/// <c>refused=model_not_configured\tsetting=&lt;setting name&gt;</c> line (the name only, never a value) and no board is
+/// set up. Exits 0 when every row is ok, 1 on a mismatch or a board not reached, 2 for bad arguments, a missing or
+/// invalid data file, or a blank step model.
 /// </summary>
 internal static class BoardCheckCommand
 {
@@ -30,6 +33,9 @@ internal static class BoardCheckCommand
     public static readonly string DefaultFile = Path.Combine("BoardCheck", "boards.json");
 
     private const decimal DefaultMaxUsd = 1m;
+
+    /// <summary>The steps a board setup calls a model for, in the order their missing settings are printed.</summary>
+    private static readonly string[] RequiredSteps = [LlmSteps.BoardSetup, LlmSteps.Extraction];
 
     /// <summary>The parsed command line and data file, or the fixed reason they were refused.</summary>
     internal sealed record Arguments(IReadOnlyList<Entry> Entries, decimal MaxUsd, string? RefusalReason)
@@ -127,6 +133,18 @@ internal static class BoardCheckCommand
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(arguments);
         ArgumentNullException.ThrowIfNull(output);
+        var llm = services.GetRequiredService<LlmOptions>();
+        var missing = RequiredSteps.Where(step => llm.StepModel(step) is null).ToList();
+        if (missing.Count > 0)
+        {
+            foreach (var step in missing)
+            {
+                await output.WriteLineAsync("refused=model_not_configured\tsetting=" + LlmOptions.StepModelSetting(step)).ConfigureAwait(false);
+            }
+
+            return Refused;
+        }
+
         var setup = services.GetRequiredService<IBoardSetupService>();
         await output.WriteLineAsync("address\toutcome\twarnings\tfirst_page_offers\toffer_text\tcalls\tusd\tresult").ConfigureAwait(false);
         var spent = 0m;
