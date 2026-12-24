@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text.RegularExpressions;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Ingestion;
@@ -405,10 +407,10 @@ public sealed class BoardSetupAnalyzerTests
         Assert.DoesNotContain("correction:", UserText(client.Calls[1]), StringComparison.Ordinal);
     }
 
-    // ---- #409 AC10: later calls carry only the address, the latest listing and the latest offer page -----
+    // ---- #409 AC10 / #472 AC3: later calls carry the address, the latest listing and offer page, then the hints -----
 
     [Fact]
-    public async Task LaterCallsCarryTheAddressTheLatestListingAndTheLatestOfferPageButNotEarlierPagesOrHints()
+    public async Task LaterCallsCarryTheAddressTheLatestListingTheLatestOfferPageAndTheHintsButNotEarlierPages()
     {
         var jobs = new Uri($"https://{Host}/jobs");
         var page2 = new Uri($"https://{Host}/jobs?page=2");
@@ -432,12 +434,12 @@ public sealed class BoardSetupAnalyzerTests
         Assert.Contains(FencedBodies(UserText(client.Calls[0])), b => b.Body.Contains("FEED-MARK", StringComparison.Ordinal));
         var fourth = UserText(client.Calls[3]);
         var bodies = FencedBodies(fourth);
-        Assert.Equal(3, bodies.Count);
+        Assert.Equal(4, bodies.Count);
         Assert.Contains(bodies, b => b.Body.Contains("ADDRESS-MARK", StringComparison.Ordinal));
         Assert.Contains(bodies, b => b.Body.Contains("JOBS2-MARK", StringComparison.Ordinal));
         Assert.Contains(bodies, b => b.Body.Contains("OFFER-MARK", StringComparison.Ordinal));
+        Assert.Contains(bodies, b => b.Page == "feed" && b.Body.Contains("FEED-MARK", StringComparison.Ordinal));
         Assert.DoesNotContain("JOBS1-MARK", fourth, StringComparison.Ordinal);
-        Assert.DoesNotContain("FEED-MARK", fourth, StringComparison.Ordinal);
     }
 
     // ---- #409 AC5: the page cap bounds the exploration ---------------------------------------------------
@@ -805,9 +807,12 @@ public sealed class BoardSetupAnalyzerTests
 
         var opened = Enumerable.Range(0, BoardSetupAnalyzer.MaxPages).Select(i => new Uri($"https://{Host}/zażółć/{new string('ę', 150)}/{i}")).ToList();
 
-        var user = BoardSetupAnalyzer.UserMessage(Address, criteria, pages, opened, correctionCode: BoardSetupCorrections.PageAlreadyOpened);
+        var available = Enumerable.Range(0, BoardSetupAnalyzer.MaxHints).Select(i => new Uri($"https://{Host}/api/zażółć/{new string('ę', 150)}/{i}.json")).ToList();
+
+        var user = BoardSetupAnalyzer.UserMessage(Address, criteria, pages, opened, correctionCode: BoardSetupCorrections.PageAlreadyOpened, available: available);
 
         Assert.Contains("correction: page_already_opened", user, StringComparison.Ordinal);
+        Assert.Contains("\navailable_pages: [", user, StringComparison.Ordinal);
         var bodies = FencedBodies(user);
         Assert.Equal(BoardSetupAnalyzer.MaxPagesPerCall, bodies.Count);
         Assert.All(bodies, b => Assert.True(b.Body.Length <= BoardSetupAnalyzer.PageCharTarget, $"{b.Page}: {b.Body.Length} chars"));
@@ -1114,9 +1119,12 @@ public sealed class BoardSetupAnalyzerTests
             new ListingSelectors(longSelector, longSelector, longSelector, longSelector, null));
         var correction = new BoardSetupAnalyzer.Correction(plan, new BoardPlanDiagnostic(BoardPlanDiagnostics.LinkSelectorMatchedNone, longSelector, 9999));
 
-        var user = BoardSetupAnalyzer.UserMessage(Address, criteria, pages, opened, correction);
+        var available = Enumerable.Range(0, BoardSetupAnalyzer.MaxHints).Select(i => new Uri($"https://{Host}/api/zażółć/{new string('ę', 150)}/{i}.json")).ToList();
+
+        var user = BoardSetupAnalyzer.UserMessage(Address, criteria, pages, opened, correction, available: available);
 
         Assert.Contains("previous_plan_result", user, StringComparison.Ordinal);
+        Assert.Contains("\navailable_pages: [", user, StringComparison.Ordinal);
         var serialized = System.Text.Json.JsonSerializer.Serialize(new
         {
             messages = new[] { new { role = "system", content = BoardSetupAnalyzer.SystemPrompt }, new { role = "user", content = user } },
@@ -1348,6 +1356,238 @@ public sealed class BoardSetupAnalyzerTests
           }
         }
         """;
+
+    // ---- #472: hints stay carried after an opening, and pages already fetched come back from memory ---------------
+
+    private const string RssWithEntries = $"""
+        <rss version="2.0"><channel><title>FEED-MARK</title>
+          <item><guid>job-1</guid><title>Engineer</title><link>https://{Host}/offer/1</link><description>Remote</description></item>
+          <item><guid>job-2</guid><title>Tester</title><link>https://{Host}/offer/2</link><description>B2B</description></item>
+        </channel></rss>
+        """;
+
+    private static readonly Uri Feed = new($"https://{Host}/feed.xml");
+
+    private static readonly Uri OfferOne = new($"https://{Host}/offer/1");
+
+    private static string FeedPlanFor(Uri feed) => FeedPlan.Replace($"\"https://{Host}/\"", $"\"{feed.AbsoluteUri}\"", StringComparison.Ordinal);
+
+    /// <summary>A client that answers each call with the next of <paramref name="answers"/>; the last one repeats.</summary>
+    private static ScriptedChatClient InOrder(params string[] answers)
+    {
+        var queue = new Queue<string>(answers);
+        return new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(queue.Count > 1 ? queue.Dequeue() : queue.Peek()));
+    }
+
+    private static string? AvailableLine(string user) =>
+        user.Split('\n').FirstOrDefault(l => l.StartsWith("available_pages: ", StringComparison.Ordinal));
+
+    private static List<(string Page, string Url)> Fences(string user) =>
+        Regex.Matches(user, "<untrusted_data id=\"[0-9a-f]+\" page=\"(?<page>[^\"]+)\" url=\"(?<url>[^\"]+)\">")
+            .Select(m => (m.Groups["page"].Value, m.Groups["url"].Value)).ToList();
+
+    private static async Task<(BoardSetupResult Result, Activity Span)> AnalyzeWithSpanAsync(BoardSetupAnalyzer analyzer)
+    {
+        using var source = new ActivitySource("BoardSetupAnalyzerTests");
+        var spans = new ConcurrentQueue<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = s => s.Name is "JobRadar" or "BoardSetupAnalyzerTests",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = spans.Enqueue,
+        };
+        ActivitySource.AddActivityListener(listener);
+        BoardSetupResult result;
+        ActivityTraceId trace;
+        using (var root = source.StartActivity("setup"))
+        {
+            trace = root!.TraceId;
+            result = await analyzer.AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+        }
+
+        return (result, Assert.Single(spans, s => s.TraceId == trace && s.OperationName == BoardSetupAnalyzer.SpanName));
+    }
+
+    [Fact]
+    public async Task AFeedAskedForAfterAnOfferPageIsServedFromMemoryWithoutACorrectionAndItsFeedPlanIsAccepted()
+    {
+        var fetcher = new FakeFetcher()
+            .Page(Address, "<html><head><link rel=\"alternate\" type=\"application/rss+xml\" href=\"/feed.xml\"></head><body>ADDRESS-MARK <a href=\"/offer/1\">Engineer</a></body></html>")
+            .Page(Feed, RssWithEntries)
+            .Page(OfferOne, "<html><main>OFFER-MARK full text</main></html>");
+        var client = InOrder(OpenPage(OfferOne, "offer"), OpenPage(Feed, "listing"), FeedPlanFor(Feed));
+
+        var (result, span) = await AnalyzeWithSpanAsync(Analyzer(client, fetcher));
+
+        Assert.Null(result.RefusalCode);
+        Assert.Equal(ReadMethod.Feed, Assert.IsType<ReadPlan>(result.Plan).Method);
+        Assert.Equal(1, fetcher.Requests.Count(u => u == Feed));
+        Assert.Equal(3, client.Calls.Count);
+        Assert.All(client.Calls, c => Assert.DoesNotContain("correction:", UserText(c), StringComparison.Ordinal));
+        Assert.Equal(0, span.GetTagItem(BoardSetupAnalyzer.CorrectionsTag));
+        var third = FencedBodies(UserText(client.Calls[2]));
+        Assert.Contains(third, b => b.Page == "feed" && b.Body.Contains("FEED-MARK", StringComparison.Ordinal));
+        Assert.Contains(third, b => b.Page == "address" && b.Body.Contains("ADDRESS-MARK", StringComparison.Ordinal));
+        Assert.Contains(third, b => b.Page == "offer" && b.Body.Contains("OFFER-MARK", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AJsonApiHintIsStillCarriedInTheCallAfterOneOpenedOfferPage()
+    {
+        var fetcher = new FakeFetcher()
+            .Page(Address, "<html><body><script src=\"/api/offers\"></script><a href=\"/offer/1\">Engineer</a></body></html>")
+            .Page(new Uri($"https://{Host}/api/offers"), """{"data":[{"id":"1","title":"API-MARK"}]}""")
+            .Page(new Uri($"https://{Host}/api/offers?page=1"), $$"""{"data":[{"id":"1","url":"https://{{Host}}/offer/1","title":"Engineer"}]}""")
+            .Page(OfferOne, "<html><main>OFFER-MARK</main></html>");
+        var client = InOrder(OpenPage(OfferOne, "offer"), JsonApiPlan);
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        Assert.Null(result.RefusalCode);
+        Assert.Equal(2, client.Calls.Count);
+        var second = UserText(client.Calls[1]);
+        Assert.Contains(FencedBodies(second), b => b.Page == "api_hint" && b.Body.Contains("API-MARK", StringComparison.Ordinal));
+        Assert.Null(AvailableLine(second));
+    }
+
+    [Fact]
+    public async Task WithThreeHintsTheThirdIsListedAsAvailableAndAskingForItCarriesItFirstWithoutAFetch()
+    {
+        var apiA = new Uri($"https://{Host}/api/a");
+        var apiB = new Uri($"https://{Host}/api/b");
+        var jobs = new Uri($"https://{Host}/jobs");
+        var fetcher = new FakeFetcher()
+            .Page(Address, "<html><head><link rel=\"alternate\" type=\"application/rss+xml\" href=\"/feed.xml\"></head><body><script src=\"/api/a\"></script><script src=\"/api/b\"></script><a href=\"/jobs\">Jobs</a></body></html>")
+            .Page(new Uri($"https://{Host}/robots.txt"), "# ROBOTS-MARK\nUser-agent: *\nAllow: /")
+            .Page(Feed, "<rss>FEED-MARK</rss>")
+            .Page(apiA, """{"data":"APIA-MARK"}""")
+            .Page(apiB, """{"data":"APIB-MARK"}""")
+            .Page(jobs, "<html><body>JOBS-MARK</body></html>")
+            .Page(OfferOne, "<html><main>OFFER-MARK</main></html>");
+        var client = InOrder(OpenPage(jobs, "listing"), OpenPage(OfferOne, "offer"), OpenPage(apiB, "listing"), HtmlPlan);
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        Assert.Null(result.RefusalCode);
+        Assert.Equal(4, client.Calls.Count);
+        var third = UserText(client.Calls[2]);
+        Assert.Equal(
+            [("address", Address.AbsoluteUri), ("listing", jobs.AbsoluteUri), ("offer", OfferOne.AbsoluteUri), ("feed", Feed.AbsoluteUri), ("api_hint", apiA.AbsoluteUri)],
+            Fences(third));
+        Assert.Equal(BoardSetupAnalyzer.MaxPagesPerCall, FencedBodies(third).Count);
+        Assert.DoesNotContain("ROBOTS-MARK", third, StringComparison.Ordinal);
+        Assert.Contains(apiB.AbsoluteUri, AvailableLine(third), StringComparison.Ordinal);
+        Assert.DoesNotContain("APIB-MARK", third, StringComparison.Ordinal);
+
+        var fourth = UserText(client.Calls[3]);
+        Assert.Equal(1, fetcher.Requests.Count(u => u == apiB));
+        Assert.DoesNotContain("correction:", fourth, StringComparison.Ordinal);
+        Assert.Equal(
+            [("address", Address.AbsoluteUri), ("listing", jobs.AbsoluteUri), ("offer", OfferOne.AbsoluteUri), ("api_hint", apiB.AbsoluteUri), ("feed", Feed.AbsoluteUri)],
+            Fences(fourth));
+        Assert.Contains(apiA.AbsoluteUri, AvailableLine(fourth), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnEarlierListingAskedForAgainIsServedFromMemoryAsTheListingWithoutCountingAPage()
+    {
+        var jobs = new Uri($"https://{Host}/jobs");
+        var page2 = new Uri($"https://{Host}/jobs?page=2");
+        var fetcher = new FakeFetcher()
+            .Page(Address, "<html><body><a href=\"/jobs\">Jobs</a></body></html>")
+            .Page(jobs, "<html><body>JOBS1-MARK</body></html>")
+            .Page(page2, "<html><body>JOBS2-MARK</body></html>");
+        var client = InOrder(OpenPage(jobs, "listing"), OpenPage(page2, "listing"), OpenPage(jobs, "listing"), HtmlPlan);
+
+        var (result, span) = await AnalyzeWithSpanAsync(Analyzer(client, fetcher));
+
+        Assert.Null(result.RefusalCode);
+        Assert.Equal(4, client.Calls.Count);
+        Assert.Equal(1, fetcher.Requests.Count(u => u == jobs));
+        Assert.All(client.Calls, c => Assert.DoesNotContain("correction:", UserText(c), StringComparison.Ordinal));
+        var fourth = UserText(client.Calls[3]);
+        Assert.Contains(FencedBodies(fourth), b => b.Page == "listing" && b.Body.Contains("JOBS1-MARK", StringComparison.Ordinal));
+        Assert.DoesNotContain("JOBS2-MARK", fourth, StringComparison.Ordinal);
+        // Address, robots.txt (404), /jobs, /jobs?page=2 and the plan's dry read: the served page is not one of them.
+        Assert.Equal(5, fetcher.Requests.Count);
+        Assert.Equal(fetcher.Requests.Count, span.GetTagItem("jobradar.board_setup.pages"));
+        Assert.Equal(2, span.GetTagItem(BoardSetupAnalyzer.RequestedPagesTag));
+    }
+
+    [Fact]
+    public async Task ARequestedPageWhoseFetchFailedIsNotServedFromMemoryAndGetsPageAlreadyOpened()
+    {
+        var missing = new Uri($"https://{Host}/missing");
+        var fetcher = new FakeFetcher().Page(Address, "<html><body><a href=\"/missing\">Jobs</a></body></html>").Status(missing, 404);
+        var client = InOrder(OpenPage(missing, "listing"), OpenPage(missing, "listing"), HtmlPlan);
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        Assert.Null(result.RefusalCode);
+        Assert.Equal(1, fetcher.Requests.Count(u => u == missing));
+        Assert.Contains("correction: page_fetch_failed", UserText(client.Calls[1]), StringComparison.Ordinal);
+        Assert.Contains("correction: page_already_opened", UserText(client.Calls[2]), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AHintWhoseFetchFailedIsNotServedFromMemoryAndGetsPageAlreadyOpened()
+    {
+        var fetcher = new FakeFetcher()
+            .Page(Address, "<html><head><link rel=\"alternate\" type=\"application/rss+xml\" href=\"/feed.xml\"></head><body><a href=\"/jobs\">Jobs</a></body></html>")
+            .Status(Feed, 404);
+        var client = InOrder(OpenPage(Feed, "listing"), HtmlPlan);
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        Assert.Null(result.RefusalCode);
+        Assert.Equal(1, fetcher.Requests.Count(u => u == Feed));
+        Assert.Contains("correction: page_already_opened", UserText(client.Calls[1]), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AModelThatKeepsSwappingBetweenPagesAlreadyFetchedEndsWithCorrectionsExhaustedAfterTheMemoryLimit()
+    {
+        var apiA = new Uri($"https://{Host}/api/a");
+        var jobs = new Uri($"https://{Host}/jobs");
+        var fetcher = new FakeFetcher()
+            .Page(Address, "<html><head><link rel=\"alternate\" type=\"application/rss+xml\" href=\"/feed.xml\"></head><body><script src=\"/api/a\"></script><a href=\"/jobs\">Jobs</a></body></html>")
+            .Page(Feed, "<rss>FEED-MARK</rss>")
+            .Page(apiA, """{"data":"APIA-MARK"}""")
+            .Page(jobs, "<html><body>JOBS-MARK</body></html>");
+        var calls = 0;
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(calls++ switch
+        {
+            0 => OpenPage(jobs, "listing"),
+            var n => OpenPage(n % 2 == 1 ? Feed : apiA, "listing"),
+        }));
+        var budget = BoardSetupBudget.Create(new LlmOptions());
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, budget, CancellationToken.None);
+
+        AssertRefused(result, BoardSetupRefusals.SetupFailed);
+        Assert.Equal(BoardSetupRefusalDetails.CorrectionsExhausted, result.RefusalDetail);
+        Assert.Equal(2 + BoardSetupAnalyzer.MaxPagesFromMemory + BoardSetupAnalyzer.MaxCorrections, client.Calls.Count);
+        Assert.All(client.Calls.Take(2 + BoardSetupAnalyzer.MaxPagesFromMemory), c => Assert.DoesNotContain("correction:", UserText(c), StringComparison.Ordinal));
+        Assert.All(client.Calls.Skip(2 + BoardSetupAnalyzer.MaxPagesFromMemory), c => Assert.Contains("correction: page_already_opened", UserText(c), StringComparison.Ordinal));
+        Assert.Equal(1, fetcher.Requests.Count(u => u == Feed));
+        Assert.Equal(1, fetcher.Requests.Count(u => u == apiA));
+        Assert.Equal(fetcher.Requests.Count, fetcher.Requests.Distinct().Count());
+        Assert.True(budget.Calls < budget.MaxCalls, $"{budget.Calls} calls");
+    }
+
+    [Fact]
+    public void TheSystemPromptSaysHowPagesAlreadyFetchedAreCarriedAndAskedForAgain()
+    {
+        var prompt = BoardSetupAnalyzer.SystemPrompt;
+
+        Assert.Contains("`available_pages`", prompt, StringComparison.Ordinal);
+        Assert.Contains("the feed and API hint pages", prompt, StringComparison.Ordinal);
+        Assert.Contains("can be asked for again with `open_page`", prompt, StringComparison.Ordinal);
+        Assert.Contains("without using a page", prompt, StringComparison.Ordinal);
+        Assert.Contains("`page_already_opened`: you asked for the address page, the latest `listing` page or the latest `offer` page", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("never a page already opened", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("carry only", prompt, StringComparison.Ordinal);
+    }
 
     // ---- helpers -----------------------------------------------------------------------------------------
 
