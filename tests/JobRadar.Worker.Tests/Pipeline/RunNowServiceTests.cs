@@ -24,7 +24,7 @@ namespace JobRadar.Worker.Tests.Pipeline;
 /// honoured it would fail inside the test.
 /// </summary>
 [Collection(HostTestsGroup.Name)]
-public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
+public sealed partial class RunNowServiceTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
     private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(100);
@@ -1146,7 +1146,8 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
     /// </summary>
     private static IHost BuildHost(
         string database, TimeProvider time, CollectingLoggerProvider logs, IReadOnlyList<IOfferSourceFactory> factories,
-        IChatClient? extraction = null, IDailyPipeline? pipeline = null, Dictionary<string, string?>? settings = null)
+        IChatClient? extraction = null, IDailyPipeline? pipeline = null, Dictionary<string, string?>? settings = null,
+        Action<IServiceCollection>? configureServices = null)
     {
         var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory, "--environment", "Production"]);
         var values = new Dictionary<string, string?>
@@ -1176,6 +1177,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
             builder.Services.AddSingleton(pipeline);
         }
 
+        configureServices?.Invoke(builder.Services);
         builder.Logging.ClearProviders().AddProvider(logs).SetMinimumLevel(LogLevel.Trace);
         return builder.Build();
     }
