@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sources · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="sources.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, home">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Main">
+        <a href="/digests/latest">Latest</a>
+        <a href="/digests">Archive</a>
+        <a href="/profile">Profile</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Material</a>
+        <a href="/sources" aria-current="page">Sources</a>
+        <a href="/ask">Ask</a>
+      </nav>
+      <div class="session">
+        <span class="who" title="Signed in as">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Sign out</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Sources · 3 of 3 enabled</p>
+        <h1>Where the radar looks every morning.</h1>
+        <p class="lead">Pick a job board and say in one sentence what you are after. The radar reads it as criteria before it saves anything.</p>
+
+        <section class="board" aria-labelledby="board-title">
+          <h2 class="board-head" id="board-title">Your sources · <strong>3</strong></h2>
+          <ul class="source-list">
+
+            <!-- Run-now whose extraction stopped: Failed / extraction_stopped, ingestion counts kept -->
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="2.5" y="3" width="11" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M2.5 6h11" stroke="currentColor" stroke-width="1.25"/></svg>Job board</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Enabled</span>
+              </div>
+              <h3 class="source-name">Careers at Northwind Analytics: senior .NET, platform and applied AI roles in Warsaw, Gdańsk or fully remote</h3>
+              <p class="filter-quote">senior .NET or AI engineering, remote or Warsaw, B2B from 150 PLN/h</p>
+              <ul class="chips" aria-label="Confirmed criteria">
+                <li class="chip">Senior level</li>
+                <li class="chip">Remote or Warsaw</li>
+                <li class="chip">B2B, at least 150 PLN per hour</li>
+              </ul>
+              <p class="fetch fetch-failed">
+                <span class="fetch-label"><span class="dot dot-stop" aria-hidden="true"></span>Last fetch failed</span>
+                <time datetime="2026-12-24T08:42:00.0000000Z">24 Dec 2026, 08:42 UTC</time>
+                <span class="fetch-step">pages scanned: <strong>4</strong></span>
+                <span class="fetch-step"><strong>30</strong> offers read</span>
+                <span class="fetch-step">offers saved: <strong>30</strong></span>
+                <span>Reason <code class="fetch-code">extraction_stopped</code></span>
+                <span class="fetch-note"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="2.75" cy="8" r="1.1" fill="currentColor"/><circle cx="6" cy="8" r="1.1" fill="currentColor"/><circle cx="9.25" cy="8" r="1.1" fill="currentColor"/><path d="M13 3.5v9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Extraction stopped early: too many offers in a row failed the same way. The remaining offers wait for the next run.</span>
+              </p>
+              <div class="source-actions">
+                <form method="post" action="/sources?handler=RunNow">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="12">
+                  <button class="link-btn link-run" type="submit" aria-label="Run again source: Careers at Northwind Analytics: senior .NET, platform and applied AI roles in Warsaw, Gdańsk or fully remote"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M12.75 8.5A4.75 4.75 0 1 1 11.3 4.6" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><path d="M12.5 2.25V5h-2.75" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>Run again</button>
+                </form>
+                <a class="link-btn" href="/sources?edit=12#editor" aria-label="Edit source: Careers at Northwind Analytics: senior .NET, platform and applied AI roles in Warsaw, Gdańsk or fully remote"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="12">
+                  <button class="link-btn link-delete" type="submit" aria-label="Remove source: Careers at Northwind Analytics: senior .NET, platform and applied AI roles in Warsaw, Gdańsk or fully remote"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Remove</button>
+                </form>
+              </div>
+            </li>
+
+            <!-- Another reason with its existing sentence, for contrast -->
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 3.5h11L9.5 8.5V13l-3-1.5v-3z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>No Fluff Jobs</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Enabled</span>
+              </div>
+              <h3 class="source-name">.NET and AI, Warsaw or remote</h3>
+              <p class="filter-none">No filter · the whole board</p>
+              <p class="fetch fetch-failed">
+                <span class="fetch-label"><span class="dot dot-stop" aria-hidden="true"></span>Last fetch failed</span>
+                <time datetime="2026-12-23T11:15:00.0000000Z">23 Dec 2026, 11:15 UTC</time>
+                <span class="fetch-step"><strong>0</strong> offers read</span>
+                <span>Reason <code class="fetch-code">run_now_timeout</code></span>
+                <span class="fetch-note"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 5v3.25l2 1.25" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>The run took longer than the run-now time limit and was stopped. Ask for a new run to try again.</span>
+              </p>
+              <div class="source-actions">
+                <form method="post" action="/sources?handler=RunNow">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="7">
+                  <button class="link-btn link-run" type="submit" aria-label="Run again source: .NET and AI, Warsaw or remote"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M12.75 8.5A4.75 4.75 0 1 1 11.3 4.6" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><path d="M12.5 2.25V5h-2.75" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>Run again</button>
+                </form>
+                <a class="link-btn" href="/sources?edit=7#editor" aria-label="Edit source: .NET and AI, Warsaw or remote"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="7">
+                  <button class="link-btn link-delete" type="submit" aria-label="Remove source: .NET and AI, Warsaw or remote"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Remove</button>
+                </form>
+              </div>
+            </li>
+
+            <!-- Scheduled run: this source's offers were not in the streak, so it keeps its Succeeded result -->
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 4L2.5 8l3 4M10.5 4l3 4-3 4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>justjoin.it</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Enabled</span>
+              </div>
+              <h3 class="source-name">Remote B2B, from 100 PLN/h</h3>
+              <p class="filter-quote">remote only, b2b from 100 pln/h</p>
+              <ul class="chips" aria-label="Confirmed criteria">
+                <li class="chip">Remote only</li>
+                <li class="chip">B2B contract</li>
+                <li class="chip">At least 100 PLN per hour</li>
+              </ul>
+              <p class="fetch fetch-ok">
+                <span class="fetch-label"><span class="dot dot-on" aria-hidden="true"></span>Last fetch</span>
+                <time datetime="2026-12-24T05:03:00.0000000Z">24 Dec 2026, 05:03 UTC</time>
+                <span class="fetch-step">pages scanned: <strong>10</strong></span>
+                <span class="fetch-step"><strong>136</strong> offers read</span>
+                <span class="fetch-step">offers saved: <strong>9</strong></span>
+              </p>
+              <div class="source-actions">
+                <form method="post" action="/sources?handler=RunNow">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="6">
+                  <button class="link-btn link-run" type="submit" aria-label="Run again source: Remote B2B, from 100 PLN/h"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M12.75 8.5A4.75 4.75 0 1 1 11.3 4.6" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><path d="M12.5 2.25V5h-2.75" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>Run again</button>
+                </form>
+                <a class="link-btn" href="/sources?edit=6#editor" aria-label="Edit source: Remote B2B, from 100 PLN/h"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="6">
+                  <button class="link-btn link-delete" type="submit" aria-label="Remove source: Remote B2B, from 100 PLN/h"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Remove</button>
+                </form>
+              </div>
+            </li>
+          </ul>
+        </section>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/><line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/><circle class="blip" cx="24" cy="24" r="2.5"/></svg>
+          <span class="panel-label" id="usage-title">How a source works</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Run again</dt><dd>Reads this one source right away, on its own. The row shows <strong>Running…</strong> until it ends with a count of offers or a reason.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · private, one owner</div>
+  </footer>
+</body>
+</html>

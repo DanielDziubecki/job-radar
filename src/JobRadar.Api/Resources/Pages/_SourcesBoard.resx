@@ -56,4 +56,5 @@
   <data name="CancelRun" xml:space="preserve"><value>Cancel / reset</value></data>
   <data name="CancelRunAria" xml:space="preserve"><value>Cancel or reset source run: {0}</value></data>
   <data name="ReasonRunCancelled" xml:space="preserve"><value>You cancelled this run before it finished. Offers it had already saved are kept. Run it again when you want a full read.</value></data>
+  <data name="ReasonExtractionStopped" xml:space="preserve"><value>Extraction stopped early: too many offers in a row failed the same way. The remaining offers wait for the next run.</value></data>
 </root>

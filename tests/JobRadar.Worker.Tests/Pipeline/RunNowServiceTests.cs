@@ -966,6 +966,116 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
 
     // ---- helpers ----------------------------------------------------------------------------------------------------
 
+    // ---- #424 AC8 / AC9: a run-now whose extraction stopped early ends Failed with extraction_stopped -------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ARunNowWhoseExtractionKeepsAnsweringEmptyStopsAfterTenOffersAndRecordsExtractionStopped()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var board = new FakeBoard(OfferSource.RssKind, _ => Enumerable.Range(1, 30).Select(i => Item($"s{i:D2}")));
+        var extraction = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(""));
+        var time = new PollClock(Start);
+        var a = await AddRequestedAsync(database);
+        using var host = BuildHost(database, time, new CollectingLoggerProvider(), [board], extraction);
+        await host.StartAsync();
+        await time.WaitForPollTimerAsync(1).WaitAsync(WaitLimit);
+
+        time.Advance(RunNowService.PollInterval);
+        await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the request was never cleared");
+        await host.StopAsync();
+
+        var calledOffers = extraction.Calls
+            .Select(c => c.Messages.Last(m => m.Role == ChatRole.User).Text)
+            .Distinct(StringComparer.Ordinal)
+            .Count();
+        Assert.Equal(10, calledOffers);
+        await using (var context = PostgresContainerFixture.NewContext(database))
+        {
+            var raw = await context.RawOffers.Where(r => r.Source == a.ArchiveKey).Select(r => r.Id).ToListAsync();
+            Assert.Equal(30, raw.Count);
+            var extracted = await context.OfferExtractions.CountAsync(e => raw.Contains(e.RawOfferId));
+            Assert.Equal(10, extracted);
+        }
+
+        var row = await FindAsync(database, a.Id);
+        Assert.Equal(OfferSourceFetchStatus.Failed, row.LastStatus);
+        Assert.Equal(DailyPipeline.ExtractionStoppedReason, row.FailureReason);
+        Assert.Equal(30, row.OffersSaved);
+        Assert.Equal(30, row.OffersRead);
+        Assert.Null(row.RunStage);
+        Assert.Null(row.RunRequestedAt);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ASummaryWithAnExtractionStopRecordsExtractionStoppedKeepsTheOffersSavedAndClearsTheRequest()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var time = new PollClock(Start);
+        var a = await AddRequestedAsync(database);
+        var pipeline = new DelegatePipeline(
+            async (_, _) => await SeedIngestedAsync(database, a.ArchiveKey, time.GetUtcNow()),
+            new ExtractionStop("answer_empty", [a.ArchiveKey]));
+        using var host = BuildHost(database, time, new CollectingLoggerProvider(), [], pipeline: pipeline);
+        await host.StartAsync();
+        await time.WaitForPollTimerAsync(1).WaitAsync(WaitLimit);
+
+        time.Advance(RunNowService.PollInterval);
+        await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the request was never cleared");
+        await host.StopAsync();
+
+        var row = await FindAsync(database, a.Id);
+        Assert.Equal(OfferSourceFetchStatus.Failed, row.LastStatus);
+        Assert.Equal(DailyPipeline.ExtractionStoppedReason, row.FailureReason);
+        Assert.Equal((6, 5), (row.OffersRead, row.OffersSaved));
+        Assert.Null(row.RunStage);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ACancelledRunNowWhoseExtractionAlsoStoppedIsRecordedAsRunCancelled()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var time = new FakeTimeProvider(Start);
+        var processing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var a = await AddRequestedAsync(database);
+        var pipeline = new DelegatePipeline(
+            async (_, token) =>
+            {
+                await SeedIngestedAsync(database, a.ArchiveKey, time.GetUtcNow());
+                processing.TrySetResult();
+                try
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                }
+                catch (OperationCanceledException)
+                {
+                    // The extraction stopped and the pipeline returns a summary, after the owner's cancel.
+                }
+            },
+            new ExtractionStop("answer_empty", [a.ArchiveKey]));
+        using var host = BuildHost(database, time, new CollectingLoggerProvider(), [], pipeline: pipeline);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        await processing.Task.WaitAsync(WaitLimit);
+        await using (var context = PostgresContainerFixture.NewContext(database))
+        {
+            Assert.True(await new OfferSourceStore(context).ResetRunAsync(a.Id, CancellationToken.None));
+        }
+
+        time.Advance(RunNowService.CancelCheckInterval);
+        await WaitFor(async () => (await FindAsync(database, a.Id)).FailureReason == RunNowService.RunCancelledReason, "the cancel was never recorded");
+        await WaitFor(() => Task.FromResult(pipeline.Finished == 1), "the pipeline never returned");
+        await host.StopAsync();
+
+        var row = await FindAsync(database, a.Id);
+        Assert.Equal(OfferSourceFetchStatus.Failed, row.LastStatus);
+        Assert.Equal(RunNowService.RunCancelledReason, row.FailureReason);
+    }
+
     private static bool IsFromRunNow(CapturedLogEntry entry) => entry.Category == typeof(RunNowService).FullName;
 
     private static object? State(CapturedLogEntry entry, string key) => entry.State.FirstOrDefault(p => p.Key == key).Value;
@@ -1232,8 +1342,11 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         }
     }
 
-    /// <summary>A pipeline whose numbered calls (from 1) run <c>body</c>; counts the calls that returned a summary.</summary>
-    private sealed class DelegatePipeline(Func<int, CancellationToken, Task> body) : IDailyPipeline
+    /// <summary>
+    /// A pipeline whose numbered calls (from 1) run <c>body</c>; counts the calls that returned a summary, which carries
+    /// <paramref name="extractionStop"/>.
+    /// </summary>
+    private sealed class DelegatePipeline(Func<int, CancellationToken, Task> body, ExtractionStop? extractionStop = null) : IDailyPipeline
     {
         private int _calls;
         private int _finished;
@@ -1247,7 +1360,7 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         {
             await body(Interlocked.Increment(ref _calls), cancellationToken);
             Interlocked.Increment(ref _finished);
-            return new PipelineRunSummary([], 0m, null, null, Delivered: false, OnTime: true, deadline);
+            return new PipelineRunSummary([], 0m, null, null, Delivered: false, OnTime: true, deadline) { ExtractionStop = extractionStop };
         }
     }
 }

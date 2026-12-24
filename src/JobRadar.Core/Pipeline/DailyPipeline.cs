@@ -7,7 +7,9 @@ using JobRadar.Core.Ingestion;
 using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
 using JobRadar.Core.Ranking;
+using JobRadar.Core.Storage;
 using JobRadar.Core.Telemetry;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -164,9 +166,18 @@ public sealed record PipelineRunSummary(
     /// </summary>
     public RankingInputMode? RankingInputMode { get; init; }
 
+    /// <summary>
+    /// The early stop of the run's Extraction stage (<see cref="ExtractionRunSummary.StopFailureCode"/>) with the archive
+    /// keys of the streak's offers; null when extraction was not stopped or did not complete.
+    /// </summary>
+    public ExtractionStop? ExtractionStop { get; init; }
+
     /// <summary>The outcome of <paramref name="stage"/>.</summary>
     public PipelineStageOutcome this[PipelineStage stage] => Stages.Single(s => s.Stage == stage);
 }
+
+/// <summary>An extraction run stopped early: the failure code of the streak and the distinct archive keys of its offers.</summary>
+public sealed record ExtractionStop(string FailureCode, IReadOnlyList<string> SourceKeys);
 
 /// <summary>
 /// Runs the stages inside one <c>pipeline.run</c> span, each in a child span <c>pipeline.&lt;stage&gt;</c> tagged with
@@ -188,7 +199,10 @@ public sealed record PipelineRunSummary(
 /// <see cref="NoProfileReason"/>, logged at Information, and the run is not a failure. Logs and spans carry stage
 /// names, counts, costs, ids, reason codes and exception types, never offer or profile text. A source that failed fails
 /// the Ingestion stage (<see cref="SourceFailedErrorType"/>) after every source was read; a Board source recorded as
-/// <see cref="Storage.OfferSource.BoardUnreadableReason"/> doesn't, so the later stages run without it (#267).
+/// <see cref="Storage.OfferSource.BoardUnreadableReason"/> doesn't, so the later stages run without it (#267). An extraction
+/// stopped early (#424) is reported as <see cref="PipelineRunSummary.ExtractionStop"/>; the stage still succeeds. In a scheduled
+/// run (managed sources, no <see cref="PipelineRunOptions.ManagedSourceKey"/>) each managed source in the streak whose row is
+/// Succeeded at that moment is recorded Failed with <see cref="ExtractionStoppedReason"/>, its offer counts kept.
 /// </summary>
 public sealed partial class DailyPipeline(
     PrivateDataGuard guard,
@@ -200,9 +214,13 @@ public sealed partial class DailyPipeline(
     IDigestComposer composer,
     IDigestSender sender,
     IOptions<DigestDeliveryOptions> delivery,
+    IServiceScopeFactory scopes,
     TimeProvider timeProvider,
     ILogger<DailyPipeline> logger) : IDailyPipeline
 {
+    /// <summary>The failure reason recorded on a managed source whose offers formed the streak that stopped extraction.</summary>
+    public const string ExtractionStoppedReason = "extraction_stopped";
+
     /// <summary>The name of the run's span.</summary>
     public const string RunSpanName = "pipeline.run";
 
@@ -278,6 +296,7 @@ public sealed partial class DailyPipeline(
         IReadOnlyList<long> previewIds = [];
         var previewed = false;
         RankingInputMode? inputMode = null;
+        ExtractionStop? extractionStop = null;
 
         // The run's one snapshot is resolved at its start, before any stage: the cost approval, the CV and the score
         // version are fixed here, so an approval recorded, an expiry or a CV replacement during ingestion, extraction or
@@ -330,6 +349,15 @@ public sealed partial class DailyPipeline(
                 var extracted = options.ManagedSourceKey is { } key
                     ? await extraction.RunAsync(key, cancellationToken).ConfigureAwait(false)
                     : await extraction.RunAsync(cancellationToken).ConfigureAwait(false);
+                if (extracted.StopFailureCode is { } stopCode)
+                {
+                    extractionStop = new ExtractionStop(stopCode, extracted.StopSourceKeys);
+                    if (options.IncludeManagedSources && options.ManagedSourceKey is null)
+                    {
+                        await RecordExtractionStoppedAsync(extracted.StopSourceKeys, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+
                 return options.Batch is not null && extracted.Deferred > 0
                     ? StageResult.Fail(DeferredErrorType, extracted.TotalCostUsd)
                     : StageResult.Ok(extracted.TotalCostUsd);
@@ -499,7 +527,34 @@ public sealed partial class DailyPipeline(
         }
 
         run?.SetTag(OnTimeTag, onTime);
-        return new PipelineRunSummary(outcomes, total, digestId, path, ok && !skipped && !publishedOnly, onTime, deadline) { CostComplete = costComplete, HardFilterRejections = rejections, Fixture = fixture, PreviewOfferIds = previewIds, RankingInputMode = inputMode };
+        return new PipelineRunSummary(outcomes, total, digestId, path, ok && !skipped && !publishedOnly, onTime, deadline) { CostComplete = costComplete, HardFilterRejections = rejections, Fixture = fixture, PreviewOfferIds = previewIds, RankingInputMode = inputMode, ExtractionStop = extractionStop };
+    }
+
+    /// <summary>
+    /// Records Failed/<see cref="ExtractionStoppedReason"/> on each managed source (<c>src-…</c> key) of <paramref name="keys"/>
+    /// whose row is Succeeded now, keeping its offers read and saved; an ingestion failure of this run stays as it is.
+    /// </summary>
+    private async Task RecordExtractionStoppedAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken)
+    {
+        var managed = keys.Where(k => k.StartsWith(OfferSource.ArchiveKeyPrefix, StringComparison.Ordinal)).ToList();
+        if (managed.Count == 0)
+        {
+            return;
+        }
+
+        var scope = scopes.CreateAsyncScope();
+        await using (scope.ConfigureAwait(false))
+        {
+            var store = scope.ServiceProvider.GetRequiredService<OfferSourceStore>();
+            var rows = await store.ListAsync(cancellationToken).ConfigureAwait(false);
+            var at = timeProvider.GetUtcNow().ToUniversalTime();
+            foreach (var row in rows.Where(r => managed.Contains(r.ArchiveKey, StringComparer.Ordinal) && r.LastStatus == OfferSourceFetchStatus.Succeeded))
+            {
+                var result = new OfferSourceFetchResult(at, OfferSourceFetchStatus.Failed, row.OffersRead ?? 0, ExtractionStoppedReason) { OffersSaved = row.OffersSaved };
+                await store.RecordFetchResultAsync(row.ArchiveKey, result, cancellationToken).ConfigureAwait(false);
+                LogExtractionStoppedRecorded(logger, row.Id, ExtractionStoppedReason);
+            }
+        }
     }
 
     /// <summary>Runs one stage in its span, records its outcome and returns whether it succeeded.</summary>
@@ -565,6 +620,9 @@ public sealed partial class DailyPipeline(
 
         public static StageResult Skip(string reason) => new(0m, null, reason);
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Managed source {SourceId} recorded Failed: {Reason}")]
+    private static partial void LogExtractionStoppedRecorded(ILogger logger, long sourceId, string reason);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Pipeline preview selected {OfferCount} offers in {DurationMs} ms; no digest recorded or delivered")]
     private static partial void LogPreviewed(ILogger logger, int offerCount, double durationMs);

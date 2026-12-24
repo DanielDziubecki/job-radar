@@ -20,7 +20,9 @@ namespace JobRadar.Worker.Pipeline;
 /// The request is then cleared for the archive key that was handled, so a request for a source replaced meanwhile stays
 /// for the next poll. Once the lock is taken the pipeline runs for at most <see cref="PipelineOptions.RunNowTimeout"/>
 /// (<c>Pipeline:RunNow:Timeout</c>; the wait for the lock is not limited): when that passes it is cancelled and the
-/// source ends Failed with <see cref="RunNowTimeoutReason"/>; when it throws, Failed with <see cref="RunNowFailedReason"/>.
+/// source ends Failed with <see cref="RunNowTimeoutReason"/>; when it throws, Failed with <see cref="RunNowFailedReason"/>; when
+/// its extraction stopped early (<see cref="PipelineRunSummary.ExtractionStop"/>), Failed with
+/// <see cref="DailyPipeline.ExtractionStoppedReason"/> unless the owner cancelled it.
 /// Worker shutdown keeps the request for the next start. A run-now never records a scheduled run start. A worker with no database connection string has no
 /// requests to read and does not poll. Logs carry ids, reason codes and exception types only.
 /// </summary>
@@ -185,6 +187,13 @@ public sealed partial class RunNowService(
                 return;
             }
 
+            if (summary.ExtractionStop is not null)
+            {
+                // Extraction stopped early on a streak of one failure code: the source's offers left are due for the next run.
+                await RecordExtractionStoppedAsync(request, archiveKey).ConfigureAwait(false);
+                LogExtractionStopped(logger, request.Id, DailyPipeline.ExtractionStoppedReason);
+            }
+
             LogRunFinished(logger, request.Id, durationMs, summary.TotalCostUsd);
         }
         catch (Exception) when (stoppingToken.IsCancellationRequested)
@@ -224,6 +233,25 @@ public sealed partial class RunNowService(
         var saved = (await WithStoreAsync(store => store.FindAsync(request.Id, CancellationToken.None)).ConfigureAwait(false)) is { } row
             && string.Equals(row.ArchiveKey, archiveKey, StringComparison.Ordinal) ? row.OffersSaved : null;
         var result = new OfferSourceFetchResult(timeProvider.GetUtcNow().ToUniversalTime(), OfferSourceFetchStatus.Failed, 0, reason) { OffersSaved = saved };
+        await WithStoreAsync(store => store.RecordFetchResultAsync(archiveKey, result, CancellationToken.None)).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Records Failed/<see cref="DailyPipeline.ExtractionStoppedReason"/>, keeping the offers read and saved that ingestion
+    /// wrote, only on a row with the run's archive key whose last result is still Succeeded (an ingestion failure stays).
+    /// </summary>
+    private async Task RecordExtractionStoppedAsync(OfferSource request, string archiveKey)
+    {
+        var row = await WithStoreAsync(store => store.FindAsync(request.Id, CancellationToken.None)).ConfigureAwait(false);
+        if (row is null || !string.Equals(row.ArchiveKey, archiveKey, StringComparison.Ordinal) || row.LastStatus != OfferSourceFetchStatus.Succeeded)
+        {
+            return;
+        }
+
+        var result = new OfferSourceFetchResult(timeProvider.GetUtcNow().ToUniversalTime(), OfferSourceFetchStatus.Failed, row.OffersRead ?? 0, DailyPipeline.ExtractionStoppedReason)
+        {
+            OffersSaved = row.OffersSaved,
+        };
         await WithStoreAsync(store => store.RecordFetchResultAsync(archiveKey, result, CancellationToken.None)).ConfigureAwait(false);
     }
 
@@ -321,6 +349,9 @@ public sealed partial class RunNowService(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Run-now of source {SourceId} started")]
     private static partial void LogRunStarted(ILogger logger, long sourceId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Run-now of source {SourceId} stopped extracting early: {Reason}")]
+    private static partial void LogExtractionStopped(ILogger logger, long sourceId, string reason);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Run-now of source {SourceId} finished in {DurationMs} ms; cost {CostUsd} USD")]
     private static partial void LogRunFinished(ILogger logger, long sourceId, long durationMs, decimal costUsd);
