@@ -1,0 +1,133 @@
+@model SourcesModel
+@using JobRadar.Api.Sources
+@using JobRadar.Api.Pages.Digests
+@using System.Globalization
+@inject Microsoft.AspNetCore.Mvc.Localization.IViewLocalizer L
+@{
+    var culture = CultureInfo.CurrentCulture;
+    string Count(int n) => n.ToString("N0", culture);
+    string Plural(string name, int n) => name + "_" + DigestCountFormat.Category(n, culture);
+    // The one mapping of a status to its class suffix and resource key.
+    static (string Css, string Key) Shown(BoardBatchStatus status) => status switch
+    {
+        BoardBatchStatus.Pending => ("waiting", "StatusWaiting"),
+        BoardBatchStatus.SettingUp => ("working", "StatusWorking"),
+        BoardBatchStatus.Added => ("added", "StatusAdded"),
+        BoardBatchStatus.Duplicate => ("duplicate", "StatusDuplicate"),
+        BoardBatchStatus.Invalid => ("invalid", "StatusInvalid"),
+        _ => ("failed", "StatusFailed"),
+    };
+    // The host when the line is an absolute address with one, otherwise the trimmed line cut to 60 characters.
+    static (string Text, bool Raw) Host(string address) =>
+        Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.Host.Length > 0 ? (uri.Host, false)
+        : (address.Length > 60 ? address[..60] : address, true);
+    var batch = Model.Batch;
+    var id = Model.BatchId ?? string.Empty;
+}
+@if (batch is null)
+{
+  <section class="batch batch-gone" id="batch-status" aria-labelledby="batch-gone-title" data-batch-finished="true">
+    <div class="panel" role="status">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 3"/><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <div>
+        <strong id="batch-gone-title">@L["Gone"]</strong>
+        <p class="batch-gone-text">@L["GoneText"]</p>
+      </div>
+    </div>
+  </section>
+}
+else
+{
+  var total = batch.Addresses.Count;
+  var done = batch.Addresses.Count(a => a.Status is not (BoardBatchStatus.Pending or BoardBatchStatus.SettingUp));
+  var added = batch.Addresses.Count(a => a.Status == BoardBatchStatus.Added);
+  var duplicate = batch.Addresses.Count(a => a.Status == BoardBatchStatus.Duplicate);
+  var invalid = batch.Addresses.Count(a => a.Status == BoardBatchStatus.Invalid);
+  var failed = batch.Addresses.Count(a => a.Status == BoardBatchStatus.SetupFailed);
+  string TotalClass(int n, string? when) => n == 0 ? "t-zero" : when ?? string.Empty;
+  @* Razor writes a data- attribute even when its value is null, so a finished batch's section is written without one. *@
+  var marker = batch.Finished ? "class=\"batch batch-done\" data-batch-finished=\"true\""
+      : $"class=\"batch batch-running\" data-batch-url=\"/sources?handler=BatchStatus&amp;batch={System.Net.WebUtility.HtmlEncode(Uri.EscapeDataString(id))}\" data-batch-finished=\"false\"";
+  @Html.Raw($"<section {marker} id=\"batch-status\" aria-labelledby=\"batch-title\">")
+    <div class="panel">
+      <div class="batch-head">
+        <h2 class="batch-title" id="batch-title">@L[Plural(batch.Finished ? "TitleDone" : "TitleRunning", total), Count(total)]</h2>
+        @if (batch.Finished)
+        {
+          <span class="batch-state" role="status"><span class="dot dot-on" aria-hidden="true"></span>@L["Finished"]</span>
+        }
+        else
+        {
+          <span class="batch-state" role="status"><span class="sweep" aria-hidden="true"></span>@L["Progress", Count(done), Count(total)]</span>
+        }
+      </div>
+
+      <ol class="batch-strip" aria-hidden="true">
+        @foreach (var address in batch.Addresses)
+        {
+          <li class="is-@(Shown(address.Status).Css)"></li>
+        }
+      </ol>
+      <dl class="batch-totals">
+        <div class="@TotalClass(added, "t-added")"><dt>@L["TotalAdded"]</dt><dd>@Count(added)</dd></div>
+        <div class="@TotalClass(duplicate, null)"><dt>@L["TotalDuplicate"]</dt><dd>@Count(duplicate)</dd></div>
+        <div class="@TotalClass(invalid, "t-stop")"><dt>@L["TotalInvalid"]</dt><dd>@Count(invalid)</dd></div>
+        <div class="@TotalClass(failed, "t-stop")"><dt>@L["TotalFailed"]</dt><dd>@Count(failed)</dd></div>
+      </dl>
+
+      <ol class="batch-rows">
+        @for (var i = 0; i < batch.Addresses.Count; i++)
+        {
+          var address = batch.Addresses[i];
+          var (css, key) = Shown(address.Status);
+          var (host, raw) = Host(address.Address);
+          <li class="batch-row batch-row-@css">
+            <span class="batch-n">@((i + 1).ToString("00", CultureInfo.InvariantCulture))</span>
+            <span class="batch-host@(raw ? " batch-host-raw" : null)">@host</span>
+            <span class="status status-@css">@switch (address.Status)
+              {
+                case BoardBatchStatus.SettingUp:
+                  <span class="sweep" aria-hidden="true"></span>
+                  break;
+                case BoardBatchStatus.Pending:
+                  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 5.25V8l1.75 1.25" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  break;
+                case BoardBatchStatus.Added:
+                  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 8.25l2.5 2.5L12 5.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  break;
+                case BoardBatchStatus.Duplicate:
+                  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="5.5" y="5.5" width="7" height="7" rx="1" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M3.5 10.5v-7h7" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  break;
+                case BoardBatchStatus.Invalid:
+                  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.25 5.25l5.5 5.5M10.75 5.25l-5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                  break;
+                default:
+                  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 5v3.5M8 10.75v.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                  break;
+              }@L[key]</span>
+            @if (address.Status == BoardBatchStatus.Invalid)
+            {
+              <p class="batch-note">@L[address.Code == BoardBatchParser.AddressTooLong ? "InvalidTooLong" : "InvalidNotHttp"]</p>
+            }
+            else if (address.Status == BoardBatchStatus.SetupFailed)
+            {
+              <p class="batch-note">@Model.RefusalMessage(address.Code)</p>
+            }
+          </li>
+        }
+      </ol>
+
+      <div class="batch-foot">
+        @if (batch.Finished)
+        {
+          <p>@L[added > 0 ? "FootDoneAdded" : "FootDone"]</p>
+        }
+        else
+        {
+          <p>@L["FootRunning"]</p>
+          <a class="btn btn-quiet" href="/sources?batch=@(id)#batch-status"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13 8a5 5 0 1 1-1.5-3.55M13 2.5v2.5h-2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>@L["Refresh"]</a>
+        }
+      </div>
+    </div>
+  @Html.Raw("</section>")
+}

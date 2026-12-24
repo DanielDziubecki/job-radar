@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sources · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="sources.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, home">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Main">
+        <a href="/digests/latest">Latest</a>
+        <a href="/digests">Archive</a>
+        <a href="/profile">Profile</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Material</a>
+        <a href="/sources" aria-current="page">Sources</a>
+        <a href="/ask">Ask</a>
+      </nav>
+      <div class="session">
+        <span class="who" title="Signed in as">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Sign out</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div class="sources-page">
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Sources · 1 of 1 enabled</p>
+        <h1>Where the radar looks each morning.</h1>
+        <p class="lead">Pick a job board and say in a sentence what you want. The radar reads it back as criteria before anything is saved.</p>
+
+        <!-- /sources?batch=old : unknown or expired. No data-batch-url, no refresh link, so polling stops. The page is 200. -->
+        <section class="batch batch-gone" id="batch-status" aria-labelledby="batch-gone-title" data-batch-finished="true">
+          <div class="panel" role="status">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 3"/><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <div>
+              <strong id="batch-gone-title">This batch is no longer available.</strong>
+              <p class="batch-gone-text">A batch's summary is kept for 30 minutes, and not across a restart. Boards it added are in your sources below.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="board" aria-labelledby="board-title">
+          <h2 class="board-head" id="board-title">Your sources · <strong>1</strong></h2>
+          <ul class="source-list">
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M2.5 8h11M8 2.5c1.75 1.6 1.75 9.4 0 11M8 2.5c-1.75 1.6-1.75 9.4 0 11" fill="none" stroke="currentColor" stroke-width="1.25"/></svg>Job board</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Enabled</span>
+              </div>
+              <h3 class="source-name">careers.northwind.example.test</h3>
+              <p class="filter-none">No filter: the whole board is read.</p>
+              <p class="fetch fetch-ok">
+                <span class="fetch-label"><span class="dot dot-on" aria-hidden="true"></span>Last fetch</span>
+                <time datetime="2026-12-23T05:04:00Z">23 Dec 2026, 05:04 UTC</time>
+                <span><strong>9</strong> offers read</span>
+              </p>
+              <div class="source-actions">
+                <form method="post" action="/sources?handler=RunNow"><input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo"><input type="hidden" name="Id" value="21"><button class="link-btn link-run" type="submit" aria-label="Run source again: careers.northwind.example.test"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M12.75 8.5A4.75 4.75 0 1 1 11.3 4.6" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><path d="M12.5 2.25V5h-2.75" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>Run again</button></form>
+                <a class="link-btn" href="/sources?edit=21#editor" aria-label="Edit source: careers.northwind.example.test"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+                <form method="post" action="/sources?handler=Delete"><input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo"><input type="hidden" name="Id" value="21"><button class="link-btn link-delete" type="submit" aria-label="Remove source: careers.northwind.example.test"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Remove</button></form>
+              </div>
+            </li>
+          </ul>
+        </section>
+
+        <!-- The single-board editor and the 'Add several boards' form follow here, as on sources-batch.html. -->
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/><line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/><circle class="blip" cx="24" cy="24" r="2.5"/></svg>
+          <span class="panel-label" id="usage-title">How a source works</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Several boards</dt><dd>Paste up to 20 addresses and pick one filter for all of them. A board that is already a source is <strong>skipped</strong>, never added twice.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · private, single owner</div>
+  </footer>
+</body>
+</html>

@@ -9,14 +9,15 @@
     var boardStopped = Model.BoardRefusal is not null || Model.SetupExpired;
     var empty = Model.Sources.Count == 0 && !rejected && !failed && !checkedFilter && !boardStopped;
     var editing = Model.Editing is not null;
-    ViewData["Title"] = L[rejected ? "TitleRejected" : failed ? "TitleFailed" : checkedFilter ? "TitleChecked" : editing ? "TitleEditing" : "Title"].Value;
-    var eyebrow = rejected ? L["EyebrowRejected"] : failed ? L["EyebrowFailed"] : editing ? L["EyebrowEditing"] : empty ? L["EyebrowEmpty"]
+    var batchRejected = Model.BatchRejected;
+    ViewData["Title"] = L[batchRejected ? "TitleBatchRejected" : rejected ? "TitleRejected" : failed ? "TitleFailed" : checkedFilter ? "TitleChecked" : editing ? "TitleEditing" : "Title"].Value;
+    var eyebrow = batchRejected ? L["EyebrowBatchRejected"] : rejected ? L["EyebrowRejected"] : failed ? L["EyebrowFailed"] : editing ? L["EyebrowEditing"] : empty ? L["EyebrowEmpty"]
         : L["EyebrowEnabled", Model.Sources.Count(s => s.Enabled).ToString("N0", System.Globalization.CultureInfo.CurrentCulture), Model.Sources.Count.ToString("N0", System.Globalization.CultureInfo.CurrentCulture)];
     ViewData["Nav"] = DigestNav.Sources;
     var editorFirst = rejected || failed || checkedFilter || boardStopped;
 }
 <div class="sources-page">
-  <p class="eyebrow"><span class="dot @(rejected || failed ? "dot-stop" : empty ? null : "dot-on")" aria-hidden="true"></span>@L["SourcesLabel"] · @eyebrow</p>
+  <p class="eyebrow"><span class="dot @(rejected || failed || batchRejected ? "dot-stop" : empty ? null : "dot-on")" aria-hidden="true"></span>@L["SourcesLabel"] · @eyebrow</p>
   @if (empty)
   {
     <h1>@L["HeadlineEmpty"]</h1>
@@ -86,15 +87,27 @@
       <p>@L["NoticeFailed"]</p>
     </div>
   }
-  @if (editorFirst)
+  @if (Model.BatchId is not null)
+  {
+    <partial name="_SourcesBatchStatus" model="Model" />
+  }
+  @if (batchRejected)
+  {
+    <partial name="_SourcesBatch" model="Model" />
+    <partial name="_SourcesBoard" model="Model" />
+    <partial name="_SourceEditor" model="Model" />
+  }
+  else if (editorFirst)
   {
     <partial name="_SourceEditor" model="Model" />
     <partial name="_SourcesBoard" model="Model" />
+    <partial name="_SourcesBatch" model="Model" />
   }
   else
   {
     <partial name="_SourcesBoard" model="Model" />
     <partial name="_SourceEditor" model="Model" />
+    <partial name="_SourcesBatch" model="Model" />
   }
 </div>
 <aside class="usage" aria-labelledby="usage-title">
@@ -106,9 +119,12 @@
     <div><dt>@L["UsageWebsiteTerm"]</dt><dd>@L["UsageWebsite"]</dd></div>
     <div><dt>@L["UsageFilterTerm"]</dt><dd>@L["UsageFilter"]</dd></div>
     <div><dt>@L["UsageAllowanceTerm"]</dt><dd>@L["UsageAllowance"]</dd></div>
+    <div><dt>@L["UsageBatchTerm"]</dt><dd>@L["UsageBatch"]</dd></div>
     <div><dt>@L["UsageRunNowTerm"]</dt><dd>@L["UsageRunNow"]</dd></div>
     <div><dt>@L["UsageRssTerm"]</dt><dd>@L["UsageRss"]</dd></div>
   </dl>
 </aside>
 @* While a run is pending the script refreshes only the list (?handler=Board), so the form keeps what is typed. *@
 <script>@Html.Raw(JobRadar.Api.Scripts.Scripts.SourcesBoard)</script>
+@* Until the batch is finished the script refreshes only its summary panel (?handler=BatchStatus). *@
+<script>@Html.Raw(JobRadar.Api.Scripts.Scripts.SourcesBatch)</script>
