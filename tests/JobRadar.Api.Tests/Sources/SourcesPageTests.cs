@@ -547,7 +547,10 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
             using var runNow = await browser.PostFormAsync("/sources?handler=RunNow", idField);
             using var cancelRun = await browser.PostFormAsync("/sources?handler=CancelRun", idField);
             using var board = await browser.GetAsync("/sources?handler=Board");
-            foreach (var response in new[] { get, edit, check, save, toggle, remove, runNow, cancelRun, board })
+            using var batch = await browser.PostFormAsync("/sources?handler=Batch", [new("BatchAddresses", "https://fictional.example.test/jobs"), new("FilterChoice", "none")]);
+            using var batchStatus = await browser.GetAsync("/sources?handler=BatchStatus&batch=x");
+            using var batchPage = await browser.GetAsync("/sources?batch=x");
+            foreach (var response in new[] { get, edit, check, save, toggle, remove, runNow, cancelRun, board, batch, batchStatus, batchPage })
             {
                 Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
                 Assert.Equal("/signin?ReturnUrl=%2Fsources", response.Headers.Location?.OriginalString);
@@ -600,11 +603,20 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         using var delete = await browser.PostFormAsync("/sources?handler=Delete", idFields);
         using var runNow = await browser.PostFormAsync("/sources?handler=RunNow", idFields);
         using var cancelRun = await browser.PostFormAsync("/sources?handler=CancelRun", idFields);
+        List<KeyValuePair<string, string>> batchFields = [new("BatchAddresses", "https://fictional.example.test/jobs"), new("FilterChoice", "none"), new("BatchEnabled", "true")];
+        if (sendInvalidToken)
+        {
+            batchFields.Add(new("__RequestVerificationToken", invalid));
+        }
 
-        foreach (var response in new[] { save, check, toggle, delete, runNow, cancelRun })
+        using var batch = await browser.PostFormAsync("/sources?handler=Batch", batchFields);
+
+        foreach (var response in new[] { save, check, toggle, delete, runNow, cancelRun, batch })
         {
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         }
+
+        Assert.Null(batch.Headers.Location);
 
         var after = Assert.Single(await RowsAsync(db));
         Assert.Equal((before.Id, before.DisplayName, before.Enabled, before.UpdatedAt), (after.Id, after.DisplayName, after.Enabled, after.UpdatedAt));
@@ -636,8 +648,10 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         using var delete = await browser.PostFormAsync("/sources?handler=Delete", idFields);
         using var runNow = await browser.PostFormAsync("/sources?handler=RunNow", idFields);
         using var cancelRun = await browser.PostFormAsync("/sources?handler=CancelRun", idFields);
+        using var batch = await browser.PostFormAsync("/sources?handler=Batch", [new("__RequestVerificationToken", token), new("BatchAddresses", "https://fictional.example.test/jobs"), new("FilterChoice", "none")]);
+        using var batchStatus = await browser.GetAsync("/sources?handler=BatchStatus&batch=x");
 
-        foreach (var response in new[] { list, board, check, save, toggle, delete, runNow, cancelRun })
+        foreach (var response in new[] { list, board, check, save, toggle, delete, runNow, cancelRun, batch, batchStatus })
         {
             Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
         }

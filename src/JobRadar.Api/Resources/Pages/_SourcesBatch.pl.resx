@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Title" xml:space="preserve"><value>Dodaj kilka portali</value></data>
+  <data name="UpTo" xml:space="preserve"><value>Do {0} naraz</value></data>
+  <data name="NothingStarted" xml:space="preserve"><value>Nic nie uruchomiono</value></data>
+  <data name="Intro" xml:space="preserve"><value>Wklej adresy portali z ofertami, po jednym w wierszu. Każdy portal jest ustawiany osobno i zapisywany jako osobne źródło, gdy się uda; tutaj zobaczysz, jak poszło z każdym.</value></data>
+  <data name="AddressesLabel" xml:space="preserve"><value>Adresy portali</value></data>
+  <data name="AddressesHint" xml:space="preserve"><value>Jeden adres w wierszu. Puste wiersze są pomijane.</value></data>
+  <data name="AtMost" xml:space="preserve"><value>Najwyżej</value></data>
+  <data name="FilterChoice" xml:space="preserve"><value>Filtr dla wszystkich</value></data>
+  <data name="SavedFilters" xml:space="preserve"><value>Zapisane filtry · {0}</value></data>
+  <data name="UsedBy" xml:space="preserve"><value>Używa go</value></data>
+  <data name="NotUsed" xml:space="preserve"><value>Nie używa go żadne źródło</value></data>
+  <data name="FilterCriteria" xml:space="preserve"><value>Kryteria tego filtra</value></data>
+  <data name="NoFilterChoice" xml:space="preserve"><value>Bez filtra</value></data>
+  <data name="NoFilterHint" xml:space="preserve"><value>Czytaj cały portal.</value></data>
+  <data name="Enabled" xml:space="preserve"><value>Włączone</value></data>
+  <data name="EnabledHint" xml:space="preserve"><value>Codzienny przebieg czyta tylko włączone źródła.</value></data>
+  <data name="Foot" xml:space="preserve"><value>Każdy portal jest ustawiany i zapisywany osobno</value></data>
+  <data name="Submit" xml:space="preserve"><value>Ustaw te portale</value></data>
+</root>

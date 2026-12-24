@@ -2,6 +2,7 @@ using System.Net;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -44,10 +45,14 @@ public sealed class BoardFieldsTelemetryCanaryTests
         using (var host = BuildHost(langfuse, otlp, handler))
         {
             await host.StartAsync();
-            var step = host.Services.GetRequiredService<BoardFieldsStep>();
+            // The DI step's clients, with a synthetic board kind that has search fields (no product kind has any since #366).
+            var step = new BoardFieldsStep(host.Services.GetRequiredKeyedService<IChatClient>(LlmSteps.SourceFilter), host.Services.GetRequiredService<IPromptProvider>())
+            {
+                FieldLookup = _ => ["categories", "workplaceType"],
+            };
 
-            var succeeded = await step.AddAsync(confirmed, JustJoinItOfferSource.KindName, CancellationToken.None);
-            var failed = await step.AddAsync(confirmed, JustJoinItOfferSource.KindName, CancellationToken.None);
+            var succeeded = await step.AddAsync(confirmed, "SyntheticBoard", CancellationToken.None);
+            var failed = await step.AddAsync(confirmed, "SyntheticBoard", CancellationToken.None);
 
             // Positive proof first: both calls were sent with the canary, and both outcomes came back.
             Assert.True(succeeded.Succeeded);

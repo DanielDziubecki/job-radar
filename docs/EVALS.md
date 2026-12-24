@@ -95,7 +95,8 @@ judging step uses. Like `eval-market` it is never run by CI.
 One JSON object per line in `job-radar-evals/criteria-judge/*.jsonl`:
 
 - `id`: unique, non-blank; never printed.
-- `board`: `JustJoinIt` or `NoFluffJobs`.
+- `board`: `JustJoinIt` or `NoFluffJobs`, legacy boards without search fields (their adapters are gone, #366): the
+  filter is parsed with no board fields offered. Any other board is refused.
 - `filter`: the owner's sentence, Polish or English.
 - `payload`: the offer text at its real length, synthetic or from a source whose terms allow copying it.
 - `expected`: a non-empty list of `{"kind", "verdict"}`. `kind` is a criterion kind (`Contract`, `WorkMode`,
