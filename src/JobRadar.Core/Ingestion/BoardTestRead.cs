@@ -272,7 +272,7 @@ public sealed class BoardTestRead
             {
                 optionRead = await ReadAsync(settings, WithOptions(plan, [option], PageCap), cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception exception) when (exception is SourceFetchFailedException or InvalidDataException)
+            catch (Exception exception) when (exception is SourceFetchFailedException or InvalidDataException or System.Xml.XmlException)
             {
                 dropped.Add(new DroppedSearchOption(option, UndeterminedReason));
                 continue;

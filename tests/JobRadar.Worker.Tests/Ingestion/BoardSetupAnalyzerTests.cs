@@ -503,6 +503,97 @@ public sealed class BoardSetupAnalyzerTests
         AssertRefused(result, BoardSetupRefusals.SetupFailed);
     }
 
+    // ---- #450: every refusal carries a fixed internal detail next to its public code -------------------
+
+    public static TheoryData<string, string> ThrowingCalls => new()
+    {
+        { nameof(LlmNotConfiguredException), BoardSetupRefusalDetails.ModelNotConfigured },
+        { nameof(LlmRequestFailedException), BoardSetupRefusalDetails.CallFailed },
+        { nameof(LlmInputTooLargeException), BoardSetupRefusalDetails.InputTooLarge },
+    };
+
+    [Theory]
+    [MemberData(nameof(ThrowingCalls))]
+    public async Task AModelCallThatThrowsGivesSetupFailedWithTheDetailOfItsCause(string exception, string detail)
+    {
+        var fetcher = new FakeFetcher().Page(Address, "<html>Offers</html>");
+        Exception thrown = exception switch
+        {
+            nameof(LlmNotConfiguredException) => new LlmNotConfiguredException("Llm:Steps:BoardSetup:Model", "is missing"),
+            nameof(LlmRequestFailedException) => new LlmRequestFailedException(500, "http"),
+            _ => new LlmInputTooLargeException(LlmSteps.BoardSetup, "MaxInputTokens"),
+        };
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Throw(thrown));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        AssertRefused(result, BoardSetupRefusals.SetupFailed);
+        Assert.Equal(detail, result.RefusalDetail);
+    }
+
+    [Fact]
+    public async Task AnswersRejectedUntilNoCorrectionIsLeftGiveSetupFailedWithAnswerInvalid()
+    {
+        var fetcher = new FakeFetcher().Page(Address, "<html>Offers</html>");
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("not json at all"));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        AssertRefused(result, BoardSetupRefusals.SetupFailed);
+        Assert.Equal(BoardSetupRefusalDetails.AnswerInvalid, result.RefusalDetail);
+        Assert.DoesNotContain(result.RefusalDetail, ThrowingCalls.Select(row => (string)row[1]));
+    }
+
+    [Fact]
+    public async Task AFeedPlanWhosePageIsNeverWellFormedXmlEndsWithPlanMatchedNothingAndCorrectionsExhausted()
+    {
+        var fetcher = new FakeFetcher().Page(Address, "<rss><channel><item>");
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(FeedPlan));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        AssertRefused(result, BoardSetupRefusals.PlanMatchedNothing);
+        Assert.Equal(BoardSetupRefusalDetails.CorrectionsExhausted, result.RefusalDetail);
+        Assert.Equal(1 + BoardSetupAnalyzer.MaxCorrections, client.Calls.Count);
+        Assert.Contains(new BoardPlanDiagnostic(BoardPlanDiagnostics.FeedUnreadable).Sentence(), UserText(client.Calls[1]), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task APlanThatMatchesNothingWithNoPageLeftForItsDryReadGivesPlanMatchedNothingWithPageCap()
+    {
+        var fetcher = new FakeFetcher { Fallback = _ => "<html><body>nothing here</body></html>" }
+            .Page(Address, "<html><body><a href=\"/p0\">more</a></body></html>");
+        var calls = 0;
+        // Address and robots.txt take two pages; seven openings leave the one page the first dry read needs.
+        var client = new ScriptedChatClient().Respond(_ =>
+        {
+            var call = calls++;
+            return ScriptedAnswer.Reply(call < BoardSetupAnalyzer.MaxPages - 3
+                ? OpenPage(new Uri($"https://{Host}/p{call}"), "listing")
+                : HtmlPlan.Replace("/offers?p={page}", $"/x{call}?p={{page}}", StringComparison.Ordinal));
+        });
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        AssertRefused(result, BoardSetupRefusals.PlanMatchedNothing);
+        Assert.Equal(BoardSetupRefusalDetails.PageCap, result.RefusalDetail);
+        Assert.Equal(BoardSetupAnalyzer.MaxPages, fetcher.Requests.Count);
+    }
+
+    [Fact]
+    public async Task OpeningPagesUntilThePageCapGivesNoListingFoundWithPageCap()
+    {
+        var fetcher = new FakeFetcher { Fallback = u => $"<html><body><a href=\"{u.AbsolutePath}/next\">more</a></body></html>" }
+            .Page(Address, "<html><body><a href=\"/p0\">more</a></body></html>");
+        var calls = 0;
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(OpenPage(new Uri($"https://{Host}/p{calls++}"), "listing")));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        AssertRefused(result, BoardSetupRefusals.NoListingFound);
+        Assert.Equal(BoardSetupRefusalDetails.PageCap, result.RefusalDetail);
+    }
+
     // ---- AC11: robots.txt warnings -----------------------------------------------------------------------
 
     [Theory]
@@ -833,6 +924,7 @@ public sealed class BoardSetupAnalyzerTests
         var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, budget, CancellationToken.None);
 
         AssertRefused(result, BoardSetupRefusals.PlanMatchedNothing);
+        Assert.Equal(BoardSetupRefusalDetails.CorrectionsExhausted, result.RefusalDetail);
         Assert.Equal(1 + BoardSetupAnalyzer.MaxCorrections, client.Calls.Count);
         Assert.True(client.Calls.Count <= budget.MaxCalls);
         Assert.True(fetcher.Requests.Count <= BoardSetupAnalyzer.MaxPages, $"{fetcher.Requests.Count} fetches");

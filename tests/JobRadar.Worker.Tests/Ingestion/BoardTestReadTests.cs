@@ -492,6 +492,25 @@ public sealed partial class BoardTestReadTests
     }
 
     /// <summary>A board whose listing has <paramref name="ids"/> snippet-only offers and whose <c>/o/{id}</c> pages answer <paramref name="page"/>.</summary>
+    [Fact]
+    public async Task AnOptionWhoseReadReturnsAFeedThatIsNotWellFormedXmlIsDroppedAsUndeterminedAndTheReadGoesOn()
+    {
+        await using var board = new LoopbackHttpServer(request => ServedResponse.Ok(QueryValue(request.Target, "skill") is not null
+            ? "<rss><channel><item>"
+            : "<rss><channel>" + string.Concat(Offers.Select(o =>
+                $"<item><guid>{o.Key}</guid><link>http://{BoardHost}/o/{o.Key}</link><title>Offer {o.Key}</title><description>{o.Value}</description></item>"))
+                + "</channel></rss>"));
+        var resolver = new StrictHostResolver().Map(BoardHost, BoardAddress);
+        var testRead = TestRead(new FakeJudge(), resolver, Extraction());
+        var plan = new ReadPlan(
+            ReadMethod.Feed, BoardHost, $"http://{BoardHost}:{board.Port}/feed", new ReadPaging(1, 1, 1), null, [Option("skill", "c1")], null);
+        var settings = new OfferSourceSettings("board", "Board", "JobRadarTest/1.0", 60_000, TimeSpan.FromDays(1), null);
+
+        var result = await testRead.RunAsync(settings, plan, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        AssertDropped(result, "skill", "c1", BoardTestRead.UndeterminedReason);
+    }
+
     private static LoopbackHttpServer DetailBoard(int ids, Func<string, ServedResponse> page) => new(request =>
         request.Path.StartsWith("/o/", StringComparison.Ordinal)
             ? page(request.Path)
