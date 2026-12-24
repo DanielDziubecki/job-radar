@@ -174,17 +174,20 @@ public sealed partial class SourcesPageTests
     }
 
     [Theory]
-    [InlineData("sign_in_required", "This board shows its offers only after a sign-in.")]
-    [InlineData("blocked", "The board refused the radar's requests.")]
-    [InlineData("no_offers", "The radar found no job offers on this board.")]
-    [InlineData("setup_failed", "The radar couldn't work out how to read this board.")]
-    [InlineData("test_read_failed", "The test read of this board failed.")]
-    [InlineData("some_new_code", "The radar couldn't set up this board.")]
-    public async Task ARefusedBoardShowsThePlainMessageOfItsCodeSavesNothingAndLogsNoAddressOrFilter(string code, string message)
+    [InlineData("no_listing_found", 7, 0, "The radar opened pages of this board looking for its job list and found none (pages opened: 7). Nothing was saved.")]
+    [InlineData("plan_matched_nothing", 6, 3, "The radar found what looked like this board's job list, but none of its reading attempts read any offers (pages opened: 6, reading attempts: 3). Nothing was saved.")]
+    [InlineData("no_offers", 4, 1, "The radar found this board's job list, but the test read showed no offers on it (pages opened: 4). Nothing was saved.")]
+    [InlineData("blocked", 1, 0, "The board refused the radar's requests (pages opened: 1). Nothing was saved.")]
+    [InlineData("sign_in_required", 2, 0, "This board shows its offers only after a sign-in (pages opened: 2). The radar reads only public boards, so nothing was saved.")]
+    [InlineData("setup_cost_limit", 9, 2, "Setting up this board reached its cost limit before it finished (pages opened: 9, reading attempts: 2). Nothing was saved.")]
+    [InlineData("setup_failed", 3, 0, "The radar couldn't work out how to read this board (pages opened: 3). Nothing was saved; try again in a moment.")]
+    [InlineData("test_read_failed", 5, 1, "The test read of this board failed (pages opened: 5). Nothing was saved; try again in a moment.")]
+    [InlineData("some_new_code", 0, 0, "The radar couldn't set up this board. Nothing was saved.")]
+    public async Task ARefusedBoardShowsThePlainMessageOfItsCodeSavesNothingAndLogsNoAddressOrFilter(string code, int pages, int plans, string message)
     {
         var db = await EnglishDatabaseAsync();
         var logs = new CollectingLoggerProvider();
-        var setup = new FakeBoardSetup { Answer = (_, _) => BoardSetupOutcome.Refuse(code) };
+        var setup = new FakeBoardSetup { Answer = (_, _) => BoardSetupOutcome.Refuse(code) with { PagesOpened = pages, PlansTried = plans } };
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, logs: logs, model: FilterModel(), boardSetup: setup);
         var browser = await SignInAsync(factory, google);
@@ -194,8 +197,13 @@ public sealed partial class SourcesPageTests
 
         Assert.Equal(HttpStatusCode.OK, check.StatusCode);
         var form = WebUtility.HtmlDecode(EditorForm(await check.Content.ReadAsStringAsync()));
-        Assert.Contains(message, form, StringComparison.Ordinal);
+        var sentence = Assert.Single(RefusalText().Matches(form)).Groups["text"].Value;
+        Assert.Equal(message, sentence);
+        Assert.DoesNotContain("/", sentence, StringComparison.Ordinal);
+        Assert.DoesNotContain("example.test", sentence, StringComparison.Ordinal);
         Assert.Contains($"<code>{code}</code>", form, StringComparison.Ordinal);
+        Assert.DoesNotContain("list of offers", form, StringComparison.Ordinal);
+        Assert.DoesNotContain("Check the address points", form, StringComparison.Ordinal);
         Assert.DoesNotContain("name=\"PendingSetup\"", form, StringComparison.Ordinal);
         Assert.DoesNotContain("class=\"preview\"", form, StringComparison.Ordinal);
         Assert.DoesNotContain("Confirm and save", form, StringComparison.Ordinal);
@@ -208,6 +216,67 @@ public sealed partial class SourcesPageTests
         Assert.DoesNotContain(logs.Entries, e => e.Message.Contains("board.example.test", StringComparison.Ordinal)
             || e.Message.Contains(BoardFilter, StringComparison.Ordinal));
     }
+
+    [Theory]
+    [InlineData("en")]
+    [InlineData("pl")]
+    public async Task EachRefusalCodeShowsItsOwnSentenceInTheCurrentLanguage(string language)
+    {
+        string[] codes = ["no_listing_found", "plan_matched_nothing", "no_offers", "blocked", "sign_in_required", "setup_cost_limit", "setup_failed", "test_read_failed"];
+        var db = language == "pl" ? await PolishDatabaseAsync() : await EnglishDatabaseAsync();
+        var code = codes[0];
+        var setup = new FakeBoardSetup { Answer = (_, _) => BoardSetupOutcome.Refuse(code) with { PagesOpened = 4, PlansTried = 2 } };
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: FilterModel(), boardSetup: setup);
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+        var sentences = new List<string>();
+
+        foreach (var each in codes.Append("some_new_code"))
+        {
+            code = each;
+            using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional board", BoardAddress, BoardFilter));
+            var form = WebUtility.HtmlDecode(EditorForm(await check.Content.ReadAsStringAsync()));
+            sentences.Add(Assert.Single(RefusalText().Matches(form)).Groups["text"].Value);
+        }
+
+        var unknown = language == "pl" ? "Radar nie mógł ustawić tego portalu" : "The radar couldn't set up this board";
+        var pagesLabel = language == "pl" ? "otwarte strony: 4" : "pages opened: 4";
+        Assert.Equal(codes.Length, sentences.Take(codes.Length).Distinct(StringComparer.Ordinal).Count());
+        Assert.All(sentences.Take(codes.Length), s => Assert.Contains(pagesLabel, s, StringComparison.Ordinal));
+        Assert.All(sentences.Take(codes.Length), s => Assert.DoesNotContain(unknown, s, StringComparison.Ordinal));
+        Assert.StartsWith(unknown, sentences[^1], StringComparison.Ordinal);
+        Assert.Contains(language == "pl" ? "próby odczytu: 2" : "reading attempts: 2", sentences[1], StringComparison.Ordinal);
+        if (language == "pl")
+        {
+            Assert.DoesNotContain(sentences, s => s.Contains("The radar", StringComparison.Ordinal) || s.Contains("pages opened", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public async Task ABlockedBoardReadsAsTheBoardRefusingTheRadarWithNoWorkaround()
+    {
+        var db = await EnglishDatabaseAsync();
+        var setup = new FakeBoardSetup { Answer = (_, _) => BoardSetupOutcome.Refuse(BoardSetupRefusals.Blocked) with { PagesOpened = 1 } };
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: FilterModel(), boardSetup: setup);
+        var browser = await SignInAsync(factory, google);
+        var token = await EditorTokenAsync(browser, "/sources");
+
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional board", BoardAddress, BoardFilter));
+
+        var sentence = Assert.Single(RefusalText().Matches(WebUtility.HtmlDecode(EditorForm(await check.Content.ReadAsStringAsync())))).Groups["text"].Value;
+        Assert.Equal("The board refused the radar's requests (pages opened: 1). Nothing was saved.", sentence);
+        foreach (var workaround in new[] { "try", "again", "another", "other", "network", "proxy", "VPN", "address" })
+        {
+            Assert.DoesNotContain(workaround, sentence, StringComparison.OrdinalIgnoreCase);
+        }
+
+        Assert.Empty(await RowsAsync(db));
+    }
+
+    [GeneratedRegex("<p class=\"refusal-text\">(?<text>[^<]*)</p>")]
+    private static partial Regex RefusalText();
 
     [Fact]
     public async Task ABoardPreviewShowsPayContractAndRequirementsMarksOnTheCheckedSamplesOnly()

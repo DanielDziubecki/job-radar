@@ -111,7 +111,7 @@ else
             }
             else if (address.Status == BoardBatchStatus.SetupFailed)
             {
-              <p class="batch-note">@Model.RefusalMessage(address.Code)</p>
+              <p class="batch-note">@Model.RefusalMessage(address.Code, address.PagesOpened, address.PlansTried)</p>
             }
           </li>
         }

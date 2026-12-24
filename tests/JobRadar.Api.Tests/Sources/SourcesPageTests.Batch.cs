@@ -259,23 +259,56 @@ public sealed partial class SourcesPageTests
         Assert.DoesNotContain("Refresh status", finished, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task AFailedSetupShowsThePlainMessageForItsRefusalCode()
+    [Theory]
+    [InlineData("en", new[]
     {
-        var db = await EnglishDatabaseAsync();
-        var setup = new FakeBoardSetup { Answer = (_, _) => BoardSetupOutcome.Refuse(BoardSetupRefusals.NoOffers) };
+        "The radar opened pages of this board looking for its job list and found none (pages opened: 5). Nothing was saved.",
+        "The radar found what looked like this board's job list, but none of its reading attempts read any offers (pages opened: 4, reading attempts: 2). Nothing was saved.",
+        "The board refused the radar's requests (pages opened: 1). Nothing was saved.",
+    })]
+    [InlineData("pl", new[]
+    {
+        "Radar otwierał strony tego portalu w poszukiwaniu listy ofert i jej nie znalazł (otwarte strony: 5). Nic nie zostało zapisane.",
+        "Radar znalazł coś, co wyglądało na listę ofert portalu, ale żadna próba odczytu nie dała ofert (otwarte strony: 4, próby odczytu: 2). Nic nie zostało zapisane.",
+        "Portal odrzucił zapytania radaru (otwarte strony: 1). Nic nie zostało zapisane.",
+    })]
+    public async Task EachFailedRowShowsTheSentenceOfItsOwnCodeWithItsOwnCounts(string language, string[] expected)
+    {
+        var db = language == "pl" ? await PolishDatabaseAsync() : await EnglishDatabaseAsync();
+        var setup = new FakeBoardSetup
+        {
+            Answer = (address, _) => address.Host switch
+            {
+                "tailspin.example.test" => BoardSetupOutcome.Refuse(BoardSetupRefusals.NoListingFound) with { PagesOpened = 5 },
+                "fabrikam.example.test" => BoardSetupOutcome.Refuse(BoardSetupRefusals.PlanMatchedNothing) with { PagesOpened = 4, PlansTried = 2 },
+                _ => BoardSetupOutcome.Refuse(BoardSetupRefusals.Blocked) with { PagesOpened = 1 },
+            },
+        };
         await using var google = new FakeGoogle();
         await using var factory = CreateFactory(db, google, boardSetup: setup);
         var browser = await SignInAsync(factory, google);
         var token = await BatchTokenAsync(browser);
+        const string addresses = "https://tailspin.example.test/jobs\nhttps://fabrikam.example.test/careers/list\nhttps://wingtip.example.test/oferty";
 
-        using var post = await browser.PostFormAsync("/sources?handler=Batch", BatchFields(token, NewBatchAddress, "none"));
-        var panel = await FinishedPanelAsync(browser, BatchId(post));
+        using var post = await browser.PostFormAsync("/sources?handler=Batch", BatchFields(token, addresses, "none"));
+        var panel = WebUtility.HtmlDecode(await FinishedPanelAsync(browser, BatchId(post)));
 
-        Assert.Equal([("careers.northwind.example.test", "failed")], BatchRows().Matches(panel).Select(m => (m.Groups["host"].Value, m.Groups["status"].Value)));
-        Assert.Contains("The radar found no job offers on this board.", WebUtility.HtmlDecode(panel), StringComparison.Ordinal);
+        Assert.Equal(
+            [("tailspin.example.test", "failed"), ("fabrikam.example.test", "failed"), ("wingtip.example.test", "failed")],
+            BatchRows().Matches(panel).Select(m => (m.Groups["host"].Value, m.Groups["status"].Value)));
+        var notes = BatchNotes().Matches(panel).Select(m => m.Groups["note"].Value).ToList();
+        Assert.Equal(expected, notes);
+        Assert.All(notes, n => Assert.DoesNotContain("/", n, StringComparison.Ordinal));
+        foreach (var workaround in new[] { "try", "spróbuj", "other", "inn", "network", "sieć", "address", "adres" })
+        {
+            Assert.DoesNotContain(workaround, notes[2], StringComparison.OrdinalIgnoreCase);
+        }
+
         Assert.Empty(await RowsAsync(db));
     }
+
+    [GeneratedRegex("<p class=\"batch-note\">(?<note>[^<]*)</p>")]
+    private static partial Regex BatchNotes();
 
     [Fact]
     public async Task AnUnknownBatchShowsNoLongerAvailableWithoutPollingAndKeepsTheListAndBothForms()
