@@ -109,6 +109,16 @@ internal sealed class OpenRouterConnection(LlmOptions options, ILlmApiKeyProvide
         {
             activity.SetTag("gen_ai.usage.cost", cost);
         }
+
+        if (call.FinishReason is { } finishReason)
+        {
+            activity.SetTag("gen_ai.response.finish_reasons", new[] { finishReason });
+        }
+
+        if (call.ReasoningTokens is { } reasoning)
+        {
+            activity.SetTag("gen_ai.usage.reasoning_tokens", reasoning);
+        }
     }
 
     /// <summary>
@@ -191,6 +201,17 @@ internal sealed class OpenRouterChatClient(OpenRouterConnection connection, stri
             {
                 response.AdditionalProperties ??= [];
                 response.AdditionalProperties[LlmUsage.CostKey] = cost;
+            }
+
+            if (response.FinishReason is null && call.FinishReason is { Length: > 0 } finishReason)
+            {
+                response.FinishReason = new ChatFinishReason(finishReason);
+            }
+
+            if (call.ReasoningTokens is { } reasoning)
+            {
+                response.AdditionalProperties ??= [];
+                response.AdditionalProperties[LlmUsage.ReasoningTokensKey] = reasoning;
             }
 
             return response;

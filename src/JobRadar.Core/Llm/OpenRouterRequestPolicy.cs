@@ -33,6 +33,12 @@ internal sealed class LlmCallContext(string model, bool profileData, bool includ
 
     public double? Cost { get; set; }
 
+    /// <summary>The <c>choices[0].finish_reason</c> code of a chat response (for example <c>length</c>), or null.</summary>
+    public string? FinishReason { get; set; }
+
+    /// <summary>The <c>usage.completion_tokens_details.reasoning_tokens</c> of a chat response, or null.</summary>
+    public long? ReasoningTokens { get; set; }
+
     public static LlmCallContext? Current => CurrentCall.Value;
 
     /// <summary>Makes <paramref name="context"/> the current call until the returned scope is disposed.</summary>
@@ -54,7 +60,7 @@ internal sealed class LlmCallContext(string model, bool profileData, bool includ
 /// <c>model</c> to the configured one, sets or removes the <c>provider</c> privacy policy, asks for usage on
 /// chat calls, sets a chat call's <c>max_tokens</c> to its effective output cap and refuses (with
 /// <see cref="LlmInputTooLargeException"/>, before sending) a chat body larger in UTF-8 bytes than the step's
-/// input limit, reads usage and cost from a successful response, and turns any non-2xx answer (including a
+/// input limit, reads usage, cost, the finish reason and the reasoning tokens from a successful response, and turns any non-2xx answer (including a
 /// redirect, which is never followed) into an <see cref="LlmRequestFailedException"/> that names the status
 /// and never the body. A request outside a JobRadar call is refused.
 /// </summary>
@@ -131,9 +137,23 @@ internal sealed class OpenRouterRequestPolicy : PipelinePolicy
         try
         {
             using var document = JsonDocument.Parse(response.Content);
-            if (document.RootElement.ValueKind != JsonValueKind.Object
-                || !document.RootElement.TryGetProperty("usage", out var usage)
-                || usage.ValueKind != JsonValueKind.Object)
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+
+            if (root.TryGetProperty("choices", out var choices)
+                && choices.ValueKind == JsonValueKind.Array
+                && choices.GetArrayLength() > 0
+                && choices[0].ValueKind == JsonValueKind.Object
+                && choices[0].TryGetProperty("finish_reason", out var finish)
+                && finish.ValueKind == JsonValueKind.String)
+            {
+                call.FinishReason = finish.GetString();
+            }
+
+            if (!root.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
             {
                 return;
             }
@@ -141,6 +161,10 @@ internal sealed class OpenRouterRequestPolicy : PipelinePolicy
             call.InputTokens = Number(usage, "prompt_tokens") is { } input ? (long)input : null;
             call.OutputTokens = Number(usage, "completion_tokens") is { } output ? (long)output : null;
             call.Cost = Number(usage, "cost");
+            if (usage.TryGetProperty("completion_tokens_details", out var details) && details.ValueKind == JsonValueKind.Object)
+            {
+                call.ReasoningTokens = Number(details, "reasoning_tokens") is { } reasoning ? (long)reasoning : null;
+            }
         }
         catch (JsonException)
         {

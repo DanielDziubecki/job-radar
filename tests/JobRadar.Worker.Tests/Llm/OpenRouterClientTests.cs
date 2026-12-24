@@ -452,6 +452,58 @@ public sealed class OpenRouterClientTests
         Assert.Null(span.Activity.GetTagItem("gen_ai.usage.cost"));
     }
 
+    // ---- #421: finish reason and reasoning tokens ------------------------------------------------------
+
+    private const string TruncatedUsage =
+        """{"prompt_tokens":120,"completion_tokens":2048,"total_tokens":2168,"cost":0.0021,"completion_tokens_details":{"reasoning_tokens":2048}}""";
+
+    [Fact]
+    public async Task AChatAnswerCutOffByLengthTagsItsSpanWithTheFinishReasonAndTheReasoningTokens()
+    {
+        await using var host = await LlmHost.StartAsync();
+        host.Handler.Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.ChatJson(string.Empty, TruncatedUsage, "length"));
+
+        await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello");
+
+        var span = Assert.Single(host.JobRadarSpans());
+        Assert.Equal(["length"], Assert.IsType<string[]>(span.Activity.GetTagItem("gen_ai.response.finish_reasons")));
+        Assert.Equal(2048L, span.Activity.GetTagItem("gen_ai.usage.reasoning_tokens"));
+        Assert.Equal(120L, span.Activity.GetTagItem("gen_ai.usage.input_tokens"));
+        Assert.Equal(2048L, span.Activity.GetTagItem("gen_ai.usage.output_tokens"));
+        Assert.Equal(0.0021, span.Activity.GetTagItem("gen_ai.usage.cost"));
+    }
+
+    [Fact]
+    public async Task AChatAnswerCutOffByLengthReturnsTheFinishReasonAndTheReasoningTokensOnTheResponse()
+    {
+        await using var host = await LlmHost.StartAsync();
+        host.Handler.Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.ChatJson(string.Empty, TruncatedUsage, "length"));
+
+        var response = await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello");
+
+        Assert.Equal(ChatFinishReason.Length, response.FinishReason);
+        Assert.NotNull(response.AdditionalProperties);
+        Assert.Equal(2048L, response.AdditionalProperties[LlmUsage.ReasoningTokensKey]);
+        Assert.Equal(0.0021, response.AdditionalProperties[LlmUsage.CostKey]);
+    }
+
+    [Theory]
+    [InlineData("""{"prompt_tokens":120,"completion_tokens":30,"total_tokens":150,"cost":0.00042}""")]
+    [InlineData(null)]
+    public async Task AChatAnswerThatStoppedWithoutReasoningDetailsTagsStopAndHasNoReasoningTokens(string? usage)
+    {
+        await using var host = await LlmHost.StartAsync();
+        host.Handler.Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.ChatJson("plain answer", usage, "stop"));
+
+        var response = await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello");
+
+        Assert.Equal("plain answer", response.Text);
+        Assert.False(response.AdditionalProperties?.ContainsKey(LlmUsage.ReasoningTokensKey) ?? false);
+        var span = Assert.Single(host.JobRadarSpans());
+        Assert.Equal(["stop"], Assert.IsType<string[]>(span.Activity.GetTagItem("gen_ai.response.finish_reasons")));
+        Assert.Null(span.Activity.GetTagItem("gen_ai.usage.reasoning_tokens"));
+    }
+
     [Theory]
     [InlineData("""{"prompt_tokens":12,"total_tokens":12}""")]
     [InlineData(null)]

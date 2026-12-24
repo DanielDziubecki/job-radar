@@ -9,4 +9,11 @@ public static class LlmUsage
     /// response reported no cost.
     /// </summary>
     public const string CostKey = "jobradar.cost_usd";
+
+    /// <summary>
+    /// The key in <c>ChatResponse.AdditionalProperties</c> under which the reasoning tokens OpenRouter reported for the
+    /// call (<c>usage.completion_tokens_details.reasoning_tokens</c>) are stored, as a <see cref="long"/>. Absent when the
+    /// response reported none.
+    /// </summary>
+    public const string ReasoningTokensKey = "jobradar.reasoning_tokens";
 }
