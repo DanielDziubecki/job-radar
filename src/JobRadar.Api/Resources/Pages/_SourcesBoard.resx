@@ -53,4 +53,7 @@
   <data name="NoProgressSince" xml:space="preserve"><value>No progress since</value></data>
   <data name="PagesScanned" xml:space="preserve"><value>pages scanned: &lt;strong&gt;{0}&lt;/strong&gt;</value></data>
   <data name="OffersSaved" xml:space="preserve"><value>offers saved: &lt;strong&gt;{0}&lt;/strong&gt;</value></data>
+  <data name="CancelRun" xml:space="preserve"><value>Cancel / reset</value></data>
+  <data name="CancelRunAria" xml:space="preserve"><value>Cancel or reset source run: {0}</value></data>
+  <data name="ReasonRunCancelled" xml:space="preserve"><value>You cancelled this run before it finished. Offers it had already saved are kept. Run it again when you want a full read.</value></data>
 </root>

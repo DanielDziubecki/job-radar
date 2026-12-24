@@ -24,7 +24,8 @@ internal static partial class EvalCriteriaJudgeCommand
 
     private const string LoggerCategory = "JobRadar.Worker.Evals." + nameof(EvalCriteriaJudgeCommand);
 
-    private static readonly string[] Boards = [JustJoinItOfferSource.KindName, NoFluffJobsOfferSource.KindName];
+    // The boards a dataset line may name: the legacy kinds the dataset was written for, now without search fields (#366).
+    private static readonly string[] Boards = [OfferSource.JustJoinItKind, OfferSource.NoFluffJobsKind];
 
     /// <summary>The parsed invocation; an invalid one carries its refusal code and nothing else is read.</summary>
     internal sealed record Arguments(bool Valid, string RefusalReason, EvalCriteriaJudge Gate, IReadOnlyList<JudgeCase> Cases);

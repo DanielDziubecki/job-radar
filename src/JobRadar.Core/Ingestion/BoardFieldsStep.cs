@@ -101,6 +101,9 @@ public sealed class BoardFieldsStep(IChatClient client, IPromptProvider prompts)
     /// <summary>The embedded prompt, from <c>Ingestion/Prompts/board-fields.md</c>.</summary>
     public static string SystemPrompt { get; } = LoadPrompt();
 
+    /// <summary>The board fields offered per kind; <see cref="SourceFilterParser.FieldsOf"/> unless a test sets it.</summary>
+    internal Func<string, IReadOnlyList<string>> FieldLookup { get; init; } = SourceFilterParser.FieldsOf;
+
     /// <summary>Adds the fields of a board of <paramref name="boardKind"/> (a <c>KindName</c>) to <paramref name="confirmed"/>.</summary>
     public async Task<BoardFieldsResult> AddAsync(SourceCriteria confirmed, string boardKind, CancellationToken cancellationToken)
     {
@@ -121,7 +124,7 @@ public sealed class BoardFieldsStep(IChatClient client, IPromptProvider prompts)
             return Fallback(confirmed, BoardFieldsFallbacks.NoCriteria);
         }
 
-        var fields = SourceFilterParser.FieldsOf(boardKind);
+        var fields = FieldLookup(boardKind);
         if (fields.Count == 0)
         {
             return Fallback(confirmed, BoardFieldsFallbacks.NoBoardFields);

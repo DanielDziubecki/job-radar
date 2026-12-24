@@ -2,13 +2,12 @@
 
 The worker pulls raw offers from every **enabled** source and stores them in `raw_offers`
 (see `docs/DATABASE.md`). `Fixture` reads synthetic offers from a directory, `Rss` reads one public RSS 2.0 or Atom
-feed, `NoFluffJobs` searches the No Fluff Jobs board, and `JustJoinIt` reads public job offers from the justjoin.it
-search API.
+feed, and `Board` reads a job board added by its address from its saved read plan.
 
-> **Retired (#365):** managed `JustJoinIt` and `NoFluffJobs` rows on `/sources` are legacy rows. They stay stored with
-> their archived offers, but the scheduled run never reads them, a **Run now** on one is cleared without a fetch (its
-> last result stays), and a new sentence on `/filters` skips them. The justjoin.it and No Fluff Jobs sections below
-> describe the adapters until they are deleted.
+> **Legacy (#365, #366):** the justjoin.it and No Fluff Jobs adapters are gone. Managed `JustJoinIt` and `NoFluffJobs`
+> rows on `/sources` are legacy rows: they stay stored with their archived offers and are listed (and removable) on
+> `/sources` and `/filters`, but the scheduled run never reads them, a **Run now** on one is cleared without a fetch
+> (its last result stays), and a new sentence on `/filters` skips them.
 
 Live sources are **managed in the app** at `/sources` (owner only). The `Ingestion:Sources:<name>` settings are for
 synthetic `Fixture` setup only. The M0 source-selection gate is superseded (docs/PRODUCT_PLAN.md, D2): nothing waits
@@ -29,7 +28,7 @@ permitted. Being publicly reachable without a login is not permission. Do not en
 
 Adding or enabling a source is not a blanket approval of a board: check again when its terms change.
 
-Besides justjoin.it, No Fluff Jobs and RSS / Atom feeds, milestone M1 adds the **board** kind: any job board added by
+Milestone M1 makes the **board** kind the only way to add a source: any job board added by
 its address (see "Adding a job board by its address" below). For a board the same duty applies: check the board's
 terms and robots.txt for automated reading and storing **before** confirming it. The test read's robots.txt warning
 is a reminder, not a check of the terms.
@@ -68,19 +67,15 @@ criteria and no board fields, and the page says that its offers are judged after
 or another website replaces the copy (a fresh board-fields call, a new archive key, 'Never fetched'); **No filter**
 clears it. A rename or toggle with the same filter and website keeps the copy and the key and makes no call.
 
-**Board search and criteria:** the justjoin.it and No Fluff Jobs adapters always call their fixed search endpoint;
-they don't read the filter sentence itself. A managed board source's confirmed criteria narrow that search only where
-the board's own field covers a criterion fully: the adapter sends a criterion only when it is marked 'covers fully'
-for one of the fields on that adapter's list (see the access notes below). Every other criterion (a contract type,
-a salary floor, a descriptive wish, a partial cover or another board's field) stays out of the request and is
-judged after fetching. Without such criteria the source reads the board's unfiltered listing (up to 20 pages).
-The adapters trust the board with the values they send: offers of a managed source are not checked again on the
-client. The post-deploy checklist below confirms the field names on staging.
+**Board search and criteria:** no kind has a list of board search fields any more (`SourceFilterParser.FieldsOf` is
+empty for every kind since the justjoin.it and No Fluff Jobs adapters were deleted, #366). A Board source narrows its
+listing only with the search options its saved read plan carries; every criterion is otherwise judged after fetching.
 
 For one filter used on several boards (milestone M1), `BoardFieldsStep` works out a board's fields for the confirmed
 criteria with one call on the same `source-filter` step (prompt `board-fields`): it sends only the criteria and the
-board's field names and copies each valid answer onto the criterion with that id, so the criteria never change. On a
-failed call, a bad answer or a board with no field list it returns the criteria with no board fields and a fixed
+board's field names and copies each valid answer onto the criterion with that id, so the criteria never change. Since
+no kind has a field list now, it always returns `no_board_fields` without a call. On a failed call, a bad answer or a
+board with no field list it returns the criteria with no board fields and a fixed
 code on its `board-fields` span; those offers are judged after fetching.
 
 **justjoin.it**, **No Fluff Jobs** and **RSS / Atom** sources can no longer be added (#364). Their older rows stay
@@ -180,21 +175,9 @@ that day's pipeline (extraction through digest) does not run. A Board source tha
 
 ## Post-deploy checklist (staging)
 
-Run this after the daily worker and `/sources` are deployed to staging. The justjoin.it and No Fluff Jobs checks
-apply only to their older rows, since `/sources` no longer adds them (#364). Run one check per board.
+Run this after the daily worker and `/sources` are deployed to staging. Run one check per board.
 No live board calls happen in CI or the factory sandbox. Use a **newly added** source for each check, so its archive
 key holds only offers from this run.
-
-### justjoin.it
-
-1. Confirm that the board's current terms and robots.txt permit automated reading and storage (see "The owner's responsibility").
-2. Use an existing justjoin.it row in `/sources` (one can no longer be added there).
-3. Wait for the next scheduled run (`Pipeline:RunAt`) and make sure the scheduler is not paused.
-4. Reload `/sources`. **Pass** only if the row shows **Last fetch** with a time after step 2 and **offers read > 0**.
-5. Inspect what was archived, read-only (a `psql` session as in docs/runbooks/railway.md, "The connection"):
-   `SELECT archive_key FROM offer_sources WHERE display_name = '<name>';` then
-   `SELECT external_id, fetched_at, payload FROM raw_offers WHERE source = '<archive_key>' ORDER BY id LIMIT 20;`
-   **Pass** only if every inspected offer matches the filter (for example its `category` is the one you set).
 
 ### Job boards added by address
 
@@ -218,7 +201,8 @@ and a fake model (`UnseenBoardsEndToEndTests`).
 5. **Confirm and save** with **Enabled** on. The row shows **Never fetched**.
 6. Wait for the next scheduled run (`Pipeline:RunAt`, scheduler not paused), then reload `/sources`. **Pass** only if
    the row shows a **Last fetch** after step 5 and **offers read > 0**.
-7. Inspect the archive read-only, as in the justjoin.it check: the source's `archive_key`, then
+7. Inspect the archive read-only (a `psql` session as in docs/runbooks/railway.md, "The connection"):
+   `SELECT archive_key FROM offer_sources WHERE display_name = '<name>';`, then
    `SELECT external_id, not_fully_read_since, payload FROM raw_offers WHERE source = '<archive_key>' ORDER BY id LIMIT 20;`
    **Pass** only if every inspected offer matches the filter's applied criteria, and for a board with offer pages
    the payloads carry the offer page's full text with `not_fully_read_since` empty (up to
@@ -251,21 +235,6 @@ text of the title and content matches (`null` when absent) and the item's raw ou
 `entry N` (1-based across pages) and the RSS codes: `missing_id_and_link` (no link match or an empty `href`),
 `invalid_offer_url` (not http(s), or a host off the board's host) or `duplicate_id` (the first is kept).
 
-## No Fluff Jobs
-
-1. Confirm that the board's current terms and robots.txt permit automated reading and storage.
-2. Use an existing No Fluff Jobs row in `/sources` (one can no longer be added there).
-3. Wait for the next scheduled run, as above.
-4. Reload `/sources`. **Pass** only if the row shows a fresh **Last fetch** with **offers read > 0**.
-5. Inspect the archived offers under the new source's `archive_key`, as above. **Pass** only if they match the
-   filter (for example the posting's technology).
-
-**Fails the check:** **Never fetched** or a fetch time from before the source was added, **Last fetch failed**,
-**0 offers read**, or archived offers that don't match the filter. Neither the count nor the digest proves that the
-filter worked: only the archived offers do. Only full-cover criteria reach the board's search (see "Board search and
-criteria" above), so check step 5 against those; for a source with a remote-only full-cover criterion, every archived
-offer must be remote, or the board ignored the field name.
-
 ## Code
 
 | Where | What |
@@ -276,8 +245,6 @@ offer must be remote, or the board ignored the field name.
 | `src/JobRadar.Core/Ingestion/RssOfferSource.cs` | The `Rss` source (RSS 2.0 and Atom) |
 | `src/JobRadar.Core/Ingestion/GenericBoardOfferSource.cs` | Reads a board from its saved `ReadPlan` (`ReadPlan.cs`): JSON API, feed or HTML listing |
 | `src/JobRadar.Core/Ingestion/HtmlSelectors.cs` | Sandboxed HTML parsing with CSS selectors (AngleSharp; no loader, no scripting), for listings and offer pages |
-| `src/JobRadar.Core/Ingestion/NoFluffJobsOfferSource.cs` | The `NoFluffJobs` board adapter |
-| `src/JobRadar.Core/Ingestion/JustJoinItOfferSource.cs` | The `JustJoinIt` source |
 | `src/JobRadar.Core/Ingestion/IngestionJob.cs` | One run over every enabled source, with a per-source summary |
 
 The job is the first stage of the daily pipeline (`src/JobRadar.Core/Pipeline/DailyPipeline.cs`), which the
@@ -287,26 +254,22 @@ at worker startup.
 ## Settings (`Ingestion` section)
 
 Per-source settings (`Ingestion:Sources:<name>`) are reserved for **synthetic `Fixture`** setup: staging rehearsals
-and tests. The validator still accepts the kinds `Rss`, `NoFluffJobs` and `JustJoinIt` there, and their rows are
-described below as adapter inputs, but configuration is not a supported way to set up a live source: use `/sources`.
+and tests. The validator also accepts the kind `Rss` there, but configuration is not a supported way to set up a live
+source: use `/sources`.
 
 | Setting | Unit / format | Default | Rule |
 | --- | --- | --- | --- |
 | `Ingestion:UserAgent` | text | none | Required, non-empty. Every source gets it; use an identifiable value with a contact URL. |
 | `Ingestion:Sources:<name>:Enabled` | `true` / `false` | `false` | Disabled sources are skipped. |
-| `Ingestion:Sources:<name>:Kind` | text | none | Required when enabled; `Fixture`, `Rss`, `NoFluffJobs` or `JustJoinIt` for the worker, and only `Fixture` for `run-pipeline`, which never reads live or managed sources. Any other kind is rejected, even on a disabled source and even when a factory for it is registered; a disabled source may omit `Kind`. |
+| `Ingestion:Sources:<name>:Kind` | text | none | Required when enabled; `Fixture` or `Rss` for the worker (the legacy `JustJoinIt` and `NoFluffJobs` are rejected), and only `Fixture` for `run-pipeline`, which never reads live or managed sources. Any other kind is rejected, even on a disabled source and even when a factory for it is registered; a disabled source may omit `Kind`. |
 | `Ingestion:Sources:<name>:RateLimit` | requests per minute | `10` | Must be greater than 0. Passed to the source, not enforced by the worker. |
 | `Ingestion:Sources:<name>:Cadence` | time span | `1.00:00:00` | Must be greater than 0. Passed to the source, not enforced by the worker. |
 | `Ingestion:Sources:<name>:Directory` | path | none | Required for an enabled `Fixture` source. |
 | `Ingestion:Sources:<name>:Address` | text | none | Optional. Passed to the source verbatim (e.g. a feed URL); the source's reader interprets it. |
 | `Ingestion:Sources:<name>:Filter` | text | none | Optional. Passed to the source verbatim; the source's reader interprets it. |
 | `Ingestion:Sources:<name>:Url` | absolute http(s) URL | none | Required for an enabled `Rss` source: the feed it reads. |
-| `Ingestion:Sources:<name>:Technology` | board slug | none | Optional No Fluff Jobs technology filter, e.g. `net`. |
-| `Ingestion:Sources:<name>:City` | board slug | none | Optional No Fluff Jobs city filter, e.g. `warszawa`. |
-| `Ingestion:Sources:<name>:Technologies` | comma-separated category slugs | none | Optional for `JustJoinIt`, for example `net,python`. |
-| `Ingestion:Sources:<name>:Cities` | comma-separated city names | none | Optional for `JustJoinIt`, for example `Warszawa,Łódź`. |
 | `Ingestion:OfferPages:MaxPerRun` | offer pages per run | `100` | 0 to 1000. The most offer pages one run opens over all Board sources with a detail part; 0 opens none (every new offer is stored not fully read). |
-| `Ingestion:Fetch:MaxResponseBytes` | bytes | `33554432` (32 MiB) | Positive. The largest body one fetched response may have; a larger one fails with `response_too_large`. If No Fluff Jobs or justjoin.it pages fail that way on staging, raise it there (`Ingestion__Fetch__MaxResponseBytes`). |
+| `Ingestion:Fetch:MaxResponseBytes` | bytes | `33554432` (32 MiB) | Positive. The largest body one fetched response may have; a larger one fails with `response_too_large`. If a board's pages fail that way on staging, raise it there (`Ingestion__Fetch__MaxResponseBytes`). |
 
 `<name>` is stored as `raw_offers.source`, so an enabled source's name may be at most 100 characters. No source
 name, enabled or not, may start with `src-` (in any case): that prefix is reserved for the generated archive keys of
@@ -399,65 +362,6 @@ An entry is skipped and counted **failed**, with a warning naming only its 1-bas
 reason code, when it has neither id nor link (`missing_id_and_link`), it has no offer link or the link does not
 resolve to an absolute http(s) URL (`invalid_offer_url`), or it repeats an external id already read in the run
 (`duplicate_id`; the first entry wins). An id never substitutes for the offer link. The other entries are still stored.
-
-## No Fluff Jobs
-
-Access notes. `NoFluffJobs` uses the shared public-only fetcher for `GET https://nofluffjobs.com/api/posting`, the assumed public,
-login-free search endpoint. Live confirmation of the access method and wire contract is the post-deploy checklist
-above; tests use only synthetic responses. The owner must still confirm that the board's terms permit automated
-reading and storage before enabling it. `/sources` no longer adds it (#364); older rows are listed and removable. The shipped `nofluffjobs`
-configuration entry is disabled and names no kind (so `run-pipeline`, which accepts only `Fixture`, still starts); it
-is not a supported live setup. The adapter needs no `Directory`, `Url` or private-data guard opt-in.
-
-Supported filter format: a technology slug and/or a city slug, from the `Technology` and `City` adapter settings of a
-configured source, plus a managed source's full-cover criteria for the terms on `NoFluffJobsOfferSource.SearchFields`:
-`technology` (the posting's technology slug) and `city` (a location slug; `city=remote` keeps fully remote postings).
-Each is a full cover because the board matches the posting's own field. The request sends a single URL-encoded `criteria` value containing `technology=<value>` and/or `city=<value>`,
-separated by one space (configured terms first, then criteria terms in criteria order), for example `criteria=technology%3Dnet%20city%3Dwarszawa`. Filter values
-are not normalized; if neither is set, the parameter is omitted.
-
-Requests use 1-based `page`, with a maximum of 20 pages per run. Each response must be a JSON object with a
-`postings` array and integer `totalCount`. The adapter stops when a page is empty or the collected offer count
-reaches `totalCount`. A fetch failure or invalid response document fails the source; an empty first page does not.
-
-Each posting's string or numeric `id` is the external ID. IDs longer than 200 characters become `nfj-` followed by
-the lowercase SHA-256 hex of the ID's UTF-8 bytes, keeping the archive key stable. The payload retains the posting's
-fields. An absolute HTTP(S) `url` is kept verbatim; a relative slug is placed under `https://nofluffjobs.com/pl/job/`
-so extraction can copy the full absolute offer URL exactly. Malformed or repeated entries are skipped individually,
-identified by their 1-based ordinal across the run and a fixed reason code: `not_an_object`, `missing_id`,
-`missing_url` (including unusable URLs), or `duplicate_id` (first valid occurrence wins). Valid neighbors still ingest.
-
-## JustJoinIt
-
-Access notes. The adapter uses the public, login-free JSON search API: `GET https://justjoin.it/api/offers/search`
-through the shared fetcher, with no `Directory` setting and no private-data guard. The live response
-contract is checked on staging (the post-deploy checklist above); adapter tests use only synthetic responses. The
-owner must still confirm that the board's terms permit automated reading and storage before enabling it. `/sources`
-no longer adds it (#364); older rows are listed and removable.
-
-Supported filter format: category slugs and/or city names, from the `Technologies` and `Cities` adapter settings of
-a configured source, plus a managed source's full-cover criteria for the fields on `JustJoinItOfferSource.SearchFields`:
-`categories` (the offer's category slug), `cities` (the offer's city name) and `workplaceType` (`remote`, `hybrid` or
-`office`). Each is a full cover because the offer carries exactly one value of that field and the board matches it.
-Criteria parameters follow the configured ones in that field order, values joined by commas and URL-escaped, for
-example `&cities=Warszawa&workplaceType=remote`. Only the configured `Technologies`/`Cities` are matched again on the
-client.
-
-- `Technologies` sends category slugs as `categories=net,python`; `Cities` sends board city names as
-  `cities=Warszawa` (multiple names also use commas). Whitespace around each value is trimmed, empty
-  values are ignored, and each value is URL-escaped. Unset filters are omitted from the request.
-  The adapter also matches returned `category` and `city` values case-insensitively: any value within a
-  filter matches, and when both filters are set, both must match. Non-matches are not failures.
-- Requests start at `page=1` with `pageSize=100`. The response has an offer array in `data` and paging
-  integers in `meta` (`page`, `pageSize`, `totalPages`). The adapter requests pages in order up to
-  `meta.totalPages`, stopping on an empty `data` array or after 20 pages, whichever comes first.
-  A fetch failure or invalid page envelope fails the source; already processed entries are counted.
-- The slug is the stable external id. The raw payload keeps the returned offer fields and sets `url`
-  to `https://justjoin.it/offers/{slug}`, escaping the slug as a path segment.
-- Malformed entries report only their 1-based run ordinal (`entry-2`, for example) and a fixed
-  reason: `not_an_object`, `invalid_slug` (missing, empty, undecodable or unusable as a stored id or
-  path segment), `invalid_entry` (other undecodable fields), or `duplicate_slug` (the first yielded
-  offer wins). Valid neighbors are still processed.
 
 ## The daily pipeline
 
