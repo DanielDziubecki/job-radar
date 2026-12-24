@@ -101,12 +101,18 @@ public sealed class BoardSetupServiceTests
         {"title":"Offer","company":null,"seniority":null,"contractTypes":[],"salaryRanges":[],"workMode":null,"locations":[],"requiredSkills":[],"niceToHaveSkills":[],"postedDate":null,"url":"http://board.jobs.test/o/o1"}
         """;
 
-    /// <summary>Answers every page of the board with the same synthetic page; robots.txt is 404.</summary>
+    /// <summary>
+    /// Answers the board's pages with the same synthetic page and the API (the setup's dry read) with one offer;
+    /// robots.txt is 404.
+    /// </summary>
     private sealed class PageFetcher(string page) : IPublicSourceFetcher
     {
-        public Task<string> FetchAsync(Uri uri, CancellationToken cancellationToken) => uri.AbsolutePath == "/robots.txt"
-            ? throw new SourceFetchFailedException(SourceFetchFailedException.Reasons.HttpStatus, 404)
-            : Task.FromResult(page);
+        public Task<string> FetchAsync(Uri uri, CancellationToken cancellationToken) => uri.AbsolutePath switch
+        {
+            "/robots.txt" => throw new SourceFetchFailedException(SourceFetchFailedException.Reasons.HttpStatus, 404),
+            "/api" => Task.FromResult($$"""{"items":[{"id":"o1","url":"http://{{BoardHost}}/o/o1","title":"Offer o1","content":"snippet"}]}"""),
+            _ => Task.FromResult(page),
+        };
 
         public void Dispose()
         {
