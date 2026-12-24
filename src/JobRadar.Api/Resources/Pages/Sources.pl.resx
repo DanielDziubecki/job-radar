@@ -39,4 +39,8 @@
   <data name="NoticeBoardFieldsFailedDetail" xml:space="preserve"><value>Zostają mu potwierdzone kryteria bez nich, więc jego oferty są oceniane po pobraniu. Zapisany filtr się nie zmienił.</value></data>
   <data name="UsageAllowanceTerm" xml:space="preserve"><value>Limit</value></data>
   <data name="UsageAllowance" xml:space="preserve"><value>Każde wywołanie modelu dla filtra liczy się do &lt;strong&gt;miesięcznego limitu&lt;/strong&gt; z najnowszej zgody na koszty, także nieudane. Pusty filtr nie wywołuje modelu.</value></data>
+  <data name="TitleBatchRejected" xml:space="preserve"><value>Nic nie uruchomiono · Źródła</value></data>
+  <data name="EyebrowBatchRejected" xml:space="preserve"><value>Nic nie uruchomiono</value></data>
+  <data name="UsageBatchTerm" xml:space="preserve"><value>Kilka portali</value></data>
+  <data name="UsageBatch" xml:space="preserve"><value>Wklej do 20 adresów i wybierz jeden filtr dla wszystkich. Portal, który już jest źródłem, jest pomijany, nigdy nie dodawany drugi raz.</value></data>
 </root>
