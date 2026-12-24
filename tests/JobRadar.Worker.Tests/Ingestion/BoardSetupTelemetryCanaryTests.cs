@@ -2,6 +2,7 @@ using System.Net;
 using JobRadar.Api.Tests.Support;
 using JobRadar.Core.Ingestion;
 using JobRadar.Core.Llm;
+using JobRadar.Core.Telemetry;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -112,10 +113,118 @@ public sealed class BoardSetupTelemetryCanaryTests
         canary.AssertAbsentFrom(output);
     }
 
+    [Fact]
+    public async Task ACanaryInTheAddressPagesUnreadableFeedAndAnswersOfSetupsThatRefuseOrCorrectNeverReachTelemetryOrTheConsole()
+    {
+        var canary = TelemetryCanary.Create();
+        var host = $"{canary.Value.ToLowerInvariant()}.example.test";
+        // The test read's live board: a JSON API with offers, and a feed whose unclosed element name is the canary.
+        await using var board = new LoopbackHttpServer(request => request.Path switch
+        {
+            var path when path == $"/api-{canary.Value}" => ServedResponse.Ok(
+                $$"""{"items":[{"id":"o1","url":"http://{{host}}/o/{{canary.Value}}","title":"Engineer {{canary.Value}}","content":"{{canary.Value}}"}]}"""),
+            var path when path == $"/feed-ok-{canary.Value}" => ServedResponse.Ok($"<rss><channel><item><{canary.Value}>"),
+            _ => new ServedResponse(404),
+        });
+        var origin = $"http://{host}:{board.Port}";
+        var address = new Uri($"{origin}/offers-{canary.Value}");
+        var validFeed =
+            $"<rss><channel><item><guid>{canary.Value}</guid><link>{origin}/o/{canary.Value}</link><title>Engineer {canary.Value}</title></item></channel></rss>";
+        var pages = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [address.AbsoluteUri] = $"<html><body>Engineer {canary.Value}</body></html>",
+            [$"{origin}/feed-bad-{canary.Value}"] = $"<rss><channel><item><{canary.Value}>",
+            [$"{origin}/feed-ok-{canary.Value}"] = validFeed,
+            [$"{origin}/api-{canary.Value}?page=1"] = $$"""{"items":[{"id":"o1","url":"{{origin}}/o/{{canary.Value}}","title":"Engineer {{canary.Value}}","content":"x"}]}""",
+        };
+        string FeedPlan(string path) => $$"""
+            {
+              "outcome": "plan", "open_url": null, "open_kind": null,
+              "plan": {
+                "method": "Feed", "listingUrlTemplate": "{{origin}}/{{path}}", "paging": { "start": 1, "step": 1, "maxPages": 1 },
+                "items": null, "searchOptions": [], "detail": null, "listing": null, "embeddedJsonSelector": null
+              }
+            }
+            """;
+        var apiPlan = $$"""
+            {
+              "outcome": "plan", "open_url": null, "open_kind": null,
+              "plan": {
+                "method": "JsonApi", "listingUrlTemplate": "{{origin}}/api-{{canary.Value}}?page={page}", "paging": { "start": 1, "step": 1, "maxPages": 1 },
+                "items": { "itemsPath": "$.items", "idPath": "$.id", "urlPath": "$.url", "titlePath": "$.title", "contentPath": "$.content" },
+                "searchOptions": [], "detail": null, "listing": null, "embeddedJsonSelector": null
+              }
+            }
+            """;
+        var invalid = $"not json {canary.Value}";
+        var answers = new Queue<string>([
+            FeedPlan($"feed-bad-{canary.Value}"), apiPlan,
+            FeedPlan($"feed-ok-{canary.Value}"),
+            .. Enumerable.Repeat(invalid, 1 + BoardSetupAnalyzer.MaxCorrections)]);
+        var handler = new RecordingHttpHandler
+        {
+            Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.ChatJson(answers.Dequeue(), null)),
+        };
+        var resolver = new StrictHostResolver().Map(host, "93.184.216.34");
+        await using var langfuse = new OtlpTestReceiver();
+        await using var otlp = new OtlpTestReceiver();
+        using var output = new CapturedConsole();
+        using (var app = BuildHost(langfuse, otlp, handler, pages, services =>
+        {
+            services.AddSingleton<TelemetryHostResolver>(resolver);
+            services.AddSingleton<ISourceConnector>(new RecordingConnector());
+            services.AddJobRadarBoardSetupService();
+        }))
+        {
+            await app.StartAsync();
+            var service = app.Services.GetRequiredService<IBoardSetupService>();
+            var criteria = new SourceCriteria([]);
+
+            var corrected = await service.SetUpAsync(address, criteria, CancellationToken.None);
+            var unreadable = await service.SetUpAsync(address, criteria, CancellationToken.None);
+            var rejected = await service.SetUpAsync(address, criteria, CancellationToken.None);
+
+            // Positive proof first: the canary reached the model, and each setup ended as planned.
+            Assert.Null(corrected.RefusalCode);
+            Assert.Contains("could not be read as XML", handler.Requests[1].Body, StringComparison.Ordinal);
+            Assert.Equal((BoardSetupPageCodes.TestReadFailed, BoardSetupRefusalDetails.FeedUnreadable), (unreadable.RefusalCode, unreadable.RefusalDetail));
+            Assert.Equal((BoardSetupRefusals.SetupFailed, BoardSetupRefusalDetails.AnswerInvalid), (rejected.RefusalCode, rejected.RefusalDetail));
+            Assert.All(handler.Requests, r => Assert.Contains(canary.Value, r.Body, StringComparison.Ordinal));
+            Assert.Contains(board.Requests, r => r.Path == $"/feed-ok-{canary.Value}");
+
+            app.Services.GetRequiredService<TracerProvider>().ForceFlush();
+            app.Services.GetRequiredService<LoggerProvider>().ForceFlush();
+            Assert.True(
+                await otlp.WaitUntilAsync(r => Spans(r, BoardSetupService.SpanName).Count() >= 3 && RefusalLogs(r).Count() >= 2),
+                "the setup spans and the refusal logs never reached OTLP");
+            Assert.True(
+                await langfuse.WaitUntilAsync(r => Otlp.Spans(r).Count(s => s.Name == BoardSetupService.SpanName) >= 3),
+                "the setup spans never reached Langfuse");
+            await app.StopAsync();
+        }
+
+        var runs = Spans(otlp.Requests, BoardSetupService.SpanName).ToList();
+        Assert.Contains(runs, s => s.Attributes[BoardSetupAnalyzer.OutcomeTag] == "success" && !s.Attributes.ContainsKey(BoardSetupAnalyzer.RefusalReasonTag));
+        Assert.Contains(runs, s => s.Attributes.GetValueOrDefault(BoardSetupAnalyzer.RefusalReasonTag) == BoardSetupRefusalDetails.FeedUnreadable
+            && s.Attributes[BoardSetupAnalyzer.OutcomeTag] == BoardSetupPageCodes.TestReadFailed);
+        Assert.Contains(runs, s => s.Attributes.GetValueOrDefault(BoardSetupAnalyzer.RefusalReasonTag) == BoardSetupRefusalDetails.AnswerInvalid
+            && s.Attributes[BoardSetupAnalyzer.OutcomeTag] == BoardSetupRefusals.SetupFailed);
+        var logs = RefusalLogs(otlp.Requests).ToList();
+        Assert.Contains(logs, l => l.Attributes["RefusalDetail"] == BoardSetupRefusalDetails.FeedUnreadable);
+        Assert.Contains(logs, l => l.Attributes["RefusalDetail"] == BoardSetupRefusalDetails.AnswerInvalid);
+        canary.AssertAbsentFrom(langfuse, otlp);
+        canary.AssertAbsentFrom(output);
+    }
+
+    private static IEnumerable<Otlp.LogRecord> RefusalLogs(IEnumerable<OtlpRequest> requests) =>
+        Otlp.Logs(requests.Where(r => r.Path == "/v1/logs")).Where(l => l.Attributes.ContainsKey("RefusalDetail"));
+
     private static IEnumerable<Otlp.Span> Spans(IEnumerable<OtlpRequest> requests, string name) =>
         Otlp.Spans(requests.Where(r => r.Path == "/v1/traces")).Where(s => s.Name == name);
 
-    private static IHost BuildHost(OtlpTestReceiver langfuse, OtlpTestReceiver otlp, RecordingHttpHandler handler, IReadOnlyDictionary<string, string> pages)
+    private static IHost BuildHost(
+        OtlpTestReceiver langfuse, OtlpTestReceiver otlp, RecordingHttpHandler handler, IReadOnlyDictionary<string, string> pages,
+        Action<IServiceCollection>? configure = null)
     {
         var keys = SyntheticLangfuseKeys.Create("board-setup-canary");
         var builder = WorkerHost.CreateBuilder(["--environment", "Production"]);
@@ -140,6 +249,7 @@ public sealed class BoardSetupTelemetryCanaryTests
             provider.GetRequiredService<IPromptProvider>(),
             "JobRadarTest/1.0",
             _ => new MapFetcher(pages)));
+        configure?.Invoke(builder.Services);
         return builder.Build();
     }
 
