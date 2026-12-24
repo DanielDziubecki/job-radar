@@ -172,6 +172,35 @@ public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archi
     }
 
     /// <summary>
+    /// For each of <paramref name="archiveKeys"/> with raw offers: how many of them are done and how many there are. An
+    /// offer is done when it has an extraction outcome (any status) for its current content hash, or a stored criteria
+    /// drop for it; such an offer costs nothing at the next run. Keys without raw offers are left out. Read only.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<string, OfferReadCounts>> ReadCountsAsync(IReadOnlyCollection<string> archiveKeys, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(archiveKeys);
+        if (archiveKeys.Count == 0)
+        {
+            return new Dictionary<string, OfferReadCounts>(StringComparer.Ordinal);
+        }
+
+        var keys = archiveKeys.ToList();
+        var rows = await context.RawOffers.AsNoTracking()
+            .Where(r => keys.Contains(r.Source))
+            .GroupBy(r => r.Source)
+            .Select(g => new
+            {
+                Key = g.Key,
+                Total = g.Count(),
+                Done = g.Count(r =>
+                    context.OfferExtractions.Any(e => e.RawOfferId == r.Id && e.ContentHash == r.ContentHash)
+                    || context.OfferCriteriaChecks.Any(c => c.RawOfferId == r.Id && c.ContentHash == r.ContentHash && c.Outcome == CriteriaCheckOutcome.Dropped)),
+            })
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        return rows.ToDictionary(r => r.Key, r => new OfferReadCounts(r.Done, r.Total), StringComparer.Ordinal);
+    }
+
+    /// <summary>
     /// Records a fetch result against the archive key that was fetched: the UPDATE itself matches the row's current
     /// <see cref="OfferSource.ArchiveKey"/>, so a result for a replaced or unknown key is a silent no-op. It also stores
     /// <see cref="OfferSourceFetchResult.OffersSaved"/> and clears the run stage; the scan counters and times stay.
@@ -369,3 +398,6 @@ public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archi
             .ConfigureAwait(false) > 0;
     }
 }
+
+/// <summary>Of a source's raw offers under one archive key, <see cref="Done"/> are read (nothing left to pay for) out of <see cref="Total"/>.</summary>
+public sealed record OfferReadCounts(int Done, int Total);

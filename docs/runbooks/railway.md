@@ -442,6 +442,23 @@ lines don't. To see them again for a while, set a Railway variable on the servic
 `Logging__LogLevel__Microsoft.EntityFrameworkCore=Information` (or `Logging__LogLevel__Npgsql=Information`), and
 delete it afterwards.
 
+## Measuring one himalayas.app run-now on staging (M1, #431)
+
+After the deploy that brings parallel extraction (#429) and resuming after a timeout (#431), measure one run-now of the
+himalayas.app board on staging. Record only the numbers below, privately or in the milestone issue: no offer text, no
+source name or URL beyond `himalayas.app`, no keys.
+
+- [ ] On `/sources` (staging), press 'Run again' on the himalayas.app row once; note the time you pressed it.
+- [ ] Wait until the row leaves 'Running…'. Write down its last result: Succeeded, or Failed with the reason code.
+- [ ] **Offers read (done of total):** on a `run_now_timeout` row, the line 'X of Y offers read, the rest at the next run';
+      on a Succeeded row, all offers saved are read (Y = the row's offers saved).
+- [ ] **Duration:** in the worker's logs on Railway, the run-now line for the source id, `Run-now of source {id} finished
+      in {DurationMs} ms` or `… failed after {DurationMs} ms: run_now_timeout`.
+- [ ] **Cost (USD):** the worker's `Extraction run: … total cost {TotalCostUsd} USD …` line of that run (missing when the run
+      timed out), or in Langfuse (project `job-radar`) the sum of the `extraction` and criteria judge costs of the run's traces.
+- [ ] If the run timed out, press 'Run again' once more and record the same three values: the second run should read only
+      the rest, so its cost covers only the offers not yet done.
+
 ## Postgres image cutover
 
 The `postgres` resource runs `pgvector/pgvector:0.8.1-pg17` so #126's `AddOfferSearchIndexes` migration can run

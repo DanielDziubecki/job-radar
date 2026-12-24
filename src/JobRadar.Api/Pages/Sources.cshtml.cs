@@ -35,6 +35,12 @@ public sealed partial class SourcesModel(
 
     public IReadOnlyList<OfferSource> Sources { get; private set; } = [];
 
+    /// <summary>
+    /// For each listed source whose last result is Failed/run_now_timeout and that has raw offers under its current archive
+    /// key, by source id: how many of them are read (#431).
+    /// </summary>
+    public IReadOnlyDictionary<long, OfferReadCounts> TimeoutReadCounts { get; private set; } = new Dictionary<long, OfferReadCounts>();
+
     /// <summary>The saved filters the form offers, by id, each with the sources that use it.</summary>
     public IReadOnlyList<SourceFilterListing> SavedFilters { get; private set; } = [];
 
@@ -42,6 +48,9 @@ public sealed partial class SourcesModel(
 
     /// <summary>The request header Scripts/sources-check.js sends to get only the check region back.</summary>
     public const string FragmentHeader = "JobRadar-Fragment";
+
+    /// <summary>The failure reason of a run-now that passed its time limit (RunNowService in the worker).</summary>
+    public const string RunNowTimeoutReason = "run_now_timeout";
 
     /// <summary>How long the script waits for a check before it shows the timed-out message.</summary>
     public const int CheckTimeoutMs = 30_000;
@@ -294,6 +303,7 @@ public sealed partial class SourcesModel(
         }
 
         Sources = await _store.ListAsync(cancellationToken);
+        TimeoutReadCounts = await LoadTimeoutReadCountsAsync(cancellationToken);
         Editing = edit is { } id ? Sources.FirstOrDefault(s => s.Id == id && !OfferSource.IsLegacyKind(s.Kind)) : null;
         return Partial("_SourcesBoard", this);
     }
@@ -1060,7 +1070,20 @@ public sealed partial class SourcesModel(
         // Only a refused or checked batch post keeps its own Enabled; every other page shows the batch form with Enabled on.
         BatchEnabled = BatchFirst ? BatchEnabled : true;
         Sources = await _store.ListAsync(cancellationToken);
+        TimeoutReadCounts = await LoadTimeoutReadCountsAsync(cancellationToken);
         SavedFilters = await _filters.ListAsync(cancellationToken);
         return Page();
+    }
+
+    private async Task<IReadOnlyDictionary<long, OfferReadCounts>> LoadTimeoutReadCountsAsync(CancellationToken cancellationToken)
+    {
+        var timedOut = Sources.Where(s => s.LastStatus == OfferSourceFetchStatus.Failed && s.FailureReason == RunNowTimeoutReason).ToList();
+        if (timedOut.Count == 0)
+        {
+            return new Dictionary<long, OfferReadCounts>();
+        }
+
+        var counts = await _store.ReadCountsAsync(timedOut.Select(s => s.ArchiveKey).ToList(), cancellationToken);
+        return timedOut.Where(s => counts.ContainsKey(s.ArchiveKey)).ToDictionary(s => s.Id, s => counts[s.ArchiveKey]);
     }
 }
