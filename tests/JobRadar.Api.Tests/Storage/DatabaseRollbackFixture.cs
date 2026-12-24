@@ -156,8 +156,8 @@ public sealed class DatabaseRollbackFixture : IAsyncLifetime
           SELECT id, 'Backend ' || id, 'https://example.com/' || id, CASE id WHEN 1 THEN 'Firma "A", Sp. z o.o.' END, 'Senior', '{B2B}', 'Remote',
             '{Kraków,"Nowy, Sącz"}', '{C#,PostgreSQL}', '{}', '2026-12-01', gen_random_uuid() FROM raw_offers;
         INSERT INTO offer_salary_ranges (offer_id, position, contract_type, min, max, currency, period) VALUES (1, 0, 'B2B', 100.50, 180, 'PLN', 'Hour'), (1, 1, 'UoP', 15000, NULL, 'PLN', 'Month');
-        INSERT INTO offer_extractions (raw_offer_id, content_hash, status, attempts, failure_reason, cost_usd, extracted_at)
-          VALUES (1, repeat('a', 64), 'Succeeded', 1, NULL, 0.000123, now()), (2, repeat('a', 64), 'Failed', 2, 'invalid_output', NULL, now());
+        INSERT INTO offer_extractions (raw_offer_id, content_hash, status, attempts, failure_reason, cost_usd, extracted_at, empty_answer_retries)
+          VALUES (1, repeat('a', 64), 'Succeeded', 1, NULL, 0.000123, now(), 0), (2, repeat('a', 64), 'Failed', 2, 'answer_empty', NULL, now(), 1);
         INSERT INTO offer_embeddings (offer_id, model, text_hash, vector, embedded_at)
           VALUES (1, 'test/model', repeat('b', 64), (SELECT array_agg((n / 1536.0)::real) FROM generate_series(1, 1536) n), now()), (2, 'test/model', repeat('c', 64), '{0.1,0.2}', now());
         INSERT INTO offer_scores (offer_id, profile_version, content_hash, status, score, reason, gaps, attempts, failure_reason, cost_usd, scored_at)

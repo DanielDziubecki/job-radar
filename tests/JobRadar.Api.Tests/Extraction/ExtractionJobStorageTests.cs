@@ -1639,7 +1639,7 @@ public sealed partial class ExtractionJobStorageTests(PostgresContainerFixture p
         var rows = await OffersSnapshotAsync(connectionString);
         await using var context = PostgresContainerFixture.NewContext(connectionString);
         rows.AddRange((await context.OfferExtractions.AsNoTracking().OrderBy(e => e.RawOfferId).ToListAsync())
-            .Select(e => $"extraction {e.RawOfferId} {e.ContentHash} {e.Status} {e.Attempts} {e.FailureReason} {e.CostUsd} {e.ExtractedAt:O}"));
+            .Select(e => $"extraction {e.RawOfferId} {e.ContentHash} {e.Status} {e.Attempts} {e.FailureReason} {e.CostUsd} {e.ExtractedAt:O} {e.EmptyAnswerRetries}"));
         rows.AddRange((await context.OfferCriteriaChecks.AsNoTracking().OrderBy(c => c.RawOfferId).ToListAsync())
             .Select(c => $"check {c.RawOfferId} {c.ContentHash} {c.Outcome} {c.Verdicts} {c.ReasonCode} {c.CostUsd} {c.CheckedAt:O}"));
         return rows;
