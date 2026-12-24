@@ -232,6 +232,165 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         }
     }
 
+    // ---- #421: an answer cut off by the output limit is answer_truncated -------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnEmptyAnswerCutOffByLengthIsRecordedFailedAsTruncatedAndItsWarningCarriesTheFinishReasonAndReasoningTokens()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offer = await SeedAsync(db, "truncated");
+        var exporter = new CollectingExporter();
+        IReadOnlyList<Activity> spans;
+        using var tracing = Sdk.CreateTracerProviderBuilder()
+            .AddSource(JobRadarActivitySources.Name)
+            .AddProcessor(new SimpleActivityExportProcessor(exporter))
+            .Build();
+        var logs = new CollectingLoggerProvider();
+        var fake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Finished(string.Empty, ChatFinishReason.Length, 2048));
+        await using var services = BuildServices(db, fake, maxAttempts: 2, logs: logs);
+
+        // A recorded parent activity gives this run its own trace (see the test above).
+        using (var run = new Activity("extraction-truncated-run"))
+        {
+            run.ActivityTraceFlags = ActivityTraceFlags.Recorded;
+            run.Start();
+            await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+            run.Stop();
+            tracing.ForceFlush();
+            var traceId = run.TraceId;
+            spans = [.. exporter.Spans.Where(s => s.TraceId == traceId)];
+        }
+
+        Assert.Equal(2, fake.CallsFor(offer.Marker).Count);
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var outcome = await context.OfferExtractions.AsNoTracking().SingleAsync(e => e.RawOfferId == offer.Id);
+        Assert.Equal((ExtractionStatus.Failed, 2, "answer_truncated"), (outcome.Status, outcome.Attempts, outcome.FailureReason));
+
+        var span = Assert.Single(spans, s => s.OperationName == ExtractionJob.SpanName && Equals(s.GetTagItem("jobradar.raw_offer.id"), offer.Id));
+        Assert.Equal("answer_truncated", span.GetTagItem(ExtractionJob.FailureReasonTag));
+
+        var warning = Assert.Single(logs.Entries, e => e.Level == LogLevel.Warning && e.Category == typeof(ExtractionJob).FullName);
+        var state = warning.State.ToDictionary(p => p.Key, p => p.Value);
+        Assert.Equal("answer_truncated", state["FailureReason"]);
+        Assert.Equal("length", state["FinishReason"]);
+        Assert.Equal(2048L, state["ReasoningTokens"]);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ANonJsonAnswerCutOffByLengthIsTruncatedAndEachRejectedAttemptLogsTheFinishReasonAndReasoningTokens()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offer = await SeedAsync(db, "cut");
+        var logs = new CollectingLoggerProvider();
+        var fake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Finished("{\"title\": \"Sen", ChatFinishReason.Length, 1900));
+        await using var services = BuildServices(db, fake, maxAttempts: 2, logs: logs);
+
+        await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var outcome = await context.OfferExtractions.AsNoTracking().SingleAsync(e => e.RawOfferId == offer.Id);
+        Assert.Equal((ExtractionStatus.Failed, "answer_truncated"), (outcome.Status, outcome.FailureReason));
+        var rejected = logs.Entries.Where(e => e.Level == LogLevel.Debug && e.Category == typeof(ExtractionJob).FullName && e.Message.Contains("rejected", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, rejected.Count);
+        Assert.All(rejected, entry =>
+        {
+            var state = entry.State.ToDictionary(p => p.Key, p => p.Value);
+            Assert.Equal("answer_truncated", state["FailureReason"]);
+            Assert.Equal("length", state["FinishReason"]);
+            Assert.Equal(1900L, state["ReasoningTokens"]);
+        });
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnEmptyAnswerThatStoppedIsStillAnswerEmptyAndItsWarningCarriesFinishReasonStop()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offer = await SeedAsync(db, "stopped");
+        var logs = new CollectingLoggerProvider();
+        var fake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Finished(string.Empty, ChatFinishReason.Stop));
+        await using var services = BuildServices(db, fake, maxAttempts: 1, logs: logs);
+
+        await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var outcome = await context.OfferExtractions.AsNoTracking().SingleAsync(e => e.RawOfferId == offer.Id);
+        Assert.Equal((ExtractionStatus.Failed, "answer_empty"), (outcome.Status, outcome.FailureReason));
+        var warning = Assert.Single(logs.Entries, e => e.Level == LogLevel.Warning && e.Category == typeof(ExtractionJob).FullName);
+        var state = warning.State.ToDictionary(p => p.Key, p => p.Value);
+        Assert.Equal("answer_empty", state["FailureReason"]);
+        Assert.Equal("stop", state["FinishReason"]);
+        Assert.Null(state["ReasoningTokens"]);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ATruncatedFirstAnswerFollowedByAValidOneIsStoredSucceededWithTwoAttempts()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offer = await SeedAsync(db, "recovered");
+        var fake = new ScriptedChatClient().On(
+            offer.Marker,
+            ScriptedAnswer.Finished(string.Empty, ChatFinishReason.Length, 2048),
+            ScriptedAnswer.Reply(FullAnswer(offer).ToJsonString()));
+        await using var services = BuildServices(db, fake, maxAttempts: 2);
+
+        await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+
+        await using var context = PostgresContainerFixture.NewContext(db);
+        var outcome = await context.OfferExtractions.AsNoTracking().SingleAsync(e => e.RawOfferId == offer.Id);
+        Assert.Equal((ExtractionStatus.Succeeded, 2, (string?)null), (outcome.Status, outcome.Attempts, outcome.FailureReason));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ATruncatedAnswerHoldingTheOfferMarkerNeverReachesLogsOrSpans()
+    {
+        var db = await postgres.CreateMigratedDatabaseAsync();
+        var offer = await SeedAsync(db, "truncmark");
+        var exporter = new CollectingExporter();
+        IReadOnlyList<Activity> spans;
+        using var tracing = Sdk.CreateTracerProviderBuilder()
+            .AddSource(JobRadarActivitySources.Name)
+            .AddProcessor(new SimpleActivityExportProcessor(exporter))
+            .Build();
+        var logs = new CollectingLoggerProvider();
+        var fake = new ScriptedChatClient().On(offer.Marker, ScriptedAnswer.Finished("{\"company\": \"" + offer.Marker, ChatFinishReason.Length, 2048));
+        await using var services = BuildServices(db, fake, maxAttempts: 2, logs: logs);
+
+        using (var run = new Activity("extraction-truncated-marker-run"))
+        {
+            run.ActivityTraceFlags = ActivityTraceFlags.Recorded;
+            run.Start();
+            await services.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
+            run.Stop();
+            tracing.ForceFlush();
+            var traceId = run.TraceId;
+            spans = [.. exporter.Spans.Where(s => s.TraceId == traceId)];
+        }
+
+        // Prove the path ran before checking that nothing leaked.
+        Assert.Single(logs.Entries, e => e.Level == LogLevel.Warning && e.Category == typeof(ExtractionJob).FullName);
+        var span = Assert.Single(spans, s => s.OperationName == ExtractionJob.SpanName && Equals(s.GetTagItem("jobradar.raw_offer.id"), offer.Id));
+        Assert.Equal("answer_truncated", span.GetTagItem(ExtractionJob.FailureReasonTag));
+
+        Assert.All(logs.Entries, e => Assert.All(e.AllText(), text => Assert.DoesNotContain(offer.Marker, text, StringComparison.Ordinal)));
+        foreach (var activity in spans)
+        {
+            var texts = new List<string> { activity.DisplayName, activity.StatusDescription ?? string.Empty };
+            texts.AddRange(activity.TagObjects.Select(t => $"{t.Key}={t.Value}"));
+            foreach (var activityEvent in activity.Events)
+            {
+                texts.Add(activityEvent.Name);
+                texts.AddRange(activityEvent.Tags.Select(t => $"{t.Key}={t.Value}"));
+            }
+
+            Assert.All(texts, text => Assert.DoesNotContain(offer.Marker, text, StringComparison.Ordinal));
+        }
+    }
+
     // ---- AC7: nothing is re-extracted without a content change ----------------------------------------
 
     [Fact]

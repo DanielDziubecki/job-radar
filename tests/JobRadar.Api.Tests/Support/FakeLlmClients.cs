@@ -131,11 +131,11 @@ public sealed class RecordingHttpHandler : HttpMessageHandler
     }
 
     /// <summary>An OpenAI chat completion body; <paramref name="usageJson"/> null leaves usage out.</summary>
-    public static string ChatJson(string content, string? usageJson) =>
+    public static string ChatJson(string content, string? usageJson, string finishReason = "stop") =>
         "{\"id\":\"gen-fake\",\"object\":\"chat.completion\",\"created\":1700000000,\"model\":\"fake/model\","
         + "\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":"
         + System.Text.Json.JsonSerializer.Serialize(content)
-        + "},\"finish_reason\":\"stop\"}]"
+        + "},\"finish_reason\":" + System.Text.Json.JsonSerializer.Serialize(finishReason) + "}]"
         + (usageJson is null ? string.Empty : ",\"usage\":" + usageJson)
         + "}";
 
@@ -176,11 +176,18 @@ public static class FakeLangfuse
 
 /// <summary>
 /// One scripted answer of the <see cref="ScriptedChatClient"/>: a text with an optional reported cost and token usage,
-/// or an exception.
+/// or an exception. <see cref="FinishReason"/> and <see cref="ReasoningTokens"/> are put on the response as the OpenRouter
+/// client puts them (<c>ChatResponse.FinishReason</c>, <see cref="LlmUsage.ReasoningTokensKey"/>).
 /// </summary>
-public sealed record ScriptedAnswer(string? Text, double? Cost, Exception? Exception, long? InputTokens = null, long? OutputTokens = null)
+public sealed record ScriptedAnswer(
+    string? Text, double? Cost, Exception? Exception, long? InputTokens = null, long? OutputTokens = null,
+    ChatFinishReason? FinishReason = null, long? ReasoningTokens = null)
 {
     public static ScriptedAnswer Reply(string text, double? cost = null) => new(text, cost, null);
+
+    /// <summary>A reply that ends with <paramref name="finishReason"/> and reports <paramref name="reasoningTokens"/>.</summary>
+    public static ScriptedAnswer Finished(string text, ChatFinishReason finishReason, long? reasoningTokens = null) =>
+        new(text, null, null, FinishReason: finishReason, ReasoningTokens: reasoningTokens);
 
     /// <summary>A reply that reports <paramref name="inputTokens"/> and <paramref name="outputTokens"/> in <c>ChatResponse.Usage</c>.</summary>
     public static ScriptedAnswer Reply(string text, double cost, long inputTokens, long outputTokens) =>
@@ -262,6 +269,13 @@ public sealed class ScriptedChatClient : IChatClient
         if (answer.InputTokens is not null || answer.OutputTokens is not null)
         {
             response.Usage = new UsageDetails { InputTokenCount = answer.InputTokens, OutputTokenCount = answer.OutputTokens };
+        }
+
+        response.FinishReason = answer.FinishReason;
+        if (answer.ReasoningTokens is { } reasoning)
+        {
+            response.AdditionalProperties ??= [];
+            response.AdditionalProperties[LlmUsage.ReasoningTokensKey] = reasoning;
         }
 
         return Task.FromResult(response);
