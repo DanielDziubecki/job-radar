@@ -267,6 +267,39 @@ public static partial class CostProjection
         }
     }
 
+    /// <summary>
+    /// The upper bound in USD of one request of the chat <paramref name="step"/> (<see cref="LlmSteps.Extraction"/> or
+    /// <see cref="LlmSteps.CriteriaJudge"/>) at its full limits, priced as <see cref="Evaluate"/> prices one attempt: the
+    /// step's pinned model at its declared highest rates, input limit plus overhead, output limit and RequestUsd, rounded
+    /// up. Extraction takes its effective limits (the defaults when unset); the judge its effective input limit and its
+    /// configured output limit. Null when the model, a price entry or a limit is missing or invalid.
+    /// </summary>
+    public static decimal? RequestBoundUsd(IConfiguration configuration, string step)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        try
+        {
+            var model = PinnedModel(configuration, LlmOptions.StepModelSetting(step));
+            var inputSetting = LlmLimits.MaxInputTokensSetting(step);
+            var outputSetting = LlmLimits.MaxOutputTokensSetting(step);
+            var limits = step == LlmSteps.CriteriaJudge
+                ? new LlmChatLimits(OptionalLimit(configuration, inputSetting) ?? LlmLimits.CriteriaJudgeMaxInputBytes, RequiredLimit(configuration, outputSetting))
+                : new LlmChatLimits(
+                    OptionalLimit(configuration, inputSetting) ?? LlmLimits.Extraction.MaxInputTokens,
+                    OptionalLimit(configuration, outputSetting) ?? LlmLimits.Extraction.MaxOutputTokens);
+            var price = PriceOf(Prices(configuration), model, chat: true);
+            return RoundedUp(ChatRequestUnits(limits, price));
+        }
+        catch (Rejected)
+        {
+            return null;
+        }
+        catch (OverflowException)
+        {
+            return null;
+        }
+    }
+
     private static CostProjectionResult EvaluateOrThrow(IConfiguration configuration)
     {
         var extractionModel = PinnedModel(configuration, LlmOptions.StepModelSetting(LlmSteps.Extraction));

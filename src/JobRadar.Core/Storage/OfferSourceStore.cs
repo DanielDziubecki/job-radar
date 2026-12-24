@@ -252,6 +252,20 @@ public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archi
     }
 
     /// <summary>
+    /// Marks the source whose current archive key is <paramref name="archiveKey"/> with
+    /// <see cref="OfferSource.RunCostLimitReason"/>: only its failure reason changes, its status and counters stay. A
+    /// replaced or unknown key is a no-op. True when a row was updated.
+    /// </summary>
+    public async Task<bool> MarkRunCostLimitAsync(string archiveKey, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(archiveKey);
+        return await context.OfferSources
+            .Where(s => s.ArchiveKey == archiveKey)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(s => s.FailureReason, OfferSource.RunCostLimitReason), cancellationToken)
+            .ConfigureAwait(false) > 0;
+    }
+
+    /// <summary>
     /// Marks the run of the source with <paramref name="archiveKey"/> as started at <paramref name="at"/> (UTC): stage
     /// <see cref="OfferSource.RunStageIngestion"/>, pages, offers scanned and offers saved 0, pages total unknown, and both
     /// progress times <paramref name="at"/>. True when a row with that current key was updated.

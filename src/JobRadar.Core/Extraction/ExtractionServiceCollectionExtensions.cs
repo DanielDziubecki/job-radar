@@ -28,6 +28,7 @@ public static class ExtractionServiceCollectionExtensions
         services.AddOptions<CriteriaOptions>()
             .Bind(configuration.GetSection(CriteriaOptions.SectionName))
             .ValidateOnStart();
+        services.TryAddSingleton(new ExtractionCostBounds(configuration));
         services.TryAddSingleton<IExtractionJob, ExtractionJob>();
         services.AddJobRadarPrompts(configuration);
         return services;
