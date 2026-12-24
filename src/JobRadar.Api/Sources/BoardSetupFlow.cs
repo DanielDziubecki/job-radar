@@ -1,77 +1,10 @@
 using System.Security.Cryptography;
 using JobRadar.Core.Ingestion;
-using JobRadar.Core.Llm;
 using JobRadar.Core.Telemetry;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.Options;
 
 namespace JobRadar.Api.Sources;
-
-/// <summary>
-/// The outcome of a board setup on /sources: a refusal with a fixed code (<see cref="RefusalCode"/>), or the setup's
-/// warnings and the test read of its plan.
-/// </summary>
-public sealed record BoardSetupOutcome(string? RefusalCode, IReadOnlyList<BoardSetupWarning> Warnings, BoardTestReadResult? TestRead)
-{
-    /// <summary>A refusal with <paramref name="code"/>.</summary>
-    public static BoardSetupOutcome Refuse(string code) => new(code, [], null);
-}
-
-/// <summary>The fixed refusal codes /sources adds to <see cref="BoardSetupRefusals"/>.</summary>
-public static class BoardSetupPageCodes
-{
-    /// <summary>The test read of the plan failed to fetch or parse the board.</summary>
-    public const string TestReadFailed = "test_read_failed";
-
-    /// <summary>The pending setup is unknown, expired or made for another source.</summary>
-    public const string SetupExpired = "setup_expired";
-}
-
-/// <summary>Sets a job board up from its address (<see cref="BoardSetupAnalyzer"/>) and test-reads the plan (<see cref="BoardTestRead"/>).</summary>
-public interface IBoardSetupService
-{
-    /// <summary>Works out a plan for the board at <paramref name="address"/> and test-reads it against <paramref name="criteria"/>.</summary>
-    Task<BoardSetupOutcome> SetUpAsync(Uri address, SourceCriteria criteria, CancellationToken cancellationToken);
-}
-
-/// <summary>
-/// The real setup: the model-backed analyzer, then the test read over the public fetcher. Each call gets its own fresh
-/// <see cref="BoardSetupBudget"/> from <c>Llm:Limits:BoardSetup</c>, shared by the analyzer and the test read.
-/// </summary>
-public sealed class BoardSetupService(BoardSetupAnalyzer analyzer, BoardTestRead testRead, IOptions<IngestionOptions> options, LlmOptions llmOptions) : IBoardSetupService
-{
-    /// <inheritdoc />
-    public async Task<BoardSetupOutcome> SetUpAsync(Uri address, SourceCriteria criteria, CancellationToken cancellationToken)
-    {
-        var budget = BoardSetupBudget.Create(llmOptions);
-        var setup = await analyzer.AnalyzeAsync(address, criteria, budget, cancellationToken).ConfigureAwait(false);
-        if (setup.Plan is not { } plan)
-        {
-            return BoardSetupOutcome.Refuse(setup.RefusalCode ?? BoardSetupRefusals.SetupFailed);
-        }
-
-        var defaults = new OfferSourceOptions();
-        var settings = new OfferSourceSettings(
-            BoardSetupAnalyzer.FetcherName, Core.Storage.OfferSource.BoardKind, options.Value.UserAgent ?? string.Empty, defaults.RateLimit, defaults.Cadence, null);
-        BoardTestReadResult read;
-        try
-        {
-            read = await testRead.RunAsync(settings, plan, criteria, budget, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is SourceFetchFailedException or InvalidDataException)
-        {
-            return BoardSetupOutcome.Refuse(BoardSetupPageCodes.TestReadFailed);
-        }
-
-        return read.Status switch
-        {
-            BoardTestReadStatus.NoOffers => BoardSetupOutcome.Refuse(BoardSetupRefusals.NoOffers),
-            BoardTestReadStatus.CostLimit => BoardSetupOutcome.Refuse(BoardSetupBudget.CostLimitCode),
-            _ => new BoardSetupOutcome(null, setup.Warnings, read),
-        };
-    }
-}
 
 /// <summary>A board setup shown as a preview and waiting for the owner's confirm; the form carries only its id.</summary>
 public sealed record PendingBoardSetup(
@@ -146,16 +79,7 @@ public static class BoardSetupFlowServiceCollectionExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<TelemetryHostResolver>();
         services.TryAddSingleton<PublicSourceFetcherFactory>();
-        services.AddJobRadarBoardSetup();
-        services.TryAddSingleton(provider => new BoardTestRead(
-            provider.GetRequiredService<Core.Criteria.ICriteriaJudge>(),
-            provider.GetRequiredKeyedService<Microsoft.Extensions.AI.IChatClient>(LlmSteps.Extraction),
-            provider.GetRequiredService<IPromptProvider>(),
-            provider.GetRequiredService<TelemetryHostResolver>(),
-            provider.GetRequiredService<TimeProvider>(),
-            provider.GetRequiredService<ILogger<PublicSourceFetcher>>(),
-            provider.GetService<ISourceConnector>()));
-        services.TryAddSingleton<IBoardSetupService, BoardSetupService>();
+        services.AddJobRadarBoardSetupService();
         services.TryAddSingleton<PendingBoardSetups>();
         services.TryAddSingleton<BoardBatches>();
         services.AddHostedService<BoardBatchWorker>();
