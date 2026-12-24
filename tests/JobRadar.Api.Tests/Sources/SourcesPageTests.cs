@@ -545,8 +545,9 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
             using var toggle = await browser.PostFormAsync("/sources?handler=Toggle", idField);
             using var remove = await browser.PostFormAsync("/sources?handler=Delete", idField);
             using var runNow = await browser.PostFormAsync("/sources?handler=RunNow", idField);
+            using var cancelRun = await browser.PostFormAsync("/sources?handler=CancelRun", idField);
             using var board = await browser.GetAsync("/sources?handler=Board");
-            foreach (var response in new[] { get, edit, check, save, toggle, remove, runNow, board })
+            foreach (var response in new[] { get, edit, check, save, toggle, remove, runNow, cancelRun, board })
             {
                 Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
                 Assert.Equal("/signin?ReturnUrl=%2Fsources", response.Headers.Location?.OriginalString);
@@ -568,6 +569,11 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     {
         var db = await EnglishDatabaseAsync();
         var id = await SeedAsync(db);
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            Assert.True(await new OfferSourceStore(context).RequestRunAsync(id, default));
+        }
+
         var before = Assert.Single(await RowsAsync(db));
         var model = FilterModel();
         await using var google = new FakeGoogle();
@@ -593,15 +599,18 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         using var toggle = await browser.PostFormAsync("/sources?handler=Toggle", idFields);
         using var delete = await browser.PostFormAsync("/sources?handler=Delete", idFields);
         using var runNow = await browser.PostFormAsync("/sources?handler=RunNow", idFields);
+        using var cancelRun = await browser.PostFormAsync("/sources?handler=CancelRun", idFields);
 
-        foreach (var response in new[] { save, check, toggle, delete, runNow })
+        foreach (var response in new[] { save, check, toggle, delete, runNow, cancelRun })
         {
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         }
 
         var after = Assert.Single(await RowsAsync(db));
         Assert.Equal((before.Id, before.DisplayName, before.Enabled, before.UpdatedAt), (after.Id, after.DisplayName, after.Enabled, after.UpdatedAt));
-        Assert.Null(after.RunRequestedAt);
+        Assert.NotNull(after.RunRequestedAt);
+        Assert.Equal(before.RunRequestedAt, after.RunRequestedAt);
+        Assert.Equal(before.RunStage, after.RunStage);
         Assert.Empty(model.Calls);
     }
 
@@ -626,8 +635,9 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         using var toggle = await browser.PostFormAsync("/sources?handler=Toggle", idFields);
         using var delete = await browser.PostFormAsync("/sources?handler=Delete", idFields);
         using var runNow = await browser.PostFormAsync("/sources?handler=RunNow", idFields);
+        using var cancelRun = await browser.PostFormAsync("/sources?handler=CancelRun", idFields);
 
-        foreach (var response in new[] { list, board, check, save, toggle, delete, runNow })
+        foreach (var response in new[] { list, board, check, save, toggle, delete, runNow, cancelRun })
         {
             Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
         }

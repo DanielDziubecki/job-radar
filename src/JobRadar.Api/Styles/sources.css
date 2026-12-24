@@ -144,6 +144,19 @@
 .link-run svg { color: var(--color-accent); }
 .link-run:hover { color: var(--color-accent-strong); border-color: var(--color-accent-soft); background: var(--color-accent-soft); }
 
+/* ---------- New in #372: Cancel / reset ----------
+   The way out of a run is always visible, never loud: it is the same mono pill as Run again,
+   but it keeps a hairline outline at rest, so in a row that is busy it reads as the one thing to press.
+   Its stop-square glyph is ink-soft (not red): red stays for Remove and for a stalled strip.
+   On a stalled row, where it is the only useful action, the outline turns stop-red. */
+.link-cancel { border-color: var(--color-line-strong); color: var(--color-ink); }
+.link-cancel svg { color: var(--color-ink-soft); }
+.link-cancel:hover { color: var(--color-ink); border-color: var(--color-ink-soft); background: var(--color-surface); }
+.source-stalled .link-cancel { border-color: var(--color-stop); }
+.source-stalled .link-cancel svg { color: var(--color-stop); }
+.source-stalled .link-cancel:hover { background: var(--color-stop-soft); }
+
+
 .source-off .source-name { color: var(--color-ink-soft); }
 
 .source-off .kind-tag { border-style: dashed; }
@@ -176,6 +189,8 @@
 }
 
 .fetch-note svg { flex: none; width: var(--space-md); height: var(--space-md); margin-top: var(--space-xs); color: var(--color-stop); }
+/* #372 run_cancelled: the owner stopped it, so the note's glyph is muted, not alarm-red */
+.fetch-note-cancelled svg { color: var(--color-ink-soft); }
 
 /* #267: a board that can't be read any more. A solid stop edge and bar, no offer count; .fetch-redo is M1-T7's link. */
 .source-unreadable::before {

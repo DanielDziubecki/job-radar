@@ -53,4 +53,7 @@
   <data name="NoProgressSince" xml:space="preserve"><value>Brak postępu od</value></data>
   <data name="PagesScanned" xml:space="preserve"><value>zeskanowane strony: &lt;strong&gt;{0}&lt;/strong&gt;</value></data>
   <data name="OffersSaved" xml:space="preserve"><value>zapisane oferty: &lt;strong&gt;{0}&lt;/strong&gt;</value></data>
+  <data name="CancelRun" xml:space="preserve"><value>Anuluj / zresetuj</value></data>
+  <data name="CancelRunAria" xml:space="preserve"><value>Anuluj lub zresetuj uruchomienie źródła: {0}</value></data>
+  <data name="ReasonRunCancelled" xml:space="preserve"><value>Anulowano to uruchomienie przed jego końcem. Oferty, które zdążyło zapisać, zostają. Ponów je, gdy zechcesz pełnego odczytu.</value></data>
 </root>
