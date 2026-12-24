@@ -1,5 +1,5 @@
-# `make check` is what agents run before opening a PR. CI runs the same steps.
-.PHONY: check restore build format test audit verify-test-reports e2e
+# `make check` is what agents run before opening a PR. CI runs the same steps, the tests split over machines.
+.PHONY: check restore build format test test-shard list-tests audit verify-test-reports verify-test-shards e2e
 
 check: restore format build test audit
 
@@ -26,6 +26,14 @@ test:
 	status=0; for pid in $$pids; do wait "$$pid" || status=1; done; \
 	cat TestResults/*.log; exit $$status
 
+# One part of the tests, in a process of its own: make test-shard SHARD=api-rest (scripts/test-shard.py names them).
+test-shard:
+	python3 scripts/test-shard.py $(SHARD)
+
+# The list of every test, which verify-test-shards compares with what the shards ran.
+list-tests:
+	python3 scripts/test-shard.py --list
+
 audit:
 	@out=$$(dotnet list package --vulnerable --include-transitive 2>&1); echo "$$out"; \
 	if echo "$$out" | grep -q "has the following vulnerable packages"; then exit 1; fi
@@ -39,3 +47,7 @@ e2e:
 # Fails unless every test project wrote a non-empty TRX in which every test passed (CI runs this).
 verify-test-reports:
 	python3 scripts/verify-test-reports.py TestResults
+
+# The same for the shards' reports, and that every listed test ran in exactly one shard (CI runs this).
+verify-test-shards:
+	python3 scripts/verify-test-reports.py TestResults --shards
