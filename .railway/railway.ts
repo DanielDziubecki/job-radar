@@ -84,6 +84,7 @@ export default defineRailway(() => {
         "worker/Llm__Limits__*",
         "worker/CostProjection__*",
         "worker/Extraction__MaxAttempts",
+        "worker/Extraction__MaxUsdPerRun",
         "worker/Ranking__MaxAttempts",
         "worker/Ranking__PrefilterTopN",
         "worker/Ranking__Cascade__*",
