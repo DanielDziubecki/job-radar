@@ -2333,9 +2333,11 @@ public sealed partial class SmokeScriptsTests(PostgresContainerFixture postgres)
 
         // The constraint failure really happened, but the server log must not carry the failing row's text.
         Assert.Equal("23514", failure.SqlState);
-        // Docker collects the container's stderr asynchronously, and parallel tests log to the same server: wait
-        // until the constraint failure has reached the collected log instead of reading it once.
-        var serverLog = await WaitForServerLogAsync(since, "CK_owner_profile_single_row");
+        // Docker collects the container's stderr asynchronously, and every class in the test process logs to the same
+        // server (another class can violate CK_owner_profile_single_row too): wait until the STATEMENT line that only
+        // this restore's failure writes has reached the collected log instead of reading it once.
+        var serverLog = await WaitForServerLogAsync(since, "INSERT INTO owner_profile SELECT * FROM staging_check_owner_profile");
+        Assert.Contains("INSERT INTO owner_profile SELECT * FROM staging_check_owner_profile", serverLog, StringComparison.Ordinal);
         // Positive control: the constraint failure itself must be in the server log, or the check below proves nothing.
         Assert.Contains("CK_owner_profile_single_row", serverLog, StringComparison.Ordinal);
         Assert.DoesNotContain(intruder, serverLog, StringComparison.Ordinal);

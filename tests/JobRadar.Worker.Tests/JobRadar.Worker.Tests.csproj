@@ -19,7 +19,7 @@
   <ItemGroup>
     <!-- One pin for the Postgres image, shared with the API tests and docker-compose.yml. -->
     <Compile Include="../JobRadar.Api.Tests/Support/PostgresImage.cs" Link="Support/PostgresImage.cs" />
-    <!-- The per-class Postgres fixture, for the daily pipeline's end-to-end tests. -->
+    <!-- The Postgres fixture (one container per test process), for the daily pipeline's end-to-end tests. -->
     <Compile Include="../JobRadar.Api.Tests/Support/PostgresContainerFixture.cs" Link="Support/PostgresContainerFixture.cs" />
     <!-- The same OTLP receiver, in-memory span capture, synthetic keys, test settings and host collection as the API tests. -->
     <Compile Include="../JobRadar.Api.Tests/Support/OtlpTestReceiver.cs" Link="Support/OtlpTestReceiver.cs" />
