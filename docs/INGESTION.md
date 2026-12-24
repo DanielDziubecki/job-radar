@@ -88,7 +88,9 @@ Adding a board works in this order:
 
 1. The owner enters the board's address and a filter written as a plain sentence.
 2. Setup works out how to read the board, in this order: the board's public JSON API; if there is none, an RSS/Atom
-   feed; only when the board has neither, its HTML listing pages. When the address doesn't show the listing, setup
+   feed; only when the board has neither, its HTML listing pages. Each fetched page is reduced before it reaches the
+   model (`PageReducer`): no scripts or styles, JSON embedded in the page kept, long repeats and arrays shortened with
+   a count, so a listing far into the page still fits the call. When the address doesn't show the listing, setup
    opens further pages on the board's own host one at a time, as the model asks (for example the job-list link, then
    one offer page), up to 10 fetches per setup within the setup's call and USD caps. When it finds no job list after
    exploring, it ends with `no_listing_found`. Before a plan is accepted, setup reads its first listing page once (no
@@ -104,7 +106,8 @@ Adding a board works in this order:
    corrections, and the setup ends with `not_job_offers`.
    A refusal on /sources (the single form and each failed batch row) is one plain sentence per code that says what
    was tried: the pages opened and, after a plan was tried (`plan_matched_nothing`, `setup_cost_limit`), the reading
-   attempts. `no_offers` now means only that the test read found the job list empty.
+   attempts. `no_offers` now means only that the test read found the job list empty. See "What `/sources` says
+   after a failed setup" below.
 3. A test read shows a preview with a few offers, and a warning when the board's robots.txt disallows the path.
 4. Nothing is saved until the owner confirms. Confirm only after checking the board's terms and robots.txt (see
    "The owner's responsibility").
@@ -135,6 +138,23 @@ The api's settings for the check (configuration keys; on Railway use `__` for `:
 | `Llm:Limits:BoardSetup:MaxInputTokens` / `MaxOutputTokens` | 400000 / 2048 | Its request size limit and answer cap. |
 | `Llm:Limits:BoardSetup:MaxCalls` | 30 | The most model calls one setup makes: the setup calls and the test read's criteria-judge calls together (one `BoardSetupBudget` per setup). A whole number of at least 1. |
 | `Llm:Limits:BoardSetup:MaxUsd` | 0.20 | The reported USD at which one setup makes no further call. A decimal above 0. A call's cost is known only after it returns, so one setup can go over it by at most one call's cost. |
+
+#### What `/sources` says after a failed setup
+
+A failed setup shows one plain sentence for its refusal code, with the pages opened and, where a plan was tried, the
+reading attempts. **Nothing is saved for any of them.**
+
+| Code | Cause in plain words |
+| --- | --- |
+| `sign_in_required` | The board shows its offers only after a sign-in; the radar reads only public boards. |
+| `blocked` | The board refused the radar's requests (HTTP 403 or 429). |
+| `no_offers` | The job list was found, but the test read showed no offers on it. |
+| `no_listing_found` | The radar opened pages of the board looking for its job list and found none. |
+| `plan_matched_nothing` | Something like a job list was found, but none of the reading attempts read an offer. |
+| `not_job_offers` | A list was found, but what the reading attempts read were not job offers. |
+| `setup_failed` | The radar couldn't work out how to read the board (or the setup model is not configured); try again. |
+| `setup_cost_limit` | The setup reached its call or USD cap before it finished. |
+| `test_read_failed` | The test read of the plan failed; try again. |
 
 A setup that reaches either cap stops with the fixed code `setup_cost_limit`: it spends nothing more, shows no plan or
 preview to confirm, and nothing is saved. Set both caps on the api and the worker alike (the worker's `cost-project`
@@ -257,7 +277,7 @@ a bot challenge: such a board ends as `blocked` or `sign_in_required`, and that 
    - `address`: the board's address from the data file.
    - `outcome`: `plan:<method>` (`plan:JsonApi`, `plan:Feed` or `plan:HtmlListing`) when the setup and its test read
      worked, otherwise the refusal code (`sign_in_required`, `blocked`, `no_offers`, `no_listing_found`,
-     `setup_failed`, `setup_cost_limit`, `test_read_failed`), or `error:<type>` when the setup threw.
+     `plan_matched_nothing`, `not_job_offers`, `setup_failed`, `setup_cost_limit`, `test_read_failed`), or `error:<type>` when the setup threw.
    - `warnings`: warning codes, for example `robots_disallows_listing`, or `-`.
    - `first_page_offers`: offers on the first listing page of the test read, `-` without a plan.
    - `offer_text`: `yes` / `no` when an offer's own page was (not) readable, `-` when the plan doesn't use offer pages.
@@ -268,7 +288,9 @@ a bot challenge: such a board ends as `blocked` or `sign_in_required`, and that 
    The last line is `total` with the boards checked, calls, USD, mismatches and boards not reached. The command exits
    `0` when every row is `ok`, `1` on a `MISMATCH` or a board not reached, and `2` (`refused=<reason>`) for bad
    arguments or a missing or invalid data file.
-4. Fill #412's table: copy one row per board (outcome, warnings, offers, offer page readable, calls, USD, ok or
+4. For the five key boards (justjoin.it, nofluffjobs.com, remotera.ai, wearedevelopers.com, remoteli.io), fill the
+   table in [runbooks/board-setup-check.md](runbooks/board-setup-check.md), which also records the `board-setup`
+   span's calls and USD, boards that need a headless browser and the cost cap. For the other boards, copy one row per board (outcome, warnings, offers, offer page readable, calls, USD, ok or
    MISMATCH), the `total` line, the date and the `worker` deployment's commit SHA. For each `MISMATCH`, say what was
    expected (the entry's `accept`) and what came back. Boards not reached go into a second run with a higher cap or a
    smaller `--file`.
