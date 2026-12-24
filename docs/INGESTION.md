@@ -91,7 +91,10 @@ Adding a board works in this order:
    feed; only when the board has neither, its HTML listing pages. When the address doesn't show the listing, setup
    opens further pages on the board's own host one at a time, as the model asks (for example the job-list link, then
    one offer page), up to 10 fetches per setup within the setup's call and USD caps. When it finds no job list after
-   exploring, it ends with `no_listing_found`.
+   exploring, it ends with `no_listing_found`. Before a plan is accepted, setup reads its first listing page once (no
+   further listing page, no offer page, no model call; a page already fetched costs nothing). When that read gives no
+   offers, the plan and a fixed reason (never page text) go back to the model, at most twice; when no plan finds offers
+   it ends with `plan_matched_nothing`.
 3. A test read shows a preview with a few offers, and a warning when the board's robots.txt disallows the path.
 4. Nothing is saved until the owner confirms. Confirm only after checking the board's terms and robots.txt (see
    "The owner's responsibility").
