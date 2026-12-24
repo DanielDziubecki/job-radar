@@ -96,6 +96,35 @@ public sealed class EvalExtractionCommandTests : IDisposable
         Assert.True(metrics.RootElement.GetProperty("passed").GetBoolean());
     }
 
+    // ---- #432 AC10: an answer key with a long contract name still scores exact -----------------------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task AnExpectedRangeWrittenKontraktB2BIsSalaryExactWhetherTheAnswerWritesTheLongOrTheShortName()
+    {
+        static JsonArray Ranges(string contractType) => new(new JsonObject
+        {
+            ["contractType"] = contractType,
+            ["min"] = 100,
+            ["max"] = 150,
+            ["currency"] = "PLN",
+            ["period"] = "hour",
+        });
+        var dataset = NewDataset(
+            Case("case-1", salaryRanges: Ranges("kontrakt B2B")),
+            Case("case-2", salaryRanges: Ranges("kontrakt B2B")));
+        var outFile = OutFile();
+        var client = Client(
+            ("case-1", ScriptedAnswer.Reply(Answer("case-1", salaryRanges: Ranges("kontrakt B2B")))),
+            ("case-2", ScriptedAnswer.Reply(Answer("case-2", salaryRanges: Ranges("B2B")))));
+
+        var run = await RunAsync(["eval", "extraction", "--dataset", dataset, "--out", outFile], client);
+
+        Assert.Equal(0, run.ExitCode);
+        using var metrics = Metrics(outFile);
+        Assert.Equal(100m, metrics.RootElement.GetProperty("salaryExactPercent").GetDecimal());
+    }
+
     // ---- AC2: each threshold alone sets exit 1 ------------------------------------------------------------------------
 
     [Fact]
