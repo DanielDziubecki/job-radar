@@ -618,9 +618,18 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
         }
     }
 
+    // RunNowService's one-shot 1-minute poll delay would complete ScheduleClock.Ready too; when it is armed before the
+    // scheduler's delay until RunAt, the test advances the clock too early and the scheduled run never starts.
     private Task<ArrangedRun> ArrangeManagedAsync(FakeTimeProvider time, params IOfferSourceFactory[] factories) =>
         ArrangeAsync(sourceEnabled: false, time: time, profileFile: ProfileFileKind.None, sourceFactories: factories,
-            lastSettings: new() { ["Pipeline:TimeZone"] = "UTC", ["Pipeline:RunAt"] = "06:00:00", ["Ingestion:UserAgent"] = "JobRadarScheduledTest/1.0" });
+            lastSettings: new() { ["Pipeline:TimeZone"] = "UTC", ["Pipeline:RunAt"] = "06:00:00", ["Ingestion:UserAgent"] = "JobRadarScheduledTest/1.0" },
+            configureServices: services =>
+            {
+                foreach (var runNow in services.Where(d => d.ImplementationType == typeof(global::JobRadar.Worker.Pipeline.RunNowService)).ToList())
+                {
+                    services.Remove(runNow);
+                }
+            });
 
     private static async Task RunScheduledAsync(ArrangedRun run, ScheduleClock time)
     {
