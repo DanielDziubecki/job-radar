@@ -441,8 +441,8 @@ public sealed partial class FiltersPageTests(PostgresContainerFixture postgres) 
         await using var context = PostgresContainerFixture.NewContext(db);
         var url = kind switch
         {
-            OfferSource.NoFluffJobsKind => NoFluffJobsOfferSource.ListingEndpoint,
-            OfferSource.JustJoinItKind => JustJoinItOfferSource.SearchEndpoint,
+            OfferSource.NoFluffJobsKind => "https://nofluffjobs.example.test/api/posting",
+            OfferSource.JustJoinItKind => "https://justjoin.example.test/api/offers/search",
             OfferSource.BoardKind => "https://board.example.test/",
             _ => "https://feed.example.test/rss",
         };

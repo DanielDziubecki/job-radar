@@ -41,10 +41,16 @@ public sealed class OfferSource
     /// <summary>The RSS/Atom kind (#165).</summary>
     public const string RssKind = "Rss";
 
-    /// <summary>The justjoin.it kind (#166).</summary>
+    /// <summary>
+    /// The legacy justjoin.it kind (#166). Its adapter is gone (#366); existing rows and the AddSourceFilters migration
+    /// still use it, so such rows load, are skipped by every run and can be removed on /sources.
+    /// </summary>
     public const string JustJoinItKind = "JustJoinIt";
 
-    /// <summary>The No Fluff Jobs kind (#167).</summary>
+    /// <summary>
+    /// The legacy No Fluff Jobs kind (#167). Its adapter is gone (#366); existing rows and the AddSourceFilters migration
+    /// still use it, so such rows load, are skipped by every run and can be removed on /sources.
+    /// </summary>
     public const string NoFluffJobsKind = "NoFluffJobs";
 
     /// <summary>A job board added by its address, read from its saved <see cref="Ingestion.ReadPlan"/> (#263).</summary>

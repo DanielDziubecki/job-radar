@@ -46,8 +46,8 @@ public sealed class SourceFilterTelemetryCanaryTests
             await host.StartAsync();
             var parser = host.Services.GetRequiredService<SourceFilterParser>();
 
-            var succeeded = await parser.ParseAsync(filter, JustJoinItOfferSource.KindName, AppLanguage.Pl, CancellationToken.None);
-            var failed = await parser.ParseAsync(filter, JustJoinItOfferSource.KindName, AppLanguage.Pl, CancellationToken.None);
+            var succeeded = await parser.ParseAsync(filter, OfferSource.BoardKind, AppLanguage.Pl, CancellationToken.None);
+            var failed = await parser.ParseAsync(filter, OfferSource.BoardKind, AppLanguage.Pl, CancellationToken.None);
 
             // Positive proof first: both calls were sent with the canary, and both outcomes came back.
             Assert.True(succeeded.Succeeded);
