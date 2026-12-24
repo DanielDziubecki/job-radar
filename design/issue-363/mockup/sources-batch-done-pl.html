@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Źródła · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="sources.css">
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, strona główna">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Główna">
+        <a href="/digests/latest">Najnowsze</a>
+        <a href="/digests">Archiwum</a>
+        <a href="/profile">Profil</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Materiały</a>
+        <a href="/sources" aria-current="page">Źródła</a>
+        <a href="/filters">Filtry</a>
+        <a href="/ask">Zapytaj</a>
+      </nav>
+      <div class="session">
+        <span class="who" title="Zalogowano jako">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Wyloguj</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div class="sources-page">
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Źródła · 6 z 6 włączonych</p>
+        <h1>Gdzie radar zagląda każdego ranka.</h1>
+        <p class="lead">Wybierz portal z ofertami i napisz jednym zdaniem, czego szukasz. Radar odczyta to jako kryteria, zanim cokolwiek zapisze.</p>
+
+        <!-- The #362 summary, unchanged. Nothing new is drawn here: the shared filter shows on each new source row below. -->
+        <section class="batch batch-done" id="batch-status" aria-labelledby="batch-title" data-batch-finished="true">
+          <div class="panel">
+            <div class="batch-head">
+              <h2 class="batch-title" id="batch-title">Gotowe: 5 portali</h2>
+              <span class="batch-state" role="status"><span class="dot dot-on" aria-hidden="true"></span>Zakończono</span>
+            </div>
+            <ol class="batch-strip" aria-hidden="true">
+              <li class="is-added"></li><li class="is-added"></li><li class="is-added"></li><li class="is-added"></li><li class="is-added"></li>
+            </ol>
+            <dl class="batch-totals">
+              <div class="t-added"><dt>dodano</dt><dd>5</dd></div>
+              <div class="t-zero"><dt>pominięto jako duplikat</dt><dd>0</dd></div>
+              <div class="t-zero"><dt>nieprawidłowe</dt><dd>0</dd></div>
+              <div class="t-zero"><dt>błąd ustawiania</dt><dd>0</dd></div>
+            </dl>
+            <ol class="batch-rows">
+              <li class="batch-row"><span class="batch-n">01</span><span class="batch-host">careers.northwind.example.test</span><span class="status status-added"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 8.25l2.5 2.5L12 5.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Dodano</span></li>
+              <li class="batch-row"><span class="batch-n">02</span><span class="batch-host">fabrikam-careers.example.test</span><span class="status status-added"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 8.25l2.5 2.5L12 5.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Dodano</span></li>
+              <li class="batch-row"><span class="batch-n">03</span><span class="batch-host">boards.tailspin.example.test</span><span class="status status-added"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 8.25l2.5 2.5L12 5.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Dodano</span></li>
+              <li class="batch-row"><span class="batch-n">04</span><span class="batch-host">jobs.wingtip.example.test</span><span class="status status-added"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 8.25l2.5 2.5L12 5.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Dodano</span></li>
+              <li class="batch-row"><span class="batch-n">05</span><span class="batch-host">adatum.example.test</span><span class="status status-added"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 8.25l2.5 2.5L12 5.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Dodano</span></li>
+            </ol>
+            <div class="batch-foot">
+              <p>Dodane portale są już na liście źródeł poniżej, z wybranym filtrem.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="board" aria-labelledby="board-title">
+          <h2 class="board-head" id="board-title">Twoje źródła · <strong>6</strong></h2>
+          <ul class="source-list">
+            <li class="source source-new">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M2.5 8h11M8 2.5c1.75 1.6 1.75 9.4 0 11M8 2.5c-1.75 1.6-1.75 9.4 0 11" fill="none" stroke="currentColor" stroke-width="1.25"/></svg>Portal z ofertami</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Włączone</span>
+              </div>
+              <h3 class="source-name">careers.northwind.example.test</h3>
+              <p class="filter-quote">Wspólny filtr · backend w .NET z modelami językowymi, Wrocław hybrydowo albo w pełni zdalnie, B2B od 150 zł/h, bez firm hazardowych</p>
+              <p class="fetch fetch-never"><span class="fetch-label"><span class="dot" aria-hidden="true"></span>Jeszcze nie pobrano</span><span>Odczyt przy następnym codziennym przebiegu</span></p>
+              <div class="source-actions">
+                <a class="link-btn" href="/sources?edit=21#editor" aria-label="Edytuj źródło: careers.northwind.example.test"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edytuj</a>
+                <form method="post" action="/sources?handler=Delete"><input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo"><input type="hidden" name="Id" value="21"><button class="link-btn link-delete" type="submit" aria-label="Usuń źródło: careers.northwind.example.test"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Usuń</button></form>
+              </div>
+            </li>
+            <li class="source source-new">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M2.5 8h11M8 2.5c1.75 1.6 1.75 9.4 0 11M8 2.5c-1.75 1.6-1.75 9.4 0 11" fill="none" stroke="currentColor" stroke-width="1.25"/></svg>Portal z ofertami</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Włączone</span>
+              </div>
+              <h3 class="source-name">fabrikam-careers.example.test</h3>
+              <p class="filter-quote">Wspólny filtr · backend w .NET z modelami językowymi, Wrocław hybrydowo albo w pełni zdalnie, B2B od 150 zł/h, bez firm hazardowych</p>
+              <p class="fetch fetch-never"><span class="fetch-label"><span class="dot" aria-hidden="true"></span>Jeszcze nie pobrano</span><span>Odczyt przy następnym codziennym przebiegu</span></p>
+              <div class="source-actions">
+                <a class="link-btn" href="/sources?edit=22#editor" aria-label="Edytuj źródło: fabrikam-careers.example.test"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edytuj</a>
+                <form method="post" action="/sources?handler=Delete"><input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo"><input type="hidden" name="Id" value="22"><button class="link-btn link-delete" type="submit" aria-label="Usuń źródło: fabrikam-careers.example.test"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Usuń</button></form>
+              </div>
+            </li>
+            <!-- …the other three new rows look the same, each with "Wspólny filtr"; then the older sources. -->
+          </ul>
+        </section>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/><line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/><circle class="blip" cx="24" cy="24" r="2.5"/></svg>
+          <span class="panel-label" id="usage-title">Jak działa źródło</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Kilka portali</dt><dd>Wklej do 20 adresów i wybierz jeden filtr dla wszystkich. Portal, który już jest źródłem, zostaje <strong>pominięty</strong>.</dd></div>
+          <div><dt>Nowy filtr</dt><dd>Sprawdzany <strong>raz</strong> dla całej listy i zapisany jako jeden filtr w <a href="/filters">Filtrach</a>. Każdy dodany portal z listy go używa.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · prywatny, jeden właściciel</div>
+  </footer>
+</body>
+</html>
