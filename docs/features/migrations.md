@@ -3,8 +3,8 @@ area: migrations
 code: [src/JobRadar.Core/Storage/OfferDbContext.cs, src/JobRadar.Core/Storage/Migrations, src/JobRadar.Worker/MigrateCommand.cs]
 tests: [tests/JobRadar.Api.Tests/Storage/MigrationReversibilityTests.cs, tests/JobRadar.Api.Tests/Storage/DatabaseRollbackFixture.cs]
 docs: [docs/DATABASE.md, docs/runbooks/database-rollback.md]
-tickets: [13, 15, 18, 19, 20, 64, 65, 66, 69, 115, 126, 136, 163, 181, 263, 271, 290, 298]
-verified: 2026-12-22
+tickets: [13, 15, 18, 19, 20, 64, 65, 66, 69, 115, 126, 136, 163, 181, 263, 271, 290, 298, 368]
+verified: 2026-12-23
 ---
 # Migrations
 

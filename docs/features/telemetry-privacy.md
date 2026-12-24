@@ -32,3 +32,5 @@ Use `TelemetryCanary`, in this order:
 - Create `CapturedConsole` before the host is built and dispose it after the host. It is process-wide, so the test
   class belongs to `HostTestsGroup`.
 - Log an exception's type name, never the exception's message.
+- Both hosts' `appsettings.json` cap `Microsoft.EntityFrameworkCore` and `Npgsql` at Warning (docs/runbooks/railway.md).
+  A test that needs their command lines sets `Logging:LogLevel:<category>=Trace`; `Default=Trace` is not enough.

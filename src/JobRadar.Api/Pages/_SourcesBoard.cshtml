@@ -9,6 +9,33 @@
 
     private static string Iso(DateTimeOffset at) => at.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
 
+    private static string? StageKey(string stage) => stage switch
+    {
+        OfferSource.RunStageIngestion => "StageIngestion",
+        "listing" => "StageListing",
+        "offer_pages" => "StageOfferPages",
+        OfferSource.RunStageProcessing => "StageProcessing",
+        _ => null,
+    };
+
+    private static string StageTicks(string stage) => stage switch
+    {
+        "offer_pages" => "stage-offer-pages",
+        OfferSource.RunStageProcessing => "stage-processing",
+        _ => "stage-listing",
+    };
+
+    private string Elapsed(TimeSpan elapsed)
+    {
+        var minutes = (int)Math.Max(0, Math.Floor(elapsed.TotalMinutes));
+        return minutes switch
+        {
+            < 1 => L.GetString("ElapsedUnderMinute").Value,
+            < 60 => L.GetString("ElapsedMinutes", minutes.ToString(CultureInfo.CurrentCulture)).Value,
+            _ => L.GetString("ElapsedHours", (minutes / 60).ToString(CultureInfo.CurrentCulture), (minutes % 60).ToString("00", CultureInfo.CurrentCulture)).Value,
+        };
+    }
+
     private static IReadOnlyList<SourceCriterion>? Criteria(string? json)
     {
         if (json is null)
@@ -44,8 +71,8 @@
       @foreach (var source in Model.Sources)
       {
         var editing = Model.Editing?.Id == source.Id;
-        var legacy = source.Kind == OfferSource.RssKind;
-        var unreadable = source.RunRequestedAt is null && source.LastRunAt is not null && source.LastStatus == OfferSourceFetchStatus.Failed
+        var legacy = OfferSource.IsLegacyKind(source.Kind);
+        var unreadable = source.RunStage is null && source.RunRequestedAt is null && source.LastRunAt is not null && source.LastStatus == OfferSourceFetchStatus.Failed
             && source.FailureReason == OfferSource.BoardUnreadableReason;
         <li class="source @(source.Enabled ? null : "source-off") @(editing ? "source-editing" : null) @(unreadable ? "source-unreadable" : null)" aria-current="@(editing ? "true" : null)">
           <div class="source-top">
@@ -87,7 +114,43 @@
               <p class="chips-pending">@L["ChipsPending"]</p>
             }
           }
-          @if (source.RunRequestedAt is { } requested)
+          @if (source.RunStage is { } stage)
+          {
+            var stalled = Model.IsStalled(source);
+            var stageKey = StageKey(stage);
+            <p class="fetch @(stalled ? "fetch-stalled" : "fetch-running") fetch-live" role="status">
+              <span class="fetch-label">@if (stalled)
+                {<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2.5l5.5 10h-11z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M8 6.5v2.75" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><circle cx="8" cy="11" r="0.75" fill="currentColor"/></svg>}
+                else
+                {<span class="sweep" aria-hidden="true"></span>}@if (stageKey is not null)
+                {@L[stageKey]<span class="stage-ticks @StageTicks(stage)" aria-hidden="true"><i></i><i></i><i></i></span>}
+                else
+                {<code class="fetch-code">@stage</code>}</span>
+              @{
+                var pages = source.PagesScanned ?? 0;
+              }
+              @if (source.PagesTotal is { } total)
+              {
+                <span class="fetch-count">@L["PagesOfTotal", pages.ToString("N0", CultureInfo.CurrentCulture), total.ToString("N0", CultureInfo.CurrentCulture)]<progress value="@pages.ToString(CultureInfo.InvariantCulture)" max="@total.ToString(CultureInfo.InvariantCulture)" aria-hidden="true"></progress></span>
+              }
+              else
+              {
+                <span class="fetch-count">@L["Pages", pages.ToString("N0", CultureInfo.CurrentCulture)]</span>
+              }
+              <span class="fetch-count">@L["Offers", (source.OffersScanned ?? 0).ToString("N0", CultureInfo.CurrentCulture)]</span>
+              <span class="fetch-clock">
+                @if (source.RunStartedAt is { } started)
+                {
+                  <span>@L["RunningFor", Elapsed(Model.Now - started)]</span>
+                }
+                @if (source.ProgressUpdatedAt is { } updated)
+                {
+                  <span class="@(stalled ? "fetch-stall-note" : null)">@L[stalled ? "NoProgressSince" : "LastUpdate"] <time datetime="@Iso(updated)">@Stamp(updated)</time></span>
+                }
+              </span>
+            </p>
+          }
+          else if (source.RunRequestedAt is { } requested)
           {
             <p class="fetch fetch-running" role="status">
               <span class="fetch-label"><span class="sweep" aria-hidden="true"></span>@L["Running"]</span>
@@ -99,6 +162,14 @@
             <p class="fetch fetch-unreadable">
               <span class="fetch-label"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5M2.5 8A5.5 5.5 0 0 0 8 13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M4.5 4.5l7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>@L["CantBeRead"]</span>
               <time datetime="@Iso(brokenAt)">@Stamp(brokenAt)</time>
+              @if (source.PagesScanned is { } brokenPages)
+              {
+                <span class="fetch-step">@L["PagesScanned", brokenPages.ToString("N0", CultureInfo.CurrentCulture)]</span>
+              }
+              @if (source.OffersSaved is { } brokenSaved)
+              {
+                <span class="fetch-step">@L["OffersSaved", brokenSaved.ToString("N0", CultureInfo.CurrentCulture)]</span>
+              }
               <span>@L["Reason"] <code class="fetch-code">@OfferSource.BoardUnreadableReason</code></span>
             </p>
           }
@@ -108,7 +179,15 @@
             <p class="fetch @(failed ? "fetch-failed" : "fetch-ok")">
               <span class="fetch-label"><span class="dot @(failed ? "dot-stop" : "dot-on")" aria-hidden="true"></span>@L[failed ? "LastFetchFailed" : "LastFetch"]</span>
               <time datetime="@Iso(run)">@Stamp(run)</time>
-              <span>@L["OffersRead_" + DigestCountFormat.Category(source.OffersRead ?? 0, CultureInfo.CurrentCulture), (source.OffersRead ?? 0).ToString("N0", CultureInfo.CurrentCulture)]</span>
+              @if (source.PagesScanned is { } scanned)
+              {
+                <span class="fetch-step">@L["PagesScanned", scanned.ToString("N0", CultureInfo.CurrentCulture)]</span>
+              }
+              <span class="fetch-step">@L["OffersRead_" + DigestCountFormat.Category(source.OffersRead ?? 0, CultureInfo.CurrentCulture), (source.OffersRead ?? 0).ToString("N0", CultureInfo.CurrentCulture)]</span>
+              @if (source.OffersSaved is { } saved)
+              {
+                <span class="fetch-step">@L["OffersSaved", saved.ToString("N0", CultureInfo.CurrentCulture)]</span>
+              }
               @if (failed && source.FailureReason is { } reason)
               {
                 <span>@L["Reason"] <code class="fetch-code">@reason</code></span>
@@ -134,14 +213,21 @@
             </p>
           }
           <div class="source-actions">
-            @if (legacy)
+            @if (source.Enabled && source.RunRequestedAt is null)
+            {
+              <form method="post" action="/sources?handler=RunNow" asp-antiforgery="true">
+                <input type="hidden" name="Id" value="@source.Id">
+                <button class="link-btn link-run" type="submit" aria-label="@L["RunNowAria", source.DisplayName]"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M12.75 8.5A4.75 4.75 0 1 1 11.3 4.6" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><path d="M12.5 2.25V5h-2.75" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>@L["RunNow"]</button>
+              </form>
+            }
+            @if (source.Kind == OfferSource.RssKind)
             {
               <form method="post" action="/sources?handler=Toggle" asp-antiforgery="true">
                 <input type="hidden" name="Id" value="@source.Id">
                 <button class="link-btn" type="submit" aria-label="@L[source.Enabled ? "DisableAria" : "EnableAria", source.DisplayName]"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 4.5V8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>@L[source.Enabled ? "Disable" : "Enable"]</button>
               </form>
             }
-            else if (!editing)
+            else if (!legacy && !editing)
             {
               <a class="link-btn" href="/sources?edit=@(source.Id)#editor" aria-label="@L["EditAria", source.DisplayName]"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>@L["Edit"]</a>
             }

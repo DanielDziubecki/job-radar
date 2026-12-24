@@ -145,23 +145,16 @@ function editorPage(): string {
 <main id="main"><div class="sources-page">
 <form class="source-form" id="editor" method="post" action="/sources" data-timeout-ms="30000" data-msg-checking="Sprawdzam…">
   <input name="__RequestVerificationToken" type="hidden" value="test-antiforgery">
+  <input type="hidden" name="Website" value="Board">
   <div class="panel">
     <div class="form-head"><h2 class="form-title">Dodaj źródło</h2><span class="panel-label">Nowe źródło</span></div>
-    <fieldset class="kind">
-      <legend>Portal</legend>
-      <div class="kind-options">
-        <label><input type="radio" name="Website" value="JustJoinIt" required><span>justjoin.it</span></label>
-        <label><input type="radio" name="Website" value="NoFluffJobs" required><span>No Fluff Jobs</span></label>
-        <label><input type="radio" name="Website" value="Board" checked required><span>Portal z ofertami (po adresie)</span></label>
-      </div>
-    </fieldset>
     <div class="input-row">
       <label class="input-label" for="name">Nazwa</label>
       <input class="field input-name" id="name" name="Name" type="text" required>
     </div>
-    <div class="input-row address-row">
+    <div class="input-row">
       <label class="input-label" for="address">Adres portalu</label>
-      <input class="field input-address" id="address" name="Address" type="url" inputmode="url">
+      <div class="address-field"><input class="field input-address" id="address" name="Address" type="url" inputmode="url"></div>
       <p class="hint" id="address-hint">Adres strony z listą ofert.</p>
     </div>
     <fieldset class="filter-choice">
@@ -217,11 +210,9 @@ function editorPage(): string {
     </div>
     <div class="editor-foot">
       <div class="setup-hint" id="setup-hint"><p>Radar ustala, jak czytać portal, odczytuje kilka ofert i je pokazuje.</p></div>
-      <span class="count count-site">Nowe źródło</span>
-      <span class="count count-board">Portal zapisuje się dopiero po odczycie próbnym</span>
+      <span class="count">Portal zapisuje się dopiero po odczycie próbnym</span>
       <div class="form-actions">
         <button class="btn btn-primary btn-setup" type="submit" formaction="/sources?handler=Check" aria-describedby="setup-hint">${setupLabel}</button>
-        <button class="btn btn-primary btn-add" type="submit">Dodaj źródło</button>
       </div>
     </div>
   </div>
@@ -266,10 +257,10 @@ const choices = [
 test.describe("the /sources Board setup button", () => {
   test.skip(!isLocal, "the browser runs only against the local stack; the staging step installs none");
 
-  test("a fresh editor has Board checked, the address shown and the setup button visible and enabled", async ({ page }) => {
+  test("a fresh editor posts as Board, with the address shown and the setup button visible and enabled", async ({ page }) => {
     await openEditor(page);
 
-    await expect(page.locator('input[name="Website"][value="Board"]')).toBeChecked();
+    await expect(page.locator('input[type="hidden"][name="Website"]')).toHaveValue("Board");
     await expect(page.locator("#address")).toBeVisible();
     await expect(setupButton(page)).toBeVisible();
     await expect(setupButton(page)).toBeEnabled();

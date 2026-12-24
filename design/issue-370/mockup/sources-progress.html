@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sources · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="sources.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, home">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Main">
+        <a href="/digests/latest">Latest</a>
+        <a href="/digests">Archive</a>
+        <a href="/profile">Profile</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Material</a>
+        <a href="/sources" aria-current="page">Sources</a>
+        <a href="/ask">Ask</a>
+      </nav>
+      <div class="session">
+        <span class="who" title="Signed in as">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Sign out</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div>
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Sources · 5 of 5 enabled</p>
+        <h1>Where the radar looks each morning.</h1>
+        <p class="lead">Pick a job board and say in a sentence what you want. The radar reads it back as criteria before anything is saved.</p>
+
+        <!-- Fake clock: 23 Dec 2026, 09:52 UTC. Two runs are active, so the board keeps refreshing. -->
+        <section class="board" aria-labelledby="board-title" data-run-pending="true">
+          <h2 class="board-head" id="board-title">Your sources · <strong>5</strong></h2>
+          <ul class="source-list">
+
+            <!-- 1. Active scheduled run, listing stage, total known, fresh update -->
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 4L2.5 8l3 4M10.5 4l3 4-3 4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>justjoin.it</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Enabled</span>
+              </div>
+              <h3 class="source-name">Remote, B2B, from 100 PLN/h</h3>
+              <p class="filter-quote">remote only, b2b from 100 pln per hour</p>
+              <ul class="chips" aria-label="Confirmed criteria">
+                <li class="chip">Remote only</li>
+                <li class="chip">B2B contract</li>
+                <li class="chip">At least 100 PLN an hour</li>
+              </ul>
+              <p class="fetch fetch-running fetch-live" role="status">
+                <span class="fetch-label"><span class="sweep" aria-hidden="true"></span>Listing pages<span class="stage-ticks stage-listing" aria-hidden="true"><i></i><i></i><i></i></span></span>
+                <span class="fetch-count">pages: <strong>3 / 10</strong><progress value="3" max="10" aria-hidden="true"></progress></span>
+                <span class="fetch-count">offers: <strong>42</strong></span>
+                <span class="fetch-clock">
+                  <span>Running for <strong>12 min</strong></span>
+                  <span>Last update <time datetime="2026-12-23T09:51:00.0000000Z">23 Dec 2026, 09:51 UTC</time></span>
+                </span>
+              </p>
+              <div class="source-actions">
+                <a class="link-btn" href="/sources?edit=6#editor" aria-label="Edit source: Remote, B2B, from 100 PLN/h"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="6">
+                  <button class="link-btn link-delete" type="submit" aria-label="Remove source: Remote, B2B, from 100 PLN/h"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Remove</button>
+                </form>
+              </div>
+            </li>
+
+            <!-- 2. Active run, stalled: last update 1 h 05 min ago, past the 5 min threshold -->
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="2.5" y="3" width="11" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M2.5 6h11" stroke="currentColor" stroke-width="1.25"/></svg>Job board</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Enabled</span>
+              </div>
+              <h3 class="source-name">Senior .NET and AI engineering roles on the Fabrikam careers board, Warsaw, Kraków or fully remote</h3>
+              <p class="filter-none">No filter · the whole board</p>
+              <p class="fetch fetch-stalled fetch-live" role="status">
+                <span class="fetch-label"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2.5l5.5 10h-11z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M8 6.5v2.75" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><circle cx="8" cy="11" r="0.75" fill="currentColor"/></svg>Offer pages<span class="stage-ticks stage-offer-pages" aria-hidden="true"><i></i><i></i><i></i></span></span>
+                <span class="fetch-count">pages: <strong>14 / 40</strong><progress value="14" max="40" aria-hidden="true"></progress></span>
+                <span class="fetch-count">offers: <strong>118</strong></span>
+                <span class="fetch-clock">
+                  <span>Running for <strong>1 h 26 min</strong></span>
+                  <span class="fetch-stall-note">No progress since <time datetime="2026-12-23T08:47:00.0000000Z">23 Dec 2026, 08:47 UTC</time></span>
+                </span>
+              </p>
+              <div class="source-actions">
+                <a class="link-btn" href="/sources?edit=9#editor" aria-label="Edit source: Senior .NET and AI engineering roles on the Fabrikam careers board"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="9">
+                  <button class="link-btn link-delete" type="submit" aria-label="Remove source: Senior .NET and AI engineering roles on the Fabrikam careers board"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Remove</button>
+                </form>
+              </div>
+            </li>
+
+            <!-- 3. Requested, not started: the existing line, unchanged -->
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 3.5h11L9.5 8.5V13l-3-1.5v-3z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>No Fluff Jobs</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Enabled</span>
+              </div>
+              <h3 class="source-name">.NET and AI, Warsaw or remote</h3>
+              <p class="filter-none">No filter · the whole board</p>
+              <p class="fetch fetch-running" role="status">
+                <span class="fetch-label"><span class="sweep" aria-hidden="true"></span>Running…</span>
+                <span>Requested <time datetime="2026-12-23T09:50:00.0000000Z">23 Dec 2026, 09:50 UTC</time></span>
+              </p>
+              <div class="source-actions">
+                <a class="link-btn" href="/sources?edit=7#editor" aria-label="Edit source: .NET and AI, Warsaw or remote"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="7">
+                  <button class="link-btn link-delete" type="submit" aria-label="Remove source: .NET and AI, Warsaw or remote"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Remove</button>
+                </form>
+              </div>
+            </li>
+
+            <!-- 4. Finished, with the breakdown -->
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="2.5" y="3" width="11" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M2.5 6h11" stroke="currentColor" stroke-width="1.25"/></svg>Job board</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Enabled</span>
+              </div>
+              <h3 class="source-name">Northwind jobs, platform teams</h3>
+              <p class="filter-none">No filter · the whole board</p>
+              <p class="fetch fetch-ok">
+                <span class="fetch-label"><span class="dot dot-on" aria-hidden="true"></span>Last fetch</span>
+                <time datetime="2026-12-23T05:04:00.0000000Z">23 Dec 2026, 05:04 UTC</time>
+                <span class="fetch-step">pages scanned: <strong>8</strong></span>
+                <span class="fetch-step"><strong>27</strong> offers read</span>
+                <span class="fetch-step">offers saved: <strong>4</strong></span>
+              </p>
+              <div class="source-actions">
+                <form method="post" action="/sources?handler=RunNow">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="3">
+                  <button class="link-btn link-run" type="submit" aria-label="Run again: Northwind jobs, platform teams"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M12.75 8.5A4.75 4.75 0 1 1 11.3 4.6" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><path d="M12.5 2.25V5h-2.75" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>Run again</button>
+                </form>
+                <a class="link-btn" href="/sources?edit=3#editor" aria-label="Edit source: Northwind jobs, platform teams"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="3">
+                  <button class="link-btn link-delete" type="submit" aria-label="Remove source: Northwind jobs, platform teams"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Remove</button>
+                </form>
+              </div>
+            </li>
+
+            <!-- 5. Failed, with the breakdown and the reason -->
+            <li class="source">
+              <div class="source-top">
+                <span class="kind-tag"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="2.5" y="3" width="11" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M2.5 6h11" stroke="currentColor" stroke-width="1.25"/></svg>Job board</span>
+                <span class="state state-on"><span class="dot dot-on" aria-hidden="true"></span>Enabled</span>
+              </div>
+              <h3 class="source-name">Tailspin careers, data and ML</h3>
+              <p class="filter-none">No filter · the whole board</p>
+              <p class="fetch fetch-failed">
+                <span class="fetch-label"><span class="dot dot-stop" aria-hidden="true"></span>Last fetch failed</span>
+                <time datetime="2026-12-23T05:02:00.0000000Z">23 Dec 2026, 05:02 UTC</time>
+                <span class="fetch-step">pages scanned: <strong>2</strong></span>
+                <span class="fetch-step"><strong>11</strong> offers read</span>
+                <span class="fetch-step">offers saved: <strong>0</strong></span>
+                <span>Reason <code class="fetch-code">http-status-429</code></span>
+              </p>
+              <div class="source-actions">
+                <form method="post" action="/sources?handler=RunNow">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="4">
+                  <button class="link-btn link-run" type="submit" aria-label="Run again: Tailspin careers, data and ML"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M12.75 8.5A4.75 4.75 0 1 1 11.3 4.6" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><path d="M12.5 2.25V5h-2.75" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>Run again</button>
+                </form>
+                <a class="link-btn" href="/sources?edit=4#editor" aria-label="Edit source: Tailspin careers, data and ML"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 13l.6-2.6L10.8 3.2l2 2-7.2 7.2z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>Edit</a>
+                <form method="post" action="/sources?handler=Delete">
+                  <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+                  <input type="hidden" name="Id" value="4">
+                  <button class="link-btn link-delete" type="submit" aria-label="Remove source: Tailspin careers, data and ML"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></svg>Remove</button>
+                </form>
+              </div>
+            </li>
+          </ul>
+        </section>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/><line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/><circle class="blip" cx="24" cy="24" r="2.5"/></svg>
+          <span class="panel-label" id="usage-title">How a source works</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Run now</dt><dd>Reads this one source right away, on its own. The row shows <strong>Running…</strong> until it ends with an offer count or a reason.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · private, one owner</div>
+  </footer>
+</body>
+</html>

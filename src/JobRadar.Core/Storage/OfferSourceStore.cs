@@ -120,6 +120,13 @@ public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archi
             entry.Property(s => s.LastStatus).IsModified = true;
             entry.Property(s => s.OffersRead).IsModified = true;
             entry.Property(s => s.FailureReason).IsModified = true;
+            entry.Property(s => s.RunStage).IsModified = true;
+            entry.Property(s => s.RunStartedAt).IsModified = true;
+            entry.Property(s => s.ProgressUpdatedAt).IsModified = true;
+            entry.Property(s => s.PagesScanned).IsModified = true;
+            entry.Property(s => s.PagesTotal).IsModified = true;
+            entry.Property(s => s.OffersScanned).IsModified = true;
+            entry.Property(s => s.OffersSaved).IsModified = true;
         }
 
         await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -166,11 +173,25 @@ public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archi
 
     /// <summary>
     /// Records a fetch result against the archive key that was fetched: the UPDATE itself matches the row's current
-    /// <see cref="OfferSource.ArchiveKey"/>, so a result for a replaced or unknown key is a silent no-op.
+    /// <see cref="OfferSource.ArchiveKey"/>, so a result for a replaced or unknown key is a silent no-op. It also stores
+    /// <see cref="OfferSourceFetchResult.OffersSaved"/> and clears the run stage; the scan counters and times stay.
     /// </summary>
-    public async Task RecordFetchResultAsync(string archiveKey, OfferSourceFetchResult result, CancellationToken cancellationToken)
+    public Task RecordFetchResultAsync(string archiveKey, OfferSourceFetchResult result, CancellationToken cancellationToken) =>
+        RecordFetchResultAsync(archiveKey, result, nextStage: null, cancellationToken);
+
+    /// <summary>
+    /// Like the overload without a next stage, but when <paramref name="nextStage"/> is given the run stage moves to it
+    /// instead of being cleared, only on a row whose run is still in progress (run_stage not null): a reset or ended
+    /// run is never brought back. Null clears the stage, as the other overload does.
+    /// </summary>
+    public async Task RecordFetchResultAsync(string archiveKey, OfferSourceFetchResult result, string? nextStage, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(archiveKey);
+        if (nextStage is not null)
+        {
+            ValidateStage(nextStage, nameof(nextStage));
+        }
+
         ArgumentNullException.ThrowIfNull(result);
         if (result.RunAt.Offset != TimeSpan.Zero)
         {
@@ -183,14 +204,118 @@ public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archi
             throw new ArgumentException($"The failure reason is at most {OfferSource.MaxFailureReasonLength} characters.", nameof(result));
         }
 
+        if (result.OffersSaved is { } saved)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(saved, nameof(result));
+        }
+
+        var offersSaved = result.OffersSaved;
         await context.OfferSources
             .Where(s => s.ArchiveKey == archiveKey)
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(s => s.LastRunAt, result.RunAt)
                 .SetProperty(s => s.LastStatus, result.Status)
                 .SetProperty(s => s.OffersRead, result.OffersRead)
-                .SetProperty(s => s.FailureReason, result.FailureReason), cancellationToken)
+                .SetProperty(s => s.FailureReason, result.FailureReason)
+                .SetProperty(s => s.OffersSaved, offersSaved)
+                .SetProperty(s => s.RunStage, s => nextStage != null && s.RunStage != null ? nextStage : null), cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Marks the run of the source with <paramref name="archiveKey"/> as started at <paramref name="at"/> (UTC): stage
+    /// <see cref="OfferSource.RunStageIngestion"/>, pages, offers scanned and offers saved 0, pages total unknown, and both
+    /// progress times <paramref name="at"/>. True when a row with that current key was updated.
+    /// </summary>
+    public async Task<bool> StartRunAsync(string archiveKey, DateTimeOffset at, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(archiveKey);
+        at = Utc(at, nameof(at));
+        return await context.OfferSources
+            .Where(s => s.ArchiveKey == archiveKey)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(s => s.RunStage, OfferSource.RunStageIngestion)
+                .SetProperty(s => s.RunStartedAt, at)
+                .SetProperty(s => s.ProgressUpdatedAt, at)
+                .SetProperty(s => s.PagesScanned, 0)
+                .SetProperty(s => s.PagesTotal, (int?)null)
+                .SetProperty(s => s.OffersScanned, 0)
+                .SetProperty(s => s.OffersSaved, 0), cancellationToken)
+            .ConfigureAwait(false) > 0;
+    }
+
+    /// <summary>
+    /// Records the progress of the run in progress of the source with <paramref name="archiveKey"/>: its stage, pages
+    /// scanned, pages total (null when unknown), offers scanned and the progress time <paramref name="at"/> (UTC). Only a
+    /// row whose run is in progress (run_stage not null) changes, so a progress write after a reset or an end is a
+    /// no-op. True when a row was updated.
+    /// </summary>
+    public async Task<bool> ReportProgressAsync(string archiveKey, string stage, int pagesScanned, int? pagesTotal, int offersScanned, DateTimeOffset at, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(archiveKey);
+        ValidateStage(stage, nameof(stage));
+        ArgumentOutOfRangeException.ThrowIfNegative(pagesScanned);
+        if (pagesTotal is { } total)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(total, nameof(pagesTotal));
+        }
+
+        ArgumentOutOfRangeException.ThrowIfNegative(offersScanned);
+        at = Utc(at, nameof(at));
+        return await context.OfferSources
+            .Where(s => s.ArchiveKey == archiveKey && s.RunStage != null)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(s => s.RunStage, stage)
+                .SetProperty(s => s.PagesScanned, pagesScanned)
+                .SetProperty(s => s.PagesTotal, pagesTotal)
+                .SetProperty(s => s.OffersScanned, offersScanned)
+                .SetProperty(s => s.ProgressUpdatedAt, at), cancellationToken)
+            .ConfigureAwait(false) > 0;
+    }
+
+    /// <summary>
+    /// Ends the run in progress of the source with <paramref name="archiveKey"/>: clears its stage and keeps every counter
+    /// and both progress times. True when a run in progress was ended.
+    /// </summary>
+    public async Task<bool> EndRunAsync(string archiveKey, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(archiveKey);
+        return await context.OfferSources
+            .Where(s => s.ArchiveKey == archiveKey && s.RunStage != null)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(s => s.RunStage, (string?)null), cancellationToken)
+            .ConfigureAwait(false) > 0;
+    }
+
+    /// <summary>
+    /// Resets the source with <paramref name="id"/>: clears its run stage and its pending run request, keeping the
+    /// counters and times. False when no such row exists.
+    /// </summary>
+    public async Task<bool> ResetRunAsync(long id, CancellationToken cancellationToken) =>
+        await context.OfferSources
+            .Where(s => s.Id == id)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(s => s.RunStage, (string?)null)
+                .SetProperty(s => s.RunRequestedAt, (DateTimeOffset?)null), cancellationToken)
+            .ConfigureAwait(false) > 0;
+
+    private static void ValidateStage(string stage, string paramName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stage, paramName);
+        if (stage.Length > OfferSource.MaxRunStageLength)
+        {
+            throw new ArgumentException($"The run stage is at most {OfferSource.MaxRunStageLength} characters.", paramName);
+        }
+    }
+
+    /// <summary>Throws unless <paramref name="at"/> is in UTC; returns it truncated to whole microseconds, as Postgres stores it.</summary>
+    private static DateTimeOffset Utc(DateTimeOffset at, string paramName)
+    {
+        if (at.Offset != TimeSpan.Zero)
+        {
+            throw new ArgumentException("The time must be in UTC.", paramName);
+        }
+
+        return at.AddTicks(-(at.Ticks % TimeSpan.TicksPerMicrosecond));
     }
 
     /// <summary>

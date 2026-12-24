@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Źródła · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="sources.css">
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, strona główna">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Główna">
+        <a href="/digests/latest">Najnowsze</a>
+        <a href="/digests">Archiwum</a>
+        <a href="/profile">Profil</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Materiały</a>
+        <a href="/sources" aria-current="page">Źródła</a>
+        <a href="/filters">Filtry</a>
+        <a href="/ask">Zapytaj</a>
+      </nav>
+      <div class="tools">
+        <form class="lang" method="post" action="/language" aria-label="Język">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <input type="hidden" name="returnUrl" value="/sources">
+          <button type="submit" name="language" value="pl" lang="pl" aria-pressed="true" title="Polski">PL<span class="visually-hidden"> Polski</span></button>
+          <button type="submit" name="language" value="en" lang="en" aria-pressed="false" title="English">EN<span class="visually-hidden"> English</span></button>
+        </form>
+        <div class="session">
+          <span class="who" title="Zalogowano jako">owner.demo@example.test</span>
+          <form method="post" action="/signout">
+            <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+            <button class="btn btn-quiet" type="submit">Wyloguj</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div class="sources-page">
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span>Źródła · Jeszcze nic</p>
+        <h1>Skieruj radar <em>na portal z ofertami.</em></h1>
+        <p class="lead">Wybierz portal z ofertami i napisz jednym zdaniem, czego szukasz. Radar odczyta je jako kryteria, zanim cokolwiek zapisze.</p>
+
+        <section class="board" aria-labelledby="board-title">
+          <h2 class="board-head" id="board-title">Twoje źródła · <strong>0</strong></h2>
+          <div class="board-empty">
+            <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor" stroke-dasharray="2 3"/><circle cx="24" cy="24" r="2.5" fill="currentColor"/></svg>
+            <div>
+              <h3>Jeszcze nie masz źródeł.</h3>
+              <p>Dodaj poniżej portal po jego adresie. Codzienny przebieg czyta każde włączone źródło, a jego stan pojawi się tutaj.</p>
+            </div>
+          </div>
+        </section>
+
+        <form class="source-form" id="editor" method="post" action="/sources">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <input type="hidden" name="Website" value="Board">
+          <div class="panel">
+            <div class="form-head">
+              <h2 class="form-title">Dodaj źródło</h2>
+              <span class="panel-label">Nowe źródło</span>
+            </div>
+
+            <div class="input-row">
+              <label class="input-label" for="name">Nazwa</label>
+              <input class="field input-name" id="name" name="Name" type="text" maxlength="100" required value="Zdalnie .NET i AI, B2B" aria-describedby="name-limit">
+              <div class="input-meta"><span class="count" id="name-limit"><strong>22</strong> z 100 znaków</span></div>
+            </div>
+
+            <div class="input-row">
+              <label class="input-label" for="address">Adres portalu</label>
+              <div class="address-field">
+                <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M2.5 8h11M8 2.5c1.75 1.6 1.75 9.4 0 11M8 2.5c-1.75 1.6-1.75 9.4 0 11" fill="none" stroke="currentColor" stroke-width="1.25"/></svg>
+                <input class="field input-address" id="address" name="Address" type="url" inputmode="url" maxlength="2000" value="https://kariera.example.test/oferty?kategoria=backend" aria-describedby="address-hint">
+              </div>
+              <p class="hint" id="address-hint">Strona, na której portal wyświetla oferty. Tylko publiczne portale, bez logowania.</p>
+            </div>
+
+            <div class="input-row">
+              <label class="input-label" for="filter">Czego szukasz <span class="opt">(opcjonalnie, po polsku lub angielsku)</span></label>
+              <textarea class="field input-filter" id="filter" name="Filter" rows="3" maxlength="2000" aria-describedby="filter-hint">Senior .NET albo Python z narzędziami LLM, B2B od 150 zł za godzinę, tylko zdalnie</textarea>
+              <div class="check-row">
+                <button class="btn btn-quiet" type="submit" formaction="/sources?handler=Check"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>Ustaw i odczytaj próbnie</button>
+                <p class="hint" id="filter-hint">Radar ustala, jak czytać portal, odczytuje kilka ofert i je pokazuje. Nic nie jest jeszcze zapisane.</p>
+              </div>
+            </div>
+
+            <div class="switches">
+              <div class="switch-row">
+                <div class="switch-text">
+                  <strong id="enabled-label">Włączone</strong>
+                  <span id="enabled-hint">Codzienny przebieg czyta tylko włączone źródła.</span>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" name="Enabled" value="true" checked aria-labelledby="enabled-label" aria-describedby="enabled-hint">
+                  <span class="switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+              <div class="switch-row">
+                <div class="switch-text">
+                  <strong id="runnow-label">Uruchom teraz</strong>
+                  <span id="runnow-hint">Pobierz to źródło zaraz po zapisie. Wymaga włączenia.</span>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" name="RunNow" value="true" aria-labelledby="runnow-label" aria-describedby="runnow-hint">
+                  <span class="switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="editor-foot">
+              <span class="count">Portal zapisuje się dopiero po odczycie próbnym</span>
+              <div class="form-actions">
+                <a class="btn btn-quiet" href="/sources">Anuluj</a>
+              </div>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/><line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/><circle class="blip" cx="24" cy="24" r="2.5"/></svg>
+          <span class="panel-label" id="usage-title">Jak działa źródło</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Portal</dt><dd>Dowolny publiczny portal po adresie: radar ustala, jak go czytać, i przed zapisem pokazuje odczyt próbny.</dd></div>
+          <div><dt>Filtr</dt><dd>Napisz go tak, jak byś to powiedział. <strong>Sprawdź filtr</strong> pokaże, jak go odczytano; popraw zdanie i sprawdź ponownie, aż będzie dobrze.</dd></div>
+          <div><dt>Limit</dt><dd>Każde wywołanie modelu dla filtra liczy się do <strong>miesięcznego limitu</strong> z najnowszej zgody na koszty, także nieudane. Pusty filtr nie wywołuje modelu.</dd></div>
+          <div><dt>Uruchom teraz</dt><dd>Pobiera źródło od razu. Wiersz pokazuje <strong>W toku…</strong>, aż worker skończy.</dd></div>
+          <div><dt>RSS / Atom</dt><dd>Starsze kanały zostają na liście. Możesz je włączyć, wyłączyć albo usunąć, ale nie dodasz nowych.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · prywatny, jeden właściciel</div>
+  </footer>
+</body>
+</html>

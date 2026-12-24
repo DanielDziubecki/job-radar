@@ -49,8 +49,8 @@ public sealed partial class SourcesModel(
     /// <summary>Whether this Check post asked for the check region alone (<see cref="FragmentHeader"/>: check).</summary>
     public bool CheckFragment { get; private set; }
 
-    /// <summary>The websites a new source can read, in the order the form shows them.</summary>
-    public static IReadOnlyList<string> Websites { get; } = [OfferSource.JustJoinItKind, OfferSource.NoFluffJobsKind, OfferSource.BoardKind];
+    /// <summary>The websites a new source can read: only a job board by its address (#364); the form posts it hidden.</summary>
+    public static IReadOnlyList<string> Websites { get; } = [OfferSource.BoardKind];
 
     /// <summary>The board setup shown as a preview, kept server-side under <see cref="PendingSetup"/> until confirm; null otherwise.</summary>
     public PendingBoardSetup? Preview { get; private set; }
@@ -75,6 +75,9 @@ public sealed partial class SourcesModel(
     public bool SavedRunNow { get; private set; }
     public bool Removed { get; private set; }
     public bool Toggled { get; private set; }
+
+    /// <summary>The localized refusal of a row's 'Run again' post for a disabled source; null otherwise. Not part of <see cref="Rejected"/>.</summary>
+    public string? RunNowRefusal { get; private set; }
 
     /// <summary>The saved source's board step fell back (failed, or changed a criterion): its offers are judged after the fetch.</summary>
     public bool SavedBoardFieldsFailed { get; private set; }
@@ -103,8 +106,21 @@ public sealed partial class SourcesModel(
     public SourceInputError? FilterNameError { get; private set; }
     public bool Rejected => (NameError ?? WebsiteError ?? FilterChoiceError ?? FilterNameError ?? FilterError ?? RunNowError ?? AddressError) is not null;
 
-    /// <summary>Whether some row waits for its requested run, so the page script refreshes the list (?handler=Board).</summary>
-    public bool RunPending => Sources.Any(s => s.RunRequestedAt is not null);
+    /// <summary>How long a run may go without a progress update before its row is flagged as stalled (#370).</summary>
+    public static TimeSpan StaleProgressAfter { get; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>Whether some row waits for its requested run or has a run in progress, so the page script refreshes the list (?handler=Board).</summary>
+    public bool RunPending => Sources.Any(s => s.RunRequestedAt is not null || s.RunStage is not null);
+
+    /// <summary>The current UTC time the board measures elapsed time and staleness against.</summary>
+    public DateTimeOffset Now => timeProvider.GetUtcNow();
+
+    /// <summary>Whether <paramref name="source"/> has a run in progress whose last progress update is older than <see cref="StaleProgressAfter"/>.</summary>
+    public bool IsStalled(OfferSource source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        return source.RunStage is not null && source.ProgressUpdatedAt is { } updated && Now - updated > StaleProgressAfter;
+    }
 
     public sealed record SourceInputError(string Reason, string Message, int Length);
 
@@ -173,7 +189,7 @@ public sealed partial class SourcesModel(
 
         if (edit is { } id)
         {
-            if (await _store.FindAsync(id, cancellationToken) is not { } source || !IsBoard(source.Kind))
+            if (await _store.FindAsync(id, cancellationToken) is not { } source || OfferSource.IsLegacyKind(source.Kind))
             {
                 return NotFound();
             }
@@ -206,7 +222,7 @@ public sealed partial class SourcesModel(
         }
 
         Sources = await _store.ListAsync(cancellationToken);
-        Editing = edit is { } id ? Sources.FirstOrDefault(s => s.Id == id && IsBoard(s.Kind)) : null;
+        Editing = edit is { } id ? Sources.FirstOrDefault(s => s.Id == id && !OfferSource.IsLegacyKind(s.Kind)) : null;
         return Partial("_SourcesBoard", this);
     }
 
@@ -240,38 +256,10 @@ public sealed partial class SourcesModel(
             return await CheckBoardAsync(name, filter, cancellationToken);
         }
 
-        // Only a new filter is checked; its name is proposed from the source's name.
-        FilterChoice = NewFilterChoice;
-        FilterName = string.IsNullOrEmpty(FilterName) ? name : FilterName;
-
-        FilterError ??= filter.Length == 0 ? new("empty_sentence", localizer["EmptySentence"], 0) : null;
-
-        if (RejectedError() is { } error)
-        {
-            LogCheckRejected(logger, error.Reason, name.Length, (Website ?? string.Empty).Length, filter.Length);
-            return CheckFragment ? Partial("_SourceCheck", this) : await RefusedAsync(cancellationToken);
-        }
-
-        if (await TakeUseAsync(name, filter, cancellationToken))
-        {
-            return await CheckResultAsync(cancellationToken);
-        }
-
-        var language = await new AppSettingsStore(context).GetLanguageAsync(cancellationToken) ?? AppLanguage.Pl;
-        var result = await parser.ParseWithoutBoardFieldsAsync(filter, language, cancellationToken);
-        if (!result.Succeeded || result.Criteria is not { } criteria)
-        {
-            LogCheckFailed(logger, result.FailureReason ?? SourceFilterFailures.AnswerInvalid, name.Length, filter.Length);
-            CheckFailed = true;
-            return await CheckResultAsync(cancellationToken);
-        }
-
-        CheckedCriteria = criteria;
-        Unusable = result.Unusable;
-        CheckedFilter = filter;
-        Criteria = criteria.ToJson();
-        LogChecked(logger, name.Length, filter.Length, criteria.Criteria.Count, result.Unusable.Count);
-        return await CheckResultAsync(cancellationToken);
+        // Only a job board by its address can be added (#364): any other website is refused before any model call.
+        var refused = RejectedError() ?? new("unknown_website", localizer["UnknownWebsite"], (Website ?? string.Empty).Length);
+        LogCheckRejected(logger, refused.Reason, name.Length, (Website ?? string.Empty).Length, filter.Length);
+        return CheckFragment ? Partial("_SourceCheck", this) : await RefusedAsync(cancellationToken);
     }
 
     public async Task<IActionResult> OnPostAsync(CancellationToken cancellationToken)
@@ -300,103 +288,13 @@ public sealed partial class SourcesModel(
             return await ConfirmBoardAsync(name, cancellationToken);
         }
 
+        // Only a job board by its address can be saved (#364): any other website is refused and nothing is stored.
         Validate(name, website, filter);
-        var choice = ResolveChoice(filter);
-        SourceFilterListing? picked = null;
-        SourceCriteria? confirmed = null;
-        string? filterName = null;
-        if (choice is { } savedFilterId)
-        {
-            // A saved filter: its own sentence and criteria; the textarea is not used.
-            FilterError = null;
-            picked = await _filters.FindAsync(savedFilterId, cancellationToken);
-            FilterChoiceError = picked is null ? new("unknown_filter", localizer["UnknownFilter"], 0) : null;
-        }
-        else if (FilterChoice == NewFilterChoice)
-        {
-            filterName = ValidateNewFilterName(name);
-            FilterError ??= filter.Length == 0 ? new("empty_sentence", localizer["EmptySentence"], 0) : null;
-            confirmed = FilterError is null ? ConfirmedCriteria(filter) : null;
-        }
-        else
-        {
-            FilterError = null;
-        }
-
-        RunNowError = RunNow && !Enabled ? new("run_now_disabled", localizer["RunNowDisabled"], 0) : null;
-        if (RejectedError() is { } error)
-        {
-            LogRejected(logger, error.Reason, name.Length, (Website ?? string.Empty).Length, filter.Length);
-            CheckedCriteria = FilterChoice == NewFilterChoice && filter.Length > 0 ? confirmed : null;
-            if (CheckedCriteria is null)
-            {
-                CheckedFilter = null;
-                Criteria = null;
-            }
-
-            return await RefusedAsync(cancellationToken);
-        }
-
-        var kind = website ?? throw new InvalidOperationException("The website has not been validated.");
-        var url = kind == OfferSource.JustJoinItKind ? JustJoinItOfferSource.SearchEndpoint : NoFluffJobsOfferSource.ListingEndpoint;
-        string? savedFilter = null;
-        string? savedCriteria = null;
-        string? fallback = null;
-        if (picked is not null && Editing is { } current && current.Kind == kind && current.FilterId == picked.Filter.Id)
-        {
-            // The same filter on the same board: the source keeps its copy and its archive key; no board step.
-            (savedFilter, savedCriteria) = (current.Filter, current.Criteria);
-        }
-        else if (picked is not null || confirmed is not null)
-        {
-            var criteria = confirmed ?? SourceCriteria.FromJson(picked!.Filter.Criteria);
-            savedFilter = picked?.Filter.Sentence ?? filter;
-            (savedCriteria, fallback) = await WithBoardFieldsAsync(criteria, kind, cancellationToken);
-        }
-
-        long savedId;
-        long? filterId = picked?.Filter.Id;
-        await using (var transaction = await context.Database.BeginTransactionAsync(cancellationToken))
-        {
-            if (confirmed is not null)
-            {
-                filterId = (await _filters.AddAsync(filterName!, filter, confirmed.ToJson(), cancellationToken)).Id;
-            }
-
-            if (Id is { } id)
-            {
-                if (!await _store.EditAsync(id, name, kind, url, savedFilter, savedCriteria, null, filterId, Enabled, cancellationToken))
-                {
-                    return NotFound();
-                }
-
-                savedId = id;
-            }
-            else
-            {
-                savedId = (await _store.AddAsync(name, kind, url, savedFilter, savedCriteria, null, filterId, Enabled, cancellationToken)).Id;
-            }
-
-            await transaction.CommitAsync(cancellationToken);
-        }
-
-        if (fallback is not null)
-        {
-            LogBoardFieldsFellBack(logger, savedId, fallback);
-        }
-
-        SavedBoardFieldsFailed = fallback is not null;
-        if (RunNow)
-        {
-            await _store.RequestRunAsync(savedId, cancellationToken);
-        }
-
-        LogSaved(logger, savedId, kind, name.Length, (savedFilter ?? string.Empty).Length, savedCriteria is null ? 0 : SourceCriteria.FromJson(savedCriteria).Criteria.Count, RunNow);
-        Saved = true;
-        SavedEnabled = Enabled;
-        SavedRunNow = RunNow;
-        ResetEditor();
-        return await BoardAsync(cancellationToken);
+        var refused = RejectedError() ?? new("unknown_website", localizer["UnknownWebsite"], (Website ?? string.Empty).Length);
+        LogRejected(logger, refused.Reason, name.Length, (Website ?? string.Empty).Length, filter.Length);
+        CheckedFilter = null;
+        Criteria = null;
+        return await RefusedAsync(cancellationToken);
     }
 
     /// <summary>The Board check: address, filter, setup and test read; the result is kept server-side and previewed.</summary>
@@ -491,6 +389,14 @@ public sealed partial class SourcesModel(
     /// <summary>The Board confirm: saves the address, filter, criteria and verified plan of the pending setup, then drops it.</summary>
     private async Task<IActionResult> ConfirmBoardAsync(string name, CancellationToken cancellationToken)
     {
+        if (WebsiteError is { } legacy)
+        {
+            // An older row is never saved through the form, whatever the pending setup says.
+            LogRejected(logger, legacy.Reason, name.Length, (Website ?? string.Empty).Length, (Filter ?? string.Empty).Length);
+            PendingSetup = null;
+            return await RefusedAsync(cancellationToken);
+        }
+
         var pending = pendingSetups.Find(PendingSetup);
         if (pending is null || pending.SourceId != Id || PendingSetup is not { } pendingId)
         {
@@ -580,6 +486,38 @@ public sealed partial class SourcesModel(
 
         LogToggled(logger, id, !source.Enabled);
         Toggled = true;
+        ResetEditor();
+        return await BoardAsync(cancellationToken);
+    }
+
+    /// <summary>A row's 'Run again': asks the worker's run-now poll for the source, unless it is disabled or already requested.</summary>
+    public async Task<IActionResult> OnPostRunNowAsync(CancellationToken cancellationToken)
+    {
+        if (!await IsReadyAsync(cancellationToken))
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+
+        if (Id is not { } id || await _store.FindAsync(id, cancellationToken) is not { } source)
+        {
+            return NotFound();
+        }
+
+        if (!source.Enabled)
+        {
+            LogRunNowRefused(logger, id, "source_disabled");
+            RunNowRefusal = localizer["RunNowSourceDisabled"];
+        }
+        else if (source.RunRequestedAt is null)
+        {
+            if (!await _store.RequestRunAsync(id, cancellationToken))
+            {
+                return NotFound();
+            }
+
+            LogRunRequested(logger, id);
+        }
+
         ResetEditor();
         return await BoardAsync(cancellationToken);
     }
@@ -689,9 +627,9 @@ public sealed partial class SourcesModel(
         }
 
         Editing = await _store.FindAsync(sourceId, cancellationToken);
-        if (Editing is { Kind: OfferSource.RssKind })
+        if (Editing is not null && OfferSource.IsLegacyKind(Editing.Kind))
         {
-            // A legacy RSS row is never edited through the form.
+            // An older row (RSS, justjoin.it, No Fluff Jobs) is never edited through the form.
             WebsiteError = new("legacy_source", localizer["LegacySource"], 0);
         }
 
@@ -729,8 +667,6 @@ public sealed partial class SourcesModel(
         return string.IsNullOrEmpty(FilterName) ? name : FilterName;
     }
 
-    private static bool IsBoard(string kind) => Websites.Contains(kind, StringComparer.Ordinal);
-
     private static string? CanonicalWebsite(string? website) =>
         Websites.FirstOrDefault(w => string.Equals(w, website, StringComparison.OrdinalIgnoreCase));
 
@@ -751,9 +687,8 @@ public sealed partial class SourcesModel(
     private async Task<PageResult> RefusedAsync(CancellationToken cancellationToken)
     {
         Name = NameError is null ? Name : null;
-        Website = CanonicalWebsite(Website) ?? Editing?.Kind;
+        Website = OfferSource.BoardKind;
         Filter = FilterError is { Reason: "filter_too_long" or "blank_filter" } ? null : Filter;
-        Address = Website == OfferSource.BoardKind ? Address : null;
         FilterName = FilterNameError is null ? FilterName ?? (FilterChoice == NewFilterChoice ? Name : null) : null;
         FilterChoice = FilterChoiceError is null ? FilterChoice : NewFilterChoice;
         return await BoardAsync(cancellationToken);
@@ -807,6 +742,12 @@ public sealed partial class SourcesModel(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "source toggled: id {Id}, enabled {Enabled}")]
     private static partial void LogToggled(ILogger logger, long id, bool enabled);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "source run requested: id {Id}")]
+    private static partial void LogRunRequested(ILogger logger, long id);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "source run request refused: id {Id}, {Reason}")]
+    private static partial void LogRunNowRefused(ILogger logger, long id, string reason);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "source removed: id {Id}")]
     private static partial void LogRemoved(ILogger logger, long id);

@@ -6,13 +6,13 @@
   <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
   <data name="BlankName" xml:space="preserve"><value>Wpisz nazwę.</value></data>
   <data name="NameTooLong" xml:space="preserve"><value>Nazwa jest dłuższa niż {0} znaków.</value></data>
-  <data name="UnknownWebsite" xml:space="preserve"><value>Wybierz justjoin.it, No Fluff Jobs albo portal po adresie.</value></data>
+  <data name="UnknownWebsite" xml:space="preserve"><value>Dodaj portal po jego adresie.</value></data>
   <data name="FilterTooLong" xml:space="preserve"><value>Filtr jest dłuższy niż {0} znaków.</value></data>
   <data name="BlankFilter" xml:space="preserve"><value>Napisz, czego szukasz, albo zostaw filtr pusty.</value></data>
   <data name="UncheckedFilter" xml:space="preserve"><value>Sprawdź ten filtr i potwierdź jego kryteria przed zapisem.</value></data>
   <data name="FilterChanged" xml:space="preserve"><value>Filtr zmienił się po sprawdzeniu. Sprawdź go ponownie i potwierdź.</value></data>
   <data name="RunNowDisabled" xml:space="preserve"><value>„Uruchom teraz” wymaga włączenia źródła. Włącz je albo wyłącz „Uruchom teraz”.</value></data>
-  <data name="LegacySource" xml:space="preserve"><value>Starszego źródła RSS / Atom nie można edytować. Włącz je, wyłącz albo usuń na liście.</value></data>
+  <data name="LegacySource" xml:space="preserve"><value>Starszego źródła nie można edytować. Usuń je na liście.</value></data>
   <data name="BlankAddress" xml:space="preserve"><value>Wpisz adres portalu.</value></data>
   <data name="AddressNotHttp" xml:space="preserve"><value>Wpisz pełny adres portalu, zaczynający się od https:// albo http://.</value></data>
   <data name="AddressTooLong" xml:space="preserve"><value>Adres jest dłuższy niż {0} znaków.</value></data>
@@ -28,4 +28,5 @@
   <data name="BlankFilterName" xml:space="preserve"><value>Nadaj filtrowi nazwę, do 100 znaków.</value></data>
   <data name="FilterNameTooLong" xml:space="preserve"><value>Nazwa filtra ma więcej niż {0} znaków.</value></data>
   <data name="UnknownFilter" xml:space="preserve"><value>Ten zapisany filtr już nie istnieje. Wybierz inny.</value></data>
+  <data name="RunNowSourceDisabled" xml:space="preserve"><value>To źródło jest wyłączone, więc nie zlecono uruchomienia. Najpierw je włącz, potem ponów.</value></data>
 </root>

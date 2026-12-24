@@ -141,6 +141,8 @@
 .source-actions { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: var(--space-sm); }
 
 .source-actions form { margin: 0; }
+.link-run svg { color: var(--color-accent); }
+.link-run:hover { color: var(--color-accent-strong); border-color: var(--color-accent-soft); background: var(--color-accent-soft); }
 
 .source-off .source-name { color: var(--color-ink-soft); }
 
@@ -239,14 +241,6 @@
 .source-form .panel { margin-top: 0; }
 
 .source-form .form-title { margin: 0; }
-
-.source-form .kind { margin: var(--space-lg) 0 0; padding: 0; border: 0; }
-
-.source-form .kind-options { flex-wrap: wrap; }
-
-.source-form .kind[aria-invalid="true"] .kind-options { border-color: var(--color-stop); }
-
-.source-form .kind-options span { white-space: nowrap; }
 
 .source-form .input-label .opt { letter-spacing: 0; text-transform: none; }
 
@@ -349,8 +343,6 @@
   .board-empty { grid-template-columns: minmax(0, 1fr); padding: var(--space-lg) var(--space-md); }
   .board-empty svg { width: var(--space-xl); height: var(--space-xl); }
   .source-form .form-title { font-size: var(--font-size-lead); }
-  .source-form .kind-options { border-radius: var(--radius-md); }
-  .source-form .kind-options label { flex: 1 1 100%; }
 }
 
 /* ---------- /sources: the check region and its states (#307), from design/issue-307/mockup/sources.css ---------- */
@@ -451,28 +443,49 @@
 }
 
 /* /sources (#266): a job board added by its address, its test-read preview, refusal and "Work it out again". */
-/* The address is a URL, so it is set in mono: a setting, not prose */
-.input-address { font-family: var(--font-mono); font-size: var(--font-size-small); }
+/* #364: the address is the one thing that says which board, so it reads as an address: always shown, mono,
+   with the globe of the Board kind set inside the field's left edge. */
+.address-field { position: relative; }
 
-/* No JavaScript needed: the Address row shows only while the Board radio is checked, and a new board has no
-   direct "Add source" (it is saved from its preview only). Server-rendered Board states may also render these directly. */
-.address-row, .count-board { display: none; }
+.address-field svg {
+  position: absolute;
+  left: var(--space-md);
+  top: 50%;
+  width: var(--space-md);
+  height: var(--space-md);
+  margin-top: calc(-1 * var(--space-sm));
+  color: var(--color-accent);
+  pointer-events: none;
+}
 
-.source-form:has(input[name="Website"][value="Board"]:checked) .address-row { display: block; }
+.source-form .input-address {
+  padding-left: calc(var(--space-md) + var(--space-lg));
+  font-family: var(--font-mono);
+  font-size: var(--font-size-small);
+}
 
-.source-form:has(input[name="Website"][value="Board"]:checked) .count-board { display: inline; }
+/* #364: a refused website (unknown_website) or a legacy id (legacy_source) has no field of its own, so its message
+   sits under the form head as a stop strip. */
+.form-error {
+  display: flex;
+  gap: var(--space-sm);
+  align-items: flex-start;
+  margin: var(--space-lg) 0 0;
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-sm);
+  border: var(--space-hair) solid var(--color-stop);
+  background: var(--color-stop-soft);
+  font-size: var(--font-size-small);
+  color: var(--color-ink);
+}
 
-.source-form:has(input[name="Website"][value="Board"]:checked) .btn-add,
-.source-form:has(input[name="Website"][value="Board"]:checked) .count-site { display: none; }
+.panel .form-error { color: var(--color-ink); }
 
-/* #352: Board is the default, and its setup button in .form-actions is the form's primary action. It is never inside
-   .new-filter, so a saved filter or "No filter" keeps it; it is hidden only while justjoin.it or No Fluff Jobs is
-   checked, and then .btn-add is the one primary button. */
-.source-form:has(input[name="Website"]:not([value="Board"]):checked) .btn-setup,
-.source-form:has(input[name="Website"]:not([value="Board"]):checked) .setup-hint { display: none; }
+.form-error svg { flex: none; width: var(--space-md); height: var(--space-md); margin-top: var(--space-xs); color: var(--color-stop); }
 
-/* While Board is checked, the per-filter "Check filter" row gives way to the setup button below. */
-.source-form:has(input[name="Website"][value="Board"]:checked) .new-filter .check-row { display: none; }
+/* #352/#364: the setup button in .form-actions is the form's primary action, so a saved filter or "No filter" keeps it.
+   The per-filter "Check filter" row inside .new-filter gives way to it: every new source is a board. */
+.source-form .new-filter .check-row { display: none; }
 
 /* The setup button carries a small radar sweep, the one icon on a primary button in the app */
 .btn-setup svg { color: var(--color-on-accent); }
@@ -1005,3 +1018,69 @@
 .check-allowance .check-status-title { grid-column: 2; }
 
 .panel .check-allowance .receipt { grid-column: 2; }
+
+/* ---------- /sources: live run progress, stalled and last-run breakdown (#370), from design/issue-370/mockup/sources.css ---------- */
+/* Live run: the strip grows a second line for the clock */
+.source .fetch-live { padding: var(--space-md); gap: var(--space-sm) var(--space-lg); }
+.fetch-live .fetch-label { margin-right: auto; }
+.fetch-live strong { font-size: var(--font-size-small); font-variant-numeric: tabular-nums; }
+
+/* Three ticks after the stage: listing, offer pages, processing. Decorative; the stage name says it */
+.stage-ticks { display: inline-flex; gap: var(--space-xs); margin-left: var(--space-xs); }
+.stage-ticks i { width: var(--space-md); height: var(--space-xs); border-radius: var(--radius-pill); background: var(--color-line-strong); }
+.stage-listing i:nth-child(-n+1),
+.stage-offer-pages i:nth-child(-n+2),
+.stage-processing i { background: var(--color-accent); }
+
+/* Counters: "pages: 3 / 10" and "offers: 42" */
+.fetch-count { display: inline-flex; align-items: center; gap: var(--space-sm); }
+.fetch-count progress {
+  width: var(--space-xxl);
+  height: var(--space-xs);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--color-line-strong);
+  overflow: hidden;
+  appearance: none;
+}
+.fetch-count progress::-webkit-progress-bar { background: var(--color-line-strong); border-radius: var(--radius-pill); }
+.fetch-count progress::-webkit-progress-value { background: var(--color-accent); border-radius: var(--radius-pill); }
+.fetch-count progress::-moz-progress-bar { background: var(--color-accent); border-radius: var(--radius-pill); }
+
+/* Clock line: elapsed and last update, under a hairline */
+.source .fetch-live .fetch-clock {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-lg);
+  padding-top: var(--space-sm);
+  border-top: var(--space-hair) solid var(--color-accent-soft);
+  white-space: normal;
+  color: var(--color-ink-soft);
+}
+.fetch-clock > span { white-space: nowrap; }
+
+/* Stalled: same strip, stop colour, no motion */
+.source .fetch-stalled { border-color: var(--color-stop); background: var(--color-stop-soft); }
+.fetch-stalled .fetch-label { color: var(--color-stop); }
+.fetch-stalled .fetch-label svg { flex: none; width: var(--space-md); height: var(--space-md); }
+.fetch-stalled .stage-listing i:nth-child(-n+1),
+.fetch-stalled .stage-offer-pages i:nth-child(-n+2),
+.fetch-stalled .stage-processing i { background: var(--color-stop); }
+.fetch-stalled .fetch-count progress::-webkit-progress-value { background: var(--color-stop); }
+.fetch-stalled .fetch-count progress::-moz-progress-bar { background: var(--color-stop); }
+.source .fetch-stalled .fetch-clock { border-top-color: var(--color-stop-soft); }
+.fetch-stall-note { color: var(--color-stop); }
+.fetch-stall-note time { color: var(--color-ink); }
+
+/* Finished run: pages scanned › offers read › offers saved, read left to right as a funnel */
+.fetch-step + .fetch-step::before {
+  content: "›";
+  margin-right: var(--space-md);
+  color: var(--color-muted);
+}
+
+@media (max-width: 720px) {
+  .fetch-live .fetch-label { flex-basis: 100%; margin-right: 0; }
+  .source .fetch-live .fetch-clock { flex-direction: column; }
+}

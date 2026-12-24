@@ -45,11 +45,11 @@ public sealed partial class SourcesPageTests
 
         var model = FilterModel();
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: new FakeBoardSetup());
         var browser = await SignInAsync(factory, google);
         var token = await EditorTokenAsync(browser, "/sources");
 
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional remote", "NoFluffJobs", RemoteFilter));
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional remote", BoardAddress, RemoteFilter));
 
         Assert.Equal(HttpStatusCode.OK, check.StatusCode);
         Assert.Empty(model.Calls);
@@ -58,7 +58,7 @@ public sealed partial class SourcesPageTests
         Assert.Contains("Monthly allowance · not approved", form, StringComparison.Ordinal);
         Assert.Contains("Check filter isn’t approved for this month.", form, StringComparison.Ordinal);
         Assert.Contains("value=\"Fictional remote\"", form, StringComparison.Ordinal);
-        Assert.Contains("value=\"NoFluffJobs\" checked=\"checked\"", form, StringComparison.Ordinal);
+        Assert.Contains($"value=\"{BoardAddress}\"", form, StringComparison.Ordinal);
         Assert.Contains(RemoteFilter + "</textarea>", form, StringComparison.Ordinal);
         Assert.DoesNotContain("name=\"CheckedFilter\"", form, StringComparison.Ordinal);
         Assert.DoesNotContain("name=\"Criteria\"", form, StringComparison.Ordinal);
@@ -74,11 +74,11 @@ public sealed partial class SourcesPageTests
         await SourceFilterAllowanceSeeds.SeedUsesAsync(db, UsageKinds.SourceFilter, 2, DateTimeOffset.UtcNow.AddDays(-3));
         var model = FilterModel();
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: new FakeBoardSetup());
         var browser = await SignInAsync(factory, google);
         var token = await EditorTokenAsync(browser, "/sources");
 
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional remote", "JustJoinIt", RemoteFilter));
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional remote", BoardAddress, RemoteFilter));
 
         Assert.Equal(HttpStatusCode.OK, check.StatusCode);
         Assert.Empty(model.Calls);
@@ -100,11 +100,11 @@ public sealed partial class SourcesPageTests
         await SourceFilterAllowanceSeeds.SeedUsesAsync(db, UsageKinds.SourceFilter, 3, DateTimeOffset.UtcNow.AddDays(-32));
         var model = FilterModel();
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: new FakeBoardSetup());
         var browser = await SignInAsync(factory, google);
         var token = await EditorTokenAsync(browser, "/sources");
 
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional remote", "JustJoinIt", RemoteFilter));
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional remote", BoardAddress, RemoteFilter));
 
         Assert.Single(model.Calls);
         Assert.Contains("Confirm and save</button>", EditorForm(await check.Content.ReadAsStringAsync()), StringComparison.Ordinal);
@@ -118,17 +118,17 @@ public sealed partial class SourcesPageTests
         await SourceFilterAllowanceSeeds.SeedUsesAsync(db, UsageKinds.SourceFilter, 1);
         var model = FilterModel();
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: new FakeBoardSetup());
         var browser = await SignInAsync(factory, google);
         var token = await EditorTokenAsync(browser, "/sources");
 
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Remote B2B", "JustJoinIt", PolishFilter));
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Remote B2B", BoardAddress, PolishFilter));
 
         Assert.Equal(HttpStatusCode.OK, check.StatusCode);
         var form = EditorForm(await check.Content.ReadAsStringAsync());
-        Assert.Contains("<span class=\"desc\">Remote only</span>", form, StringComparison.Ordinal);
+        Assert.Equal(["Remote only"], Chips(form, "side-applied"));
         Assert.Contains("Confirm and save</button>", form, StringComparison.Ordinal);
-        Assert.Equal(PolishFilter, Hidden(form, "CheckedFilter"));
+        Assert.NotEmpty(Hidden(form, "PendingSetup"));
         Assert.DoesNotContain("<div class=\"check-status check-allowance\"", form, StringComparison.Ordinal);
         Assert.Single(model.Calls);
         Assert.Equal(2, await SourceFilterAllowanceSeeds.UsesAsync(db, UsageKinds.SourceFilter));
@@ -141,16 +141,16 @@ public sealed partial class SourcesPageTests
         await SourceFilterAllowanceSeeds.SeedApprovalAsync(db, 5);
         var model = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Throw(new LlmRequestFailedException(500, "synthetic failure")));
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: new FakeBoardSetup());
         var browser = await SignInAsync(factory, google);
         var token = await EditorTokenAsync(browser, "/sources");
 
-        using var check = await PostFragmentCheckAsync(browser, Fields(token, "Fictional remote", "JustJoinIt", RemoteFilter));
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional remote", BoardAddress, RemoteFilter));
 
         Assert.Equal(HttpStatusCode.OK, check.StatusCode);
-        var fragment = await check.Content.ReadAsStringAsync();
-        Assert.Contains("<div class=\"check-status check-failed\"", fragment, StringComparison.Ordinal);
-        Assert.DoesNotContain("<div class=\"check-status check-allowance\"", fragment, StringComparison.Ordinal);
+        var page = WebUtility.HtmlDecode(await check.Content.ReadAsStringAsync());
+        Assert.Contains("The filter could not be checked.", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("<div class=\"check-status check-allowance\"", page, StringComparison.Ordinal);
         Assert.Single(model.Calls);
         Assert.Equal(1, await SourceFilterAllowanceSeeds.UsesAsync(db, UsageKinds.SourceFilter));
     }
@@ -161,36 +161,37 @@ public sealed partial class SourcesPageTests
         var db = await EnglishDatabaseWithoutApprovalAsync();
         var model = FilterModel();
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: new FakeBoardSetup());
         var browser = await SignInAsync(factory, google);
         var token = await EditorTokenAsync(browser, "/sources");
 
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional whole board", "JustJoinIt", ""));
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional whole board", BoardAddress, ""));
 
         Assert.Equal(HttpStatusCode.OK, check.StatusCode);
         var form = EditorForm(await check.Content.ReadAsStringAsync());
-        // Since #293 an empty new filter is answered by the form itself (choose No filter): still no model call.
-        Assert.Contains("Write what you want, or choose No filter.", form, StringComparison.Ordinal);
+        // An empty sentence sets the board up with no filter: no model call and no use.
+        Assert.Contains("Confirm and save</button>", form, StringComparison.Ordinal);
         Assert.DoesNotContain("<div class=\"check-status check-allowance\"", form, StringComparison.Ordinal);
         Assert.Empty(model.Calls);
         Assert.Equal(0, await SourceFilterAllowanceSeeds.UsesAsync(db, UsageKinds.SourceFilter));
     }
 
     [Theory]
-    [InlineData("", "JustJoinIt", RemoteFilter)]
+    [InlineData("", "Board", RemoteFilter)]
     [InlineData("Fictional remote", "Monster", RemoteFilter)]
-    [InlineData("Fictional remote", "JustJoinIt", null)]
+    [InlineData("Fictional remote", "JustJoinIt", RemoteFilter)]
+    [InlineData("Fictional remote", "Board", null)]
     public async Task ACheckThatFieldValidationRejectsMakesNoCallAndRecordsNoUse(string name, string website, string? filter)
     {
         var db = await EnglishDatabaseWithoutApprovalAsync();
         await SourceFilterAllowanceSeeds.SeedApprovalAsync(db, 5);
         var model = FilterModel();
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: new FakeBoardSetup());
         var browser = await SignInAsync(factory, google);
         var token = await EditorTokenAsync(browser, "/sources");
 
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, name, website, filter ?? new string('x', SourcesModel.MaxSettingLength + 1)));
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, name, BoardAddress, filter ?? new string('x', SourcesModel.MaxSettingLength + 1), website: website));
 
         Assert.Equal(HttpStatusCode.OK, check.StatusCode);
         Assert.Empty(model.Calls);
@@ -205,11 +206,11 @@ public sealed partial class SourcesPageTests
         await SourceFilterAllowanceSeeds.SeedUsesAsync(db, UsageKinds.ApplicationHelper, 4);
         var model = FilterModel();
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: new FakeBoardSetup());
         var browser = await SignInAsync(factory, google);
         var token = await EditorTokenAsync(browser, "/sources");
 
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fictional remote", "JustJoinIt", RemoteFilter));
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fictional remote", BoardAddress, RemoteFilter));
 
         Assert.Single(model.Calls);
         Assert.DoesNotContain("<div class=\"check-status check-allowance\"", EditorForm(await check.Content.ReadAsStringAsync()), StringComparison.Ordinal);
@@ -229,16 +230,16 @@ public sealed partial class SourcesPageTests
         using var output = new CapturedConsole();
         var name = "Fictional " + canary.Value;
         var filter = "remote " + canary.Value;
-        await using (var factory = CreateFactory(db, google, otlp: otlp, logs: logs, model: model))
+        await using (var factory = CreateFactory(db, google, otlp: otlp, logs: logs, model: model, boardSetup: new FakeBoardSetup()))
         {
             var browser = await SignInAsync(factory, google);
             var token = await EditorTokenAsync(browser, "/sources");
-            using var refused = await browser.PostFormAsync("/sources?handler=Check", Fields(token, name, "JustJoinIt", filter));
+            using var refused = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, name, BoardAddress, filter));
             Assert.Equal(HttpStatusCode.OK, refused.StatusCode);
             await SourceFilterAllowanceSeeds.SeedApprovalAsync(db, 1);
-            using var counted = await browser.PostFormAsync("/sources?handler=Check", Fields(token, name, "JustJoinIt", filter));
+            using var counted = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, name, BoardAddress, filter));
             Assert.Equal(HttpStatusCode.OK, counted.StatusCode);
-            using var usedUp = await browser.PostFormAsync("/sources?handler=Check", Fields(token, name, "JustJoinIt", filter));
+            using var usedUp = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, name, BoardAddress, filter));
             Assert.Equal(HttpStatusCode.OK, usedUp.StatusCode);
         }
 
@@ -256,43 +257,12 @@ public sealed partial class SourcesPageTests
             Assert.Contains(refusal.State, p => p.Key == "FilterLength" && (int?)p.Value == filter.Length);
         }
 
-        Assert.Single(logs.Entries, e => e.Message.StartsWith("source filter checked:", StringComparison.Ordinal));
+        Assert.Single(logs.Entries, e => e.Message.StartsWith("board set up:", StringComparison.Ordinal));
         Assert.DoesNotContain(logs.Entries, e => e.Message.Contains(canary.Value, StringComparison.Ordinal));
         Assert.True(await otlp.WaitUntilAsync(r => Otlp.DetailedLogs(r.Where(x => x.Path == "/v1/logs"))
             .Any(l => l.Body.StartsWith("source filter check refused by the monthly allowance:", StringComparison.Ordinal))));
         canary.AssertAbsentFrom(otlp);
         canary.AssertAbsentFrom(output);
-    }
-
-    [Theory]
-    [InlineData(false, "Monthly allowance · not approved", "Check filter isn’t approved for this month.")]
-    [InlineData(true, "Monthly allowance · limit reached", "The monthly limit of filter checks is reached.")]
-    public async Task ARefusedScriptedCheckReturnsOnlyTheFragmentWithTheAllowanceMessageAndNoModelCall(bool usedUp, string label, string title)
-    {
-        var db = await EnglishDatabaseWithoutApprovalAsync();
-        if (usedUp)
-        {
-            await SourceFilterAllowanceSeeds.SeedApprovalAsync(db, 1);
-            await SourceFilterAllowanceSeeds.SeedUsesAsync(db, UsageKinds.SourceFilter, 1);
-        }
-
-        var model = FilterModel();
-        await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
-        var browser = await SignInAsync(factory, google);
-        var token = await EditorTokenAsync(browser, "/sources");
-
-        using var check = await PostFragmentCheckAsync(browser, Fields(token, "Fictional remote", "JustJoinIt", RemoteFilter));
-
-        Assert.Equal(HttpStatusCode.OK, check.StatusCode);
-        var fragment = WebUtility.HtmlDecode(await check.Content.ReadAsStringAsync());
-        AssertIsOnlyTheFragment(fragment);
-        Assert.Contains("<div class=\"check-status check-allowance\" role=\"status\">", fragment, StringComparison.Ordinal);
-        Assert.Contains(label, fragment, StringComparison.Ordinal);
-        Assert.Contains(title, fragment, StringComparison.Ordinal);
-        Assert.DoesNotContain("name=\"CheckedFilter\"", fragment, StringComparison.Ordinal);
-        Assert.DoesNotContain("name=\"Criteria\"", fragment, StringComparison.Ordinal);
-        Assert.Empty(model.Calls);
     }
 
     [Theory]
@@ -310,11 +280,11 @@ public sealed partial class SourcesPageTests
 
         var model = FilterModel();
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: new FakeBoardSetup());
         var browser = await SignInAsync(factory, google);
         var token = await EditorTokenAsync(browser, "/sources");
 
-        using var check = await browser.PostFormAsync("/sources?handler=Check", Fields(token, "Fikcyjne zdalnie", "JustJoinIt", PolishFilter));
+        using var check = await browser.PostFormAsync("/sources?handler=Check", BoardFields(token, "Fikcyjne zdalnie", BoardAddress, PolishFilter));
 
         var form = WebUtility.HtmlDecode(EditorForm(await check.Content.ReadAsStringAsync()));
         Assert.Contains(label, form, StringComparison.Ordinal);

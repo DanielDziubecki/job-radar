@@ -157,6 +157,8 @@ public static class BoardSetupFlowServiceCollectionExtensions
             provider.GetService<ISourceConnector>()));
         services.TryAddSingleton<IBoardSetupService, BoardSetupService>();
         services.TryAddSingleton<PendingBoardSetups>();
+        services.TryAddSingleton<BoardBatches>();
+        services.AddHostedService<BoardBatchWorker>();
         return services;
     }
 }

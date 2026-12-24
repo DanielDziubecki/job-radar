@@ -89,7 +89,10 @@ public sealed class OfferSourceRegistry(IOptions<IngestionOptions> options, IEnu
         return sources;
     }
 
-    /// <summary>Snapshots enabled managed sources for one scheduled run without creating any adapters.</summary>
+    /// <summary>
+    /// Snapshots enabled managed sources for one scheduled run without creating any adapters. Rows of a retired kind
+    /// (<see cref="OfferSource.IsRetiredKind"/>) are left out.
+    /// </summary>
     public async Task<IReadOnlyList<ConfiguredSource>> GetEnabledManagedSourcesAsync(OfferSourceStore store, CancellationToken cancellationToken)
     {
         var userAgent = options.Value.UserAgent ?? string.Empty;
@@ -98,7 +101,8 @@ public sealed class OfferSourceRegistry(IOptions<IngestionOptions> options, IEnu
         var defaults = new OfferSourceOptions();
         foreach (var source in await store.ListAsync(cancellationToken).ConfigureAwait(false))
         {
-            if (!source.Enabled)
+            // Retired kinds (#365) are never created or fetched, so they can't fail the Ingestion stage.
+            if (!source.Enabled || OfferSource.IsRetiredKind(source.Kind))
             {
                 continue;
             }
