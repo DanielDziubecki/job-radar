@@ -94,6 +94,8 @@ public sealed record ExtractionRunSummary(
 /// same failure code (criteria drops and deferred offers neither extend nor break the streak; a success or another code
 /// does), no further offer starts: the rest get no write and stay due for the next run. An offer starts only while the
 /// streak plus the offers in flight is below the threshold, so in parallel too no more offers are attempted than needed.
+/// A judgment or an answer already received is saved even when the run was cancelled meanwhile
+/// (a run-now timeout), and no new judge or extraction call starts once the run's token is cancelled.
 /// </summary>
 public sealed partial class ExtractionJob(
     IServiceScopeFactory scopes,
@@ -283,7 +285,7 @@ public sealed partial class ExtractionJob(
             // Judged once per content hash: a deferred extraction reuses last run's check.
             activity?.SetTag(CriteriaOutcomeTag, existing.Outcome.ToString());
             activity?.SetTag(CriteriaReasonTag, existing.ReasonCode);
-            return existing.Outcome == CriteriaCheckOutcome.Dropped && await DropAsync(offer, tally, activity, cancellationToken).ConfigureAwait(false);
+            return existing.Outcome == CriteriaCheckOutcome.Dropped && await DropAsync(offer, tally, activity).ConfigureAwait(false);
         }
 
         SourceCriteria criteria;
@@ -293,7 +295,7 @@ public sealed partial class ExtractionJob(
         }
         catch (FormatException)
         {
-            await SaveCheckAsync(offer, CriteriaCheckOutcome.NotChecked, null, CriteriaInvalidReason, null, cancellationToken).ConfigureAwait(false);
+            await SaveCheckAsync(offer, CriteriaCheckOutcome.NotChecked, null, CriteriaInvalidReason, null).ConfigureAwait(false);
             NotChecked(offer, CriteriaInvalidReason, tally, activity);
             return false;
         }
@@ -309,13 +311,15 @@ public sealed partial class ExtractionJob(
         {
             // Judged once per content hash for one saved filter: another source's check of the same content, made under
             // the same criteria without board fields, is copied at no cost.
-            await SaveCheckAsync(offer, shared.Outcome, shared.Verdicts, shared.ReasonCode, 0m, cancellationToken).ConfigureAwait(false);
+            await SaveCheckAsync(offer, shared.Outcome, shared.Verdicts, shared.ReasonCode, 0m).ConfigureAwait(false);
             activity?.SetTag(CriteriaOutcomeTag, shared.Outcome.ToString());
             activity?.SetTag(CriteriaReasonTag, shared.ReasonCode);
             activity?.SetTag(CriteriaSharedTag, true);
-            return shared.Outcome == CriteriaCheckOutcome.Dropped && await DropAsync(offer, tally, activity, cancellationToken).ConfigureAwait(false);
+            return shared.Outcome == CriteriaCheckOutcome.Dropped && await DropAsync(offer, tally, activity).ConfigureAwait(false);
         }
 
+        // A cancelled run starts no new model call, whatever the judge does with the token.
+        cancellationToken.ThrowIfCancellationRequested();
         CriteriaJudgment judgment;
         try
         {
@@ -333,7 +337,7 @@ public sealed partial class ExtractionJob(
         if (judgment.Failure is { } failure)
         {
             var reason = FailureCode(failure);
-            await SaveCheckAsync(offer, CriteriaCheckOutcome.NotChecked, null, reason, null, cancellationToken).ConfigureAwait(false);
+            await SaveCheckAsync(offer, CriteriaCheckOutcome.NotChecked, null, reason, null).ConfigureAwait(false);
             NotChecked(offer, reason, tally, activity);
             return false;
         }
@@ -342,13 +346,13 @@ public sealed partial class ExtractionJob(
         var verdicts = VerdictsJson(judgment.Verdicts);
         if (CriteriaDropRule.IsDrop(judgment.Verdicts, criteriaOptions.Value.DropProbability))
         {
-            await SaveCheckAsync(offer, CriteriaCheckOutcome.Dropped, verdicts, FailsHighProbabilityReason, judgment.Cost, cancellationToken).ConfigureAwait(false);
+            await SaveCheckAsync(offer, CriteriaCheckOutcome.Dropped, verdicts, FailsHighProbabilityReason, judgment.Cost).ConfigureAwait(false);
             activity?.SetTag(CriteriaOutcomeTag, nameof(CriteriaCheckOutcome.Dropped));
             activity?.SetTag(CriteriaReasonTag, FailsHighProbabilityReason);
-            return await DropAsync(offer, tally, activity, cancellationToken).ConfigureAwait(false);
+            return await DropAsync(offer, tally, activity).ConfigureAwait(false);
         }
 
-        await SaveCheckAsync(offer, CriteriaCheckOutcome.Checked, verdicts, null, judgment.Cost, cancellationToken).ConfigureAwait(false);
+        await SaveCheckAsync(offer, CriteriaCheckOutcome.Checked, verdicts, null, judgment.Cost).ConfigureAwait(false);
         activity?.SetTag(CriteriaOutcomeTag, nameof(CriteriaCheckOutcome.Checked));
         return false;
     }
@@ -409,10 +413,10 @@ public sealed partial class ExtractionJob(
         LogCriteriaNotChecked(logger, offer.Id, offer.Source, reason);
     }
 
-    private async Task<bool> DropAsync(DueOffer offer, Tally tally, Activity? activity, CancellationToken cancellationToken)
+    private async Task<bool> DropAsync(DueOffer offer, Tally tally, Activity? activity)
     {
         var extractedAt = timeProvider.GetUtcNow().ToUniversalTime();
-        await SaveFailedAsync(offer, 0, OfferExtraction.CriteriaFailedReason, null, extractedAt, cancellationToken).ConfigureAwait(false);
+        await SaveFailedAsync(offer, 0, OfferExtraction.CriteriaFailedReason, null, extractedAt).ConfigureAwait(false);
         tally.AddCriteriaDropped();
         activity?.SetTag("jobradar.extraction.attempts", 0);
         activity?.SetTag("jobradar.extraction.status", nameof(ExtractionStatus.Failed));
@@ -421,8 +425,11 @@ public sealed partial class ExtractionJob(
         return true;
     }
 
-    private async Task SaveCheckAsync(DueOffer offer, CriteriaCheckOutcome outcome, string? verdicts, string? reason, decimal? cost, CancellationToken cancellationToken)
+    private async Task SaveCheckAsync(DueOffer offer, CriteriaCheckOutcome outcome, string? verdicts, string? reason, decimal? cost)
     {
+        // Not on the run's token: a check made (and maybe paid for) is saved even when a run-now timeout or a cancel fired
+        // meanwhile, so the next run doesn't judge it again.
+        var cancellationToken = CancellationToken.None;
         var checkedAt = timeProvider.GetUtcNow().ToUniversalTime();
         var scope = scopes.CreateAsyncScope();
         await using (scope.ConfigureAwait(false))
@@ -501,6 +508,9 @@ public sealed partial class ExtractionJob(
         var chatOptions = new ChatOptions { ResponseFormat = ExtractedOfferParser.ResponseFormat };
         while (attempts < maxAttempts)
         {
+            // A cancelled run starts no new model call, whatever the client does with the token. An earlier rejected
+            // attempt of this offer is not saved then: the offer is extracted again in full at the next run.
+            cancellationToken.ThrowIfCancellationRequested();
             attempts++;
             ChatResponse response;
             try
@@ -560,14 +570,14 @@ public sealed partial class ExtractionJob(
         var extractedAt = timeProvider.GetUtcNow().ToUniversalTime();
         if (extracted is not null)
         {
-            await SaveSucceededAsync(offer, extracted, attempts, offerCost, extractedAt, cancellationToken).ConfigureAwait(false);
+            await SaveSucceededAsync(offer, extracted, attempts, offerCost, extractedAt).ConfigureAwait(false);
             tally.AddSucceeded();
             activity?.SetTag("jobradar.extraction.status", nameof(ExtractionStatus.Succeeded));
             return OfferOutcome.Succeeded;
         }
 
         var reason = failureReason ?? "invalid";
-        await SaveFailedAsync(offer, attempts, reason, offerCost, extractedAt, cancellationToken).ConfigureAwait(false);
+        await SaveFailedAsync(offer, attempts, reason, offerCost, extractedAt).ConfigureAwait(false);
         tally.AddFailed();
         activity?.SetTag("jobradar.extraction.status", nameof(ExtractionStatus.Failed));
         activity?.SetTag(FailureReasonTag, reason);
@@ -586,8 +596,10 @@ public sealed partial class ExtractionJob(
             }
             : null;
 
-    private async Task SaveSucceededAsync(DueOffer offer, ExtractedOffer extracted, int attempts, decimal? cost, DateTimeOffset extractedAt, CancellationToken cancellationToken)
+    private async Task SaveSucceededAsync(DueOffer offer, ExtractedOffer extracted, int attempts, decimal? cost, DateTimeOffset extractedAt)
     {
+        // Not on the run's token: an answer already received (and paid for) is saved even after a timeout or a cancel.
+        var cancellationToken = CancellationToken.None;
         var scope = scopes.CreateAsyncScope();
         await using (scope.ConfigureAwait(false))
         {
@@ -619,8 +631,10 @@ public sealed partial class ExtractionJob(
         }
     }
 
-    private async Task SaveFailedAsync(DueOffer offer, int attempts, string reason, decimal? cost, DateTimeOffset extractedAt, CancellationToken cancellationToken)
+    private async Task SaveFailedAsync(DueOffer offer, int attempts, string reason, decimal? cost, DateTimeOffset extractedAt)
     {
+        // Not on the run's token, like SaveSucceededAsync: the outcome of work already done is kept after a cancel.
+        var cancellationToken = CancellationToken.None;
         var scope = scopes.CreateAsyncScope();
         await using (scope.ConfigureAwait(false))
         {
