@@ -96,6 +96,8 @@ public sealed class BoardBatchFlowTests(PostgresContainerFixture postgres) : ICl
         var filterId = await SeedFilterAsync(db);
         await using var factory = CreateFactory(db, new FakeBoardSetup());
 
+        var filterCriteria = await FilterCriteriaAsync(db, filterId);
+
         await RunAsync(factory, $"{AAddress}\n{CAddress}", new BoardBatchFilter("remote only", RemoteOnly, filterId));
 
         var rows = await RowsAsync(db);
@@ -106,6 +108,8 @@ public sealed class BoardBatchFlowTests(PostgresContainerFixture postgres) : ICl
         Assert.All(rows, r =>
         {
             Assert.Equal((OfferSource.BoardKind, true, "remote only", RemoteOnly.ToJson(), (long?)filterId), (r.Kind, r.Enabled, r.Filter, Json(r.Criteria), r.FilterId));
+            Assert.True(System.Text.Json.Nodes.JsonNode.DeepEquals(System.Text.Json.Nodes.JsonNode.Parse(filterCriteria), System.Text.Json.Nodes.JsonNode.Parse(r.Criteria!)), $"Row criteria {r.Criteria} differ from the filter's {filterCriteria}");
+            Assert.DoesNotContain("boardField", r.Criteria!, StringComparison.Ordinal);
         });
         Assert.Equal(["a.example.test", "c.example.test"], rows.Select(r => r.DisplayName).Order(StringComparer.Ordinal));
     }
@@ -254,6 +258,13 @@ public sealed class BoardBatchFlowTests(PostgresContainerFixture postgres) : ICl
     public void TheParserRefusesABlankPaste(string pasted)
     {
         Assert.Equal("no_addresses", BoardBatchParser.Parse(pasted).RefusalCode);
+    }
+
+    /// <summary>The criteria string stored on the seeded <c>source_filters</c> row.</summary>
+    private static async Task<string> FilterCriteriaAsync(string db, long filterId)
+    {
+        await using var context = PostgresContainerFixture.NewContext(db);
+        return Assert.IsType<SourceFilterListing>(await new SourceFilterStore(context).FindAsync(filterId, default)).Filter.Criteria;
     }
 
     private static string Json(string? criteria) => SourceCriteria.FromJson(Assert.IsType<string>(criteria)).ToJson();
