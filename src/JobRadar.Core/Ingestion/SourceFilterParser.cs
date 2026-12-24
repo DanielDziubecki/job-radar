@@ -58,12 +58,9 @@ public sealed class SourceFilterParser(IChatClient client, IPromptProvider promp
     /// <summary>The span tag holding the outcome: <c>success</c> or a <see cref="SourceFilterFailures"/> code.</summary>
     public const string OutcomeTag = "jobradar.source_filter.outcome";
 
-    private static readonly Dictionary<string, string[]> BoardFields = new(StringComparer.OrdinalIgnoreCase)
-    {
-        // The search fields each adapter may send for a full-cover criterion.
-        [JustJoinItOfferSource.KindName] = [.. JustJoinItOfferSource.SearchFields],
-        [NoFluffJobsOfferSource.KindName] = [.. NoFluffJobsOfferSource.SearchFields],
-    };
+    // The search fields each board kind's adapter may send for a full-cover criterion. No current kind has any (#366):
+    // the justjoin.it and No Fluff Jobs adapters that had them are gone, and their kinds are legacy rows only.
+    private static readonly Dictionary<string, string[]> BoardFields = new(StringComparer.OrdinalIgnoreCase);
 
     private const string SchemaJson = """
         {
@@ -121,12 +118,15 @@ public sealed class SourceFilterParser(IChatClient client, IPromptProvider promp
     public static IReadOnlyList<string> FieldsOf(string boardKind) =>
         BoardFields.TryGetValue(boardKind ?? string.Empty, out var fields) ? fields : [];
 
+    /// <summary>The board fields <see cref="ParseAsync"/> offers per kind; <see cref="FieldsOf"/> unless a test sets it.</summary>
+    internal Func<string, IReadOnlyList<string>> FieldLookup { get; init; } = FieldsOf;
+
     /// <summary>
     /// Reads <paramref name="filterText"/> for a board of <paramref name="boardKind"/> (a <c>KindName</c>), asking for
     /// the descriptions in the owner's <paramref name="language"/> (#305).
     /// </summary>
     public Task<SourceFilterResult> ParseAsync(string filterText, string boardKind, AppLanguage language, CancellationToken cancellationToken) =>
-        TracedAsync(filterText, boardKind, FieldsOf(boardKind), language, cancellationToken);
+        TracedAsync(filterText, boardKind, FieldLookup(boardKind), language, cancellationToken);
 
     /// <summary>
     /// Reads <paramref name="filterText"/> with no board fields offered (#291), to confirm a new filter: no criterion of

@@ -10,93 +10,6 @@ public sealed class IngestionJobTests
     private const string UserAgent = "JobRadarTest/1.0 (+https://example.test/bot)";
 
     [Fact]
-    public async Task NoFluffJobsArchivesAnOverlongIdUnderTheSameBoundedKeyOnRepeatedRuns()
-    {
-        var upstreamId = new string('a', 201);
-        var offerUrl = "https://jobs.example.test/offer/" + new string('b', 210);
-        var response = $$"""{"totalCount":1,"postings":[{"id":"{{upstreamId}}","url":"{{offerUrl}}"}]}""";
-        var fetcher = new FakeNoFluffJobsFetcher(uri => uri.Query == "?page=1"
-            ? Task.FromResult(response)
-            : throw new InvalidOperationException("Unexpected search page."));
-        var store = new InMemoryRawOfferStore();
-        using var services = IngestionServices.Build(NoFluffJobsSettings(), store, fetcher, guard: IngestionServices.ClosedGuard());
-        var job = services.GetRequiredService<IIngestionJob>();
-
-        var first = await job.RunAsync(CancellationToken.None);
-        var firstRow = Assert.Single(store.Rows);
-        var second = await job.RunAsync(CancellationToken.None);
-        var secondRow = Assert.Single(store.Rows);
-
-        Assert.Equal(new SourceRunSummary("nofluffjobs", 1, 0, 0, 0, SourceFailed: false), Assert.Single(first.Sources));
-        Assert.Equal(new SourceRunSummary("nofluffjobs", 0, 0, 1, 0, SourceFailed: false), Assert.Single(second.Sources));
-        Assert.Equal("nfj-a92efd82109373e58f9a2056dee01e807e216ce6075f7051207c0a9f7d666e50", firstRow.ExternalId);
-        Assert.Equal(("nofluffjobs", firstRow.ExternalId), (secondRow.Source, secondRow.ExternalId));
-        using var payload = JsonDocument.Parse(secondRow.Payload);
-        Assert.Equal(offerUrl, payload.RootElement.GetProperty("url").GetString());
-        Assert.Equal(2, fetcher.Requests.Count);
-    }
-
-    [Fact]
-    public async Task NoFluffJobsCountsAMalformedPostingAsFailedAndArchivesItsNeighbors()
-    {
-        var fetcher = new FakeNoFluffJobsFetcher(uri => Task.FromResult(uri.Query switch
-        {
-            "?page=1" => """
-                {"totalCount":3,"postings":[
-                    {"id":"first","url":"first-offer"},
-                    {"id":"synthetic-private-marker"},
-                    {"id":"last","url":"last-offer"}
-                ]}
-                """,
-            "?page=2" => """{"totalCount":3,"postings":[]}""",
-            _ => throw new InvalidOperationException("Unexpected search page."),
-        }));
-        var store = new InMemoryRawOfferStore();
-        var logs = new CollectingLoggerProvider();
-        using var services = IngestionServices.Build(NoFluffJobsSettings(), store, fetcher, logs);
-
-        var summary = await services.GetRequiredService<IIngestionJob>().RunAsync(CancellationToken.None);
-
-        Assert.Equal(new SourceRunSummary("nofluffjobs", 2, 0, 0, 1, SourceFailed: false), Assert.Single(summary.Sources));
-        Assert.Equal(["first", "last"], store.Rows.Select(row => row.ExternalId).Order(StringComparer.Ordinal));
-        var warning = Assert.Single(logs.Entries, entry => entry.Level == LogLevel.Warning);
-        Assert.Equal("Ingestion source nofluffjobs skipped entry entry 2: missing_url", warning.Message);
-        Assert.All(warning.AllText(), text => Assert.DoesNotContain("synthetic-private-marker", text, StringComparison.Ordinal));
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task NoFluffJobsResponseFailureDoesNotPreventTheNextSourceFromRunning(bool httpFailure)
-    {
-        var fetcher = new FakeNoFluffJobsFetcher(_ => httpFailure
-            ? Task.FromException<string>(new SourceFetchFailedException(SourceFetchFailedException.Reasons.HttpStatus, 503))
-            : Task.FromResult("""{"totalCount":1,"postings":{}}"""));
-        using var directory = new TempDirectory().WithSyntheticFixtures();
-        var settings = NoFluffJobsSettings();
-        settings["Sources:other:Enabled"] = "true";
-        settings["Sources:other:Kind"] = "Fixture";
-        settings["Sources:other:Directory"] = directory.Path;
-        var store = new InMemoryRawOfferStore();
-        using var services = IngestionServices.Build(settings, store, fetcher);
-
-        var summary = await services.GetRequiredService<IIngestionJob>().RunAsync(CancellationToken.None);
-
-        Assert.Equal(
-            [new SourceRunSummary("nofluffjobs", 0, 0, 0, 0, SourceFailed: true), new SourceRunSummary("other", 3, 0, 0, 0, SourceFailed: false)],
-            summary.Sources);
-        Assert.Equal(3, store.Rows.Count);
-        Assert.All(store.Rows, row => Assert.Equal("other", row.Source));
-    }
-
-    private static Dictionary<string, string?> NoFluffJobsSettings() => new()
-    {
-        ["UserAgent"] = UserAgent,
-        ["Sources:nofluffjobs:Enabled"] = "true",
-        ["Sources:nofluffjobs:Kind"] = "NoFluffJobs",
-    };
-
-    [Fact]
     public async Task DisabledSourceIsNeverAskedForOffersAndNothingIsStoredForIt()
     {
         var store = new InMemoryRawOfferStore();
@@ -153,28 +66,27 @@ public sealed class IngestionJobTests
     }
 
     [Fact]
-    public void RegistryCreatesOnlyTheEnabledJustJoinItSourceWithItsConfiguredSettings()
+    public void RegistryCreatesOnlyTheEnabledRssSourceWithItsConfiguredSettings()
     {
         using var services = IngestionServices.Build(
             new Dictionary<string, string?>
             {
                 ["UserAgent"] = UserAgent,
                 ["Sources:on:Enabled"] = "true",
-                ["Sources:on:Kind"] = "JustJoinIt",
+                ["Sources:on:Kind"] = "Rss",
                 ["Sources:on:RateLimit"] = "5",
                 ["Sources:on:Cadence"] = "06:00:00",
-                ["Sources:on:Technologies"] = "net,python",
-                ["Sources:on:Cities"] = "Warszawa",
+                ["Sources:on:Url"] = "https://feeds.example.test/jobs.xml",
                 ["Sources:off:Enabled"] = "false",
-                ["Sources:off:Kind"] = "JustJoinIt",
+                ["Sources:off:Kind"] = "Rss",
             },
             new InMemoryRawOfferStore());
 
         var configured = Assert.Single(services.GetRequiredService<OfferSourceRegistry>().GetEnabledSources());
-        var source = Assert.IsType<JustJoinItOfferSource>(configured.Create());
+        var source = Assert.IsType<RssOfferSource>(configured.Create());
 
         Assert.Equal(
-            new OfferSourceSettings("on", "JustJoinIt", UserAgent, 5, TimeSpan.FromHours(6), null, Technologies: "net,python", Cities: "Warszawa"),
+            new OfferSourceSettings("on", "Rss", UserAgent, 5, TimeSpan.FromHours(6), null, Url: "https://feeds.example.test/jobs.xml"),
             source.Settings);
     }
 
@@ -354,55 +266,6 @@ public sealed class IngestionJobTests
         Assert.Equal(("beta-healthy", "beta-healthy-1"), (row.Source, row.ExternalId));
         var error = Assert.Single(logs.Entries, e => e.Level == LogLevel.Error);
         Assert.Contains("alpha-broken", error.Message, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("fetch")]
-    [InlineData("json")]
-    [InlineData("shape")]
-    public async Task JustJoinItPageFailureKeepsPartialCountsAndDoesNotStopTheNextSource(string failure)
-    {
-        using var directory = new TempDirectory();
-        directory.Write("offer.json", """{"externalId":"fixture-offer","url":"https://example.test/offer","content":"Synthetic offer"}""");
-        using var fetcher = new RecordingPublicSourceFetcher(uri => uri.Query == "?page=1&pageSize=100"
-            ? """{"data":[{"slug":"board-offer"},{"title":"board-content-marker"}],"meta":{"page":1,"pageSize":100,"totalPages":2}}"""
-            : failure switch
-            {
-                "fetch" => throw new SourceFetchFailedException(SourceFetchFailedException.Reasons.Transport),
-                "json" => "board-content-marker is not JSON",
-                _ => """{"data":[{"slug":"board-content-marker"}],"meta":{"totalPages":2}}""",
-            });
-        var store = new InMemoryRawOfferStore();
-        var logs = new CollectingLoggerProvider();
-        using var services = IngestionServices.BuildUnvalidated(
-            new Dictionary<string, string?>
-            {
-                ["UserAgent"] = UserAgent,
-                ["Sources:board:Enabled"] = "true",
-                ["Sources:board:Kind"] = "JustJoinIt",
-                ["Sources:fixture:Enabled"] = "true",
-                ["Sources:fixture:Kind"] = "Fixture",
-                ["Sources:fixture:Directory"] = directory.Path,
-            },
-            store,
-            logs,
-            factories: new JustJoinItOfferSourceFactory(_ => fetcher));
-
-        var summary = await services.GetRequiredService<IIngestionJob>().RunAsync(CancellationToken.None);
-
-        Assert.Equal(new SourceRunSummary("board", 1, 0, 0, 1, SourceFailed: true), summary.Sources.Single(s => s.Source == "board"));
-        Assert.Equal(new SourceRunSummary("fixture", 1, 0, 0, 0, SourceFailed: false), summary.Sources.Single(s => s.Source == "fixture"));
-        Assert.Equal([("board", "board-offer"), ("fixture", "fixture-offer")],
-            store.Rows.OrderBy(row => row.Source, StringComparer.Ordinal).Select(row => (row.Source, row.ExternalId)));
-        var warning = Assert.Single(logs.Entries, entry => entry.Level == LogLevel.Warning);
-        Assert.Equal("Ingestion source board skipped entry entry-2: invalid_slug", warning.Message);
-        var error = Assert.Single(logs.Entries, entry => entry.Level == LogLevel.Error);
-        var type = failure == "fetch" ? nameof(SourceFetchFailedException) : nameof(InvalidDataException);
-        Assert.Equal($"Ingestion source board failed ({type})", error.Message);
-        Assert.Null(error.Exception);
-        Assert.All(logs.Entries.SelectMany(entry => entry.AllText()), text => Assert.DoesNotContain("board-content-marker", text, StringComparison.Ordinal));
-        Assert.Equal(["https://justjoin.it/api/offers/search?page=1&pageSize=100", "https://justjoin.it/api/offers/search?page=2&pageSize=100"],
-            fetcher.Requests.Select(uri => uri.AbsoluteUri));
     }
 
     [Fact]
