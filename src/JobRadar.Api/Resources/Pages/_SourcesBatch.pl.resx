@@ -22,4 +22,50 @@
   <data name="EnabledHint" xml:space="preserve"><value>Codzienny przebieg czyta tylko włączone źródła.</value></data>
   <data name="Foot" xml:space="preserve"><value>Każdy portal jest ustawiany i zapisywany osobno</value></data>
   <data name="Submit" xml:space="preserve"><value>Ustaw te portale</value></data>
+  <data name="NewFilterChoice" xml:space="preserve"><value>Nowy filtr</value></data>
+  <data name="NewFilterHint" xml:space="preserve"><value>Sprawdzany raz, wspólny dla wszystkich portali.</value></data>
+  <data name="FilterReady" xml:space="preserve"><value>Filtr sprawdzony · gotowe</value></data>
+  <data name="FilterNameLabel" xml:space="preserve"><value>Nazwa filtra</value></data>
+  <data name="Optional" xml:space="preserve"><value>(opcjonalnie)</value></data>
+  <data name="FilterNameHint" xml:space="preserve"><value>Puste pole zapisze go jako „{0}”. Nazwę zmienisz w Filtrach.</value></data>
+  <data name="NameCount" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; z {1}</value></data>
+  <data name="SentenceLabel" xml:space="preserve"><value>Czego szukasz</value></data>
+  <data name="SentenceLanguages" xml:space="preserve"><value>(po polsku lub angielsku)</value></data>
+  <data name="Check" xml:space="preserve"><value>Sprawdź filtr</value></data>
+  <data name="CheckAgain" xml:space="preserve"><value>Sprawdź ponownie</value></data>
+  <data name="CheckHint" xml:space="preserve"><value>Jedno krótkie wywołanie modelu, raz dla całej listy. Nic nie zostanie jeszcze zapisane.</value></data>
+  <data name="CheckAgainHint" xml:space="preserve"><value>Zmieniłeś zdanie? Sprawdź je ponownie, zanim ustawisz portale.</value></data>
+  <data name="ChangedDetail" xml:space="preserve"><value>Zdanie powyżej nie jest tym, które odczytał radar, więc jego kryteria by do niego nie pasowały.</value></data>
+  <data name="ReceiptLabel" xml:space="preserve"><value>Co się stało</value></data>
+  <data name="ReceiptNoFilterSaved" xml:space="preserve"><value>Nie zapisano filtra</value></data>
+  <data name="ReceiptNoBoardSetUp" xml:space="preserve"><value>Żaden portal nie ustawiony</value></data>
+  <data name="ReceiptNoCall" xml:space="preserve"><value>Bez wywołania modelu</value></data>
+  <data name="ReceiptNothingSaved" xml:space="preserve"><value>Nic nie zapisano</value></data>
+  <data name="ReceiptNoBoardStarted" xml:space="preserve"><value>Żaden portal nie ruszył</value></data>
+  <data name="Reading_Zero" xml:space="preserve"><value>Radar odczytał &lt;em&gt;{0} kryteriów&lt;/em&gt;</value></data>
+  <data name="Reading_One" xml:space="preserve"><value>Radar odczytał &lt;em&gt;{0} kryterium&lt;/em&gt;</value></data>
+  <data name="Reading_Few" xml:space="preserve"><value>Radar odczytał &lt;em&gt;{0} kryteria&lt;/em&gt;</value></data>
+  <data name="Reading_Many" xml:space="preserve"><value>Radar odczytał &lt;em&gt;{0} kryteriów&lt;/em&gt;</value></data>
+  <data name="NotSavedYet" xml:space="preserve"><value>Jeszcze nie zapisano</value></data>
+  <data name="Aspect_Contract" xml:space="preserve"><value>Umowa</value></data>
+  <data name="Aspect_WorkMode" xml:space="preserve"><value>Tryb pracy</value></data>
+  <data name="Aspect_SalaryFloor" xml:space="preserve"><value>Minimalna stawka</value></data>
+  <data name="Aspect_Skill" xml:space="preserve"><value>Umiejętność</value></data>
+  <data name="Aspect_Location" xml:space="preserve"><value>Lokalizacja</value></data>
+  <data name="Aspect_Seniority" xml:space="preserve"><value>Poziom</value></data>
+  <data name="Aspect_Other" xml:space="preserve"><value>Inne</value></data>
+  <data name="Unusable" xml:space="preserve"><value>Nie do użycia · {0}</value></data>
+  <data name="OneFilter" xml:space="preserve"><value>1 filtr</value></data>
+  <data name="FanCaption" xml:space="preserve"><value>Zapisany jako &lt;strong&gt;„{0}”&lt;/strong&gt; i wspólny dla wszystkich portali: &lt;strong&gt;{1}&lt;/strong&gt;. Żaden portal nie jest sprawdzany ponownie.</value></data>
+  <data name="FanPendingCaption" xml:space="preserve"><value>Najpierw sprawdź filtr: wtedy dostaną go wszystkie portale ({0}), bez sprawdzania każdego z osobna.</value></data>
+  <data name="AllowanceLabel_no_approval" xml:space="preserve"><value>Miesięczny limit · brak zgody</value></data>
+  <data name="AllowanceLabel_allowance_used_up" xml:space="preserve"><value>Miesięczny limit · wyczerpany</value></data>
+  <data name="AllowanceTitle_no_approval" xml:space="preserve"><value>Sprawdzanie filtra nie ma zgody na ten miesiąc.</value></data>
+  <data name="AllowanceTitle_allowance_used_up" xml:space="preserve"><value>Miesięczny limit sprawdzeń filtra został wyczerpany.</value></data>
+  <data name="AllowanceDetail_no_approval" xml:space="preserve"><value>Żadna aktualna zgoda na koszty nie obejmuje tu sprawdzania filtra, więc radar nie odczytał filtra. Tekst i lista adresów zostały w formularzu.</value></data>
+  <data name="AllowanceDetail_allowance_used_up" xml:space="preserve"><value>Radar nie odczytał filtra, bo w ostatnich 31 dniach wykorzystano cały zatwierdzony limit. Tekst i lista adresów zostały w formularzu.</value></data>
+  <data name="FailedTitle" xml:space="preserve"><value>Nie udało się sprawdzić filtra.</value></data>
+  <data name="FailedDetail" xml:space="preserve"><value>Nic nie zapisano i żaden portal nie ruszył. Twój tekst jest nadal w formularzu; spróbuj ponownie za chwilę.</value></data>
+  <data name="FootUnchecked" xml:space="preserve"><value>Sprawdź filtr, zanim ustawisz portale</value></data>
+  <data name="FootChecked" xml:space="preserve"><value>Zapisze &lt;strong&gt;1&lt;/strong&gt; filtr · ustawi portale: &lt;strong&gt;{0}&lt;/strong&gt;</value></data>
 </root>
