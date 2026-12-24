@@ -3087,6 +3087,8 @@ public sealed partial class DailyPipelineEndToEndTests(PostgresContainerFixture 
             settings[DigestDeliveryOptions.EnabledSetting] = deliveryEnabled;
         }
 
+        // One offer at a time: digest ties are ordered by offers.id, so offer ids must follow the fixtures' order.
+        settings.TryAdd("Extraction:MaxParallel", "1");
         var builder = WorkerHost.CreateBuilder(["--contentRoot", IsolatedContentRoot(), "--environment", environment]);
         builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(settings));
         builder.Services.AddSingleton<IEnvironmentVariableReader>(railway ?? FixedEnvironmentVariables.Staging());

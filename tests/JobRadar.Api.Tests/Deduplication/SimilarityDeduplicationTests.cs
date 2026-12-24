@@ -945,7 +945,9 @@ public sealed class SimilarityDeduplicationTests(PostgresContainerFixture postgr
         services.AddDbContext<OfferDbContext>(options => options.UseNpgsql(connectionString));
         services.AddSingleton(TimeProvider.System);
         services.AddKeyedSingleton<IChatClient>(LlmSteps.Extraction, fake);
-        services.AddJobRadarExtraction(new ConfigurationBuilder().Build());
+        // One offer at a time: these tests name the lowest offers.id holder, so offer ids must follow the seeding order.
+        services.AddJobRadarExtraction(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Extraction:MaxParallel"] = "1" }).Build());
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
 
         var summary = await provider.GetRequiredService<IExtractionJob>().RunAsync(CancellationToken.None);
