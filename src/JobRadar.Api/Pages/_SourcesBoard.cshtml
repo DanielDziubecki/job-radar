@@ -74,7 +74,8 @@
         var legacy = OfferSource.IsLegacyKind(source.Kind);
         var unreadable = source.RunStage is null && source.RunRequestedAt is null && source.LastRunAt is not null && source.LastStatus == OfferSourceFetchStatus.Failed
             && source.FailureReason == OfferSource.BoardUnreadableReason;
-        <li class="source @(source.Enabled ? null : "source-off") @(editing ? "source-editing" : null) @(unreadable ? "source-unreadable" : null)" aria-current="@(editing ? "true" : null)">
+        var busy = source.RunRequestedAt is not null || source.RunStage is not null;
+        <li class="source @(source.Enabled ? null : "source-off") @(editing ? "source-editing" : null) @(unreadable ? "source-unreadable" : null) @(Model.IsStalled(source) ? "source-stalled" : null)" aria-current="@(editing ? "true" : null)">
           <div class="source-top">
             <span class="kind-tag"><partial name="_SourceKind" model="source.Kind" /></span>
             <span class="state @(source.Enabled ? "state-on" : null)"><span class="dot @(source.Enabled ? "dot-on" : null)" aria-hidden="true"></span>@L[source.Enabled ? "Enabled" : "Disabled"]</span>
@@ -199,6 +200,10 @@
                 {
                   <span class="fetch-note"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 2.5l5.5 10h-11z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="M8 6.5v2.75" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><circle cx="8" cy="11" r="0.75" fill="currentColor"/></svg>@L["ReasonRunNowFailed"]</span>
                 }
+                else if (reason == "run_cancelled")
+                {
+                  <span class="fetch-note fetch-note-cancelled"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.25"/><rect x="5.75" y="5.75" width="4.5" height="4.5" rx="0.75" fill="currentColor"/></svg>@L["ReasonRunCancelled"]</span>
+                }
               }
             </p>
           }
@@ -213,7 +218,14 @@
             </p>
           }
           <div class="source-actions">
-            @if (source.Enabled && source.RunRequestedAt is null)
+            @if (busy)
+            {
+              <form method="post" action="/sources?handler=CancelRun" asp-antiforgery="true">
+                <input type="hidden" name="Id" value="@source.Id">
+                <button class="link-btn link-cancel" type="submit" aria-label="@L["CancelRunAria", source.DisplayName]"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.25"/><rect x="5.75" y="5.75" width="4.5" height="4.5" rx="0.75" fill="currentColor"/></svg>@L["CancelRun"]</button>
+              </form>
+            }
+            else if (source.Enabled)
             {
               <form method="post" action="/sources?handler=RunNow" asp-antiforgery="true">
                 <input type="hidden" name="Id" value="@source.Id">

@@ -354,4 +354,18 @@ public sealed class OfferSourceStore(OfferDbContext context, Func<string>? archi
             .ExecuteUpdateAsync(setters => setters.SetProperty(s => s.RunRequestedAt, (DateTimeOffset?)null), cancellationToken)
             .ConfigureAwait(false) > 0;
     }
+
+    /// <summary>
+    /// Clears the run request of the source with <paramref name="id"/> only while its archive key is still
+    /// <paramref name="archiveKey"/> and its request time is still <paramref name="requestedAt"/>: one UPDATE matching all
+    /// three, so a newer request (a 'Run again' after a cancel) stays. True only when that request was cleared.
+    /// </summary>
+    public async Task<bool> ClearRunRequestAsync(long id, string archiveKey, DateTimeOffset requestedAt, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(archiveKey);
+        return await context.OfferSources
+            .Where(s => s.Id == id && s.ArchiveKey == archiveKey && s.RunRequestedAt == requestedAt)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(s => s.RunRequestedAt, (DateTimeOffset?)null), cancellationToken)
+            .ConfigureAwait(false) > 0;
+    }
 }
