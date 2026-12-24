@@ -549,7 +549,8 @@ public sealed partial class SourcesPageTests
         var setupModel = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply($$"""
             {
               "outcome": "plan",
-              "sample_offer_url": null,
+              "open_url": null,
+              "open_kind": null,
               "plan": {
                 "method": "JsonApi",
                 "listingUrlTemplate": "http://{{boardHost}}:{{board.Port}}/api?page={page}",
@@ -557,7 +558,8 @@ public sealed partial class SourcesPageTests
                 "items": { "itemsPath": "$.items", "idPath": "$.id", "urlPath": "$.url", "titlePath": "$.title", "contentPath": "$.content" },
                 "searchOptions": [ { "parameter": "remote", "value": "true", "criterionId": "c1" } ],
                 "detail": null,
-                "listing": null
+                "listing": null,
+                "embeddedJsonSelector": null
               }
             }
             """, 0.04));

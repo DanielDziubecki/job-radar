@@ -19,7 +19,7 @@ public sealed class BoardPageShapeTests
 {
     private const string UserAgent = "JobRadarTest/1.0 (+https://example.test)";
     private const string BoardAddress = "93.184.216.34";
-    private const string NoOffers = """{"outcome":"no_offers","plan":null,"sample_offer_url":null}""";
+    private const string NoOffers = """{"outcome":"no_offers","plan":null,"open_url":null,"open_kind":null}""";
 
     private static readonly SourceCriteria Criteria = new([new SourceCriterion("c1", SourceCriterionKind.Skill, ".NET")]);
 
@@ -38,7 +38,7 @@ public sealed class BoardPageShapeTests
             ["/"] = $"<!doctype html><html><head>{head}</head><body><h1>Open roles</h1>{OfferList(titles, marker)}</body></html>",
         });
         var model = new ScriptedChatClient()
-            .On(marker, ScriptedAnswer.Reply(HtmlPlan(board.Url("/"), sample: null)))
+            .On(marker, ScriptedAnswer.Reply(HtmlPlan(board.Url("/"))))
             .Respond(_ => ScriptedAnswer.Reply(NoOffers));
         var budget = BoardSetupBudget.Create(new LlmOptions());
 
@@ -71,8 +71,8 @@ public sealed class BoardPageShapeTests
         });
         var jobList = board.Url("/jobs");
         var model = new ScriptedChatClient()
-            .On(marker, ScriptedAnswer.Reply(HtmlPlan(jobList, sample: null)))
-            .Respond(_ => ScriptedAnswer.Reply(HtmlPlan(board.Url("/"), sample: jobList)));
+            .On(marker, ScriptedAnswer.Reply(HtmlPlan(jobList)))
+            .Respond(_ => ScriptedAnswer.Reply(OpenListing(jobList)));
         var budget = BoardSetupBudget.Create(new LlmOptions());
 
         var setup = await board.Analyzer(model).AnalyzeAsync(new Uri(board.Url("/")), Criteria, budget, CancellationToken.None);
@@ -110,8 +110,8 @@ public sealed class BoardPageShapeTests
         });
         var jobList = board.Url("/candidates/offers");
         var model = new ScriptedChatClient()
-            .On(marker, ScriptedAnswer.Reply(HtmlPlan(jobList, sample: null)))
-            .Respond(_ => ScriptedAnswer.Reply(HtmlPlan(board.Url("/"), sample: jobList)));
+            .On(marker, ScriptedAnswer.Reply(HtmlPlan(jobList)))
+            .Respond(_ => ScriptedAnswer.Reply(OpenListing(jobList)));
         var budget = BoardSetupBudget.Create(new LlmOptions());
 
         var setup = await board.Analyzer(model).AnalyzeAsync(new Uri(board.Url("/")), Criteria, budget, CancellationToken.None);
@@ -197,10 +197,19 @@ public sealed class BoardPageShapeTests
         "<ul class=\"offers\">" + string.Concat(titles.Select((t, i) =>
             $"<li class=\"offer\"><a href=\"/offers/{i + 1}\"><h2>{t}</h2></a><p>{marker} remote, invented team</p></li>")) + "</ul>";
 
-    private static string HtmlPlan(string listingUrl, string? sample) => new JsonObject
+    private static string OpenListing(string url) => new JsonObject
+    {
+        ["outcome"] = "open_page",
+        ["plan"] = null,
+        ["open_url"] = url,
+        ["open_kind"] = "listing",
+    }.ToJsonString();
+
+    private static string HtmlPlan(string listingUrl) => new JsonObject
     {
         ["outcome"] = "plan",
-        ["sample_offer_url"] = sample,
+        ["open_url"] = null,
+        ["open_kind"] = null,
         ["plan"] = new JsonObject
         {
             ["method"] = "HtmlListing",
@@ -209,6 +218,7 @@ public sealed class BoardPageShapeTests
             ["items"] = null,
             ["searchOptions"] = new JsonArray(),
             ["detail"] = null,
+            ["embeddedJsonSelector"] = null,
             ["listing"] = new JsonObject
             {
                 ["itemSelector"] = "li.offer",
@@ -223,7 +233,8 @@ public sealed class BoardPageShapeTests
     private static string JsonApiPlan(string listingUrlTemplate) => new JsonObject
     {
         ["outcome"] = "plan",
-        ["sample_offer_url"] = null,
+        ["open_url"] = null,
+        ["open_kind"] = null,
         ["plan"] = new JsonObject
         {
             ["method"] = "JsonApi",
@@ -239,6 +250,7 @@ public sealed class BoardPageShapeTests
             },
             ["searchOptions"] = new JsonArray(),
             ["detail"] = null,
+            ["embeddedJsonSelector"] = null,
             ["listing"] = null,
         },
     }.ToJsonString();

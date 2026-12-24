@@ -24,7 +24,8 @@ public sealed class BoardSetupBudgetTests
     private const string SetupAnswer = $$"""
         {
           "outcome": "plan",
-          "sample_offer_url": null,
+          "open_url": null,
+          "open_kind": null,
           "plan": {
             "method": "JsonApi",
             "listingUrlTemplate": "https://{{SetupHost}}/api/offers?page={page}",
@@ -32,7 +33,8 @@ public sealed class BoardSetupBudgetTests
             "items": { "itemsPath": "$.items", "idPath": "$.id", "urlPath": "$.url", "titlePath": "$.title", "contentPath": "$.content" },
             "searchOptions": [],
             "detail": null,
-            "listing": null
+            "listing": null,
+            "embeddedJsonSelector": null
           }
         }
         """;
@@ -71,13 +73,31 @@ public sealed class BoardSetupBudgetTests
     public async Task ASetupWhoseUsdCapIsReachedByTheSetupCallsStopsTheAnalyzerWithSetupCostLimitAndNoPlan()
     {
         var budget = BoardSetupBudget.Create(Caps("1000", "0.03"));
-        var sample = new Uri($"https://{SetupHost}/offer/1");
-        var askForSample = SetupAnswer.Replace("\"sample_offer_url\": null", $"\"sample_offer_url\": \"{sample}\"", StringComparison.Ordinal);
-        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(askForSample, 0.04));
+        var askToOpen = $$"""{"outcome":"open_page","plan":null,"open_url":"https://{{SetupHost}}/offer/1","open_kind":"offer"}""";
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(askToOpen, 0.04));
 
         var setup = await Analyzer(client).AnalyzeAsync(new Uri($"https://{SetupHost}/"), Criteria, budget, CancellationToken.None);
 
         Assert.Single(client.Calls);
+        Assert.Equal("setup_cost_limit", setup.RefusalCode);
+        Assert.Null(setup.Plan);
+    }
+
+    [Theory]
+    [InlineData("2", "1000", 0.0, 2)]
+    [InlineData("1000", "0.03", 0.04, 1)]
+    public async Task AModelThatKeepsAskingToOpenPagesStopsAtTheSetupCapsWithSetupCostLimit(string maxCalls, string maxUsd, double cost, int expectedCalls)
+    {
+        var budget = BoardSetupBudget.Create(Caps(maxCalls, maxUsd));
+        var opened = 0;
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(
+            $$"""{"outcome":"open_page","plan":null,"open_url":"https://{{SetupHost}}/jobs/{{Interlocked.Increment(ref opened)}}","open_kind":"listing"}""",
+            cost));
+
+        var setup = await Analyzer(client).AnalyzeAsync(new Uri($"https://{SetupHost}/"), Criteria, budget, CancellationToken.None);
+
+        Assert.Equal(expectedCalls, client.Calls.Count);
+        Assert.Equal(expectedCalls, budget.Calls);
         Assert.Equal("setup_cost_limit", setup.RefusalCode);
         Assert.Null(setup.Plan);
     }
