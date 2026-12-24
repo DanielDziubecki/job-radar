@@ -29,6 +29,15 @@ When the listing lacks an offer's full content (it carries only titles or short 
 detail part: how to open each offer's own page and where its content is. When you need to see one offer's own page to
 decide that, open it with `open_kind` `offer`.
 
+Before your plan is accepted, the app reads its first listing page once. When its first listing page gives no offers,
+the next message is a correction message: besides the pages it carries `previous_plan`, the plan you answered, and
+`previous_plan_result`, a fixed reason why it found nothing (for example the item selector matched 0 elements, the link
+selector matched nothing in N items, the items path was not found or not an array, the embedded-JSON element was
+missing, the response was not JSON or not a feed, or the listing fetch failed with an HTTP status). The reason never
+quotes the page. Answer it like any other message: a corrected plan that fixes the named selector, path or URL, a
+request to open another page (`open_page`) where pages are left, or a refusal. The number of corrections is limited,
+and a plan that still finds nothing ends the setup.
+
 A search option is one of the board's own query parameters that narrows the listing for one criterion. Give one only
 when the pages show the parameter, and set its `criterionId` to that criterion's `id` exactly as given. Never invent an
 id.

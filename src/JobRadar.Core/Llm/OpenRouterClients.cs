@@ -47,8 +47,13 @@ internal sealed class OpenRouterConnection(LlmOptions options, ILlmApiKeyProvide
     }
 
     /// <summary>Rejects per-call options that would change the configured model or the privacy policy.</summary>
-    public static void RejectOverrides(string configuredModel, string? modelId, AdditionalPropertiesDictionary? properties, bool hasRawFactory)
+    public static void RejectOverrides(string configuredModel, string? modelId, AdditionalPropertiesDictionary? properties, bool hasRawFactory, bool chat = false)
     {
+        if (chat && properties is not null && properties.Keys.Any(k => string.Equals(k, "reasoning", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new ArgumentException("A reasoning entry in AdditionalProperties may not override the step's reasoning setting.", nameof(properties));
+        }
+
         if (modelId is not null && !string.Equals(modelId, configuredModel, StringComparison.Ordinal))
         {
             throw new ArgumentException("ModelId may not override the configured model.", nameof(modelId));
@@ -154,7 +159,7 @@ internal sealed class OpenRouterConnection(LlmOptions options, ILlmApiKeyProvide
 /// step's limits (<c>Llm:Limits:{Step}</c>): <c>max_tokens</c> at most MaxOutputTokens, and a complete body over
 /// MaxInputTokens UTF-8 bytes refused before sending.
 /// </summary>
-internal sealed class OpenRouterChatClient(OpenRouterConnection connection, string step) : IChatClient
+internal sealed class OpenRouterChatClient(OpenRouterConnection connection, OpenRouterModelCatalog catalog, string step) : IChatClient
 {
     public async Task<ChatResponse> GetResponseAsync(
         IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
@@ -168,7 +173,8 @@ internal sealed class OpenRouterChatClient(OpenRouterConnection connection, stri
         }
 
         var limits = connection.Options.ChatLimits(step);
-        OpenRouterConnection.RejectOverrides(model, options?.ModelId, options?.AdditionalProperties, options?.RawRepresentationFactory is not null);
+        var reasoningOff = connection.Options.StepReasoningOff(step);
+        OpenRouterConnection.RejectOverrides(model, options?.ModelId, options?.AdditionalProperties, options?.RawRepresentationFactory is not null, chat: true);
         // After configuration checks, require an explicit mark and use the same value for the wire policy.
         var profileData = options.CarriesProfileData();
         if (step is LlmSteps.Tailoring or LlmSteps.ApplicationHelper or LlmSteps.GroundingJudge or LlmSteps.SourceFilter or LlmSteps.BoardSetup && !profileData)
@@ -184,11 +190,13 @@ internal sealed class OpenRouterChatClient(OpenRouterConnection connection, stri
         var maxOutput = Math.Min(sent.MaxOutputTokens is > 0 and var requested ? requested : limits.MaxOutputTokens, limits.MaxOutputTokens);
         sent.MaxOutputTokens = maxOutput;
 
+        var supported = reasoningOff && await catalog.SupportsReasoningAsync(model, cancellationToken).ConfigureAwait(false);
         var call = new LlmCallContext(model, profileData, includeUsage: true)
         {
             Step = step,
             MaxInputBytes = limits.MaxInputTokens,
             MaxOutputTokens = maxOutput,
+            ReasoningOff = supported,
         };
         using var activity = OpenRouterConnection.StartSpan("chat", model);
         try
