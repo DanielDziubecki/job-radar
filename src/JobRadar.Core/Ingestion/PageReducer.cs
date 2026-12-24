@@ -14,8 +14,10 @@ namespace JobRadar.Core.Ingestion;
 /// styles, SVG, comments and the attributes CSS selectors don't need; it keeps text, links and embedded JSON (as compact
 /// JSON). JSON (standalone or embedded) has long arrays shortened to their first <see cref="FirstFew"/> items and a count
 /// of the rest. A page still over the target then loses boilerplate (header, nav, footer, cookie banners), then runs of
-/// repeated sibling items beyond the first few (with a count), and as a last resort whole trailing elements, lines or
-/// items (with a count). It never cuts at a fixed character offset. Other text (feeds, robots.txt) passes through unless
+/// repeated sibling items beyond the first few (with a count; linked items, each an <c>a[href]</c> or holding one, match
+/// by tag and the tag path to their first link as well as by class), and as a last resort whole trailing elements, lines
+/// or items (with a count). The whole first items of the outermost linked runs are kept through that last step, so
+/// filters and other markup go before the offer list. It never cuts at a fixed character offset. Other text (feeds, robots.txt) passes through unless
 /// it is over the target, when whole trailing lines are dropped. Parsing has no loader and no scripting.
 /// </summary>
 public static class PageReducer
@@ -263,8 +265,8 @@ public static class PageReducer
             return root.OuterHtml;
         }
 
-        CollapseRuns(root);
-        return FitHtml(document, targetChars);
+        var keep = CollapseRuns(root, targetChars);
+        return FitHtml(document, targetChars, keep);
     }
 
     private static void Clean(IElement root, int targetChars)
@@ -413,12 +415,19 @@ public static class PageReducer
         return marks.Contains("cookie", StringComparison.OrdinalIgnoreCase) || marks.Contains("consent", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Collapses every run of more than <see cref="LongRun"/> sibling elements with the same tag and class to the first few and a note.</summary>
-    private static void CollapseRuns(IElement root)
+    /// <summary>
+    /// Collapses every run of more than <see cref="LongRun"/> similar sibling elements to the first few and a note, and
+    /// returns the nodes <see cref="FitHtml"/> must keep: the kept items of the outermost linked runs and their notes, in
+    /// document order while they fit within most of <paramref name="targetChars"/>. A kept item that doesn't fit is dropped
+    /// whole and counted in its note, so no kept item is cut in the middle.
+    /// </summary>
+    private static HashSet<INode> CollapseRuns(IElement root, int targetChars)
     {
+        var keep = new HashSet<INode>();
+        var room = targetChars * 4 / 5;
         foreach (var parent in new[] { root }.Concat(root.QuerySelectorAll("*")).ToList())
         {
-            if (parent.Parent is null && parent != root)
+            if (parent != root && !root.Contains(parent))
             {
                 continue;
             }
@@ -427,7 +436,7 @@ public static class PageReducer
             var start = 0;
             for (var i = 1; i <= children.Count; i++)
             {
-                if (i < children.Count && SameKind(children[start], children[i]))
+                if (i < children.Count && Similar(children[start], children[i]))
                 {
                     continue;
                 }
@@ -435,10 +444,30 @@ public static class PageReducer
                 var length = i - start;
                 if (length > LongRun)
                 {
-                    var dropped = length - FirstFew;
-                    var note = parent.Owner!.CreateTextNode(string.Create(CultureInfo.InvariantCulture, $"[… {dropped} more similar items omitted]"));
-                    children[start + FirstFew - 1].After(note);
-                    for (var j = start + FirstFew; j < i; j++)
+                    var kept = FirstFew;
+                    var guarded = LinkPath(children[start]) is not null && !keep.Any(k => k.Contains(parent));
+                    if (guarded)
+                    {
+                        kept = 0;
+                        while (kept < FirstFew && children[start + kept].OuterHtml.Length is var size && size <= room)
+                        {
+                            room -= size;
+                            keep.Add(children[start + kept]);
+                            kept++;
+                        }
+
+                        kept = Math.Max(kept, 1);
+                    }
+
+                    var note = parent.Owner!.CreateTextNode(string.Create(CultureInfo.InvariantCulture, $"[… {length - kept} more similar items omitted]"));
+                    children[start + kept - 1].After(note);
+                    if (guarded)
+                    {
+                        keep.Add(note);
+                        room -= note.Data.Length;
+                    }
+
+                    for (var j = start + kept; j < i; j++)
                     {
                         children[j].RemoveFromParent();
                     }
@@ -447,13 +476,49 @@ public static class PageReducer
                 start = i;
             }
         }
+
+        return keep;
     }
+
+    /// <summary>
+    /// The same tag and either the same class (any items) or, for linked items, the same tag path to the first link: cards
+    /// with generated per-item classes or an extra badge still form one run.
+    /// </summary>
+    private static bool Similar(IElement a, IElement b) =>
+        SameKind(a, b) || (a.LocalName == b.LocalName && LinkPath(a) is { } path && path == LinkPath(b));
 
     private static bool SameKind(IElement a, IElement b) =>
         a.LocalName == b.LocalName && string.Equals(a.GetAttribute("class") ?? string.Empty, b.GetAttribute("class") ?? string.Empty, StringComparison.Ordinal);
 
-    /// <summary>The last resort: drops whole trailing nodes (deepest last first) until the page fits, with one note.</summary>
-    private static string FitHtml(IDocument document, int targetChars)
+    /// <summary>The tag names from <paramref name="item"/> down to its first <c>a[href]</c> ("" when it is one), or null when it has none.</summary>
+    private static string? LinkPath(IElement item)
+    {
+        if (item.LocalName == "a" && item.HasAttribute("href"))
+        {
+            return string.Empty;
+        }
+
+        if (item.QuerySelector("a[href]") is not { } link)
+        {
+            return null;
+        }
+
+        var path = new List<string>();
+        for (var node = link; node is not null && node != item; node = node.ParentElement)
+        {
+            path.Add(node.LocalName);
+        }
+
+        path.Reverse();
+        return string.Join('>', path);
+    }
+
+    /// <summary>
+    /// The last resort: drops whole trailing nodes (deepest last first, body before head) until the page fits, with one
+    /// note. The <paramref name="keep"/> nodes and the elements holding them stay; when nothing else is left to drop,
+    /// they lose that protection.
+    /// </summary>
+    private static string FitHtml(IDocument document, int targetChars, HashSet<INode> keep)
     {
         var root = document.DocumentElement;
         var html = root.OuterHtml;
@@ -469,51 +534,67 @@ public static class PageReducer
         var excess = html.Length - targetChars + 64;
         while (true)
         {
-            while (excess > 0 && RemoveLastHtml(document, note, excess) is { } removed)
+            var progress = false;
+            while (excess > 0 && RemoveLastHtml(document, note, excess, keep) is { } removed)
             {
                 dropped++;
                 excess -= removed;
+                progress = true;
             }
 
             note.Data = string.Create(CultureInfo.InvariantCulture, $"[… {dropped} more elements omitted]");
             html = root.OuterHtml;
-            if (html.Length <= targetChars || !HasContent(document, note))
+            if (html.Length <= targetChars)
             {
                 return html;
+            }
+
+            if (!progress)
+            {
+                if (keep.Count == 0)
+                {
+                    return html;
+                }
+
+                keep.Clear();
             }
 
             excess = html.Length - targetChars;
         }
     }
 
-    private static bool HasContent(IDocument document, INode note) =>
-        (document.Body?.ChildNodes.Any(n => n != note) ?? false) || (document.Head?.HasChildNodes ?? false);
+    private static int? RemoveLastHtml(IDocument document, INode note, int excess, HashSet<INode> keep) =>
+        (document.Body is { } body ? RemoveLast(body, note, excess, keep) : null)
+        ?? (document.Head is { } head ? RemoveLast(head, note, excess, keep) : null);
 
-    private static int? RemoveLastHtml(IDocument document, INode note, int excess)
+    /// <summary>Removes the last removable node under <paramref name="parent"/>; returns its approximate size, or null when there is none.</summary>
+    private static int? RemoveLast(INode parent, INode note, int excess, HashSet<INode> keep)
     {
-        INode? parent = document.Body is { } body && body.ChildNodes.Any(n => n != note) ? body
-            : document.Head is { HasChildNodes: true } head ? head
-            : null;
-        while (parent is not null)
+        foreach (var child in parent.ChildNodes.Reverse().ToList())
         {
-            var last = parent.ChildNodes.LastOrDefault(n => n != note);
-            if (last is null)
+            if (child == note || keep.Contains(child))
             {
-                var size = parent is IElement empty ? empty.OuterHtml.Length : 0;
-                parent.RemoveFromParent();
-                return Math.Max(size, 1);
+                continue;
             }
 
-            switch (last)
+            switch (child)
             {
                 case IElement element:
-                    var outer = element.OuterHtml.Length;
-                    if (outer > excess && element.HasChildNodes && element.LocalName is not ("script" or "title"))
+                    var holds = keep.Any(element.Contains);
+                    if (holds || (element.OuterHtml.Length > excess && element.HasChildNodes && element.LocalName is not ("script" or "title")))
                     {
-                        parent = element;
-                        continue;
+                        if (RemoveLast(element, note, excess, keep) is { } inner)
+                        {
+                            return inner;
+                        }
+
+                        if (holds)
+                        {
+                            continue;
+                        }
                     }
 
+                    var outer = element.OuterHtml.Length;
                     element.RemoveFromParent();
                     return outer;
                 case IText text when text.Data.Length > excess + 16:
@@ -522,8 +603,8 @@ public static class PageReducer
                     text.Data = cut;
                     return Math.Max(saved, 1);
                 default:
-                    var length = last.TextContent?.Length ?? 0;
-                    last.RemoveFromParent();
+                    var length = child.TextContent?.Length ?? 0;
+                    child.RemoveFromParent();
                     return Math.Max(length, 1);
             }
         }
