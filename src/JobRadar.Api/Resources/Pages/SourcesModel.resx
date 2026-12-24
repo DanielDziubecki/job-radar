@@ -29,4 +29,6 @@
   <data name="FilterNameTooLong" xml:space="preserve"><value>The filter name is longer than {0} characters.</value></data>
   <data name="UnknownFilter" xml:space="preserve"><value>That saved filter no longer exists. Choose another one.</value></data>
   <data name="RunNowSourceDisabled" xml:space="preserve"><value>This source is disabled, so no run was requested. Enable it first, then run it again.</value></data>
+  <data name="BlankAddresses" xml:space="preserve"><value>Paste at least one board address, one per line. Nothing was started.</value></data>
+  <data name="TooManyAddresses" xml:space="preserve"><value>That is {0} addresses. Add at most {1} at once; remove {2} and try again. Nothing was started.</value></data>
 </root>

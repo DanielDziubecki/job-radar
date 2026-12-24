@@ -29,4 +29,6 @@
   <data name="FilterNameTooLong" xml:space="preserve"><value>Nazwa filtra ma więcej niż {0} znaków.</value></data>
   <data name="UnknownFilter" xml:space="preserve"><value>Ten zapisany filtr już nie istnieje. Wybierz inny.</value></data>
   <data name="RunNowSourceDisabled" xml:space="preserve"><value>To źródło jest wyłączone, więc nie zlecono uruchomienia. Najpierw je włącz, potem ponów.</value></data>
+  <data name="BlankAddresses" xml:space="preserve"><value>Wklej co najmniej jeden adres portalu, po jednym w wierszu. Nic nie uruchomiono.</value></data>
+  <data name="TooManyAddresses" xml:space="preserve"><value>To {0} adresów. Dodaj najwyżej {1} naraz; usuń {2} i spróbuj ponownie. Nic nie uruchomiono.</value></data>
 </root>

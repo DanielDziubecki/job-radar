@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Gone" xml:space="preserve"><value>Ta partia nie jest już dostępna.</value></data>
+  <data name="GoneText" xml:space="preserve"><value>Podsumowanie partii jest przechowywane przez 30 minut i nie przetrwa restartu. Dodane przez nią portale są na liście źródeł poniżej.</value></data>
+  <data name="TitleRunning_Zero" xml:space="preserve"><value>Ustawianie: {0} portali</value></data>
+  <data name="TitleRunning_One" xml:space="preserve"><value>Ustawianie: {0} portal</value></data>
+  <data name="TitleRunning_Few" xml:space="preserve"><value>Ustawianie: {0} portale</value></data>
+  <data name="TitleRunning_Many" xml:space="preserve"><value>Ustawianie: {0} portali</value></data>
+  <data name="TitleDone_Zero" xml:space="preserve"><value>Gotowe: {0} portali</value></data>
+  <data name="TitleDone_One" xml:space="preserve"><value>Gotowe: {0} portal</value></data>
+  <data name="TitleDone_Few" xml:space="preserve"><value>Gotowe: {0} portale</value></data>
+  <data name="TitleDone_Many" xml:space="preserve"><value>Gotowe: {0} portali</value></data>
+  <data name="Finished" xml:space="preserve"><value>Zakończono</value></data>
+  <data name="Progress" xml:space="preserve"><value>Gotowe {0} z {1}</value></data>
+  <data name="TotalAdded" xml:space="preserve"><value>dodano</value></data>
+  <data name="TotalDuplicate" xml:space="preserve"><value>pominięto jako duplikat</value></data>
+  <data name="TotalInvalid" xml:space="preserve"><value>nieprawidłowe</value></data>
+  <data name="TotalFailed" xml:space="preserve"><value>błąd ustawiania</value></data>
+  <data name="StatusWaiting" xml:space="preserve"><value>Czeka</value></data>
+  <data name="StatusWorking" xml:space="preserve"><value>Trwa ustawianie</value></data>
+  <data name="StatusAdded" xml:space="preserve"><value>Dodano</value></data>
+  <data name="StatusDuplicate" xml:space="preserve"><value>Już jest źródłem</value></data>
+  <data name="StatusInvalid" xml:space="preserve"><value>Nieprawidłowy adres</value></data>
+  <data name="StatusFailed" xml:space="preserve"><value>Błąd ustawiania</value></data>
+  <data name="InvalidNotHttp" xml:space="preserve"><value>To nie jest adres strony https ani http.</value></data>
+  <data name="InvalidTooLong" xml:space="preserve"><value>Ten adres jest za długi.</value></data>
+  <data name="FootRunning" xml:space="preserve"><value>Portale są ustawiane jeden po drugim. Ta lista odświeża się sama; dodane portale pojawiają się na liście źródeł poniżej.</value></data>
+  <data name="FootDone" xml:space="preserve"><value>Z tej partii nic nie dodano.</value></data>
+  <data name="FootDoneAdded" xml:space="preserve"><value>Dodany portal jest już na liście źródeł poniżej, z wybranym filtrem.</value></data>
+  <data name="Refresh" xml:space="preserve"><value>Odśwież stan</value></data>
+</root>

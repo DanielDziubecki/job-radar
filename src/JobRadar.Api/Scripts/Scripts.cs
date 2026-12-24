@@ -13,6 +13,11 @@ public static class Scripts
     /// <summary>The /sources 'Check filter' script: updates only the check region.</summary>
     public static string SourcesCheck => Check.Value;
 
+    private static readonly Lazy<string> Batch = new(() => Read("sources-batch.js"));
+
+    /// <summary>The /sources batch summary refresh: polls the batch panel until the batch is finished.</summary>
+    public static string SourcesBatch => Batch.Value;
+
     private static string Read(string name)
     {
         using var stream = typeof(Scripts).Assembly.GetManifestResourceStream($"JobRadar.Api.Scripts.{name}")
