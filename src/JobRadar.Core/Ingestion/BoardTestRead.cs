@@ -93,6 +93,17 @@ public sealed record BoardTestReadResult(
     /// <summary>The distinct offers on page 1 of the read without options; 0 when the board has none.</summary>
     public int FirstPageOffers { get; init; }
 
+    /// <summary>
+    /// The samples with a valid extraction answer in the field check. Not shown and not stored.
+    /// </summary>
+    public int ExtractedSamples { get; init; }
+
+    /// <summary>
+    /// True when at least one sample has a valid extraction answer and none of those answers has a company, a location, a
+    /// required skill or a salary range: the plan reads something other than job offers. Not shown and not stored.
+    /// </summary>
+    public bool NotJobOffers { get; init; }
+
     /// <summary>The fixed code the read stopped with, or null when it ran to the end.</summary>
     public string? StopCode => Status == BoardTestReadStatus.CostLimit ? BoardSetupBudget.CostLimitCode : null;
 }
@@ -282,7 +293,7 @@ public sealed class BoardTestRead
         var judgedAfter = allIds.Where(id => !applied.Contains(id, StringComparer.Ordinal)).ToList();
         var verified = WithOptions(plan, kept.Select(k => k.Option).ToList(), plan.Paging.MaxPages);
         var samples = Samples(baseRead, kept.Select(k => k.Read).ToList());
-        var (checks, pages) = await CheckFieldsAsync(settings, plan, samples.Take(OfferPageCap).Select(s => s.Offer).ToList(), cost, cancellationToken)
+        var (checks, pages, extracted, jobLike) = await CheckFieldsAsync(settings, plan, samples.Take(OfferPageCap).Select(s => s.Offer).ToList(), cost, cancellationToken)
             .ConfigureAwait(false);
         return new BoardTestReadResult(
             BoardTestReadStatus.Read, verified, samples.Select(s => s.Sample).ToList(), applied, judgedAfter, dropped, cost.Total)
@@ -290,6 +301,8 @@ public sealed class BoardTestRead
             FieldChecks = checks,
             OfferPages = pages,
             FirstPageOffers = baseRead.FirstPageOffers,
+            ExtractedSamples = extracted,
+            NotJobOffers = extracted > 0 && jobLike == 0,
         };
     }
 
@@ -297,7 +310,7 @@ public sealed class BoardTestRead
     /// Opens each offer's page (when the plan has a detail part) or takes its listing content, then runs one extraction
     /// call on it, asking the budget first. Nothing is stored; the outcome is only marks and fixed reason codes.
     /// </summary>
-    private async Task<(List<BoardFieldCheck> Checks, OfferPagesStatus Pages)> CheckFieldsAsync(
+    private async Task<(List<BoardFieldCheck> Checks, OfferPagesStatus Pages, int Extracted, int JobLike)> CheckFieldsAsync(
         OfferSourceSettings settings, ReadPlan plan, List<SourceOffer> offers, CostCounter cost, CancellationToken cancellationToken)
     {
         var checks = new List<BoardFieldCheck>();
@@ -306,6 +319,8 @@ public sealed class BoardTestRead
         var reader = fetcher is null ? null : new BoardOfferPageReader(fetcher);
         PromptResolution? prompt = null;
         var unavailable = false;
+        var extractedCount = 0;
+        var jobLike = 0;
         foreach (var offer in offers)
         {
             var payload = offer.Payload;
@@ -375,6 +390,12 @@ public sealed class BoardTestRead
                 continue;
             }
 
+            extractedCount++;
+            if (extracted.Company is not null || extracted.Locations.Count > 0 || extracted.RequiredSkills.Count > 0 || extracted.SalaryRanges.Count > 0)
+            {
+                jobLike++;
+            }
+
             checks.Add(new BoardFieldCheck(
                 fromPage, null, null, Mark(extracted.SalaryRanges.Count), Mark(extracted.ContractTypes.Count), Mark(extracted.RequiredSkills.Count)));
         }
@@ -383,7 +404,7 @@ public sealed class BoardTestRead
             : checks.Any(c => c.PageReason is null) ? OfferPagesStatus.Working
             : checks.Count > 0 ? OfferPagesStatus.NotWorking
             : OfferPagesStatus.NotUsed;
-        return (checks, pages);
+        return (checks, pages, extractedCount, jobLike);
     }
 
     private static FieldMark Mark(int count) => count > 0 ? FieldMark.Found : FieldMark.NotFound;
