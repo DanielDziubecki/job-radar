@@ -21,7 +21,7 @@ using OpenTelemetry.Trace;
 namespace JobRadar.Api.Tests.Extraction;
 
 /// <summary>The extraction job against a real Postgres database and a scripted extraction model.</summary>
-public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
+public sealed partial class ExtractionJobStorageTests(PostgresContainerFixture postgres) : IClassFixture<PostgresContainerFixture>
 {
     private const string Source = "fixture";
 
@@ -1376,6 +1376,9 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
 
         public List<(string OfferText, SourceCriteria Criteria)> Calls => [.. _calls];
 
+        /// <summary>When set, every call waits in this gate until the test releases it.</summary>
+        public CallGate? Gate { get; init; }
+
         public FakeCriteriaJudge On(string marker, Func<SourceCriteria, CriteriaJudgment> answer)
         {
             _scripts.Add((marker, answer));
@@ -1386,9 +1389,10 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
         {
             _calls.Enqueue((offerText, criteria));
             var script = _scripts.FirstOrDefault(s => offerText.Contains(s.Marker, StringComparison.Ordinal));
-            return Task.FromResult(script.Answer is null
+            Task<CriteriaJudgment> Answer() => Task.FromResult(script.Answer is null
                 ? new CriteriaJudgment([], 0m, CriteriaJudgeFailure.UnknownAnswerShape)
                 : script.Answer(criteria));
+            return Gate is null ? Answer() : Gate.PassAsync(Answer, cancellationToken);
         }
     }
 

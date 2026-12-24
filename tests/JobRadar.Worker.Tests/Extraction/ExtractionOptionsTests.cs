@@ -32,6 +32,48 @@ public sealed class ExtractionOptionsTests
         Assert.Equal(2, host.Services.GetRequiredService<IOptions<ExtractionOptions>>().Value.MaxAttempts);
     }
 
+    [Theory]
+    [InlineData("0")]
+    [InlineData("21")]
+    public async Task StartupFailsNamingTheSettingAndItsRangeWhenMaxParallelIsOutsideOneToTwenty(string value)
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["Extraction:MaxParallel"] = value });
+
+        var error = await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
+
+        Assert.Contains("Extraction:MaxParallel", error.Message, StringComparison.Ordinal);
+        Assert.Contains("from 1 to 20", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StartupFailsNamingTheSettingWhenMaxParallelIsNotANumber()
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["Extraction:MaxParallel"] = "many" });
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => host.StartAsync());
+
+        Assert.Contains("Extraction:MaxParallel", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StartupNamesBothSettingsWhenMaxAttemptsAndMaxParallelAreBothInvalid()
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["Extraction:MaxAttempts"] = "0", ["Extraction:MaxParallel"] = "0" });
+
+        var error = await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
+
+        Assert.Contains("Extraction:MaxAttempts", error.Message, StringComparison.Ordinal);
+        Assert.Contains("Extraction:MaxParallel", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MaxParallelIsFiveWhenTheSettingIsAbsent()
+    {
+        using var host = BuildHost([]);
+
+        Assert.Equal(5, host.Services.GetRequiredService<IOptions<ExtractionOptions>>().Value.MaxParallel);
+    }
+
     [Fact]
     public void TheWorkerHostRegistersTheExtractionJob()
     {
