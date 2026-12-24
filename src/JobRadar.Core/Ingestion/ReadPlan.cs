@@ -59,6 +59,9 @@ public sealed record ReadPaging
     public int ValueOf(int page) => Start + ((page - 1) * Step);
 }
 
+/// <summary>One step of a JSON path in the <see cref="ReadPlan"/> subset: a property name, or (when <see cref="Name"/> is null) an array index.</summary>
+internal readonly record struct PathStep(string? Name, int Index);
+
 /// <summary>Where a JSON API's offers and their fields are: the items path from the page root, the rest relative to one item.</summary>
 public sealed record ItemLocators
 {
@@ -441,13 +444,34 @@ public sealed partial class ReadPlan : IEquatable<ReadPlan>
     /// <inheritdoc />
     public override int GetHashCode() => StringComparer.Ordinal.GetHashCode(ToCanonicalJson());
 
-    /// <summary>Returns <paramref name="path"/> when it is in the subset ('$' then dot-separated names); else throws <see cref="ArgumentException"/>.</summary>
+    /// <summary>
+    /// Returns <paramref name="path"/> when it is in the subset ('$' then steps, each a dot name <c>.name</c>, an array index
+    /// <c>[n]</c> or a single-quoted name <c>['name']</c>, mixed freely; no wildcards, filters, slices or <c>..</c>);
+    /// else throws <see cref="ArgumentException"/>.
+    /// </summary>
     internal static string RequirePath(string? path) => path is not null && PathPattern().IsMatch(path)
         ? path
         : throw new ArgumentException("A JSON path is missing or outside the supported subset.", nameof(path));
 
-    /// <summary>The property names of a path in the subset, in order (none for '$').</summary>
-    internal static string[] PathSegments(string path) => path.Length == 1 ? [] : path[2..].Split('.');
+    /// <summary>The steps of a path in the subset, in order (none for '$'): property names and array indexes.</summary>
+    internal static IReadOnlyList<PathStep> PathSegments(string path)
+    {
+        var steps = new List<PathStep>();
+        foreach (Match step in PathStepPattern().Matches(path))
+        {
+            if (step.Groups["index"].Success)
+            {
+                // An index too large for an int can never be inside an array: it reads as out of range.
+                steps.Add(new PathStep(null, int.TryParse(step.Groups["index"].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var index) ? index : int.MaxValue));
+            }
+            else
+            {
+                steps.Add(new PathStep(step.Groups["name"].Value, 0));
+            }
+        }
+
+        return steps;
+    }
 
     /// <summary>Whether <paramref name="uri"/> is an absolute http(s) URL without user info on the board host or a subdomain.</summary>
     internal bool IsOnBoardHost(Uri uri) => IsOnBoard(uri.IsAbsoluteUri ? uri.AbsoluteUri : null, BoardHost);
@@ -482,8 +506,11 @@ public sealed partial class ReadPlan : IEquatable<ReadPlan>
         _ => node.DeepClone(),
     };
 
-    [GeneratedRegex(@"^\$(\.[A-Za-z0-9_\-]+)*$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^\$(\.[A-Za-z0-9_\-]+|\[[0-9]+\]|\['[^'\\\p{Cc}]+'\])*\z", RegexOptions.CultureInvariant)]
     private static partial Regex PathPattern();
+
+    [GeneratedRegex(@"\.(?<name>[A-Za-z0-9_\-]+)|\[(?<index>[0-9]+)\]|\['(?<name>[^'\\\p{Cc}]+)'\]", RegexOptions.CultureInvariant)]
+    private static partial Regex PathStepPattern();
 
     private sealed record PlanDto(
         ReadMethod? Method,

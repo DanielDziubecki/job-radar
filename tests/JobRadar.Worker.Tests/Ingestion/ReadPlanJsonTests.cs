@@ -1,3 +1,4 @@
+using System.Text.Json;
 using JobRadar.Core.Ingestion;
 
 namespace JobRadar.Worker.Tests.Ingestion;
@@ -258,6 +259,69 @@ public sealed class ReadPlanJsonTests
     public void JsonThatBreaksADomainRuleIsRejected(string json)
     {
         Assert.Throws<FormatException>(() => ReadPlan.FromJson(json));
+    }
+
+    [Fact]
+    public void APlanWhoseItemsPathHasQuotedNamesAndIndexesSurvivesTheJsonRoundTripUnchanged()
+    {
+        const string json = """{"method":"JsonApi","boardHost":"board.example.test","listingUrlTemplate":"https://board.example.test/jobs","paging":{"start":1,"step":1,"maxPages":1},"items":{"itemsPath":"$['@graph'][3].itemListElement","idPath":"$.id","urlPath":"$.url"},"searchOptions":[]}""";
+
+        var plan = ReadPlan.FromJson(json);
+        var again = ReadPlan.FromJson(plan.ToJson());
+
+        Assert.Equal("$['@graph'][3].itemListElement", plan.Items!.ItemsPath);
+        Assert.Equal(plan.ToCanonicalJson(), again.ToCanonicalJson());
+        Assert.Equal(plan.ToCanonicalJson(), ReadPlan.FromJson(plan.ToCanonicalJson()).ToCanonicalJson());
+    }
+
+    [Theory]
+    [InlineData("$")]
+    [InlineData("$[0]")]
+    [InlineData("$.data[2].id")]
+    [InlineData("$['@id']")]
+    [InlineData("$['job title'].x[10]")]
+    [InlineData("$['@graph'][3].itemListElement")]
+    public void PathsThatMixDotNamesIndexesAndQuotedNamesAreAcceptedUnchanged(string path)
+    {
+        var locators = new ItemLocators(path, path, path, path, path);
+        var content = new ContentLocator(ContentLocatorKind.JsonPath, path);
+
+        Assert.Equal(path, locators.ItemsPath);
+        Assert.Equal(path, locators.IdPath);
+        Assert.Equal(path, locators.ContentPath);
+        Assert.Equal(path, content.Value);
+    }
+
+    [Theory]
+    [InlineData("$.data[*]")]
+    [InlineData("$..id")]
+    [InlineData("$.a[?(@.x)]")]
+    [InlineData("$[-1]")]
+    [InlineData("$[0:2]")]
+    [InlineData("$[0,1]")]
+    [InlineData("$[\"a\"]")]
+    [InlineData("$['a")]
+    [InlineData("$['']")]
+    [InlineData("$[]")]
+    [InlineData("id")]
+    [InlineData("$.a['b'c']")]
+    public void PathsOutsideTheSubsetAreRejectedWithAFixedMessage(string path)
+    {
+        var json = JsonSerializer.Serialize(new
+        {
+            method = "JsonApi",
+            boardHost = Host,
+            listingUrlTemplate = "https://board.example.test/jobs",
+            paging = new { start = 1, step = 1, maxPages = 1 },
+            items = new { itemsPath = "$.data", idPath = path, urlPath = "$.url" },
+            searchOptions = Array.Empty<object>(),
+        });
+
+        var read = Assert.Throws<FormatException>(() => ReadPlan.FromJson(json));
+        var built = Assert.ThrowsAny<ArgumentException>(() => new ItemLocators(path, "$.id", "$.url", null, null));
+
+        Assert.Equal("The read plan JSON breaks a domain rule.", read.Message);
+        Assert.StartsWith("A JSON path is missing or outside the supported subset.", built.Message, StringComparison.Ordinal);
     }
 
     [Fact]
