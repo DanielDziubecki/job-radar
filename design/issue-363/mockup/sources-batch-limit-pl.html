@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Źródła · Job Radar</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="sources.css">
+</head>
+<body>
+  <a class="skip" href="#main">Przejdź do treści</a>
+
+  <header class="topbar">
+    <div class="frame">
+      <a class="brand" href="/" aria-label="Job Radar, strona główna">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 12 L20.5 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.75" fill="currentColor"/></svg>
+        Job Radar
+      </a>
+      <nav class="topnav" aria-label="Główna">
+        <a href="/digests/latest">Najnowsze</a>
+        <a href="/digests">Archiwum</a>
+        <a href="/profile">Profil</a>
+        <a href="/cv">CV</a>
+        <a href="/material">Materiały</a>
+        <a href="/sources" aria-current="page">Źródła</a>
+        <a href="/filters">Filtry</a>
+        <a href="/ask">Zapytaj</a>
+      </nav>
+      <div class="session">
+        <span class="who" title="Zalogowano jako">owner.demo@example.test</span>
+        <form method="post" action="/signout">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <button class="btn btn-quiet" type="submit">Wyloguj</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="frame">
+      <div class="sources-page">
+        <p class="eyebrow"><span class="dot dot-on" aria-hidden="true"></span>Źródła · 1 z 1 włączonych</p>
+        <h1>Gdzie radar zagląda każdego ranka.</h1>
+        <p class="lead">Wybierz portal z ofertami i napisz jednym zdaniem, czego szukasz. Radar odczyta to jako kryteria, zanim cokolwiek zapisze.</p>
+
+        <form class="source-form batch-form" id="batch" method="post" action="/sources?handler=Batch">
+          <input type="hidden" name="__RequestVerificationToken" value="antiforgery-demo">
+          <div class="panel">
+            <div class="form-head">
+              <h2 class="form-title">Dodaj kilka portali</h2>
+              <span class="panel-label">Do 20 naraz</span>
+            </div>
+            <p class="batch-intro">Wklej adresy portali z ofertami, po jednym w wierszu. Każdy portal jest ustawiany osobno i zapisywany jako osobne źródło, gdy się uda; tutaj zobaczysz, jak poszło z każdym.</p>
+
+            <div class="input-row">
+              <label class="input-label" for="batch-addresses">Adresy portali</label>
+              <textarea class="field batch-list" id="batch-addresses" name="BatchAddresses" rows="6" spellcheck="false" autocapitalize="off" aria-describedby="batch-hint batch-limit">https://careers.northwind.example.test/jobs
+https://fabrikam-careers.example.test/open-roles
+https://boards.tailspin.example.test/engineering</textarea>
+              <div class="input-meta">
+                <span class="hint" id="batch-hint">Jeden adres w wierszu. Puste wiersze są pomijane.</span>
+                <span class="batch-limit" id="batch-limit">Najwyżej <strong>20</strong></span>
+              </div>
+            </div>
+
+            <fieldset class="filter-choice">
+              <legend>Filtr dla wszystkich</legend>
+              <div class="choice-specials">
+                <label class="choice">
+                  <input type="radio" name="FilterChoice" value="new" id="batch-choice-new" checked aria-describedby="batch-choice-new-hint">
+                  <span class="choice-card">
+                    <span class="choice-ring" aria-hidden="true"></span>
+                    <span class="choice-name choice-icon"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Nowy filtr</span>
+                    <span class="choice-users" id="batch-choice-new-hint">Sprawdzany raz, wspólny dla wszystkich portali.</span>
+                  </span>
+                </label>
+                <label class="choice">
+                  <input type="radio" name="FilterChoice" value="none" aria-describedby="batch-choice-none-hint">
+                  <span class="choice-card">
+                    <span class="choice-ring" aria-hidden="true"></span>
+                    <span class="choice-name choice-icon"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M4.2 11.8l7.6-7.6" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>Bez filtra</span>
+                    <span class="choice-users" id="batch-choice-none-hint">Czytaj każdy portal w całości.</span>
+                  </span>
+                </label>
+              </div>
+
+              <div class="new-filter">
+                <div class="input-row">
+                  <label class="input-label" for="batch-filter-name">Nazwa filtra <span class="opt">(opcjonalnie)</span></label>
+                  <input class="field input-filter-name" id="batch-filter-name" name="BatchFilterName" type="text" maxlength="100" placeholder="Wspólny filtr" aria-describedby="batch-filter-name-hint">
+                  <div class="input-meta"><span class="hint" id="batch-filter-name-hint">Puste pole zapisze go jako „Wspólny filtr”. Nazwę zmienisz w Filtrach.</span><span class="count"><strong>0</strong> z 100</span></div>
+                </div>
+                <div class="input-row">
+                  <label class="input-label" for="batch-filter">Czego szukasz <span class="opt">(po polsku lub angielsku)</span></label>
+                  <textarea class="field input-filter" id="batch-filter" name="BatchFilter" rows="3" maxlength="2000" aria-describedby="batch-filter-hint batch-check-region">backend w .NET z modelami językowymi, Wrocław hybrydowo albo w pełni zdalnie, B2B od 150 zł/h, bez firm hazardowych</textarea>
+                  <div class="check-row">
+                    <button class="btn btn-quiet" type="submit" formaction="/sources?handler=BatchCheck"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>Sprawdź filtr</button>
+                    <p class="hint" id="batch-filter-hint">Jedno krótkie wywołanie modelu, raz dla całej listy. Nic nie zostanie jeszcze zapisane.</p>
+                  </div>
+                </div>
+
+                <!-- Refused: no CheckedFilter / Criteria hidden fields are rendered. -->
+                <div class="check-region" id="batch-check-region" aria-live="polite">
+                  <div class="check-status check-allowance" role="status">
+                    <span class="check-status-icon"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle class="gauge" cx="12" cy="12" r="10.5" fill="none" stroke-width="1.25"/><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2.5"/><rect x="9.5" y="9.5" width="5" height="5" fill="currentColor"/></svg></span>
+                    <p class="check-allowance-label">Miesięczny limit · wyczerpany</p>
+                    <p class="check-status-title">Miesięczny limit sprawdzeń filtra został wyczerpany.</p>
+                    <p class="check-status-detail">Radar nie odczytał filtra, bo w ostatnich 31 dniach wykorzystano cały zatwierdzony limit. Tekst i lista adresów zostały w formularzu.</p>
+                    <ul class="receipt" aria-label="Co się stało">
+                      <li>Bez wywołania modelu</li>
+                      <li>Nic nie zapisano</li>
+                      <li>Żaden portal nie ruszył</li>
+                    </ul>
+                  </div>
+                </div>
+              </div>
+            </fieldset>
+
+            <div class="switches">
+              <div class="switch-row">
+                <div class="switch-text">
+                  <strong id="batch-enabled-label">Włączone</strong>
+                  <span id="batch-enabled-hint">Codzienny przebieg czyta tylko włączone źródła.</span>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" name="BatchEnabled" value="true" checked aria-labelledby="batch-enabled-label" aria-describedby="batch-enabled-hint">
+                  <span class="switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="editor-foot">
+              <span class="count">Sprawdź filtr, zanim ustawisz portale</span>
+              <div class="form-actions">
+                <button class="btn btn-primary btn-batch" type="submit"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 8l3.5-2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="8" r="1.25" fill="currentColor"/></svg>Ustaw te portale</button>
+              </div>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <aside class="usage" aria-labelledby="usage-title">
+        <div class="usage-head">
+          <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor"/><circle cx="24" cy="24" r="13" fill="none" stroke="currentColor"/><line class="beam" x1="24" y1="24" x2="40" y2="9" stroke-width="1.5"/><circle class="blip" cx="24" cy="24" r="2.5"/></svg>
+          <span class="panel-label" id="usage-title">Jak działa źródło</span>
+        </div>
+        <dl class="facts">
+          <div><dt>Kilka portali</dt><dd>Wklej do 20 adresów i wybierz jeden filtr dla wszystkich. Portal, który już jest źródłem, zostaje <strong>pominięty</strong>.</dd></div>
+          <div><dt>Nowy filtr</dt><dd>Sprawdzany <strong>raz</strong> dla całej listy i zapisany jako jeden filtr w Filtrach. Każdy dodany portal z listy go używa.</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="frame">Job Radar · prywatny, jeden właściciel</div>
+  </footer>
+</body>
+</html>
