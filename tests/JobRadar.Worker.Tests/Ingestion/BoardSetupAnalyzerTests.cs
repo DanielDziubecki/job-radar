@@ -293,6 +293,9 @@ public sealed class BoardSetupAnalyzerTests
 
         AssertRefused(result, BoardSetupRefusals.NoListingFound);
         Assert.Contains(jobs, fetcher.Requests);
+        // One open_page call, then the no_offers answer and one more per explore_further correction (#449).
+        Assert.Equal(2 + BoardSetupAnalyzer.MaxCorrections, client.Calls.Count);
+        Assert.Contains("correction: explore_further", UserText(client.Calls[2]), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -305,6 +308,7 @@ public sealed class BoardSetupAnalyzerTests
 
         AssertRefused(result, BoardSetupRefusals.SetupFailed);
         Assert.DoesNotContain(new Uri($"https://{Host}/jobs"), fetcher.Requests);
+        Assert.Equal(1 + BoardSetupAnalyzer.MaxCorrections, client.Calls.Count);
     }
 
     [Fact]
@@ -338,6 +342,7 @@ public sealed class BoardSetupAnalyzerTests
 
         AssertRefused(result, BoardSetupRefusals.SetupFailed);
         Assert.All(fetcher.Requests, u => Assert.Equal(Host, u.Host));
+        Assert.Equal(1 + BoardSetupAnalyzer.MaxCorrections, client.Calls.Count);
     }
 
     [Theory]
@@ -352,13 +357,14 @@ public sealed class BoardSetupAnalyzerTests
 
         AssertRefused(result, BoardSetupRefusals.SetupFailed);
         Assert.All(fetcher.Requests, u => Assert.Equal(Host, u.Host));
-        Assert.Single(client.Calls);
+        Assert.Equal(1 + BoardSetupAnalyzer.MaxCorrections, client.Calls.Count);
+        Assert.All(client.Calls.Skip(1), c => Assert.Contains("correction: url_off_host", UserText(c), StringComparison.Ordinal));
     }
 
     [Theory]
     [InlineData("https://jobs.example.test/")]
     [InlineData("https://jobs.example.test/jobs")]
-    public async Task AnOpenPageRequestForAnAlreadyFetchedUrlGivesSetupFailedWithoutAnotherFetchOrCall(string again)
+    public async Task AnOpenPageRequestForAnAlreadyFetchedUrlRepeatedPastTheCorrectionsGivesSetupFailedWithoutAnotherFetch(string again)
     {
         var jobs = new Uri($"https://{Host}/jobs");
         var fetcher = new FakeFetcher()
@@ -372,7 +378,31 @@ public sealed class BoardSetupAnalyzerTests
 
         AssertRefused(result, BoardSetupRefusals.SetupFailed);
         Assert.Equal(1, fetcher.Requests.Count(u => u == new Uri(again)));
-        Assert.Equal(2, client.Calls.Count);
+        Assert.Equal(2 + BoardSetupAnalyzer.MaxCorrections, client.Calls.Count);
+    }
+
+    [Theory]
+    [InlineData("https://jobs.example.test/")]
+    [InlineData("https://jobs.example.test/jobs")]
+    public async Task AnOpenPageRequestForAnAlreadyOpenedUrlGetsPageAlreadyOpenedAndThenAPlanSucceeds(string again)
+    {
+        var jobs = new Uri($"https://{Host}/jobs");
+        var fetcher = new FakeFetcher()
+            .Page(Address, "<html><body><a href=\"/jobs\">Jobs</a></body></html>")
+            .Page(jobs, "<html><body>JOBS-PAGE-TEXT</body></html>");
+        var client = new ScriptedChatClient()
+            .On("correction: page_already_opened", ScriptedAnswer.Reply(HtmlPlan))
+            .On("JOBS-PAGE-TEXT", ScriptedAnswer.Reply(OpenPage(new Uri(again), "listing")))
+            .Respond(_ => ScriptedAnswer.Reply(OpenPage(jobs, "listing")));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        Assert.Null(result.RefusalCode);
+        Assert.NotNull(result.Plan);
+        Assert.Equal(1, fetcher.Requests.Count(u => u == new Uri(again)));
+        Assert.Equal(3, client.Calls.Count);
+        Assert.Contains("correction: page_already_opened", UserText(client.Calls[2]), StringComparison.Ordinal);
+        Assert.DoesNotContain("correction:", UserText(client.Calls[1]), StringComparison.Ordinal);
     }
 
     // ---- #409 AC10: later calls carry only the address, the latest listing and the latest offer page -----
@@ -451,7 +481,7 @@ public sealed class BoardSetupAnalyzerTests
 
     [Theory]
     [MemberData(nameof(InvalidAnswers))]
-    public async Task AnAnswerThatIsNotJsonBreaksTheSchemaOrFailsReadPlanValidationGivesSetupFailed(string answer)
+    public async Task AnAnswerThatIsNotJsonBreaksTheSchemaOrFailsReadPlanValidationEveryTimeGivesSetupFailedAfterTheCorrections(string answer)
     {
         var fetcher = new FakeFetcher().Page(Address, "<html>Offers</html>");
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(answer));
@@ -459,6 +489,7 @@ public sealed class BoardSetupAnalyzerTests
         var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         AssertRefused(result, BoardSetupRefusals.SetupFailed);
+        Assert.Equal(1 + BoardSetupAnalyzer.MaxCorrections, client.Calls.Count);
     }
 
     [Fact]
@@ -631,8 +662,9 @@ public sealed class BoardSetupAnalyzerTests
 
         var opened = Enumerable.Range(0, BoardSetupAnalyzer.MaxPages).Select(i => new Uri($"https://{Host}/zażółć/{new string('ę', 150)}/{i}")).ToList();
 
-        var user = BoardSetupAnalyzer.UserMessage(Address, criteria, pages, opened);
+        var user = BoardSetupAnalyzer.UserMessage(Address, criteria, pages, opened, correctionCode: BoardSetupCorrections.PageAlreadyOpened);
 
+        Assert.Contains("correction: page_already_opened", user, StringComparison.Ordinal);
         var bodies = FencedBodies(user);
         Assert.Equal(BoardSetupAnalyzer.MaxPagesPerCall, bodies.Count);
         Assert.All(bodies, b => Assert.True(b.Body.Length <= BoardSetupAnalyzer.PageCharTarget, $"{b.Page}: {b.Body.Length} chars"));
@@ -833,7 +865,9 @@ public sealed class BoardSetupAnalyzerTests
     public async Task EachWayAPlanFindsNoOffersGivesItsFixedReasonInTheCorrectionMessage(string plan, string body, string[] reason)
     {
         var fetcher = new FakeFetcher().Page(Address, body);
-        var client = new ScriptedChatClient().On("previous_plan", ScriptedAnswer.Reply(NoOffersAnswer)).Respond(_ => ScriptedAnswer.Reply(plan));
+        var client = new ScriptedChatClient()
+            .On("previous_plan", ScriptedAnswer.Reply("""{"outcome":"sign_in_required","plan":null,"open_url":null,"open_kind":null}"""))
+            .Respond(_ => ScriptedAnswer.Reply(plan));
 
         await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
@@ -901,6 +935,193 @@ public sealed class BoardSetupAnalyzerTests
         Assert.Contains("a corrected plan", prompt, StringComparison.Ordinal);
         Assert.Contains("`open_page`", prompt, StringComparison.Ordinal);
         Assert.Contains("a refusal", prompt, StringComparison.Ordinal);
+    }
+
+    // ---- #449: an answer the app can't use, an early no_offers, a repeated or unfetchable page get a correction ----
+
+    public static TheoryData<string, string> RejectedFirstAnswers => new()
+    {
+        { HtmlPlan.Replace($"https://{Host}/offers?p={{page}}", "https://other.example.test/offers?p={page}", StringComparison.Ordinal), BoardSetupCorrections.UrlOffHost },
+        { OpenPage(new Uri("https://other.example.test/jobs"), "listing"), BoardSetupCorrections.UrlOffHost },
+        { "not json at all", BoardSetupCorrections.AnswerInvalid },
+        { HtmlPlan.Replace("\"outcome\": \"plan\",", "\"outcome\": \"plan\", \"extra\": 1,", StringComparison.Ordinal), BoardSetupCorrections.AnswerInvalid },
+        { HtmlPlan.Replace("\"maxPages\": 5", "\"maxPages\": 50", StringComparison.Ordinal), BoardSetupCorrections.PlanInvalid },
+        { PlanWithOption("c9"), BoardSetupCorrections.PlanInvalid },
+    };
+
+    [Theory]
+    [MemberData(nameof(RejectedFirstAnswers))]
+    public async Task ARejectedFirstAnswerGetsItsFixedReasonAndTheValidPlanThatFollowsIsAccepted(string first, string code)
+    {
+        var fetcher = new FakeFetcher().Page(Address, "<html>Offers</html>");
+        var answers = new Queue<string>([first, HtmlPlan]);
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(answers.Count > 1 ? answers.Dequeue() : answers.Peek()));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        Assert.Null(result.RefusalCode);
+        Assert.Equal($"https://{Host}/offers?p={{page}}", Assert.IsType<ReadPlan>(result.Plan).ListingUrlTemplate);
+        Assert.Equal(2, client.Calls.Count);
+        Assert.DoesNotContain("correction:", UserText(client.Calls[0]), StringComparison.Ordinal);
+        Assert.Contains($"\ncorrection: {code}\n", UserText(client.Calls[1]), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheRejectedAnswersTextNeverReachesALaterCall(bool asJson)
+    {
+        var marker = Guid.NewGuid().ToString("N");
+        var first = asJson
+            ? HtmlPlan.Replace($"https://{Host}/offers?p={{page}}", $"https://other.example.test/{marker}?p={{page}}", StringComparison.Ordinal)
+            : $"not json {marker}";
+        var fetcher = new FakeFetcher().Page(Address, "<html>Offers</html>");
+        var answers = new Queue<string>([first, HtmlPlan]);
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(answers.Count > 1 ? answers.Dequeue() : answers.Peek()));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        Assert.Null(result.RefusalCode);
+        Assert.Equal(2, client.Calls.Count);
+        Assert.All(client.Calls, c => Assert.All(c.Messages, m => Assert.DoesNotContain(marker, m.Text, StringComparison.Ordinal)));
+        Assert.All(client.Calls, c => Assert.Equal([ChatRole.System, ChatRole.User], c.Messages.Select(m => m.Role)));
+    }
+
+    [Fact]
+    public async Task NoOffersAfterOnePageWithPagesLeftGetsExploreFurtherAndALaterPageAndPlanSucceed()
+    {
+        var jobs = new Uri($"https://{Host}/jobs");
+        var page2 = new Uri($"https://{Host}/jobs?page=2");
+        var fetcher = new FakeFetcher()
+            .Page(Address, "<html><body><a href=\"/jobs\">Jobs</a></body></html>")
+            .Page(jobs, "<html><body>JOBS1-MARK <a href=\"/jobs?page=2\">next</a></body></html>")
+            .Page(page2, "<html><body>JOBS2-MARK</body></html>");
+        var client = new ScriptedChatClient()
+            .On("JOBS2-MARK", ScriptedAnswer.Reply(HtmlPlan))
+            .On("JOBS1-MARK", ScriptedAnswer.Reply(NoOffersAnswer), ScriptedAnswer.Reply(OpenPage(page2, "listing")))
+            .Respond(_ => ScriptedAnswer.Reply(OpenPage(jobs, "listing")));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        Assert.Null(result.RefusalCode);
+        Assert.NotNull(result.Plan);
+        Assert.Equal(4, client.Calls.Count);
+        Assert.Contains("correction: explore_further", UserText(client.Calls[2]), StringComparison.Ordinal);
+        Assert.Contains(page2, fetcher.Requests);
+    }
+
+    [Fact]
+    public async Task NoOffersBeforeOpeningAnyPageWithASameHostLinkGetsExploreFurtherAndThePlanAfterOpeningSucceeds()
+    {
+        var jobs = new Uri($"https://{Host}/jobs");
+        var fetcher = new FakeFetcher()
+            .Page(Address, "<html><body><a href=\"/jobs\">Jobs</a></body></html>")
+            .Page(jobs, "<html><body>JOBS-PAGE-TEXT</body></html>");
+        var client = new ScriptedChatClient()
+            .On("JOBS-PAGE-TEXT", ScriptedAnswer.Reply(HtmlPlan))
+            .On("correction: explore_further", ScriptedAnswer.Reply(OpenPage(jobs, "listing")))
+            .Respond(_ => ScriptedAnswer.Reply(NoOffersAnswer));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        Assert.Null(result.RefusalCode);
+        Assert.NotNull(result.Plan);
+        Assert.Equal(3, client.Calls.Count);
+        Assert.Contains("correction: explore_further", UserText(client.Calls[1]), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ARequestedPageThatFailsToFetchGetsPageFetchFailedAndTheSetupGoesOn()
+    {
+        var broken = new Uri($"https://{Host}/broken");
+        var jobs = new Uri($"https://{Host}/jobs");
+        var fetcher = new FakeFetcher()
+            .Page(Address, "<html><body><a href=\"/broken\">Broken</a> <a href=\"/jobs\">Jobs</a></body></html>")
+            .Status(broken, 500)
+            .Page(jobs, "<html><body>JOBS-PAGE-TEXT</body></html>");
+        var client = new ScriptedChatClient()
+            .On("JOBS-PAGE-TEXT", ScriptedAnswer.Reply(HtmlPlan))
+            .On("correction: page_fetch_failed", ScriptedAnswer.Reply(OpenPage(jobs, "listing")))
+            .Respond(_ => ScriptedAnswer.Reply(OpenPage(broken, "listing")));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        Assert.Null(result.RefusalCode);
+        Assert.NotNull(result.Plan);
+        Assert.Equal(3, client.Calls.Count);
+        Assert.Contains("correction: page_fetch_failed", UserText(client.Calls[1]), StringComparison.Ordinal);
+        Assert.Contains(jobs, fetcher.Requests);
+    }
+
+    [Fact]
+    public async Task ARequestedPageThatKeepsFailingToFetchGivesSetupFailedAfterTheCorrectionsAndIsFetchedOnce()
+    {
+        var broken = new Uri($"https://{Host}/broken");
+        var fetcher = new FakeFetcher().Page(Address, "<html><body><a href=\"/broken\">Broken</a></body></html>").Status(broken, 404);
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(OpenPage(broken, "listing")));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        AssertRefused(result, BoardSetupRefusals.SetupFailed);
+        Assert.Equal(1 + BoardSetupAnalyzer.MaxCorrections, client.Calls.Count);
+        Assert.Equal(1, fetcher.Requests.Count(u => u == broken));
+    }
+
+    [Fact]
+    public async Task NoOffersWithThePageCapReachedGetsNoExploreFurtherAndEndsWithNoListingFound()
+    {
+        var fetcher = new FakeFetcher { Fallback = u => $"<html><body>PAGE-MARK <a href=\"{u.AbsolutePath}/next\">more</a></body></html>" }
+            .Page(Address, "<html><body><a href=\"/p0\">more</a></body></html>");
+        var asked = 0;
+        var client = new ScriptedChatClient().Respond(user =>
+            ScriptedAnswer.Reply(user.Contains($"/p{BoardSetupAnalyzer.MaxPages - 4}\"", StringComparison.Ordinal)
+                ? NoOffersAnswer
+                : OpenPage(new Uri($"https://{Host}/p{asked++}"), "listing")));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        AssertRefused(result, BoardSetupRefusals.NoListingFound);
+        Assert.True(fetcher.Requests.Count <= BoardSetupAnalyzer.MaxPages, $"{fetcher.Requests.Count} fetches");
+        Assert.All(client.Calls, c => Assert.DoesNotContain("correction: explore_further", UserText(c), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ARejectedAnswerWithNoCallLeftForTheCorrectionEndsWithTheCostLimit()
+    {
+        var fetcher = new FakeFetcher().Page(Address, "<html>Offers</html>");
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("not json at all"));
+        var budget = BoardSetupBudget.Create(new LlmOptions { Limits = { BoardSetup = { MaxCalls = "1", MaxUsd = "0.20" } } });
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, budget, CancellationToken.None);
+
+        AssertRefused(result, BoardSetupRefusals.CostLimit);
+        Assert.Single(client.Calls);
+    }
+
+    [Fact]
+    public void TheUserMessageCarriesTheCorrectionLineBeforeTheFirstFenceOnlyWhenGivenACode()
+    {
+        var pages = new List<BoardSetupAnalyzer.Page> { new("address", Address, "<html>Offers</html>") };
+
+        var with = BoardSetupAnalyzer.UserMessage(Address, Criteria, pages, correctionCode: BoardSetupCorrections.UrlOffHost);
+        var without = BoardSetupAnalyzer.UserMessage(Address, Criteria, pages);
+
+        var line = with.IndexOf("\ncorrection: url_off_host\n", StringComparison.Ordinal);
+        Assert.True(line >= 0, with);
+        Assert.True(line < with.IndexOf("<untrusted_data", StringComparison.Ordinal));
+        Assert.Single(FencedBodies(with));
+        Assert.DoesNotContain("correction:", without, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheSystemPromptDescribesTheCorrectionLineAndEveryCode()
+    {
+        var prompt = BoardSetupAnalyzer.SystemPrompt;
+
+        Assert.Contains("`correction:`", prompt, StringComparison.Ordinal);
+        Assert.Equal(6, BoardSetupCorrections.All.Count);
+        Assert.All(BoardSetupCorrections.All, code => Assert.Contains($"`{code}`", prompt, StringComparison.Ordinal));
+        Assert.Contains("number of corrections is limited", prompt, StringComparison.Ordinal);
     }
 
     private static string ApiPlan(string itemsPath, string? embeddedSelector) => $$"""
