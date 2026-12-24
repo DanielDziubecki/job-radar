@@ -1609,7 +1609,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         Assert.Equal(RankingJob.SystemPrompt, Assert.Single(ranking.Calls).Messages[0].Text);
     }
 
-    // ---- M1-T3 AC1: the prefilter keeps only the nearest N ----------------------------------------------
+    // ---- M1-T3 AC1 and AC18: the prefilter keeps only the nearest N, ordered by cosine distance in SQL -----
 
     [Fact]
     [Trait("Category", "Integration")]
@@ -1619,6 +1619,7 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         var profile = WriteProfile();
         var offers = await SeedTenAsync(db);
         var fake = RankingForAll(offers);
+        var recorder = new CommandTextRecorder();
         // The three nearest sit at non-consecutive ids and include the last-seeded (highest-id) offer, so a job
         // that kept the three lowest ids regardless of similarity would fail this test.
         var nearest = new[] { offers[1], offers[4], offers[9] };
@@ -1633,10 +1634,11 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
             embeddings.On(offer.Marker, Unit(axis++));
         }
 
-        await using var services = BuildServices(db, profile, fake, prefilterTopN: 3, embeddings: embeddings);
+        await using var services = BuildServices(db, profile, fake, prefilterTopN: 3, embeddings: embeddings, interceptor: recorder);
 
         var summary = await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
 
+        Assert.Contains(recorder.Commands, c => c.Contains("<=>", StringComparison.Ordinal) && c.Contains("ORDER BY", StringComparison.Ordinal));
         Assert.Equal(3, fake.Calls.Count);
         foreach (var kept in nearest)
         {
@@ -1902,39 +1904,6 @@ public sealed class RankingJobStorageTests(PostgresContainerFixture postgres) : 
         await using var context = PostgresContainerFixture.NewContext(db);
         Assert.False(await context.OfferScores.AnyAsync(s => s.Status == ScoreStatus.Cut));
         Assert.False(await context.ProfileEmbeddings.AnyAsync());
-    }
-
-    // ---- M1-T3 AC18: the kept candidates are ordered by cosine distance in SQL ---------------------------
-
-    [Fact]
-    [Trait("Category", "Integration")]
-    public async Task TheKeptCandidatesAreSelectedByAPgvectorCosineDistanceOrderByInSql()
-    {
-        var db = await postgres.CreateMigratedDatabaseAsync();
-        var profile = WriteProfile();
-        var offers = await SeedTenAsync(db);
-        var recorder = new CommandTextRecorder();
-        // The nearest three are non-consecutive ids, so the assertion below also proves the query's result is used.
-        var nearest = new[] { offers[1], offers[4], offers[9] };
-        var embeddings = new ScriptedEmbeddingGenerator(OfferEmbedding.SearchDimensions)
-            .On(profile.PrefSentinel, Unit(0))
-            .On(offers[1].Marker, Unit(0))
-            .On(offers[4].Marker, Near(1f))
-            .On(offers[9].Marker, Near(2f));
-        var axis = 2;
-        foreach (var offer in offers.Except(nearest))
-        {
-            embeddings.On(offer.Marker, Unit(axis++));
-        }
-
-        await using var services = BuildServices(db, profile, RankingForAll(offers), prefilterTopN: 3, embeddings: embeddings, interceptor: recorder);
-
-        await services.GetRequiredService<IRankingJob>().RunAsync(profile.Snapshot, CancellationToken.None);
-
-        Assert.Contains(recorder.Commands, c => c.Contains("<=>", StringComparison.Ordinal) && c.Contains("ORDER BY", StringComparison.Ordinal));
-        await using var context = PostgresContainerFixture.NewContext(db);
-        var succeededIds = await context.OfferScores.Where(s => s.Status == ScoreStatus.Succeeded).Select(s => s.OfferId).OrderBy(id => id).ToListAsync();
-        Assert.Equal(nearest.Select(o => o.OfferId).OrderBy(id => id).ToList(), succeededIds);
     }
 
     // ---- M1-T3 AC10: spans and logs stay content-free with the prefilter on -------------------------------

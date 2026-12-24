@@ -202,12 +202,14 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
     [Theory]
     [InlineData("Rss")]
     [InlineData("Fixture")]
+    [InlineData("JustJoinIt")]
     public async Task ASaveOrCheckForAWebsiteTheFormDoesNotOfferIsRefusedAndCreatesNoRow(string website)
     {
         var db = await EnglishDatabaseAsync();
         var model = FilterModel();
+        var setup = new FakeBoardSetup();
         await using var google = new FakeGoogle();
-        await using var factory = CreateFactory(db, google, model: model);
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: setup);
         var browser = await SignInAsync(factory, google);
         var token = await EditorTokenAsync(browser, "/sources");
 
@@ -220,11 +222,17 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         {
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var page = await response.Content.ReadAsStringAsync();
-            Assert.Contains("Add a job board by its address.", page, StringComparison.Ordinal);
+            var form = EditorForm(page);
+            Assert.Contains("<p class=\"form-error\" id=\"website-error\" role=\"alert\">", form, StringComparison.Ordinal);
+            Assert.Contains("Add a job board by its address.", form, StringComparison.Ordinal);
+            Assert.Contains("Nothing was saved.", page, StringComparison.Ordinal);
+            Assert.Contains("<input type=\"hidden\" name=\"Website\" value=\"Board\">", form, StringComparison.Ordinal);
         }
 
         Assert.Empty(model.Calls);
+        Assert.Empty(setup.Calls);
         Assert.Empty(await RowsAsync(db));
+        Assert.Empty(await SavedFiltersAsync(db));
     }
 
     [Fact]
