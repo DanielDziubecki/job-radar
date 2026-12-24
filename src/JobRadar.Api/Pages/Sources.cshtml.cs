@@ -21,7 +21,7 @@ namespace JobRadar.Api.Pages;
 /// </summary>
 public sealed partial class SourcesModel(
     SchemaReadinessHealthCheck schema, OfferDbContext context, SourceFilterParser parser, BoardFieldsStep boardFields,
-    IStringLocalizer<SourcesModel> localizer, IBoardSetupService boardSetup, PendingBoardSetups pendingSetups,
+    IStringLocalizer<SourcesModel> localizer, IBoardSetupService boardSetup, PendingBoardSetups pendingSetups, BoardBatches batches,
     IConfiguration configuration, IHostEnvironment hostEnvironment, TimeProvider timeProvider, ILogger<SourcesModel> logger) : PageModel
 {
     /// <summary>The <see cref="FilterChoice"/> of a new filter typed in the form.</summary>
@@ -64,8 +64,7 @@ public sealed partial class SourcesModel(
     public SourceInputError? AddressError { get; private set; }
 
     /// <summary>The plain message of <see cref="BoardRefusal"/>; a generic one for a code without its own.</summary>
-    public string? BoardRefusalMessage => BoardRefusal is not { } code ? null
-        : localizer["Refusal_" + code] is { ResourceNotFound: false } message ? message.Value : localizer["RefusalUnknown"].Value;
+    public string? BoardRefusalMessage => BoardRefusal is not { } code ? null : RefusalMessage(code);
 
     /// <summary>Whether the editor is set for a job board added by its address.</summary>
     public bool IsBoardKind => string.Equals(Website, OfferSource.BoardKind, StringComparison.Ordinal);
@@ -124,6 +123,37 @@ public sealed partial class SourcesModel(
 
     public sealed record SourceInputError(string Reason, string Message, int Length);
 
+    /// <summary>The id of the batch whose summary panel is shown (?batch=), or null for no panel.</summary>
+    public string? BatchId { get; private set; }
+
+    /// <summary>The shown batch as it is now; null with <see cref="BatchId"/> set when it is unknown or expired.</summary>
+    public BoardBatchSnapshot? Batch { get; private set; }
+
+    /// <summary>Why the batch form's address list was refused (blank_addresses, too_many_addresses); null otherwise.</summary>
+    public SourceInputError? BatchAddressesError { get; private set; }
+
+    /// <summary>Why the batch form's filter choice was refused (unknown_filter); null otherwise.</summary>
+    public SourceInputError? BatchFilterChoiceError { get; private set; }
+
+    /// <summary>The batch form's filter choice: a saved filter's id or <see cref="NoFilterChoice"/>. Kept apart from the editor's.</summary>
+    public string BatchFilterChoice { get; private set; } = NoFilterChoice;
+
+    /// <summary>A Batch post was refused: the batch form shows its errors and goes first; nothing was started.</summary>
+    public bool BatchRejected => (BatchAddressesError ?? BatchFilterChoiceError) is not null;
+
+    /// <summary>The pasted addresses of the batch form, one per line.</summary>
+    [BindProperty]
+    [DisplayFormat(ConvertEmptyStringToNull = false)]
+    public string? BatchAddresses { get; set; }
+
+    /// <summary>Whether the batch's added rows are saved enabled (the form's checkbox; on by default).</summary>
+    [BindProperty]
+    public bool BatchEnabled { get; set; }
+
+    /// <summary>The plain message of a board setup refusal code; a generic one for a code without its own.</summary>
+    public string RefusalMessage(string? code) =>
+        code is not null && localizer["Refusal_" + code] is { ResourceNotFound: false } message ? message.Value : localizer["RefusalUnknown"].Value;
+
     [BindProperty]
     public long? Id { get; set; }
 
@@ -174,7 +204,7 @@ public sealed partial class SourcesModel(
     [BindProperty]
     public bool RunNow { get; set; }
 
-    public async Task<IActionResult> OnGetAsync(long? edit, CancellationToken cancellationToken)
+    public async Task<IActionResult> OnGetAsync(long? edit, string? batch, CancellationToken cancellationToken)
     {
         if (!await IsReadyAsync(cancellationToken))
         {
@@ -186,6 +216,8 @@ public sealed partial class SourcesModel(
         {
             return NotFound();
         }
+
+        ShowBatch(batch);
 
         if (edit is { } id)
         {
@@ -224,6 +256,96 @@ public sealed partial class SourcesModel(
         Sources = await _store.ListAsync(cancellationToken);
         Editing = edit is { } id ? Sources.FirstOrDefault(s => s.Id == id && !OfferSource.IsLegacyKind(s.Kind)) : null;
         return Partial("_SourcesBoard", this);
+    }
+
+    /// <summary>Only the batch summary panel (_SourcesBatchStatus), for the page script to swap in until the batch is finished.</summary>
+    public async Task<IActionResult> OnGetBatchStatusAsync(string? batch, CancellationToken cancellationToken)
+    {
+        if (!await IsReadyAsync(cancellationToken))
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+
+        ShowBatch(batch ?? string.Empty);
+        return Partial("_SourcesBatchStatus", this);
+    }
+
+    /// <summary>
+    /// 'Add several boards': resolves the filter choice once (a saved filter's stored criteria, or none), checks the list,
+    /// starts a batch (<see cref="BoardBatches.Start"/>) and redirects to its summary. A refusal starts nothing.
+    /// </summary>
+    public async Task<IActionResult> OnPostBatchAsync(CancellationToken cancellationToken)
+    {
+        if (!await IsReadyAsync(cancellationToken))
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+
+        if (!ModelState.IsValid)
+        {
+            return BadRequest();
+        }
+
+        var posted = FilterChoice;
+        var enabled = BatchEnabled;
+        ResetEditor();
+        BatchEnabled = enabled;
+        FilterChoice = posted;
+        var choice = ResolveChoice(string.Empty);
+        BatchFilterChoice = FilterChoice ?? NoFilterChoice;
+        var unknownFilter = FilterChoiceError is not null || BatchFilterChoice == NewFilterChoice;
+        FilterChoiceError = null;
+        FilterChoice = NewFilterChoice;
+        SourceFilterListing? picked = null;
+        if (!unknownFilter && choice is { } savedFilterId)
+        {
+            picked = await _filters.FindAsync(savedFilterId, cancellationToken);
+            unknownFilter = picked is null;
+        }
+
+        BatchFilterChoiceError = unknownFilter ? new("unknown_filter", localizer["UnknownFilter"], 0) : null;
+        var count = CountAddresses(BatchAddresses);
+        BatchAddressesError = count == 0 ? new("blank_addresses", localizer["BlankAddresses"], 0)
+            : count > BoardBatchParser.MaxAddresses
+                ? new("too_many_addresses", localizer["TooManyAddresses", Number(count), Number(BoardBatchParser.MaxAddresses), Number(count - BoardBatchParser.MaxAddresses)], count)
+                : null;
+        if ((BatchFilterChoiceError ?? BatchAddressesError) is { } error)
+        {
+            LogBatchRejected(logger, error.Reason, count);
+            BatchFilterChoice = unknownFilter ? string.Empty : BatchFilterChoice;
+            return await BoardAsync(cancellationToken);
+        }
+
+        var filter = picked is null
+            ? BoardBatchFilter.None with { Enabled = enabled }
+            : new BoardBatchFilter(picked.Filter.Sentence, SourceCriteria.FromJson(picked.Filter.Criteria), picked.Filter.Id, enabled);
+        var start = batches.Start(BatchAddresses, filter);
+        if (start.Id is not { } id)
+        {
+            var reason = start.RefusalCode ?? BoardBatchParser.NoAddresses;
+            LogBatchRejected(logger, reason, count);
+            BatchAddressesError = new(reason, localizer["BlankAddresses"], 0);
+            return await BoardAsync(cancellationToken);
+        }
+
+        LogBatchStarted(logger, id, count, filter.Criteria.Criteria.Count, filter.FilterId is not null, enabled);
+        return Redirect("/sources?batch=" + Uri.EscapeDataString(id));
+    }
+
+    /// <summary>The number of distinct non-blank trimmed lines, as <see cref="BoardBatchParser"/> counts them.</summary>
+    private static int CountAddresses(string? pasted) =>
+        (pasted ?? string.Empty).Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).Distinct(StringComparer.Ordinal).Count();
+
+    /// <summary>Shows the summary panel of batch <paramref name="id"/>; an unknown or expired id shows 'no longer available'.</summary>
+    private void ShowBatch(string? id)
+    {
+        if (id is null)
+        {
+            return;
+        }
+
+        BatchId = id;
+        Batch = batches.Find(id);
     }
 
     public async Task<IActionResult> OnPostCheckAsync(CancellationToken cancellationToken)
@@ -771,6 +893,12 @@ public sealed partial class SourcesModel(
     [LoggerMessage(Level = LogLevel.Information, Message = "source run request refused: id {Id}, {Reason}")]
     private static partial void LogRunNowRefused(ILogger logger, long id, string reason);
 
+    [LoggerMessage(Level = LogLevel.Information, Message = "source batch started: batch {BatchId}, addresses {AddressCount}, criteria {CriteriaCount}, saved filter {SavedFilter}, enabled {Enabled}")]
+    private static partial void LogBatchStarted(ILogger logger, string batchId, int addressCount, int criteriaCount, bool savedFilter, bool enabled);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "source batch rejected: {Reason}, addresses {AddressCount}")]
+    private static partial void LogBatchRejected(ILogger logger, string reason, int addressCount);
+
     [LoggerMessage(Level = LogLevel.Information, Message = "source removed: id {Id}")]
     private static partial void LogRemoved(ILogger logger, long id);
 
@@ -783,6 +911,8 @@ public sealed partial class SourcesModel(
 
     private async Task<PageResult> BoardAsync(CancellationToken cancellationToken)
     {
+        // Only a refused batch post keeps its own Enabled; every other page shows the batch form with Enabled on.
+        BatchEnabled = BatchRejected ? BatchEnabled : true;
         Sources = await _store.ListAsync(cancellationToken);
         SavedFilters = await _filters.ListAsync(cancellationToken);
         return Page();

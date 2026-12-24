@@ -11,7 +11,10 @@ namespace JobRadar.Worker.Tests.Ingestion;
 public sealed class SourceFilterParserTests
 {
     private const string Filter = "tylko zdalnie, remote zarobki na b2b od 100zł/h";
-    private const string Board = JustJoinItOfferSource.KindName;
+    // A synthetic board kind with search fields: no product kind has any since #366.
+    private const string Board = "SyntheticBoard";
+
+    private static readonly string[] BoardFieldNames = ["categories", "cities", "workplaceType"];
 
     private const string ThreeCriteria = """
         {
@@ -140,7 +143,7 @@ public sealed class SourceFilterParserTests
         // an extra property on a criterion, and on the root
         Answer("""{ "kind": "Contract", "description": "B2B", "salary": null, "board_field": null, "id": "x" }"""),
         """{ "criteria": [], "unusable": [], "note": "extra" }""",
-        // a board field not in that board's list (it is No Fluff Jobs' field)
+        // a board field not in that board's list
         Answer("""{ "kind": "Skill", "description": ".NET", "salary": null, "board_field": { "name": "technology", "value": "net", "covers_fully": true } }"""),
         // an unusable part that doesn't occur in the filter text
         """{ "criteria": [], "unusable": ["z fajnym zespołem"] }""",
@@ -231,7 +234,28 @@ public sealed class SourceFilterParserTests
         Assert.Equal(expected, root.GetProperty("language").GetString());
         Assert.Equal(filter, root.GetProperty("filter_text").GetString());
         Assert.Equal(Board, root.GetProperty("board").GetString());
-        Assert.Equal(JustJoinItOfferSource.SearchFields, root.GetProperty("board_fields").EnumerateArray().Select(f => f.GetString()!));
+        Assert.Equal(BoardFieldNames, root.GetProperty("board_fields").EnumerateArray().Select(f => f.GetString()!));
+    }
+
+    [Theory]
+    [InlineData(OfferSource.JustJoinItKind)]
+    [InlineData(OfferSource.NoFluffJobsKind)]
+    [InlineData(OfferSource.BoardKind)]
+    public void NoBoardKindHasSearchFieldsAnyMore(string kind)
+    {
+        Assert.Empty(SourceFilterParser.FieldsOf(kind));
+    }
+
+    [Fact]
+    public async Task AJustJoinItFilterIsReadWithNoBoardFieldsOffered()
+    {
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(ThreeCriteria));
+
+        var result = await new SourceFilterParser(client, new EmbeddedOnlyPrompts()).ParseAsync(Filter, OfferSource.JustJoinItKind, AppLanguage.Pl, CancellationToken.None);
+
+        Assert.True(result.Succeeded);
+        using var input = JsonDocument.Parse(Assert.Single(Assert.Single(client.Calls).Messages, m => m.Role == ChatRole.User).Text);
+        Assert.Empty(input.RootElement.GetProperty("board_fields").EnumerateArray());
     }
 
     [Fact]
@@ -382,7 +406,10 @@ public sealed class SourceFilterParserTests
         Assert.Empty(result.Unusable);
     }
 
-    private static SourceFilterParser Parser(IChatClient client) => new(client, new EmbeddedOnlyPrompts());
+    private static SourceFilterParser Parser(IChatClient client) => new(client, new EmbeddedOnlyPrompts())
+    {
+        FieldLookup = kind => kind == Board ? BoardFieldNames : [],
+    };
 
     /// <summary>A prompt provider without Langfuse keys: always the embedded copy.</summary>
     private sealed class EmbeddedOnlyPrompts : IPromptProvider

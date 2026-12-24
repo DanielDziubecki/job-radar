@@ -45,6 +45,27 @@ public sealed class IngestionOptionsValidatorTests
         Assert.Contains("Ingestion:Sources:board:Kind", error.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("JustJoinIt", "true")]
+    [InlineData("JustJoinIt", "false")]
+    [InlineData("NoFluffJobs", "true")]
+    [InlineData("NoFluffJobs", "false")]
+    public void AConfiguredJustJoinItOrNoFluffJobsSourceIsRejectedListingOnlyFixtureOrRss(string kind, string enabled)
+    {
+        using var services = IngestionServices.Build(
+            new Dictionary<string, string?>
+            {
+                ["UserAgent"] = UserAgent,
+                ["Sources:board:Enabled"] = enabled,
+                ["Sources:board:Kind"] = kind,
+            },
+            new InMemoryRawOfferStore());
+
+        var error = Assert.Throws<OptionsValidationException>(() => services.GetRequiredService<IOptions<IngestionOptions>>().Value);
+
+        Assert.Contains("Ingestion:Sources:board:Kind must be 'Fixture' or 'Rss', even while disabled.", error.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AnEnabledFixtureSourceWithADirectoryPasses()
     {
