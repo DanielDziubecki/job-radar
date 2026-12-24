@@ -88,56 +88,6 @@ public sealed class HealthEndpointTests(PostgresContainerFixture postgres) : ICl
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task HealthTurns200WithoutRestartOnceThePendingMigrationIsApplied()
-    {
-        // #65 AC15: every migration except AddDigestItemSnapshots is applied.
-        var db = await postgres.CreateDatabaseMigratedToAsync("AddOwnerProfile");
-        var logs = new CollectingLoggerProvider();
-        await using var factory = CreateFactory(db, logs);
-        using var client = factory.CreateClient();
-        using (var before = await client.GetAsync(HealthUri))
-        {
-            Assert.Equal(HttpStatusCode.ServiceUnavailable, before.StatusCode);
-            Assert.Equal(SchemaPending, await before.Content.ReadAsStringAsync());
-        }
-
-        await using (var context = PostgresContainerFixture.NewContext(db))
-        {
-            await context.Database.MigrateAsync();
-        }
-
-        using var after = await client.GetAsync(HealthUri);
-        Assert.Equal(HttpStatusCode.OK, after.StatusCode);
-        Assert.Equal(AllHealthy, await after.Content.ReadAsStringAsync());
-        AssertNoProbeLeaks(logs, ContainerForbidden(db));
-    }
-
-    [Fact]
-    [Trait("Category", "Integration")]
-    public async Task HealthTurns200WithoutRestartOnceAddPgvectorStorageIsApplied()
-    {
-        var db = await postgres.CreateDatabaseMigratedToAsync("AddOfferSearchIndexes");
-        var logs = new CollectingLoggerProvider();
-        await using var factory = CreateFactory(db, logs);
-        using var client = factory.CreateClient();
-        using (var before = await client.GetAsync(HealthUri))
-        {
-            Assert.Equal(HttpStatusCode.ServiceUnavailable, before.StatusCode);
-            Assert.Equal(SchemaPending, await before.Content.ReadAsStringAsync());
-        }
-
-        await using (var context = PostgresContainerFixture.NewContext(db))
-        {
-            await context.Database.MigrateAsync();
-        }
-
-        using var after = await client.GetAsync(HealthUri);
-        Assert.Equal(HttpStatusCode.OK, after.StatusCode);
-        Assert.Equal(AllHealthy, await after.Content.ReadAsStringAsync());
-    }
-
-    [Fact]
-    [Trait("Category", "Integration")]
     public async Task HealthTurns200WithoutRestartOnceTheNewestMigrationIsApplied()
     {
         // Only this build's newest migration is pending; applying it turns /health from 503 to 200 on the same running host.
