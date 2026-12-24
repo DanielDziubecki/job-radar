@@ -247,7 +247,8 @@ public sealed partial class ReadPlan : IEquatable<ReadPlan>
         ItemLocators? items,
         IEnumerable<PlanSearchOption> searchOptions,
         DetailPart? detail,
-        ListingSelectors? listing = null)
+        ListingSelectors? listing = null,
+        string? embeddedJsonSelector = null)
     {
         if (!Enum.IsDefined(method))
         {
@@ -297,6 +298,16 @@ public sealed partial class ReadPlan : IEquatable<ReadPlan>
             throw new ArgumentException("Only a JSON API plan has item locators.", nameof(items));
         }
 
+        if (embeddedJsonSelector is not null)
+        {
+            if (method != ReadMethod.JsonApi)
+            {
+                throw new ArgumentException("Only a JSON API plan has an embedded JSON selector.", nameof(embeddedJsonSelector));
+            }
+
+            HtmlSelectors.Validate(embeddedJsonSelector);
+        }
+
         var options = searchOptions.ToList();
         if (options.Any(o => o is null))
         {
@@ -321,6 +332,7 @@ public sealed partial class ReadPlan : IEquatable<ReadPlan>
         SearchOptions = options.AsReadOnly();
         Detail = detail;
         Listing = listing;
+        EmbeddedJsonSelector = embeddedJsonSelector;
     }
 
     /// <summary>How the listing is read.</summary>
@@ -347,6 +359,13 @@ public sealed partial class ReadPlan : IEquatable<ReadPlan>
     /// <summary>Where an HTML listing's items and fields are; null for other methods.</summary>
     public ListingSelectors? Listing { get; }
 
+    /// <summary>
+    /// For a JSON API plan whose listing is JSON embedded in an HTML page: the CSS selector of the element (e.g. a
+    /// <c>script[type="application/ld+json"]</c>) whose text is the JSON the <see cref="Items"/> apply to; null when the
+    /// response body itself is the JSON. Left out of the JSON form when null.
+    /// </summary>
+    public string? EmbeddedJsonSelector { get; }
+
     /// <summary>The JSON form (the canonical form).</summary>
     public string ToJson() => ToCanonicalJson();
 
@@ -364,7 +383,8 @@ public sealed partial class ReadPlan : IEquatable<ReadPlan>
             Items is { } i ? new ItemsDto(i.ItemsPath, i.IdPath, i.UrlPath, i.TitlePath, i.ContentPath) : null,
             SearchOptions.Select(o => (OptionDto?)new OptionDto(o.Parameter, o.Value, o.CriterionId)).ToList(),
             Detail is { } d ? new DetailDto(d.UrlPath, d.UrlTemplate, new ContentDto(d.Content.Kind, d.Content.Value)) : null,
-            Listing is { } l ? new ListingDto(l.ItemSelector, l.LinkSelector, l.TitleSelector, l.ContentSelector, l.NextPageSelector) : null);
+            Listing is { } l ? new ListingDto(l.ItemSelector, l.LinkSelector, l.TitleSelector, l.ContentSelector, l.NextPageSelector) : null,
+            EmbeddedJsonSelector);
         var node = JsonSerializer.SerializeToNode(dto, JsonOptions);
         return Sorted(node)?.ToJsonString() ?? "null";
     }
@@ -399,7 +419,8 @@ public sealed partial class ReadPlan : IEquatable<ReadPlan>
                             ? new ContentLocator(c.Kind ?? throw new FormatException("A content locator has no kind."), c.Value ?? string.Empty)
                             : throw new FormatException("A detail part has no content locator."))
                     : null,
-                dto.Listing is { } l ? new ListingSelectors(l.ItemSelector ?? string.Empty, l.LinkSelector ?? string.Empty, l.TitleSelector, l.ContentSelector, l.NextPageSelector) : null);
+                dto.Listing is { } l ? new ListingSelectors(l.ItemSelector ?? string.Empty, l.LinkSelector ?? string.Empty, l.TitleSelector, l.ContentSelector, l.NextPageSelector) : null,
+                dto.EmbeddedJsonSelector);
         }
         catch (JsonException)
         {
@@ -472,7 +493,8 @@ public sealed partial class ReadPlan : IEquatable<ReadPlan>
         ItemsDto? Items,
         List<OptionDto?>? SearchOptions,
         DetailDto? Detail,
-        ListingDto? Listing);
+        ListingDto? Listing,
+        string? EmbeddedJsonSelector);
 
     private sealed record PagingDto(int? Start, int? Step, int? MaxPages);
 

@@ -6,7 +6,7 @@ using JobRadar.Core.Ingestion;
 
 namespace JobRadar.Worker.Tests.Ingestion;
 
-/// <summary>Running a saved JSON API or feed read plan through the shared fetcher (#261 AC5–AC12).</summary>
+/// <summary>Running a saved JSON API (also embedded in an HTML page, #408) or feed read plan through the shared fetcher (#261 AC5–AC12).</summary>
 public sealed class GenericBoardOfferSourceTests
 {
     private const string Host = "board.example.test";
@@ -168,6 +168,83 @@ public sealed class GenericBoardOfferSourceTests
     }
 
     [Fact]
+    public async Task AnEmbeddedJsonPlanYieldsTheOffersFromTheJsonScriptOfAnHtmlPage()
+    {
+        using var fetcher = new RecordingPublicSourceFetcher(_ => """
+            <html><head>
+              <script>window.track = {"data":{"items":[{"id":"decoy-script","links":{"self":"/decoy"}}]}};</script>
+              <script type="application/ld+json">
+                {"data":{"items":[
+                  {"id":"e-1","links":{"self":"/offers/e-1"},"title":"Embedded dev","body":"Builds embedded things"},
+                  {"id":42,"links":{"self":"https://board.example.test/offers/42"},"title":"Embedded ops","body":{"text":"Runs it"}}
+                ]}}
+              </script>
+            </head><body>
+              <ul><li class="offer"><a href="/offers/decoy-markup">Decoy offer</a></li></ul>
+            </body></html>
+            """);
+        var plan = EmbeddedPlan("https://board.example.test/jobs", new ReadPaging(1, 1, 1), []);
+
+        var items = await ReadAsync(Source(plan, fetcher));
+
+        Assert.Equal(["e-1", "42"], items.Select(i => Assert.IsType<SourceOffer>(i.Offer).ExternalId));
+        using var first = JsonDocument.Parse(items[0].Offer!.Payload);
+        Assert.Equal(["externalId", "url", "title", "content"], first.RootElement.EnumerateObject().Select(p => p.Name));
+        Assert.Equal("e-1", first.RootElement.GetProperty("externalId").GetString());
+        Assert.Equal("https://board.example.test/offers/e-1", first.RootElement.GetProperty("url").GetString());
+        Assert.Equal("Embedded dev", first.RootElement.GetProperty("title").GetString());
+        Assert.Equal("Builds embedded things", first.RootElement.GetProperty("content").GetString());
+        using var second = JsonDocument.Parse(items[1].Offer!.Payload);
+        Assert.Equal("42", second.RootElement.GetProperty("externalId").GetString());
+        Assert.Equal("https://board.example.test/offers/42", second.RootElement.GetProperty("url").GetString());
+        Assert.Equal("""{"text":"Runs it"}""", second.RootElement.GetProperty("content").GetString());
+    }
+
+    [Fact]
+    public async Task AnEmbeddedJsonPlanPagesLikeAJsonApiPlanAndFailsACrossPageDuplicate()
+    {
+        using var fetcher = new RecordingPublicSourceFetcher(uri => QueryValue(uri, "page") switch
+        {
+            "1" => EmbeddedPage("""{"data":{"items":[{"id":"p1","links":{"self":"/o/p1"}},{"id":"shared","links":{"self":"/o/shared"}}]}}"""),
+            "2" => EmbeddedPage("""{"data":{"items":[{"id":"p2","links":{"self":"/o/p2"}},{"id":"shared","links":{"self":"/o/shared-again"}}]}}"""),
+            "3" => EmbeddedPage("""{"data":{"items":[]}}"""),
+            _ => EmbeddedPage("""{"data":{"items":[{"id":"never","links":{"self":"/o/never"}}]}}"""),
+        });
+        var plan = EmbeddedPlan("https://board.example.test/jobs?page={page}", new ReadPaging(1, 1, 5), [new PlanSearchOption("category", "net & c#", "c1")]);
+
+        var items = await ReadAsync(Source(plan, fetcher));
+
+        Assert.Equal(
+            ["https://board.example.test/jobs?page=1&category=net%20%26%20c%23",
+             "https://board.example.test/jobs?page=2&category=net%20%26%20c%23",
+             "https://board.example.test/jobs?page=3&category=net%20%26%20c%23"],
+            fetcher.Requests.Select(uri => uri.AbsoluteUri));
+        Assert.Collection(items,
+            i => Assert.Equal("p1", i.Offer?.ExternalId),
+            i => Assert.Equal("shared", i.Offer?.ExternalId),
+            i => Assert.Equal("p2", i.Offer?.ExternalId),
+            i => CheckFailed(i, "entry 4", RssOfferSource.DuplicateIdReason));
+    }
+
+    [Theory]
+    [InlineData("""<html><body><p>secret-body-marker</p><script>{"data":{"items":[]}}</script></body></html>""", "The board's page has no element at the plan's embedded JSON selector.")]
+    [InlineData("""<html><head><script type="application/ld+json">not json secret-body-marker</script></head></html>""", "The board's response is not valid JSON.")]
+    [InlineData("""<html><head><script type="application/ld+json">{"data":{"other":[]},"note":"secret-body-marker"}</script></head></html>""", "The board's response has no items array at the plan's path.")]
+    public async Task AnEmbeddedJsonPageWithoutTheScriptOrWithBadJsonFailsWithAFixedMessage(string body, string message)
+    {
+        using var fetcher = new RecordingPublicSourceFetcher(_ => body);
+        var plan = EmbeddedPlan("https://board.example.test/jobs?page={page}", new ReadPaging(1, 1, 2), []);
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => ReadAsync(Source(plan, fetcher)));
+
+        Assert.Equal(message, error.Message);
+        Assert.DoesNotContain("secret-body-marker", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("board.example.test", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("application/ld+json", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("$.data", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task EveryRequestGoesThroughTheFetcherCreatedFromTheSourcesSettings()
     {
         OfferSourceSettings? used = null;
@@ -186,6 +263,13 @@ public sealed class GenericBoardOfferSourceTests
 
     private static ReadPlan JsonApiPlan(string template, ReadPaging paging) => new(
         ReadMethod.JsonApi, Host, template, paging, new ItemLocators("$.data.items", "$.id", "$.links.self", "$.title", "$.body"), [], null);
+
+    private static ReadPlan EmbeddedPlan(string template, ReadPaging paging, IEnumerable<PlanSearchOption> options) => new(
+        ReadMethod.JsonApi, Host, template, paging, new ItemLocators("$.data.items", "$.id", "$.links.self", "$.title", "$.body"), options, null,
+        null, "script[type=\"application/ld+json\"]");
+
+    private static string EmbeddedPage(string json) =>
+        $"""<html><head><script type="application/ld+json">{json}</script></head><body><h1>Jobs</h1></body></html>""";
 
     private static GenericBoardOfferSource Source(ReadPlan plan, RecordingPublicSourceFetcher fetcher) => new(Settings, plan, _ => fetcher);
 
