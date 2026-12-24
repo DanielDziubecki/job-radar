@@ -727,6 +727,56 @@ public sealed partial class OfferSourceStorageTests(PostgresContainerFixture pos
         Assert.Empty(await store2.ListRunRequestsAsync(CancellationToken.None));
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ClearingARunRequestWithAnOlderRequestTimeKeepsTheNewerRequest()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        OfferSource added;
+        DateTimeOffset first;
+        DateTimeOffset second;
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var store = new OfferSourceStore(context);
+            added = await store.AddAsync("Board", OfferSource.RssKind, "https://example.test/feed", null, enabled: true, CancellationToken.None);
+            await store.RequestRunAsync(added.Id, CancellationToken.None);
+        }
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            first = (await new OfferSourceStore(context).FindAsync(added.Id, CancellationToken.None))!.RunRequestedAt!.Value;
+        }
+
+        await Task.Delay(TimeSpan.FromMilliseconds(5));
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var store = new OfferSourceStore(context);
+            await store.RequestRunAsync(added.Id, CancellationToken.None);
+            second = (await store.FindAsync(added.Id, CancellationToken.None))!.RunRequestedAt!.Value;
+        }
+
+        Assert.True(second > first);
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            var store = new OfferSourceStore(context);
+            Assert.False(await store.ClearRunRequestAsync(added.Id, added.ArchiveKey, first, CancellationToken.None));
+            Assert.False(await store.ClearRunRequestAsync(added.Id, "src-ffffffffffff", second, CancellationToken.None));
+        }
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            Assert.Equal(second, (await new OfferSourceStore(context).FindAsync(added.Id, CancellationToken.None))!.RunRequestedAt);
+        }
+
+        await using (var context = PostgresContainerFixture.NewContext(connectionString))
+        {
+            Assert.True(await new OfferSourceStore(context).ClearRunRequestAsync(added.Id, added.ArchiveKey, second, CancellationToken.None));
+        }
+
+        await using var fresh = PostgresContainerFixture.NewContext(connectionString);
+        Assert.Null((await new OfferSourceStore(fresh).FindAsync(added.Id, CancellationToken.None))!.RunRequestedAt);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
