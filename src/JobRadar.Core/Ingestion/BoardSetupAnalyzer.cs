@@ -50,6 +50,12 @@ public static class BoardSetupRefusals
     /// </summary>
     public const string NoListingFound = "no_listing_found";
 
+    /// <summary>
+    /// No plan the model gave read an offer from its first listing page, within <see cref="BoardSetupAnalyzer.MaxCorrections"/>
+    /// corrections and the page cap (#410).
+    /// </summary>
+    public const string PlanMatchedNothing = "plan_matched_nothing";
+
     /// <summary>The setup's <see cref="BoardSetupBudget"/> refused the next model call.</summary>
     public const string CostLimit = BoardSetupBudget.CostLimitCode;
 
@@ -96,6 +102,18 @@ public sealed partial class BoardSetupAnalyzer
 
     /// <summary>The span tag holding how many pages were opened on the model's request.</summary>
     public const string RequestedPagesTag = "jobradar.board_setup.requested_pages";
+
+    /// <summary>
+    /// The most correction messages in one setup (#410): a plan whose first listing page gives no offers goes back to the
+    /// model with a fixed reason at most this many times, so at most <c>1 + MaxCorrections</c> plans are dry-read.
+    /// </summary>
+    public const int MaxCorrections = 2;
+
+    /// <summary>The span tag holding how many correction messages were sent.</summary>
+    public const string CorrectionsTag = "jobradar.board_setup.corrections";
+
+    /// <summary>The span tag holding the last dry read's result: <c>offers</c> or a <see cref="BoardPlanDiagnostics"/> code.</summary>
+    public const string DryReadTag = "jobradar.board_setup.dry_read";
 
     private const string OpenPageOutcome = "open_page";
     private const string ListingKind = "listing";
@@ -231,6 +249,11 @@ public sealed partial class BoardSetupAnalyzer
 
         activity?.SetTag("jobradar.board_setup.pages", run.Fetched);
         activity?.SetTag(RequestedPagesTag, run.Requested);
+        activity?.SetTag(CorrectionsTag, run.Corrections);
+        if (run.LastDryRead is { } dryRead)
+        {
+            activity?.SetTag(DryReadTag, dryRead);
+        }
         activity?.SetTag("jobradar.board_setup.warnings", result.Warnings.Count);
         activity?.SetTag("jobradar.board_setup.search_options", result.Plan?.SearchOptions.Count ?? 0);
         activity?.SetTag("jobradar.board_setup.calls", budget.Calls);
@@ -251,7 +274,8 @@ public sealed partial class BoardSetupAnalyzer
         }
 
         var host = address.IdnHost.ToLowerInvariant();
-        using var fetcher = _createFetcher(new OfferSourceSettings(FetcherName, FetcherName, _userAgent, 30, TimeSpan.FromDays(1), null));
+        var settings = new OfferSourceSettings(FetcherName, FetcherName, _userAgent, 30, TimeSpan.FromDays(1), null);
+        using var fetcher = _createFetcher(settings);
         var pages = new List<Page>();
 
         string addressPage;
@@ -270,6 +294,7 @@ public sealed partial class BoardSetupAnalyzer
         }
 
         pages.Add(new Page("address", address, addressPage));
+        var bodies = new Dictionary<string, string>(StringComparer.Ordinal) { [address.AbsoluteUri] = addressPage };
 
         var robotsUri = new Uri(address, "/robots.txt");
         var robots = RobotsTxt.Empty;
@@ -277,6 +302,7 @@ public sealed partial class BoardSetupAnalyzer
         {
             var robotsText = await FetchAsync(fetcher, robotsUri, run, cancellationToken).ConfigureAwait(false);
             robots = RobotsTxt.Parse(robotsText);
+            bodies[robotsUri.AbsoluteUri] = robotsText;
             pages.Add(new Page("robots", robotsUri, robotsText));
         }
         catch (SourceFetchFailedException)
@@ -290,7 +316,9 @@ public sealed partial class BoardSetupAnalyzer
             fetched.Add(hint);
             try
             {
-                pages.Add(new Page(kind, hint, await FetchAsync(fetcher, hint, run, cancellationToken).ConfigureAwait(false)));
+                var body = await FetchAsync(fetcher, hint, run, cancellationToken).ConfigureAwait(false);
+                bodies[hint.AbsoluteUri] = body;
+                pages.Add(new Page(kind, hint, body));
             }
             catch (SourceFetchFailedException)
             {
@@ -307,9 +335,11 @@ public sealed partial class BoardSetupAnalyzer
             Page? listing = null;
             Page? offer = null;
             var carried = (IReadOnlyList<Page>)pages;
+            Correction? correction = null;
+            var dryReadFetcher = new DryReadFetcher(fetcher, bodies, run);
             while (true)
             {
-                var answer = Parse(await AskAsync(prompt.Text, address, criteria, carried, opened, run.Budget, cancellationToken).ConfigureAwait(false), host, criteria);
+                var answer = Parse(await AskAsync(prompt.Text, address, criteria, carried, opened, correction, run.Budget, cancellationToken).ConfigureAwait(false), host, criteria);
                 if (answer is null)
                 {
                     return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
@@ -330,7 +360,23 @@ public sealed partial class BoardSetupAnalyzer
 
                 if (answer.Plan is { } plan)
                 {
-                    return new BoardSetupResult(plan, Warnings(plan, offer?.Uri, robots), null);
+                    // The dry read: the plan's first listing page, no offer page, no next page, no model call (#410).
+                    var (offers, reason) = await BoardPlanDiagnostics.DryReadAsync(plan, settings, dryReadFetcher, cancellationToken).ConfigureAwait(false);
+                    run.DryReads++;
+                    run.LastDryRead = reason?.Code ?? "offers";
+                    if (offers > 0)
+                    {
+                        return new BoardSetupResult(plan, Warnings(plan, offer?.Uri, robots), null);
+                    }
+
+                    if (run.Corrections >= MaxCorrections)
+                    {
+                        return BoardSetupResult.Refuse(BoardSetupRefusals.PlanMatchedNothing);
+                    }
+
+                    run.Corrections++;
+                    correction = new Correction(plan, reason!);
+                    continue;
                 }
 
                 var next = answer.OpenUrl!;
@@ -339,12 +385,15 @@ public sealed partial class BoardSetupAnalyzer
                     return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed);
                 }
 
-                if (run.Fetched >= MaxPages)
+                // Until the first dry read, one page of the cap stays free for it.
+                if (run.Fetched >= MaxPages - (run.DryReads == 0 ? 1 : 0))
                 {
                     return BoardSetupResult.Refuse(BoardSetupRefusals.NoListingFound);
                 }
 
-                var page = new Page(answer.OpenKind!, next, await FetchAsync(fetcher, next, run, cancellationToken).ConfigureAwait(false));
+                var openedBody = await FetchAsync(fetcher, next, run, cancellationToken).ConfigureAwait(false);
+                bodies[next.AbsoluteUri] = openedBody;
+                var page = new Page(answer.OpenKind!, next, openedBody);
                 run.Requested++;
                 opened.Add(next);
                 if (answer.OpenKind == OfferKind)
@@ -362,6 +411,11 @@ public sealed partial class BoardSetupAnalyzer
         catch (CostLimitReachedException)
         {
             return BoardSetupResult.Refuse(BoardSetupRefusals.CostLimit);
+        }
+        catch (PageCapReachedException)
+        {
+            // No page left under the cap for a needed dry read.
+            return BoardSetupResult.Refuse(BoardSetupRefusals.PlanMatchedNothing);
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -382,15 +436,15 @@ public sealed partial class BoardSetupAnalyzer
     }
 
     private async Task<string?> AskAsync(
-        string systemPrompt, Uri address, SourceCriteria criteria, IReadOnlyList<Page> pages, IReadOnlyList<Uri> opened, BoardSetupBudget budget,
-        CancellationToken cancellationToken)
+        string systemPrompt, Uri address, SourceCriteria criteria, IReadOnlyList<Page> pages, IReadOnlyList<Uri> opened, Correction? correction,
+        BoardSetupBudget budget, CancellationToken cancellationToken)
     {
         if (!budget.TryStartCall())
         {
             throw new CostLimitReachedException();
         }
 
-        ChatMessage[] messages = [new(ChatRole.System, systemPrompt), new(ChatRole.User, UserMessage(address, criteria, pages, opened))];
+        ChatMessage[] messages = [new(ChatRole.System, systemPrompt), new(ChatRole.User, UserMessage(address, criteria, pages, opened, correction))];
         var options = new ChatOptions { ResponseFormat = ResponseFormat }.WithProfileData();
         var response = await _client.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
         budget.Record(response);
@@ -399,9 +453,11 @@ public sealed partial class BoardSetupAnalyzer
 
     /// <summary>
     /// The user message: the address, the criteria as JSON, the URLs already opened on the model's request (when any) and
-    /// each reduced page inside an untrusted-data fence.
+    /// each reduced page inside an untrusted-data fence. After a plan whose first listing page gave no offers it also carries
+    /// that plan's JSON and the fixed reason (<see cref="BoardPlanDiagnostic.Sentence"/>), outside the fences, never page text.
     /// </summary>
-    internal static string UserMessage(Uri address, SourceCriteria criteria, IReadOnlyList<Page> pages, IReadOnlyList<Uri>? opened = null)
+    internal static string UserMessage(
+        Uri address, SourceCriteria criteria, IReadOnlyList<Page> pages, IReadOnlyList<Uri>? opened = null, Correction? correction = null)
     {
         var texts = pages.Select(p => PageReducer.Reduce(p.Text, PageCharTarget)).ToList();
         string boundary;
@@ -419,6 +475,12 @@ public sealed partial class BoardSetupAnalyzer
         if (opened is { Count: > 0 })
         {
             builder.Append("opened_pages: ").Append(JsonSerializer.Serialize(opened.Select(u => u.AbsoluteUri))).Append('\n');
+        }
+
+        if (correction is not null)
+        {
+            builder.Append("previous_plan: ").Append(correction.Plan.ToJson()).Append('\n');
+            builder.Append("previous_plan_result: its first listing page gave no offers: ").Append(correction.Reason.Sentence()).Append('\n');
         }
 
         builder.Append('\n');
@@ -639,6 +701,9 @@ public sealed partial class BoardSetupAnalyzer
 
     internal sealed record Answer(ReadPlan? Plan, string? Refusal, Uri? OpenUrl, string? OpenKind);
 
+    /// <summary>The previous plan and why its first listing page gave no offers.</summary>
+    internal sealed record Correction(ReadPlan Plan, BoardPlanDiagnostic Reason);
+
     private sealed class Run(BoardSetupBudget budget)
     {
         public BoardSetupBudget Budget { get; } = budget;
@@ -646,9 +711,47 @@ public sealed partial class BoardSetupAnalyzer
         public int Fetched { get; set; }
 
         public int Requested { get; set; }
+
+        public int DryReads { get; set; }
+
+        public int Corrections { get; set; }
+
+        public string? LastDryRead { get; set; }
+    }
+
+    /// <summary>
+    /// The dry read's fetcher: a page the setup already fetched is served from its raw body at no page; any other page
+    /// costs one page of the cap. Disposing it leaves the setup's fetcher open.
+    /// </summary>
+    private sealed class DryReadFetcher(IPublicSourceFetcher inner, Dictionary<string, string> bodies, Run run) : IPublicSourceFetcher
+    {
+        public async Task<string> FetchAsync(Uri uri, CancellationToken cancellationToken)
+        {
+            if (bodies.TryGetValue(uri.AbsoluteUri, out var body))
+            {
+                return body;
+            }
+
+            if (run.Fetched >= MaxPages)
+            {
+                throw new PageCapReachedException();
+            }
+
+            body = await BoardSetupAnalyzer.FetchAsync(inner, uri, run, cancellationToken).ConfigureAwait(false);
+            bodies[uri.AbsoluteUri] = body;
+            return body;
+        }
+
+        public void Dispose()
+        {
+        }
     }
 
     private sealed class CostLimitReachedException : Exception
+    {
+    }
+
+    private sealed class PageCapReachedException : Exception
     {
     }
 }

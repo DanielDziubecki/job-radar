@@ -13,6 +13,13 @@ public sealed class BoardSetupAnalyzerTests
     private const string UserAgent = "JobRadarTest/1.0 (+https://example.test)";
     private static readonly Uri Address = new($"https://{Host}/");
 
+    /// <summary>The first listing page of <see cref="HtmlPlan"/>, which every <see cref="FakeFetcher"/> serves unless a test replaces it.</summary>
+    private static readonly Uri OffersPage1 = new($"https://{Host}/offers?p=1");
+
+    /// <summary>A made-up listing whose offers are <c>li.offer</c> items with links: what <see cref="HtmlPlan"/> reads.</summary>
+    private const string OffersListing =
+        "<html><body><ul><li class=\"offer\"><a href=\"/offer/1\"><h2>Engineer</h2></a><p>Remote</p></li><li class=\"offer\"><a href=\"/offer/2\"><h2>Tester</h2></a></li></ul></body></html>";
+
     private static readonly SourceCriteria Criteria = new([
         new SourceCriterion("c1", SourceCriterionKind.WorkMode, "Fully remote work"),
         new SourceCriterion("c2", SourceCriterionKind.Contract, "A B2B contract"),
@@ -62,7 +69,8 @@ public sealed class BoardSetupAnalyzerTests
         var fetcher = new FakeFetcher()
             .Page(Address, $"""<html><head><link rel="alternate" type="application/rss+xml" href="/feed.xml"></head><body><script src="/api/offers"></script>Offers</body></html>""")
             .Page(new Uri($"https://{Host}/feed.xml"), "<rss>FEED-PAGE-TEXT</rss>")
-            .Page(new Uri($"https://{Host}/api/offers"), """{"data":[{"id":"1","title":"API-PAGE-TEXT"}]}""");
+            .Page(new Uri($"https://{Host}/api/offers"), """{"data":[{"id":"1","title":"API-PAGE-TEXT"}]}""")
+            .Page(new Uri($"https://{Host}/api/offers?page=1"), $$"""{"data":[{"id":"1","url":"https://{{Host}}/offer/1","title":"Engineer"}]}""");
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(JsonApiPlan));
 
         var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
@@ -149,7 +157,8 @@ public sealed class BoardSetupAnalyzerTests
         var jobs = new Uri($"https://{Host}/jobs");
         var fetcher = new FakeFetcher()
             .Page(Address, "<html><body>HOME-PAGE-TEXT <a href=\"/jobs\">Careers</a></body></html>")
-            .Page(jobs, "<html><body><ul><li class=\"offer\"><a href=\"/jobs/1\">JOBS-PAGE-TEXT</a></li></ul></body></html>");
+            .Page(jobs, "<html><body><ul><li class=\"offer\"><a href=\"/jobs/1\">JOBS-PAGE-TEXT</a></li></ul></body></html>")
+            .Page(new Uri($"https://{Host}/jobs?p=1"), OffersListing);
         var plan = HtmlPlan.Replace($"https://{Host}/offers?p={{page}}", $"https://{Host}/jobs?p={{page}}", StringComparison.Ordinal);
         var client = new ScriptedChatClient().On("JOBS-PAGE-TEXT", ScriptedAnswer.Reply(plan)).Respond(_ => ScriptedAnswer.Reply(OpenPage(jobs, "listing")));
 
@@ -196,7 +205,7 @@ public sealed class BoardSetupAnalyzerTests
     [Fact]
     public async Task ASearchOptionCarriesTheOwnersCriterionId()
     {
-        var fetcher = new FakeFetcher().Page(Address, "<html>Offers</html>");
+        var fetcher = new FakeFetcher().Page(Address, "<html>Offers</html>").Page(new Uri($"https://{Host}/offers?p=1&remote=true"), OffersListing);
         var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(PlanWithOption("c1")));
 
         var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
@@ -419,7 +428,8 @@ public sealed class BoardSetupAnalyzerTests
         var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         AssertRefused(result, BoardSetupRefusals.NoListingFound);
-        Assert.Equal(BoardSetupAnalyzer.MaxPages, fetcher.Requests.Count);
+        // One page of the cap stays free for the dry read of a plan that never came (#410).
+        Assert.Equal(BoardSetupAnalyzer.MaxPages - 1, fetcher.Requests.Count);
         Assert.DoesNotContain(asked[^1], fetcher.Requests);
     }
 
@@ -515,7 +525,7 @@ public sealed class BoardSetupAnalyzerTests
         var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         Assert.Null(result.RefusalCode);
-        Assert.Equal(3, fetcher.Requests.Count(u => u != Address && u.AbsolutePath != "/robots.txt"));
+        Assert.Equal(3, fetcher.Requests.Count(u => u != Address && u.AbsolutePath != "/robots.txt" && u != OffersPage1));
         Assert.Contains(new Uri($"https://{Host}/robots.txt"), fetcher.Requests);
     }
 
@@ -668,10 +678,13 @@ public sealed class BoardSetupAnalyzerTests
     private static BoardSetupAnalyzer Analyzer(IChatClient client, FakeFetcher fetcher) =>
         new(client, new EmbeddedOnlyPrompts(), UserAgent, _ => fetcher);
 
-    /// <summary>Serves a synthetic URL → page map; an unknown URL answers 404. Records every fetched URL.</summary>
+    /// <summary>
+    /// Serves a synthetic URL → page map, starting with <see cref="OffersListing"/> at <see cref="OffersPage1"/>; an unknown
+    /// URL answers 404. Records every fetched URL.
+    /// </summary>
     private sealed class FakeFetcher : IPublicSourceFetcher
     {
-        private readonly Dictionary<Uri, Func<string>> _pages = [];
+        private readonly Dictionary<Uri, Func<string>> _pages = new() { [OffersPage1] = () => OffersListing };
 
         public List<Uri> Requests { get; } = [];
 

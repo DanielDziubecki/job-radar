@@ -241,13 +241,18 @@ public sealed class BoardSetupBudgetTests
             $$"""{"id":"o{{i}}","url":"http://{{BoardHost}}/o/{{i}}","title":"Offer {{i}}","content":"{{content}}"}""")) + "]}");
     });
 
-    /// <summary>Serves the board address page; every other URL (robots.txt included) answers 404.</summary>
+    /// <summary>
+    /// Serves the board address page and, for the setup's dry read, one offer at the plan's API; every other URL
+    /// (robots.txt included) answers 404.
+    /// </summary>
     private sealed class OnePageFetcher(string host) : IPublicSourceFetcher
     {
         public Task<string> FetchAsync(Uri uri, CancellationToken cancellationToken) =>
-            uri.Host == host && uri.AbsolutePath != "/robots.txt"
-                ? Task.FromResult("<html><body>Offers</body></html>")
-                : throw new SourceFetchFailedException(SourceFetchFailedException.Reasons.HttpStatus, 404);
+            uri.Host != host || uri.AbsolutePath == "/robots.txt"
+                ? throw new SourceFetchFailedException(SourceFetchFailedException.Reasons.HttpStatus, 404)
+                : Task.FromResult(uri.AbsolutePath == "/api/offers"
+                    ? $$"""{"items":[{"id":"o1","url":"https://{{host}}/o/1","title":"Offer 1","content":"snippet"}]}"""
+                    : "<html><body>Offers</body></html>");
 
         public void Dispose()
         {
