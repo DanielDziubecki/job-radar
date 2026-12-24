@@ -45,6 +45,12 @@ public sealed partial class RunNowService(
     /// <summary>The failure reason recorded on a source whose run-now pipeline threw.</summary>
     public const string RunNowFailedReason = "run_now_failed";
 
+    /// <summary>The failure reason recorded on a source whose run-now the owner cancelled ('Cancel / reset' on /sources).</summary>
+    public const string RunCancelledReason = "run_cancelled";
+
+    /// <summary>How often a running run-now re-reads its row to see whether the owner cancelled it.</summary>
+    public static readonly TimeSpan CancelCheckInterval = TimeSpan.FromSeconds(5);
+
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -102,6 +108,15 @@ public sealed partial class RunNowService(
         await using (lease.ConfigureAwait(false))
         {
             var archiveKey = request.ArchiveKey;
+            var current = await WithStoreAsync(store => store.FindAsync(request.Id, stoppingToken)).ConfigureAwait(false);
+            if (current is not null && current.RunRequestedAt != request.RunRequestedAt)
+            {
+                // Cancelled (or asked again) while it waited for the lock: this request is gone, so nothing runs or is
+                // recorded, and a newer request is left for the next poll.
+                LogSkippedCancelled(logger, request.Id);
+                return;
+            }
+
             if (OfferSource.IsRetiredKind(request.Kind))
             {
                 // A retired kind (#365) is never read: the request is only cleared and the last result stays, even while paused.
@@ -120,7 +135,6 @@ public sealed partial class RunNowService(
                 return;
             }
 
-            var current = await WithStoreAsync(store => store.FindAsync(request.Id, stoppingToken)).ConfigureAwait(false);
             if (current is null || !current.Enabled)
             {
                 // Turned off (or removed) since the request: nothing is fetched and the last result stays.
@@ -132,13 +146,19 @@ public sealed partial class RunNowService(
             LogRunStarted(logger, request.Id);
             var started = timeProvider.GetTimestamp();
             using var limit = new CancellationTokenSource(options.Value.RunNowTimeout, timeProvider);
-            using var run = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, limit.Token);
+            using var cancel = new CancellationTokenSource();
+            using var run = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, limit.Token, cancel.Token);
+            using var watching = CancellationTokenSource.CreateLinkedTokenSource(run.Token);
+            var watcher = WatchForCancelAsync(request, cancel, watching.Token);
             try
             {
-                await RunPipelineAsync(request, archiveKey, started, limit, run.Token, stoppingToken).ConfigureAwait(false);
+                await RunPipelineAsync(request, archiveKey, started, limit, cancel, run.Token, stoppingToken).ConfigureAwait(false);
             }
             finally
             {
+                await watching.CancelAsync().ConfigureAwait(false);
+                await watcher.ConfigureAwait(false);
+
                 // Inside the lease, before the lock is released: a later run's StartRunAsync always comes after this, so
                 // it can't clear a newer run's stage. Also on a throw, a timeout or shutdown.
                 await EndRunAsync(request.Id, archiveKey).ConfigureAwait(false);
@@ -149,13 +169,22 @@ public sealed partial class RunNowService(
     }
 
     private async Task RunPipelineAsync(
-        OfferSource request, string archiveKey, long started, CancellationTokenSource limit, CancellationToken runToken, CancellationToken stoppingToken)
+        OfferSource request, string archiveKey, long started, CancellationTokenSource limit, CancellationTokenSource cancel,
+        CancellationToken runToken, CancellationToken stoppingToken)
     {
         try
         {
             var summary = await pipeline.RunAsync(
                 timeProvider.GetUtcNow(), new PipelineRunOptions(Preview: true) { ManagedSourceKey = archiveKey }, runToken).ConfigureAwait(false);
             var durationMs = DurationMs(started);
+            if (cancel.IsCancellationRequested)
+            {
+                // The owner cancelled before the pipeline returned: the cancel wins over the result ingestion wrote.
+                await RecordFailedAsync(request, archiveKey, RunCancelledReason).ConfigureAwait(false);
+                LogRunCancelled(logger, request.Id, durationMs, RunCancelledReason);
+                return;
+            }
+
             LogRunFinished(logger, request.Id, durationMs, summary.TotalCostUsd);
         }
         catch (Exception) when (stoppingToken.IsCancellationRequested)
@@ -165,17 +194,16 @@ public sealed partial class RunNowService(
         }
         catch (Exception exception)
         {
-            var timedOut = limit.IsCancellationRequested;
-            var reason = timedOut ? RunNowTimeoutReason : RunNowFailedReason;
+            var cancelled = cancel.IsCancellationRequested;
+            var timedOut = !cancelled && limit.IsCancellationRequested;
+            var reason = cancelled ? RunCancelledReason : timedOut ? RunNowTimeoutReason : RunNowFailedReason;
             var durationMs = DurationMs(started);
-
-            // Not on the linked token, which a timeout has cancelled: the row must leave 'Running…' either way. The offers
-            // saved that ingestion wrote stay: the store writes OffersSaved as given.
-            var saved = (await WithStoreAsync(store => store.FindAsync(request.Id, CancellationToken.None)).ConfigureAwait(false)) is { } row
-                && string.Equals(row.ArchiveKey, archiveKey, StringComparison.Ordinal) ? row.OffersSaved : null;
-            var result = new OfferSourceFetchResult(timeProvider.GetUtcNow().ToUniversalTime(), OfferSourceFetchStatus.Failed, 0, reason) { OffersSaved = saved };
-            await WithStoreAsync(store => store.RecordFetchResultAsync(archiveKey, result, CancellationToken.None)).ConfigureAwait(false);
-            if (timedOut)
+            await RecordFailedAsync(request, archiveKey, reason).ConfigureAwait(false);
+            if (cancelled)
+            {
+                LogRunCancelled(logger, request.Id, durationMs, reason);
+            }
+            else if (timedOut)
             {
                 LogRunTimedOut(logger, request.Id, durationMs, reason);
             }
@@ -183,6 +211,55 @@ public sealed partial class RunNowService(
             {
                 LogRunThrew(logger, request.Id, durationMs, reason, exception.GetType().Name);
             }
+        }
+    }
+
+    /// <summary>
+    /// Records a Failed result with <paramref name="reason"/>, keeping the offers saved that ingestion wrote (the store writes
+    /// OffersSaved as given). Not on the run's token, which a timeout or a cancel has cancelled: the row must leave
+    /// 'Running…' either way.
+    /// </summary>
+    private async Task RecordFailedAsync(OfferSource request, string archiveKey, string reason)
+    {
+        var saved = (await WithStoreAsync(store => store.FindAsync(request.Id, CancellationToken.None)).ConfigureAwait(false)) is { } row
+            && string.Equals(row.ArchiveKey, archiveKey, StringComparison.Ordinal) ? row.OffersSaved : null;
+        var result = new OfferSourceFetchResult(timeProvider.GetUtcNow().ToUniversalTime(), OfferSourceFetchStatus.Failed, 0, reason) { OffersSaved = saved };
+        await WithStoreAsync(store => store.RecordFetchResultAsync(archiveKey, result, CancellationToken.None)).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Every <see cref="CancelCheckInterval"/> re-reads the source's row and cancels <paramref name="cancel"/> once its
+    /// run request is no longer the one this run started with (cleared by 'Cancel / reset', or replaced). The run stage is
+    /// ignored: it may be null before ingestion starts the run. A deleted row or a failed read cancels nothing.
+    /// </summary>
+    private async Task WatchForCancelAsync(OfferSource request, CancellationTokenSource cancel, CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                await Task.Delay(CancelCheckInterval, timeProvider, cancellationToken).ConfigureAwait(false);
+                OfferSource? row;
+                try
+                {
+                    row = await WithStoreAsync(store => store.FindAsync(request.Id, cancellationToken)).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    LogCancelCheckFailed(logger, request.Id, exception.GetType().Name);
+                    continue;
+                }
+
+                if (row is not null && row.RunRequestedAt != request.RunRequestedAt)
+                {
+                    await cancel.CancelAsync().ConfigureAwait(false);
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The run ended (or was stopped): nothing more to watch.
         }
     }
 
@@ -201,8 +278,10 @@ public sealed partial class RunNowService(
 
     private long DurationMs(long started) => (long)timeProvider.GetElapsedTime(started).TotalMilliseconds;
 
-    private Task<bool> ClearAsync(OfferSource request, CancellationToken cancellationToken) =>
-        WithStoreAsync(store => store.ClearRunRequestAsync(request.Id, request.ArchiveKey, cancellationToken));
+    // Only the request this run started with: a newer one ('Run again' after a cancel) stays for the next poll.
+    private Task<bool> ClearAsync(OfferSource request, CancellationToken cancellationToken) => request.RunRequestedAt is { } requestedAt
+        ? WithStoreAsync(store => store.ClearRunRequestAsync(request.Id, request.ArchiveKey, requestedAt, cancellationToken))
+        : WithStoreAsync(store => store.ClearRunRequestAsync(request.Id, request.ArchiveKey, cancellationToken));
 
     private async Task<T> WithStoreAsync<T>(Func<OfferSourceStore, Task<T>> action)
     {
@@ -230,6 +309,15 @@ public sealed partial class RunNowService(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Run-now of source {SourceId} skipped: the source's kind is retired")]
     private static partial void LogSkippedRetired(ILogger logger, long sourceId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Run-now of source {SourceId} skipped: the request was cancelled before it started")]
+    private static partial void LogSkippedCancelled(ILogger logger, long sourceId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Run-now of source {SourceId} cancelled after {DurationMs} ms: {Reason}")]
+    private static partial void LogRunCancelled(ILogger logger, long sourceId, long durationMs, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Run-now of source {SourceId} could not check for a cancel ({ExceptionType}); trying again at the next check")]
+    private static partial void LogCancelCheckFailed(ILogger logger, long sourceId, string exceptionType);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Run-now of source {SourceId} started")]
     private static partial void LogRunStarted(ILogger logger, long sourceId);
