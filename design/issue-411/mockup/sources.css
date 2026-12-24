@@ -1,0 +1,74 @@
+/* /sources (#411): a refused board setup says what the radar tried. Tokens only.
+   Everything above "New in #411" copies the approved /sources styles (#352 refusal, #362 batch panel) so the mockup
+   renders on its own; the developer adds only the "New in #411" block to src/JobRadar.Api/Styles/sources.css. */
+
+.sources-page .source-form, .sources-page .batch { margin-top: var(--space-xxl); }
+.source-form .panel, .batch .panel { margin-top: 0; }
+
+.source-form .hint { margin: var(--space-xs) 0 0; font-size: var(--font-size-small); color: var(--color-muted); }
+.input-address { font-family: var(--font-mono); font-size: var(--font-size-small); }
+
+/* A refusal (#352): one plain sentence per code, the code itself small and secondary */
+.refusal {
+  margin-top: var(--space-lg);
+  padding: var(--space-lg);
+  border-radius: var(--radius-md);
+  border: var(--space-hair) dashed var(--color-stop);
+  background: var(--color-stop-soft);
+}
+.refusal-head { display: flex; align-items: center; gap: var(--space-sm); }
+.refusal-head svg { flex: none; width: var(--space-lg); height: var(--space-lg); color: var(--color-stop); }
+.reading-title { margin: 0; font-family: var(--font-serif); font-weight: var(--font-weight-regular); font-size: var(--font-size-lead); line-height: var(--line-height-tight); color: var(--color-ink); }
+.panel .refusal p { margin: var(--space-sm) 0 0; color: var(--color-ink); }
+.panel .refusal p.hint { color: var(--color-ink-soft); }
+.refusal code { padding: 0 var(--space-xs); border-radius: var(--radius-sm); background: var(--color-paper); font-family: var(--font-mono); font-size: var(--font-size-meta); color: var(--color-ink-soft); }
+
+/* The batch panel (#362), unchanged */
+.batch-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-sm) var(--space-md); }
+.batch-title { margin: 0; font-family: var(--font-serif); font-weight: var(--font-weight-regular); font-size: var(--font-size-title); line-height: var(--line-height-tight); color: var(--color-ink); }
+.batch-state { display: inline-flex; align-items: center; gap: var(--space-sm); font-family: var(--font-mono); font-size: var(--font-size-meta); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-ink-soft); white-space: nowrap; }
+.batch-strip { display: flex; gap: var(--space-xs); margin: var(--space-lg) 0 0; padding: 0; list-style: none; }
+.batch-strip li { flex: 1 1 0; height: var(--space-sm); border-radius: var(--radius-pill); background: var(--color-line-strong); }
+.batch-strip .is-added { background: var(--color-accent); }
+.batch-strip .is-failed { background: var(--color-stop); }
+.batch-totals { display: flex; flex-wrap: wrap; gap: var(--space-sm) var(--space-lg); margin: var(--space-md) 0 0; padding: 0; }
+.batch-totals div { display: flex; align-items: baseline; gap: var(--space-sm); }
+.batch-totals dt { order: 2; font-family: var(--font-mono); font-size: var(--font-size-meta); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-muted); }
+.batch-totals dd { order: 1; margin: 0; font-family: var(--font-serif); font-size: var(--font-size-lead); line-height: var(--line-height-tight); color: var(--color-ink); }
+.batch-totals .t-added dd { color: var(--color-accent-strong); }
+.batch-totals .t-stop dd { color: var(--color-stop); }
+.batch-totals .t-zero dd { color: var(--color-muted); }
+.batch-rows { margin: var(--space-lg) 0 0; padding: 0; list-style: none; border-top: var(--space-hair) solid var(--color-line); }
+.batch-row { display: grid; grid-template-columns: var(--space-lg) minmax(0, 1fr) auto; gap: var(--space-xs) var(--space-md); align-items: center; padding: var(--space-md) 0; border-bottom: var(--space-hair) solid var(--color-line); }
+.batch-n { font-family: var(--font-mono); font-size: var(--font-size-meta); color: var(--color-muted); text-align: right; }
+.batch-host { min-width: 0; font-family: var(--font-mono); font-size: var(--font-size-small); color: var(--color-ink); overflow-wrap: anywhere; }
+.batch-note { grid-column: 2 / -1; margin: 0; font-size: var(--font-size-small); }
+.panel .batch-note { color: var(--color-ink-soft); }
+.status { display: inline-flex; align-items: center; gap: var(--space-sm); padding: var(--space-xs) var(--space-sm); border: var(--space-hair) solid var(--color-line-strong); border-radius: var(--radius-pill); font-family: var(--font-mono); font-size: var(--font-size-meta); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-ink-soft); white-space: nowrap; }
+.status svg { flex: none; width: var(--space-md); height: var(--space-md); }
+.status-added { border-color: var(--color-accent-soft); background: var(--color-accent-soft); color: var(--color-accent-strong); }
+.status-failed { border-color: var(--color-stop-soft); background: var(--color-stop-soft); color: var(--color-stop); }
+.batch-row-failed .batch-note { padding-left: var(--space-md); border-left: var(--space-xs) solid var(--color-stop-soft); }
+.panel .batch-row-failed .batch-note { color: var(--color-ink); }
+.batch-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-sm) var(--space-md); margin-top: var(--space-lg); }
+.panel .batch-foot p { font-size: var(--font-size-small); color: var(--color-muted); }
+
+@media (max-width: 720px) {
+  .refusal { padding: var(--space-md); }
+  .batch-title { font-size: var(--font-size-lead); }
+  .batch-row { grid-template-columns: var(--space-md) minmax(0, 1fr); }
+  .batch-row .status { grid-column: 2; justify-self: start; }
+  .batch-note { grid-column: 2; }
+  .batch-totals { gap: var(--space-xs) var(--space-md); }
+}
+
+/* ===================== New in #411 ===================== */
+
+/* The refusal sentence now carries counts ("pages opened: 7"). Figures in the sentence line up and never break
+   away from their label; the sentence itself stays one plain paragraph, with no markup inside it. */
+.panel .refusal .refusal-text,
+.panel .batch-row-failed .batch-note {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: break-word;
+  max-width: var(--space-measure);
+}
