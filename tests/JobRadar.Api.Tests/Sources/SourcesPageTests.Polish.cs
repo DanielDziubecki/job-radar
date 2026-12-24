@@ -169,6 +169,24 @@ public sealed partial class SourcesPageTests
     }
 
     [Fact]
+    public async Task InPolishATimedOutRowShowsHowManyOffersAreReadInPolishWithoutTheEnglishLine()
+    {
+        var db = await PolishDatabaseAsync();
+        await SeedTimedOutWithProgressAsync(db, "Fikcyjna przerwana tablica");
+
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = await SignInAsync(factory, google);
+        using var response = await browser.GetAsync("/sources");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var row = WebUtility.HtmlDecode(SourceRow(await response.Content.ReadAsStringAsync(), "Fikcyjna przerwana tablica"));
+        Assert.Contains("<strong>3</strong> z <strong>5</strong> ofert przeczytanych, reszta przy następnym uruchomieniu", row, StringComparison.Ordinal);
+        Assert.DoesNotContain("offers read", row, StringComparison.Ordinal);
+        Assert.DoesNotContain("the rest at the next run", row, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task InPolishTheBoardShowsPolishStatesAndDatesAndTheStoredNamesUrlsAndFiltersAsWritten()
     {
         var db = await PolishDatabaseAsync();
