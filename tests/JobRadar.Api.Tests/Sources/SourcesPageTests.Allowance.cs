@@ -293,4 +293,40 @@ public sealed partial class SourcesPageTests
         Assert.DoesNotContain("Monthly allowance", form, StringComparison.Ordinal);
         Assert.Empty(model.Calls);
     }
+    [Theory]
+    [InlineData(false, "Monthly allowance · not approved")]
+    [InlineData(true, "Monthly allowance · limit reached")]
+    public async Task ARefusedAllowanceMakesTheBatchCheckCallNoModelRenderNoCriteriaAndTheFollowingSubmitStartsNothing(bool usedUp, string label)
+    {
+        var db = await EnglishDatabaseWithoutApprovalAsync();
+        if (usedUp)
+        {
+            await SourceFilterAllowanceSeeds.SeedApprovalAsync(db, 1);
+            await SourceFilterAllowanceSeeds.SeedUsesAsync(db, UsageKinds.SourceFilter, 1);
+        }
+
+        var model = FilterModel();
+        var setup = new FakeBoardSetup();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: setup);
+        var browser = await SignInAsync(factory, google);
+        var token = await BatchTokenAsync(browser);
+
+        using var check = await browser.PostFormAsync("/sources?handler=BatchCheck", NewFilterFields(token, NewBatchAddress, RemoteFilter));
+
+        Assert.Equal(HttpStatusCode.OK, check.StatusCode);
+        Assert.Empty(model.Calls);
+        var form = WebUtility.HtmlDecode(BatchForm(await check.Content.ReadAsStringAsync()));
+        Assert.Contains("<div class=\"check-status check-allowance\" role=\"status\">", form, StringComparison.Ordinal);
+        Assert.Contains(label, form, StringComparison.Ordinal);
+        Assert.DoesNotContain("name=\"CheckedFilter\"", form, StringComparison.Ordinal);
+        Assert.DoesNotContain("name=\"Criteria\"", form, StringComparison.Ordinal);
+        Assert.Contains(RemoteFilter + "</textarea>", form, StringComparison.Ordinal);
+
+        using var submit = await browser.PostFormAsync("/sources?handler=Batch", NewFilterFields(token, NewBatchAddress, RemoteFilter));
+
+        Assert.Contains("data-reason=\"unchecked_filter\"", BatchForm(await submit.Content.ReadAsStringAsync()), StringComparison.Ordinal);
+        Assert.Empty(model.Calls);
+        await AssertNothingStartedAsync(db, setup);
+    }
 }

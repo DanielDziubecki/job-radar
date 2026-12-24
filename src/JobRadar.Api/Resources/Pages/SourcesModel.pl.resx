@@ -31,4 +31,5 @@
   <data name="RunNowSourceDisabled" xml:space="preserve"><value>To źródło jest wyłączone, więc nie zlecono uruchomienia. Najpierw je włącz, potem ponów.</value></data>
   <data name="BlankAddresses" xml:space="preserve"><value>Wklej co najmniej jeden adres portalu, po jednym w wierszu. Nic nie uruchomiono.</value></data>
   <data name="TooManyAddresses" xml:space="preserve"><value>To {0} adresów. Dodaj najwyżej {1} naraz; usuń {2} i spróbuj ponownie. Nic nie uruchomiono.</value></data>
+  <data name="BatchDefaultFilterName" xml:space="preserve"><value>Wspólny filtr</value></data>
 </root>
