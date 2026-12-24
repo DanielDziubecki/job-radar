@@ -11,6 +11,8 @@ public sealed class ReadPlanJsonTests
     {
         nameof(ReadMethod.JsonApi),
         nameof(ReadMethod.JsonApi) + "+detail",
+        nameof(ReadMethod.JsonApi) + "+embedded",
+        nameof(ReadMethod.JsonApi) + "+embedded+detail",
         nameof(ReadMethod.Feed),
         nameof(ReadMethod.Feed) + "+detail",
         nameof(ReadMethod.HtmlListing),
@@ -29,6 +31,80 @@ public sealed class ReadPlanJsonTests
         Assert.Equal(original.ToCanonicalJson(), read.ToCanonicalJson());
         Assert.Equal(original.Method, read.Method);
         Assert.Equal(original.Detail is null, read.Detail is null);
+        Assert.Equal(original.EmbeddedJsonSelector, read.EmbeddedJsonSelector);
+    }
+
+    public static TheoryData<string> StoredPlansWithoutAnEmbeddedSelector() => new()
+    {
+        """{"boardHost":"board.example.test","items":{"idPath":"$.id","itemsPath":"$.data","urlPath":"$.url"},"listingUrlTemplate":"https://board.example.test/api?p={page}","method":"JsonApi","paging":{"maxPages":2,"start":1,"step":1},"searchOptions":[{"criterionId":"c1","parameter":"category","value":"net"}]}""",
+        """{"boardHost":"board.example.test","detail":{"content":{"kind":"JsonPath","value":"$.description"},"urlPath":"$.href"},"items":{"contentPath":"$.body","idPath":"$.id","itemsPath":"$.data","titlePath":"$.title","urlPath":"$.url"},"listingUrlTemplate":"https://board.example.test/api?p={page}","method":"JsonApi","paging":{"maxPages":2,"start":1,"step":1},"searchOptions":[]}""",
+        """{"boardHost":"board.example.test","listingUrlTemplate":"https://board.example.test/feed.xml","method":"Feed","paging":{"maxPages":1,"start":1,"step":1},"searchOptions":[]}""",
+        """{"boardHost":"board.example.test","detail":{"content":{"kind":"CssSelector","value":"#description"},"urlTemplate":"https://board.example.test/o/{id}"},"listingUrlTemplate":"https://board.example.test/feed?page={page}","method":"Feed","paging":{"maxPages":2,"start":1,"step":1},"searchOptions":[]}""",
+        """{"boardHost":"board.example.test","listing":{"itemSelector":"li.offer","linkSelector":"a","titleSelector":"h3"},"listingUrlTemplate":"https://board.example.test/jobs/{page}","method":"HtmlListing","paging":{"maxPages":5,"start":1,"step":1},"searchOptions":[]}""",
+        """{"boardHost":"board.example.test","detail":{"content":{"kind":"JsonPath","value":"$.description"},"urlPath":"$.href"},"listing":{"itemSelector":"li.offer","linkSelector":"a","nextPageSelector":"a.next"},"listingUrlTemplate":"https://board.example.test/jobs","method":"HtmlListing","paging":{"maxPages":5,"start":1,"step":1},"searchOptions":[]}""",
+    };
+
+    [Theory]
+    [MemberData(nameof(StoredPlansWithoutAnEmbeddedSelector))]
+    public void AStoredPlanWithoutAnEmbeddedSelectorRoundTripsToIdenticalJson(string stored)
+    {
+        var read = ReadPlan.FromJson(stored);
+
+        Assert.Equal(stored, read.ToCanonicalJson());
+        Assert.Equal(stored, read.ToJson());
+        Assert.DoesNotContain("embeddedJsonSelector", read.ToJson(), StringComparison.Ordinal);
+        Assert.Null(read.EmbeddedJsonSelector);
+    }
+
+    [Fact]
+    public void TheCanonicalFormOfAnEmbeddedJsonPlanHasTheSelectorInOrdinalKeyOrder()
+    {
+        var plan = new ReadPlan(ReadMethod.JsonApi, Host, "https://board.example.test/jobs", new ReadPaging(1, 1, 1),
+            new ItemLocators("$.itemListElement", "$.id", "$.url", null, null), [], null, null, "script[type=\"application/ld+json\"]");
+
+        Assert.Equal(
+            """{"boardHost":"board.example.test","embeddedJsonSelector":"script[type=\u0022application/ld\u002Bjson\u0022]","items":{"idPath":"$.id","itemsPath":"$.itemListElement","urlPath":"$.url"},"listingUrlTemplate":"https://board.example.test/jobs","method":"JsonApi","paging":{"maxPages":1,"start":1,"step":1},"searchOptions":[]}""",
+            plan.ToCanonicalJson());
+        Assert.Equal("script[type=\"application/ld+json\"]", ReadPlan.FromJson(plan.ToJson()).EmbeddedJsonSelector);
+    }
+
+    [Fact]
+    public void PlansThatDifferOnlyInTheirEmbeddedSelectorAreNotEqual()
+    {
+        var plan = Plan("JsonApi+embedded");
+        var other = new ReadPlan(plan.Method, plan.BoardHost, plan.ListingUrlTemplate, plan.Paging, plan.Items, plan.SearchOptions, plan.Detail, null, "script#__NEXT_DATA__");
+        var without = new ReadPlan(plan.Method, plan.BoardHost, plan.ListingUrlTemplate, plan.Paging, plan.Items, plan.SearchOptions, plan.Detail);
+
+        Assert.NotEqual(plan, other);
+        Assert.NotEqual(plan, without);
+        Assert.NotEqual(plan.ToCanonicalJson(), other.ToCanonicalJson());
+    }
+
+    [Theory]
+    [InlineData("""{"method":"Feed","boardHost":"board.example.test","listingUrlTemplate":"https://board.example.test/feed","paging":{"start":1,"step":1,"maxPages":1},"searchOptions":[],"embeddedJsonSelector":"script.secret-selector"}""")]
+    [InlineData("""{"method":"HtmlListing","boardHost":"board.example.test","listingUrlTemplate":"https://board.example.test/jobs","paging":{"start":1,"step":1,"maxPages":1},"listing":{"itemSelector":"li","linkSelector":"a"},"searchOptions":[],"embeddedJsonSelector":"script.secret-selector"}""")]
+    [InlineData("""{"method":"JsonApi","boardHost":"board.example.test","listingUrlTemplate":"https://board.example.test/jobs","paging":{"start":1,"step":1,"maxPages":1},"items":{"itemsPath":"$.data","idPath":"$.id","urlPath":"$.url"},"searchOptions":[],"embeddedJsonSelector":" "}""")]
+    [InlineData("""{"method":"JsonApi","boardHost":"board.example.test","listingUrlTemplate":"https://board.example.test/jobs","paging":{"start":1,"step":1,"maxPages":1},"items":{"itemsPath":"$.data","idPath":"$.id","urlPath":"$.url"},"searchOptions":[],"embeddedJsonSelector":"script[[secret-selector"}""")]
+    public void AnEmbeddedSelectorOffAJsonApiPlanOrNotValidCssIsRejectedWithoutQuotingIt(string json)
+    {
+        var error = Assert.Throws<FormatException>(() => ReadPlan.FromJson(json));
+
+        Assert.DoesNotContain("secret-selector", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(ReadMethod.Feed, "script.secret-selector")]
+    [InlineData(ReadMethod.HtmlListing, "script.secret-selector")]
+    [InlineData(ReadMethod.JsonApi, "")]
+    [InlineData(ReadMethod.JsonApi, " ")]
+    [InlineData(ReadMethod.JsonApi, "script[[secret-selector")]
+    public void TheConstructorRefusesAnEmbeddedSelectorOffAJsonApiPlanOrNotValidCss(ReadMethod method, string selector)
+    {
+        var error = Assert.ThrowsAny<ArgumentException>(() => new ReadPlan(method, Host, "https://board.example.test/jobs", new ReadPaging(1, 1, 1),
+            method == ReadMethod.JsonApi ? new ItemLocators("$.data", "$.id", "$.url", null, null) : null, [], null,
+            method == ReadMethod.HtmlListing ? new ListingSelectors("li", "a", null, null, null) : null, selector));
+
+        Assert.DoesNotContain("secret-selector", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -196,13 +272,15 @@ public sealed class ReadPlanJsonTests
     private static ReadPlan Plan(string variant)
     {
         var withDetail = variant.EndsWith("+detail", StringComparison.Ordinal);
+        var embedded = variant.Contains("+embedded", StringComparison.Ordinal) ? "script[type=\"application/ld+json\"]" : null;
         var method = Enum.Parse<ReadMethod>(variant.Split('+')[0]);
         PlanSearchOption[] options = [new PlanSearchOption("category", "net", "c1"), new PlanSearchOption("remote", "true", "c2")];
         return method switch
         {
             ReadMethod.JsonApi => new ReadPlan(method, Host, "https://api.board.example.test/jobs?page={page}", new ReadPaging(0, 50, 3),
                 new ItemLocators("$.data.items", "$.id", "$.links.self", "$.title", "$.body"), options,
-                withDetail ? new DetailPart(null, "https://board.example.test/offers/{id}", new ContentLocator(ContentLocatorKind.CssSelector, "article.offer")) : null),
+                withDetail ? new DetailPart(null, "https://board.example.test/offers/{id}", new ContentLocator(ContentLocatorKind.CssSelector, "article.offer")) : null,
+                null, embedded),
             ReadMethod.Feed => new ReadPlan(method, Host, "https://board.example.test/feed?page={page}", new ReadPaging(1, 1, 2), null, options,
                 withDetail ? new DetailPart(null, "https://jobs.board.example.test/o/{id}", new ContentLocator(ContentLocatorKind.CssSelector, "#description")) : null),
             _ => new ReadPlan(method, Host, "https://board.example.test/jobs/{page}", new ReadPaging(1, 1, 5), null, [],
