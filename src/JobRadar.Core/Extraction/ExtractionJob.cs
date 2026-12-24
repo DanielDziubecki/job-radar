@@ -68,6 +68,15 @@ public sealed record ExtractionRunSummary(
 
     /// <summary>The distinct archive keys (<c>raw_offers.source</c>) of the offers in the streak that stopped the run; empty when not stopped.</summary>
     public IReadOnlyList<string> StopSourceKeys { get; init; } = [];
+
+    /// <summary>
+    /// Due offers left without an outcome because the run reached <see cref="ExtractionOptions.MaxUsdPerRun"/>: they stay due
+    /// for the next run. 0 when the spending limit did not stop the run.
+    /// </summary>
+    public int NotStarted { get; init; }
+
+    /// <summary><see cref="ExtractionJob.RunCostLimitStopReason"/> when the spending limit stopped the run; otherwise null.</summary>
+    public string? StopReason { get; init; }
 }
 
 /// <summary>
@@ -96,12 +105,18 @@ public sealed record ExtractionRunSummary(
 /// streak plus the offers in flight is below the threshold, so in parallel too no more offers are attempted than needed.
 /// A judgment or an answer already received is saved even when the run was cancelled meanwhile
 /// (a run-now timeout), and no new judge or extraction call starts once the run's token is cancelled.
+/// Each run has a fresh <see cref="RunCostBudget"/> of <see cref="ExtractionOptions.MaxUsdPerRun"/> for its judge and
+/// extraction calls together: each call first reserves its upper bound (<see cref="ExtractionCostBounds"/>), and once a
+/// reservation is refused no further call starts. Calls in flight finish and are saved; offers left without an outcome get
+/// no extraction row, stay due, are counted in <see cref="ExtractionRunSummary.NotStarted"/>, and their managed sources are
+/// marked <see cref="OfferSource.RunCostLimitReason"/>.
 /// </summary>
 public sealed partial class ExtractionJob(
     IServiceScopeFactory scopes,
     IOptions<ExtractionOptions> options,
     IOptions<CriteriaOptions> criteriaOptions,
     IPromptProvider promptProvider,
+    ExtractionCostBounds costBounds,
     TimeProvider timeProvider,
     ILogger<ExtractionJob> logger) : IExtractionJob
 {
@@ -135,6 +150,9 @@ public sealed partial class ExtractionJob(
     /// <summary>The check reason code of a source whose stored criteria can't be read.</summary>
     public const string CriteriaInvalidReason = "criteria_invalid";
 
+    /// <summary>The summary's stop reason of a run stopped at its spending limit.</summary>
+    public const string RunCostLimitStopReason = OfferSource.RunCostLimitReason;
+
     /// <summary>The extraction system prompt, embedded from <c>Extraction/Prompts/extraction.md</c>.</summary>
     public static string SystemPrompt { get; } = LoadPrompt();
 
@@ -147,6 +165,15 @@ public sealed partial class ExtractionJob(
         var maxAttempts = options.Value.MaxAttempts;
         var tally = new Tally();
         var streak = new FailureStreak(options.Value.StopAfterConsecutiveFailures);
+        var extractionBound = costBounds.ExtractionUsd();
+        if (extractionBound is null)
+        {
+            // Without a declared price the run reserves 0 per call: it stops once the reported spend reaches the limit,
+            // and calls in flight then can go over it.
+            LogNoCallBound(logger, options.Value.MaxUsdPerRun);
+        }
+
+        var run = new RunBudget(new RunCostBudget(options.Value.MaxUsdPerRun), costBounds.CriteriaJudgeUsd() ?? 0m, extractionBound ?? 0m);
         List<DueOffer> due;
         Dictionary<string, SourceCriteriaRef> criteriaBySource;
         Dictionary<long, OfferCriteriaCheck> checks;
@@ -211,6 +238,13 @@ public sealed partial class ExtractionJob(
                     return;
                 }
 
+                // Stopped by the spending limit: this offer gets no outcome and stays due for the next run.
+                if (run.Budget.Stopped)
+                {
+                    tally.AddNotStarted(offer.Source);
+                    continue;
+                }
+
                 // Stopped by a streak of one failure code: this offer and the rest of its lane stay due.
                 if (!await streak.TryStartAsync(loopToken).ConfigureAwait(false))
                 {
@@ -220,15 +254,27 @@ public sealed partial class ExtractionJob(
                 var outcome = OfferOutcome.Neutral;
                 try
                 {
-                    outcome = await ProcessOfferAsync(offer, criteriaBySource, checks, prompt, maxAttempts, tally, cancellationToken).ConfigureAwait(false);
+                    outcome = await ProcessOfferAsync(offer, criteriaBySource, checks, prompt, maxAttempts, tally, run, cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
                     streak.End(offer.Source, outcome);
                 }
+
+                if (outcome.IsNotStarted)
+                {
+                    // The spending limit refused one of its calls: nothing was written, so it stays due.
+                    tally.AddNotStarted(offer.Source);
+                }
             }
         }).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
+
+        var stopReason = tally.NotStarted > 0 ? RunCostLimitStopReason : null;
+        if (stopReason is not null)
+        {
+            await MarkStoppedSourcesAsync(tally.NotStartedSources, cancellationToken).ConfigureAwait(false);
+        }
 
         var processed = tally.Succeeded + tally.Failed + tally.CriteriaDropped;
         decimal? perThousand = processed == 0 ? null : tally.TotalCost / processed * 1000m;
@@ -240,52 +286,85 @@ public sealed partial class ExtractionJob(
             StopFailureCode = stop?.Code,
             NotAttempted = stop is null ? 0 : due.Count - streak.Started,
             StopSourceKeys = stop?.SourceKeys ?? [],
+            NotStarted = tally.NotStarted,
+            StopReason = stopReason,
         };
         LogRunSummary(logger, summary.Processed, summary.Succeeded, summary.Failed, summary.Deferred, summary.Skipped,
             summary.TotalCostUsd, summary.CostPerThousandOffersUsd, summary.CallsWithoutReportedCost,
-            summary.CriteriaDropped, summary.CriteriaNotChecked, summary.CriteriaJudgeCostUsd, summary.StopFailureCode, summary.NotAttempted);
+            summary.CriteriaDropped, summary.CriteriaNotChecked, summary.CriteriaJudgeCostUsd, summary.StopFailureCode, summary.NotAttempted,
+            run.Budget.LimitUsd, summary.StopReason, summary.NotStarted);
         return summary;
+    }
+
+    /// <summary>Marks each managed source (src-… key) with an offer left unread by the spending limit; other keys are skipped.</summary>
+    private async Task MarkStoppedSourcesAsync(IReadOnlyCollection<string> sources, CancellationToken cancellationToken)
+    {
+        var managed = sources.Where(s => s.StartsWith(OfferSource.ArchiveKeyPrefix, StringComparison.Ordinal)).ToList();
+        if (managed.Count == 0)
+        {
+            return;
+        }
+
+        var scope = scopes.CreateAsyncScope();
+        await using (scope.ConfigureAwait(false))
+        {
+            var store = new OfferSourceStore(scope.ServiceProvider.GetRequiredService<OfferDbContext>());
+            foreach (var key in managed)
+            {
+                await store.MarkRunCostLimitAsync(key, cancellationToken).ConfigureAwait(false);
+            }
+        }
     }
 
     /// <summary>
     /// Checks then extracts one offer in a DI scope of its own (its own judge and extraction client), under an
-    /// <see cref="SpanName"/> span whose parent is the caller's current activity.
+    /// <see cref="SpanName"/> span whose parent is the caller's current activity. <see cref="OfferOutcome.NotStarted"/> when
+    /// the spending limit refused one of its calls and the offer got no outcome.
     /// </summary>
     private async Task<OfferOutcome> ProcessOfferAsync(
         DueOffer offer, Dictionary<string, SourceCriteriaRef> criteriaBySource, Dictionary<long, OfferCriteriaCheck> checks,
-        PromptResolution prompt, int maxAttempts, Tally tally, CancellationToken cancellationToken)
+        PromptResolution prompt, int maxAttempts, Tally tally, RunBudget run, CancellationToken cancellationToken)
     {
         var offerScope = scopes.CreateAsyncScope();
         await using (offerScope.ConfigureAwait(false))
         {
             using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
             activity?.SetTag("jobradar.raw_offer.id", offer.Id);
-            if (criteriaBySource.TryGetValue(offer.Source, out var sourceCriteria)
-                && await CheckCriteriaAsync(offerScope.ServiceProvider, offer, sourceCriteria, checks.GetValueOrDefault(offer.Id), tally, activity, cancellationToken).ConfigureAwait(false))
+            if (criteriaBySource.TryGetValue(offer.Source, out var sourceCriteria))
             {
-                // A criteria drop neither extends nor breaks a failure streak.
-                return OfferOutcome.Neutral;
+                var check = await CheckCriteriaAsync(offerScope.ServiceProvider, offer, sourceCriteria, checks.GetValueOrDefault(offer.Id), tally, run, activity, cancellationToken).ConfigureAwait(false);
+                if (check == CheckResult.NotStarted)
+                {
+                    return OfferOutcome.NotStarted;
+                }
+
+                if (check == CheckResult.Dropped)
+                {
+                    // A criteria drop neither extends nor breaks a failure streak.
+                    return OfferOutcome.Neutral;
+                }
             }
 
             var client = offerScope.ServiceProvider.GetRequiredKeyedService<IChatClient>(LlmSteps.Extraction);
-            return await ExtractAsync(client, prompt, offer, maxAttempts, tally, activity, cancellationToken).ConfigureAwait(false);
+            return await ExtractAsync(client, prompt, offer, maxAttempts, tally, run, activity, cancellationToken).ConfigureAwait(false);
         }
     }
 
     /// <summary>
     /// Judges <paramref name="offer"/> against its source's non-salary criteria, or reuses the check stored for its
     /// current content hash. Saves the check, and for a drop also the Failed/<see cref="OfferExtraction.CriteriaFailedReason"/>
-    /// outcome. Returns true when the offer was dropped and must not be extracted.
+    /// outcome. Returns <see cref="CheckResult.Dropped"/> when the offer was dropped and must not be extracted, and
+    /// <see cref="CheckResult.NotStarted"/> when the spending limit refused the judge call (nothing is written).
     /// </summary>
-    private async Task<bool> CheckCriteriaAsync(
-        IServiceProvider provider, DueOffer offer, SourceCriteriaRef source, OfferCriteriaCheck? existing, Tally tally, Activity? activity, CancellationToken cancellationToken)
+    private async Task<CheckResult> CheckCriteriaAsync(
+        IServiceProvider provider, DueOffer offer, SourceCriteriaRef source, OfferCriteriaCheck? existing, Tally tally, RunBudget run, Activity? activity, CancellationToken cancellationToken)
     {
         if (existing is not null && existing.ContentHash == offer.ContentHash)
         {
             // Judged once per content hash: a deferred extraction reuses last run's check.
             activity?.SetTag(CriteriaOutcomeTag, existing.Outcome.ToString());
             activity?.SetTag(CriteriaReasonTag, existing.ReasonCode);
-            return existing.Outcome == CriteriaCheckOutcome.Dropped && await DropAsync(offer, tally, activity).ConfigureAwait(false);
+            return await DroppedIfAsync(existing.Outcome == CriteriaCheckOutcome.Dropped, offer, tally, activity).ConfigureAwait(false);
         }
 
         SourceCriteria criteria;
@@ -297,13 +376,13 @@ public sealed partial class ExtractionJob(
         {
             await SaveCheckAsync(offer, CriteriaCheckOutcome.NotChecked, null, CriteriaInvalidReason, null).ConfigureAwait(false);
             NotChecked(offer, CriteriaInvalidReason, tally, activity);
-            return false;
+            return CheckResult.Extract;
         }
 
         if (!criteria.Criteria.Any(c => c.Kind != SourceCriterionKind.SalaryFloor))
         {
             // A salary floor is compared in code after extraction; nothing to judge.
-            return false;
+            return CheckResult.Extract;
         }
 
         if (source.FilterId is { } filterId
@@ -315,11 +394,16 @@ public sealed partial class ExtractionJob(
             activity?.SetTag(CriteriaOutcomeTag, shared.Outcome.ToString());
             activity?.SetTag(CriteriaReasonTag, shared.ReasonCode);
             activity?.SetTag(CriteriaSharedTag, true);
-            return shared.Outcome == CriteriaCheckOutcome.Dropped && await DropAsync(offer, tally, activity).ConfigureAwait(false);
+            return await DroppedIfAsync(shared.Outcome == CriteriaCheckOutcome.Dropped, offer, tally, activity).ConfigureAwait(false);
         }
 
         // A cancelled run starts no new model call, whatever the judge does with the token.
         cancellationToken.ThrowIfCancellationRequested();
+        if (await run.Budget.TryReserveAsync(run.JudgeBoundUsd, cancellationToken).ConfigureAwait(false) is not { } reservation)
+        {
+            return CheckResult.NotStarted;
+        }
+
         CriteriaJudgment judgment;
         try
         {
@@ -333,13 +417,21 @@ public sealed partial class ExtractionJob(
         {
             judgment = new CriteriaJudgment([], 0m, CriteriaJudgeFailure.NotConfigured);
         }
+        catch (Exception)
+        {
+            run.Budget.Release(reservation);
+            throw;
+        }
+
+        // A failed judgment reports no cost: its reservation is released (settled at 0).
+        run.Budget.Settle(reservation, judgment.Failure is null ? judgment.Cost : 0m);
 
         if (judgment.Failure is { } failure)
         {
             var reason = FailureCode(failure);
             await SaveCheckAsync(offer, CriteriaCheckOutcome.NotChecked, null, reason, null).ConfigureAwait(false);
             NotChecked(offer, reason, tally, activity);
-            return false;
+            return CheckResult.Extract;
         }
 
         tally.AddJudgeCost(judgment.Cost);
@@ -349,13 +441,16 @@ public sealed partial class ExtractionJob(
             await SaveCheckAsync(offer, CriteriaCheckOutcome.Dropped, verdicts, FailsHighProbabilityReason, judgment.Cost).ConfigureAwait(false);
             activity?.SetTag(CriteriaOutcomeTag, nameof(CriteriaCheckOutcome.Dropped));
             activity?.SetTag(CriteriaReasonTag, FailsHighProbabilityReason);
-            return await DropAsync(offer, tally, activity).ConfigureAwait(false);
+            return await DroppedIfAsync(true, offer, tally, activity).ConfigureAwait(false);
         }
 
         await SaveCheckAsync(offer, CriteriaCheckOutcome.Checked, verdicts, null, judgment.Cost).ConfigureAwait(false);
         activity?.SetTag(CriteriaOutcomeTag, nameof(CriteriaCheckOutcome.Checked));
-        return false;
+        return CheckResult.Extract;
     }
+
+    private async Task<CheckResult> DroppedIfAsync(bool dropped, DueOffer offer, Tally tally, Activity? activity) =>
+        dropped && await DropAsync(offer, tally, activity).ConfigureAwait(false) ? CheckResult.Dropped : CheckResult.Extract;
 
     /// <summary>
     /// A judged (Checked or Dropped) check of another raw offer with <paramref name="offer"/>'s content hash, stored under the
@@ -495,7 +590,13 @@ public sealed partial class ExtractionJob(
         _ => "judge_failed",
     };
 
-    private async Task<OfferOutcome> ExtractAsync(IChatClient client, PromptResolution prompt, DueOffer offer, int maxAttempts, Tally tally, Activity? activity, CancellationToken cancellationToken)
+    /// <summary>
+    /// Extracts one offer, each attempt under its own reservation. <see cref="OfferOutcome.NotStarted"/> when the spending
+    /// limit refused an attempt: then nothing is written for the offer (it stays due), and the cost its earlier attempts
+    /// reported stays counted.
+    /// </summary>
+    private async Task<OfferOutcome> ExtractAsync(
+        IChatClient client, PromptResolution prompt, DueOffer offer, int maxAttempts, Tally tally, RunBudget run, Activity? activity, CancellationToken cancellationToken)
     {
         prompt.SetTags(activity);
         decimal? offerCost = null;
@@ -511,14 +612,25 @@ public sealed partial class ExtractionJob(
             // A cancelled run starts no new model call, whatever the client does with the token. An earlier rejected
             // attempt of this offer is not saved then: the offer is extracted again in full at the next run.
             cancellationToken.ThrowIfCancellationRequested();
+            if (await run.Budget.TryReserveAsync(run.ExtractionBoundUsd, cancellationToken).ConfigureAwait(false) is not { } reservation)
+            {
+                // The spending limit: nothing is written, so the offer stays due for the next run.
+                activity?.SetTag("jobradar.extraction.attempts", attempts);
+                activity?.SetTag("jobradar.extraction.status", "NotStarted");
+                return OfferOutcome.NotStarted;
+            }
+
             attempts++;
             ChatResponse response;
             try
             {
                 response = await client.GetResponseAsync(messages, chatOptions, cancellationToken).ConfigureAwait(false);
+                run.Budget.Settle(reservation, ReportedCost(response) ?? 0m);
             }
             catch (LlmRequestFailedException exception)
             {
+                // A failed call reports no cost: its reservation is released.
+                run.Budget.Release(reservation);
                 tally.AddDeferred();
                 activity?.SetTag("jobradar.extraction.attempts", attempts);
                 activity?.SetTag("jobradar.extraction.status", "Deferred");
@@ -528,13 +640,20 @@ public sealed partial class ExtractionJob(
             }
             catch (LlmInputTooLargeException)
             {
+                run.Budget.Release(reservation);
                 // Nothing was sent and the same content would be refused again: fail now, without retrying.
                 failureReason = LlmInputTooLargeException.ReasonCode;
                 break;
             }
             catch (LlmNotConfiguredException)
             {
+                run.Budget.Release(reservation);
                 activity?.SetStatus(ActivityStatusCode.Error, nameof(LlmNotConfiguredException));
+                throw;
+            }
+            catch (Exception)
+            {
+                run.Budget.Release(reservation);
                 throw;
             }
 
@@ -695,14 +814,28 @@ public sealed partial class ExtractionJob(
     }
 
     /// <summary>How one offer ended for the failure streak: a success, a failure with its code, or neither (a drop, a deferral).</summary>
-    private sealed record OfferOutcome(bool IsSuccess, string? FailureCode)
+    private sealed record OfferOutcome(bool IsSuccess, string? FailureCode, bool IsNotStarted = false)
     {
         public static readonly OfferOutcome Neutral = new(false, null);
 
         public static readonly OfferOutcome Succeeded = new(true, null);
 
+        /// <summary>The spending limit refused one of its calls: no outcome, neutral for the streak, and the offer stays due.</summary>
+        public static readonly OfferOutcome NotStarted = new(false, null, true);
+
         public static OfferOutcome Failed(string code) => new(false, code);
     }
+
+    /// <summary>The outcome of an offer's criteria check for the rest of its processing.</summary>
+    private enum CheckResult
+    {
+        Extract,
+        Dropped,
+        NotStarted,
+    }
+
+    /// <summary>The run's budget and the per-call upper bounds reserved before each judge and extraction call.</summary>
+    private sealed record RunBudget(RunCostBudget Budget, decimal JudgeBoundUsd, decimal ExtractionBoundUsd);
 
     /// <summary>The code and the distinct source keys of the streak that stopped a run.</summary>
     private sealed record StreakStop(string Code, IReadOnlyList<string> SourceKeys);
@@ -828,8 +961,32 @@ public sealed partial class ExtractionJob(
         private int _criteriaNotChecked;
         private decimal _totalCost;
         private decimal _criteriaJudgeCost;
+        private int _notStarted;
+        private readonly HashSet<string> _notStartedSources = new(StringComparer.Ordinal);
 
         public int Skipped { get; set; }
+
+        public int NotStarted => Read(ref _notStarted);
+
+        public IReadOnlyCollection<string> NotStartedSources
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return [.. _notStartedSources];
+                }
+            }
+        }
+
+        public void AddNotStarted(string source)
+        {
+            lock (_gate)
+            {
+                _notStarted++;
+                _notStartedSources.Add(source);
+            }
+        }
 
         public int Succeeded => Read(ref _succeeded);
 
@@ -911,6 +1068,9 @@ public sealed partial class ExtractionJob(
         }
     }
 
+    [LoggerMessage(Level = LogLevel.Information, Message = "Extraction run limit of {MaxUsdPerRun} USD has no per-call bound: the extraction model has no valid price entry, so calls are refused only once the reported spend reaches the limit")]
+    private static partial void LogNoCallBound(ILogger logger, decimal maxUsdPerRun);
+
     [LoggerMessage(Level = LogLevel.Information, Message = "Raw offer {RawOfferId} ({Source}) dropped by its source's criteria before extraction: {ReasonCode}")]
     private static partial void LogCriteriaDropped(ILogger logger, long rawOfferId, string source, string reasonCode);
 
@@ -926,8 +1086,9 @@ public sealed partial class ExtractionJob(
     [LoggerMessage(Level = LogLevel.Warning, Message = "Extraction of raw offer {RawOfferId} ({Source}/{ExternalId}) deferred: the LLM request failed on attempt {Attempt} (HTTP status {Status})")]
     private static partial void LogDeferred(ILogger logger, long rawOfferId, string source, string externalId, int attempt, int? status);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Extraction run: {Processed} processed ({Succeeded} succeeded, {Failed} failed), {Deferred} deferred, {Skipped} skipped; total cost {TotalCostUsd} USD, {CostPerThousandOffersUsd} USD per 1,000 offers, {CallsWithoutReportedCost} calls without reported cost; criteria: {CriteriaDropped} dropped, {CriteriaNotChecked} not checked, judge cost {CriteriaJudgeCostUsd} USD; stopped early on {StopFailureCode} with {NotAttempted} offers not attempted")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "Extraction run: {Processed} processed ({Succeeded} succeeded, {Failed} failed), {Deferred} deferred, {Skipped} skipped; total cost {TotalCostUsd} USD, {CostPerThousandOffersUsd} USD per 1,000 offers, {CallsWithoutReportedCost} calls without reported cost; criteria: {CriteriaDropped} dropped, {CriteriaNotChecked} not checked, judge cost {CriteriaJudgeCostUsd} USD; stopped early on {StopFailureCode} with {NotAttempted} offers not attempted; limit {MaxUsdPerRun} USD per run, stop reason {StopReason}, {NotStarted} offers not started")]
     private static partial void LogRunSummary(
         ILogger logger, int processed, int succeeded, int failed, int deferred, int skipped, decimal totalCostUsd, decimal? costPerThousandOffersUsd, int callsWithoutReportedCost,
-        int criteriaDropped, int criteriaNotChecked, decimal criteriaJudgeCostUsd, string? stopFailureCode, int notAttempted);
+        int criteriaDropped, int criteriaNotChecked, decimal criteriaJudgeCostUsd, string? stopFailureCode, int notAttempted,
+        decimal maxUsdPerRun, string? stopReason, int notStarted);
 }

@@ -62,6 +62,12 @@ public sealed class OfferSource
     /// </summary>
     public const string BoardUnreadableReason = "board_unreadable";
 
+    /// <summary>
+    /// The fixed reason of a source whose offers were not all read because the extraction run reached its spending limit
+    /// (<c>Extraction:MaxUsdPerRun</c>, #430). Set on top of the fetch result (its status stays); the next fetch result clears it.
+    /// </summary>
+    public const string RunCostLimitReason = "run_cost_limit";
+
     /// <summary>The longest display name, in .NET characters.</summary>
     public const int MaxDisplayNameLength = 100;
 
