@@ -21,9 +21,13 @@ must be on the address's own host: never another host, not even a subdomain.
 When the pages you have don't show the board's listing (for example a home page that only links to a job list), ask
 to open one more page: outcome `open_page`, `open_url` the absolute URL of one link you saw on the address's own host,
 and `open_kind` `listing` for a page that may hold the job list or `offer` for one offer's own page. You get that page in
-the next message and answer again; open one page at a time, never a page already opened. The next messages carry only
-the address page, the latest `listing` page and the latest `offer` page you opened, and `opened_pages`, the list of URLs
-already opened. The number of pages is limited, so open the most likely link first.
+the next message and answer again; open one page at a time. The next messages carry, in this order, the address page,
+the latest `listing` page and the latest `offer` page you opened, then the feed and API hint pages fetched before the
+first message, as many as fit; `opened_pages` lists the URLs already opened. Hint pages that don't fit are listed on
+`available_pages`: they were already fetched. A page listed in `opened_pages` or `available_pages` but not in the
+message can be asked for again with `open_page` and comes back without using a page: an earlier listing or offer page
+comes back as the latest page of the `open_kind` you give, a hint page in its own place first among the hints. Asking
+for pages already fetched this way is limited too. The number of pages is limited, so open the most likely link first.
 
 When the listing lacks an offer's full content (it carries only titles or short snippets), the plan must include the
 detail part: how to open each offer's own page and where its content is. When you need to see one offer's own page to
@@ -47,8 +51,9 @@ the code names:
 - `url_off_host`: an `open_url` or a plan URL was not on the address's own host; use only URLs on that host;
 - `plan_invalid`: the plan broke a plan rule (for example `maxPages` above 20, a method without its own part, or both
   a `{page}` token and a next-page selector) or a search option named an unknown criterion `id`; fix the plan;
-- `page_already_opened`: that page was already opened; don't ask for it again, use the pages you have or open
-  another link;
+- `page_already_opened`: you asked for the address page, the latest `listing` page or the latest `offer` page, which
+  are already in the message, or for robots.txt, a page that could not be fetched, or pages already fetched too often;
+  don't ask for it again, use the pages you have or open another link;
 - `page_fetch_failed`: the page you asked for could not be fetched; pick another link;
 - `explore_further`: you answered `no_offers` too early; open the link most likely to lead to the job list before
   answering `no_offers`.
