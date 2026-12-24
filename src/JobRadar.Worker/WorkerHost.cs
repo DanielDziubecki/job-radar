@@ -12,6 +12,7 @@ using JobRadar.Core.PrivateData;
 using JobRadar.Core.Profile;
 using JobRadar.Core.Ranking;
 using JobRadar.Core.Telemetry;
+using JobRadar.Worker.BoardCheck;
 using JobRadar.Worker.Cv;
 using JobRadar.Worker.Evals;
 using JobRadar.Worker.Ingestion;
@@ -91,7 +92,8 @@ public static class WorkerHost
     /// <c>eval extraction</c> it runs the extraction eval, with <c>eval ranking</c> the ranking eval and with
     /// <c>eval criteria-judge</c> the criteria-judge eval (0 thresholds met, 1 below or a false drop, 2 refused,
     /// 3 operational failure); with <c>eval-market</c> it scores the market-question set through the registered question service
-    /// (0 thresholds met, 2 below, 1 cannot run); otherwise it runs the scheduled jobs until stopped. Plain startup
+    /// (0 thresholds met, 2 below, 1 cannot run); with <c>board-check</c> it runs the board setup on every address of a
+    /// data file and prints a result table (0 all ok, 1 a mismatch or a board not reached, 2 refused); otherwise it runs the scheduled jobs until stopped. Plain startup
     /// never applies migrations.
     /// </summary>
     public static Task<int> RunAsync(string[] args, Action<HostApplicationBuilder>? configure = null) =>
@@ -179,6 +181,34 @@ public static class WorkerHost
             // and disposing the host flushes it.
             _ = host.Services.GetRequiredService<TracerProvider>();
             return await EvalGroundingCommand.RunAsync(host.Services, Console.Out, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        if (args.Length > 0 && args[0] == BoardCheckCommand.Name)
+        {
+            // The arguments and the data file are parsed and refused before any host is built, so no argument ever
+            // reaches host configuration.
+            var arguments = BoardCheckCommand.Parse(args[1..]);
+            if (arguments.RefusalReason is { } reason)
+            {
+                await Console.Out.WriteLineAsync("refused=" + reason).ConfigureAwait(false);
+                return BoardCheckCommand.Refused;
+            }
+
+            // The setup of /sources with the app's fetcher, user agent and pacing: no database, no hosted services,
+            // no scheduler and no exporters; stdout holds only the table, so every log line goes to stderr.
+            var builder = Host.CreateApplicationBuilder([]);
+            builder.Services.AddOptions<IngestionOptions>().Bind(builder.Configuration.GetSection(IngestionOptions.SectionName));
+            builder.Services.TryAddSingleton(TimeProvider.System);
+            builder.Services.TryAddSingleton<TelemetryHostResolver>();
+            builder.Services.TryAddSingleton<PublicSourceFetcherFactory>();
+            builder.Services.AddJobRadarLlm(builder.Configuration);
+            builder.Services.AddJobRadarPrompts(builder.Configuration);
+            builder.Services.AddJobRadarBoardSetupService();
+            builder.Services.AddJobRadarContentFreeConsole();
+            LogToStandardError(builder);
+            configure?.Invoke(builder);
+            using var host = builder.Build();
+            return await BoardCheckCommand.RunAsync(host.Services, arguments, Console.Out, CancellationToken.None).ConfigureAwait(false);
         }
 
         if (args.Length > 0 && args[0] == RunPipelineCommand.Name)
