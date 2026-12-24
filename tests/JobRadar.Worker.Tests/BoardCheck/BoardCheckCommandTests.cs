@@ -163,13 +163,14 @@ public sealed class BoardCheckCommandTests(PostgresContainerFixture postgres) : 
     public async Task WithoutFileTheDefaultPathIsBoardCheckBoardsJsonUnderTheBaseDirectory()
     {
         Assert.Equal(Path.Combine(AppContext.BaseDirectory, "BoardCheck", "boards.json"), Path.Combine(AppContext.BaseDirectory, Worker.BoardCheck.BoardCheckCommand.DefaultFile));
-        var fake = new FakeBoardSetup();
+        var fake = new FakeBoardSetup { Default = BoardSetupOutcome.Refuse("blocked") };
 
         var run = await RunAsync(fake);
 
-        // The worker's BoardCheck/*.json are copied to this output too; it has no boards.json yet (the real data file is #417's).
-        Assert.Equal(2, run.ExitCode);
-        Assert.Equal(["refused=file_missing"], run.Lines);
+        // The worker's BoardCheck/boards.json (#417) is copied to this output too; the fake answers every one of its boards.
+        Assert.Equal(18, fake.Addresses.Count);
+        Assert.Equal("address\toutcome\twarnings\tfirst_page_offers\toffer_text\tcalls\tusd\tresult", run.Lines[0]);
+        Assert.Equal(1, run.ExitCode);
     }
 
     [Fact]
