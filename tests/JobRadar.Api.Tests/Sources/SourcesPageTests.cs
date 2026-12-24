@@ -393,6 +393,32 @@ public sealed partial class SourcesPageTests(PostgresContainerFixture postgres) 
         Assert.DoesNotContain("fetch-note", other, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task AnExtractionStoppedRowShowsTheReasonCodeTheSentenceAndTheOffersSavedIngestionWrote()
+    {
+        var db = await EnglishDatabaseAsync();
+        var at = new DateTimeOffset(2031, 1, 2, 3, 4, 0, TimeSpan.Zero);
+        await using (var context = PostgresContainerFixture.NewContext(db))
+        {
+            var store = new OfferSourceStore(context);
+            var stopped = await store.AddAsync("Fictional stopped feed", OfferSource.RssKind, FeedUrl, null, true, default);
+            await store.RecordFetchResultAsync(stopped.ArchiveKey, new(at, OfferSourceFetchStatus.Failed, 30, "extraction_stopped") { OffersSaved = 30 }, default);
+        }
+
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google);
+        var browser = await SignInAsync(factory, google);
+        using var response = await browser.GetAsync("/sources");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = await response.Content.ReadAsStringAsync();
+
+        var row = WebUtility.HtmlDecode(SourceRow(page, "Fictional stopped feed"));
+        Assert.Contains("Last fetch failed", row, StringComparison.Ordinal);
+        Assert.Contains("<code class=\"fetch-code\">extraction_stopped</code>", row, StringComparison.Ordinal);
+        Assert.Contains("Extraction stopped early: too many offers in a row failed the same way. The remaining offers wait for the next run.", row, StringComparison.Ordinal);
+        Assert.Contains("fetch-note", row, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("blank_name", "Write a name.")]
     [InlineData("name_too_long", "The name is longer than 100 characters.")]
