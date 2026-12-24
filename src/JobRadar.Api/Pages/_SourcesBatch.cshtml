@@ -1,6 +1,7 @@
 @model SourcesModel
 @using JobRadar.Api.Sources
 @using JobRadar.Core.Ingestion
+@using JobRadar.Core.Storage
 @using System.Globalization
 @inject Microsoft.AspNetCore.Mvc.Localization.IViewLocalizer L
 @{
@@ -10,6 +11,17 @@
     var choiceError = Model.BatchFilterChoiceError;
     var max = Count(BoardBatchParser.MaxAddresses);
     var over = addressesError is { Reason: "too_many_addresses" };
+    var isNew = Model.BatchFilterChoice == SourcesModel.NewFilterChoice;
+    var reading = Model.BatchCheckedCriteria;
+    var filterError = Model.BatchFilterError;
+    var nameError = Model.BatchFilterNameError;
+    var allowance = Model.BatchAllowanceRefusal;
+    var ticks = Math.Max(Model.BatchAddressCount, 1);
+    var criteriaCount = reading?.Criteria.Count ?? 0;
+    var defaultName = Model.BatchDefaultFilterName;
+    var savedAs = string.IsNullOrEmpty(Model.BatchFilterName) ? defaultName : Model.BatchFilterName;
+    var nameLength = (Model.BatchFilterName ?? string.Empty).Length;
+    string Plural(string name, int n) => name + "_" + JobRadar.Api.Pages.Digests.DigestCountFormat.Category(n, culture);
     static IReadOnlyList<SourceCriterion>? TryCriteria(string json)
     {
         try
@@ -26,7 +38,7 @@
   <div class="panel">
     <div class="form-head">
       <h2 class="form-title">@L["Title"]</h2>
-      <span class="panel-label">@(Model.BatchRejected ? L["NothingStarted"] : L["UpTo", max])</span>
+      <span class="panel-label">@(Model.BatchRejected ? L["NothingStarted"] : reading is not null ? L["FilterReady"] : L["UpTo", max])</span>
     </div>
     <p class="batch-intro">@L["Intro"]</p>
 
@@ -88,6 +100,14 @@
       }
       <div class="choice-specials">
         <label class="choice">
+          <input type="radio" name="FilterChoice" value="@SourcesModel.NewFilterChoice" id="batch-choice-new" checked="@isNew" aria-describedby="batch-choice-new-hint">
+          <span class="choice-card">
+            <span class="choice-ring" aria-hidden="true"></span>
+            <span class="choice-name choice-icon"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>@L["NewFilterChoice"]</span>
+            <span class="choice-users" id="batch-choice-new-hint">@L["NewFilterHint"]</span>
+          </span>
+        </label>
+        <label class="choice">
           <input type="radio" name="FilterChoice" value="@SourcesModel.NoFilterChoice" checked="@(Model.BatchFilterChoice == SourcesModel.NoFilterChoice)" aria-describedby="batch-choice-none-hint">
           <span class="choice-card">
             <span class="choice-ring" aria-hidden="true"></span>
@@ -100,6 +120,114 @@
       {
         <partial name="_SourceFieldError" model='("batch-filter-choice", choiceError, (int?)null)' />
       }
+
+      <div class="new-filter">
+        <div class="input-row">
+          <label class="input-label" for="batch-filter-name">@L["FilterNameLabel"] <span class="opt">@L["Optional"]</span></label>
+          <input class="field input-filter-name" id="batch-filter-name" name="BatchFilterName" type="text" maxlength="@SourceFilter.MaxNameLength" placeholder="@defaultName" value="@Model.BatchFilterName" aria-invalid="@(nameError is null ? null : "true")" aria-describedby="@(nameError is null ? "batch-filter-name-hint" : "batch-filter-name-error")">
+          @if (nameError is not null)
+          {
+            <partial name="_SourceFieldError" model='("batch-filter-name", nameError, (int?)SourceFilter.MaxNameLength)' />
+          }
+          else
+          {
+            <div class="input-meta"><span class="hint" id="batch-filter-name-hint">@L["FilterNameHint", defaultName]</span><span class="count">@L["NameCount", Count(nameLength), Count(SourceFilter.MaxNameLength)]</span></div>
+          }
+        </div>
+        <div class="input-row">
+          <label class="input-label" for="batch-filter">@L["SentenceLabel"] <span class="opt">@L["SentenceLanguages"]</span></label>
+          <textarea class="field input-filter" id="batch-filter" name="BatchFilter" rows="3" maxlength="@SourcesModel.MaxSettingLength" aria-invalid="@(filterError is null ? null : "true")" aria-describedby="@(filterError is null ? "batch-filter-hint batch-check-region" : "batch-filter-refused")">@Model.BatchFilter</textarea>
+          <div class="check-row">
+            <button class="btn btn-quiet" type="submit" formaction="/sources?handler=BatchCheck"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>@L[reading is null ? "Check" : "CheckAgain"]</button>
+            <p class="hint" id="batch-filter-hint">@L[reading is null ? "CheckHint" : "CheckAgainHint"]</p>
+          </div>
+        </div>
+
+        <div class="check-region" id="batch-check-region" aria-live="polite">
+          @if (filterError is not null)
+          {
+            <div class="check-status check-refused" role="alert" id="batch-filter-refused" data-reason="@filterError.Reason">
+              <span class="check-status-icon"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 5v3.5M8 10.75v.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
+              <p class="check-status-title">@filterError.Message</p>
+              @if (filterError.Reason == "filter_changed")
+              {
+                <p class="check-status-detail">@L["ChangedDetail"]</p>
+              }
+              <ul class="receipt" aria-label="@L["ReceiptLabel"]">
+                <li>@L["ReceiptNoFilterSaved"]</li>
+                <li>@L["ReceiptNoBoardSetUp"]</li>
+              </ul>
+            </div>
+          }
+          else if (reading is not null)
+          {
+            <input type="hidden" name="CheckedFilter" value="@Model.BatchCheckedFilter">
+            <input type="hidden" name="Criteria" value="@reading.ToJson()">
+            <section class="reading" aria-labelledby="batch-reading-title">
+              <div class="reading-head">
+                <h3 class="reading-title" id="batch-reading-title">@L[Plural("Reading", criteriaCount), Count(criteriaCount)]</h3>
+                <span class="panel-label">@L["NotSavedYet"]</span>
+              </div>
+              @if (criteriaCount > 0)
+              {
+                <ol class="criteria">
+                  @foreach (var criterion in reading.Criteria)
+                  {
+                    <li><span class="desc">@criterion.Description</span><span class="aspect">@L["Aspect_" + criterion.Kind]</span></li>
+                  }
+                </ol>
+              }
+              @if (Model.BatchUnusable.Count > 0)
+              {
+                <div class="unusable">
+                  <p class="unusable-label">@L["Unusable", Count(Model.BatchUnusable.Count)]</p>
+                  <ul>
+                    @foreach (var part in Model.BatchUnusable)
+                    {
+                      <li>@part</li>
+                    }
+                  </ul>
+                </div>
+              }
+              <div class="fan">
+                <span class="fan-node"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg>@L["OneFilter"]</span>
+                <ol class="fan-lines" aria-hidden="true">@for (var i = 0; i < ticks; i++) { <li></li> }</ol>
+                <p class="fan-caption">@L["FanCaption", savedAs, Count(ticks)]</p>
+              </div>
+            </section>
+          }
+          else if (allowance is not null)
+          {
+            <div class="check-status check-allowance" role="status">
+              <span class="check-status-icon"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle class="gauge" cx="12" cy="12" r="10.5" fill="none" stroke-width="1.25"/><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2.5"/><rect x="9.5" y="9.5" width="5" height="5" fill="currentColor"/></svg></span>
+              <p class="check-allowance-label">@L["AllowanceLabel_" + allowance]</p>
+              <p class="check-status-title">@L["AllowanceTitle_" + allowance]</p>
+              <p class="check-status-detail">@L["AllowanceDetail_" + allowance]</p>
+              <ul class="receipt" aria-label="@L["ReceiptLabel"]">
+                <li>@L["ReceiptNoCall"]</li>
+                <li>@L["ReceiptNothingSaved"]</li>
+                <li>@L["ReceiptNoBoardStarted"]</li>
+              </ul>
+            </div>
+          }
+          else if (Model.BatchCheckFailed)
+          {
+            <div class="check-status check-failed" role="alert">
+              <span class="check-status-icon"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 4.5V9M8 11.4v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
+              <p class="check-status-title">@L["FailedTitle"]</p>
+              <p class="check-status-detail">@L["FailedDetail"]</p>
+            </div>
+          }
+          else
+          {
+            <div class="fan fan-pending" aria-hidden="true">
+              <span class="fan-node"><svg viewBox="0 0 16 16" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/></svg>@L["OneFilter"]</span>
+              <ol class="fan-lines">@for (var i = 0; i < ticks; i++) { <li></li> }</ol>
+            </div>
+            <p class="fan-caption fan-pending-caption hint">@L["FanPendingCaption", Count(ticks)]</p>
+          }
+        </div>
+      </div>
     </fieldset>
 
     <div class="switches">
@@ -116,7 +244,7 @@
     </div>
 
     <div class="editor-foot">
-      <span class="count">@L["Foot"]</span>
+      <span class="count">@if (!isNew) { @L["Foot"] } else if (reading is not null && filterError is null) { @L["FootChecked", Count(ticks)] } else { @L["FootUnchecked"] }</span>
       <div class="form-actions">
         <button class="btn btn-primary btn-batch" type="submit"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M8 8l3.5-2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="8" r="1.25" fill="currentColor"/></svg>@L["Submit"]</button>
       </div>

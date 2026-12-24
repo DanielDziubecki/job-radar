@@ -91,7 +91,7 @@
   {
     <partial name="_SourcesBatchStatus" model="Model" />
   }
-  @if (batchRejected)
+  @if (Model.BatchFirst)
   {
     <partial name="_SourcesBatch" model="Model" />
     <partial name="_SourcesBoard" model="Model" />

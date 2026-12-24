@@ -482,4 +482,35 @@ public sealed partial class SourcesPageTests
 
     private static string VisibleText(string html) => System.Text.RegularExpressions.Regex.Replace(html, "<[^>]+>", " ");
 
+    [Fact]
+    public async Task InPolishTheBatchNewFilterShowsPolishLabelsAsksForPolishCriteriaAndSavesTheDefaultNameWspolnyFiltr()
+    {
+        var db = await PolishDatabaseAsync();
+        var model = PolishFilterModel();
+        await using var google = new FakeGoogle();
+        await using var factory = CreateFactory(db, google, model: model, boardSetup: new FakeBoardSetup());
+        var browser = await SignInAsync(factory, google);
+        var token = await BatchTokenAsync(browser);
+        using var page = await browser.GetAsync("/sources");
+        var empty = WebUtility.HtmlDecode(BatchForm(await page.Content.ReadAsStringAsync()));
+        Assert.Contains("Nowy filtr</span>", empty, StringComparison.Ordinal);
+        Assert.Contains("placeholder=\"Wspólny filtr\"", empty, StringComparison.Ordinal);
+        Assert.Contains("Sprawdź filtr</button>", empty, StringComparison.Ordinal);
+
+        using var check = await browser.PostFormAsync("/sources?handler=BatchCheck", NewFilterFields(token, NewBatchAddress, PolishFilter));
+        var checkedForm = BatchForm(await check.Content.ReadAsStringAsync());
+        Assert.Equal("Polish", UserJson(Assert.Single(model.Calls)).GetProperty("language").GetString());
+        Assert.Contains("Praca wyłącznie zdalna", WebUtility.HtmlDecode(checkedForm), StringComparison.Ordinal);
+
+        using var changed = await browser.PostFormAsync("/sources?handler=Batch", NewFilterFields(
+            token, NewBatchAddress, "hybrydowo we Wrocławiu", checkedFilter: Hidden(checkedForm, "CheckedFilter"), criteria: Hidden(checkedForm, "Criteria")));
+        Assert.Contains("Filtr zmienił się po sprawdzeniu. Sprawdź go ponownie i potwierdź.", WebUtility.HtmlDecode(BatchForm(await changed.Content.ReadAsStringAsync())), StringComparison.Ordinal);
+
+        using var post = await browser.PostFormAsync("/sources?handler=Batch", NewFilterFields(
+            token, NewBatchAddress, PolishFilter, checkedFilter: Hidden(checkedForm, "CheckedFilter"), criteria: Hidden(checkedForm, "Criteria")));
+        await FinishedPanelAsync(browser, BatchId(post));
+
+        Assert.Equal("Wspólny filtr", Assert.Single(await SavedFiltersAsync(db)).Filter.Name);
+        Assert.Single(model.Calls);
+    }
 }

@@ -218,7 +218,8 @@ public sealed partial class BoardBatchWorker(
     {
         var filter = batch.Filter;
         var sentence = filter.Sentence.Length == 0 ? null : filter.Sentence;
-        var criteria = sentence is null ? null : filter.Criteria.ToJson();
+        // The canonical form a source_filters row stores (no boardField key), so every row equals its filter's criteria as JSON.
+        var criteria = sentence is null ? null : SourceFilter.CanonicalCriteria(filter.Criteria.ToJson());
         var setupCriteria = sentence is null ? new SourceCriteria([]) : filter.Criteria;
         LogBatchStarted(logger, batch.Count, filter.Sentence.Length, setupCriteria.Criteria.Count);
         for (var index = 0; index < batch.Count; index++)

@@ -22,4 +22,50 @@
   <data name="EnabledHint" xml:space="preserve"><value>The daily run reads only enabled sources.</value></data>
   <data name="Foot" xml:space="preserve"><value>Each board is set up and saved on its own</value></data>
   <data name="Submit" xml:space="preserve"><value>Set up these boards</value></data>
+  <data name="NewFilterChoice" xml:space="preserve"><value>New filter</value></data>
+  <data name="NewFilterHint" xml:space="preserve"><value>Checked once, shared by every board.</value></data>
+  <data name="FilterReady" xml:space="preserve"><value>Filter checked · ready</value></data>
+  <data name="FilterNameLabel" xml:space="preserve"><value>Filter name</value></data>
+  <data name="Optional" xml:space="preserve"><value>(optional)</value></data>
+  <data name="FilterNameHint" xml:space="preserve"><value>Left empty, it is saved as “{0}”. You can rename it on Filters.</value></data>
+  <data name="NameCount" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; of {1}</value></data>
+  <data name="SentenceLabel" xml:space="preserve"><value>What you want</value></data>
+  <data name="SentenceLanguages" xml:space="preserve"><value>(Polish or English)</value></data>
+  <data name="Check" xml:space="preserve"><value>Check filter</value></data>
+  <data name="CheckAgain" xml:space="preserve"><value>Check again</value></data>
+  <data name="CheckHint" xml:space="preserve"><value>One short model call, once for the whole list. Nothing is saved yet.</value></data>
+  <data name="CheckAgainHint" xml:space="preserve"><value>Changed the sentence? Check it again before you set up the boards.</value></data>
+  <data name="ChangedDetail" xml:space="preserve"><value>The sentence above is not the one the radar read, so its criteria would not match it.</value></data>
+  <data name="ReceiptLabel" xml:space="preserve"><value>What happened</value></data>
+  <data name="ReceiptNoFilterSaved" xml:space="preserve"><value>No filter saved</value></data>
+  <data name="ReceiptNoBoardSetUp" xml:space="preserve"><value>No board set up</value></data>
+  <data name="ReceiptNoCall" xml:space="preserve"><value>No model call</value></data>
+  <data name="ReceiptNothingSaved" xml:space="preserve"><value>Nothing saved</value></data>
+  <data name="ReceiptNoBoardStarted" xml:space="preserve"><value>No board started</value></data>
+  <data name="Reading_Zero" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criteria&lt;/em&gt;</value></data>
+  <data name="Reading_One" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criterion&lt;/em&gt;</value></data>
+  <data name="Reading_Few" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criteria&lt;/em&gt;</value></data>
+  <data name="Reading_Many" xml:space="preserve"><value>The radar read &lt;em&gt;{0} criteria&lt;/em&gt;</value></data>
+  <data name="NotSavedYet" xml:space="preserve"><value>Not saved yet</value></data>
+  <data name="Aspect_Contract" xml:space="preserve"><value>Contract</value></data>
+  <data name="Aspect_WorkMode" xml:space="preserve"><value>Work mode</value></data>
+  <data name="Aspect_SalaryFloor" xml:space="preserve"><value>Salary floor</value></data>
+  <data name="Aspect_Skill" xml:space="preserve"><value>Skill</value></data>
+  <data name="Aspect_Location" xml:space="preserve"><value>Location</value></data>
+  <data name="Aspect_Seniority" xml:space="preserve"><value>Seniority</value></data>
+  <data name="Aspect_Other" xml:space="preserve"><value>Other</value></data>
+  <data name="Unusable" xml:space="preserve"><value>Couldn't use · {0}</value></data>
+  <data name="OneFilter" xml:space="preserve"><value>1 filter</value></data>
+  <data name="FanCaption" xml:space="preserve"><value>Saved as &lt;strong&gt;“{0}”&lt;/strong&gt; and shared by all &lt;strong&gt;{1}&lt;/strong&gt; boards. No board is checked again.</value></data>
+  <data name="FanPendingCaption" xml:space="preserve"><value>Check the filter first: then all {0} boards get it, with no check per board.</value></data>
+  <data name="AllowanceLabel_no_approval" xml:space="preserve"><value>Monthly allowance · not approved</value></data>
+  <data name="AllowanceLabel_allowance_used_up" xml:space="preserve"><value>Monthly allowance · limit reached</value></data>
+  <data name="AllowanceTitle_no_approval" xml:space="preserve"><value>Check filter isn’t approved for this month.</value></data>
+  <data name="AllowanceTitle_allowance_used_up" xml:space="preserve"><value>The monthly limit of filter checks is reached.</value></data>
+  <data name="AllowanceDetail_no_approval" xml:space="preserve"><value>No current cost approval covers filter checks here, so the radar didn’t read your filter. Your text and the address list are still in the form.</value></data>
+  <data name="AllowanceDetail_allowance_used_up" xml:space="preserve"><value>The radar didn’t read your filter, because the whole approved allowance of the last 31 days is used. Your text and the address list are still in the form.</value></data>
+  <data name="FailedTitle" xml:space="preserve"><value>The filter could not be checked.</value></data>
+  <data name="FailedDetail" xml:space="preserve"><value>Nothing was saved and no board started. Your text is still in the form; try again in a moment.</value></data>
+  <data name="FootUnchecked" xml:space="preserve"><value>Check the filter before you set up the boards</value></data>
+  <data name="FootChecked" xml:space="preserve"><value>Saves &lt;strong&gt;1&lt;/strong&gt; filter · sets up &lt;strong&gt;{0}&lt;/strong&gt; boards</value></data>
 </root>
