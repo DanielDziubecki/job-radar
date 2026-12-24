@@ -574,6 +574,8 @@ public sealed partial class SourcesPageTests
             services.AddSingleton<ICriteriaJudge>(judge);
             services.AddSingleton<Core.Telemetry.TelemetryHostResolver>(new StrictHostResolver().Map(boardHost, "93.184.216.34"));
             services.AddSingleton<ISourceConnector>(new RecordingConnector());
+            // The fetchers' pacing between requests passes on this clock instead of in real seconds.
+            services.AddSingleton<TimeProvider>(new SkipAheadTimeProvider());
         });
         var browser = await SignInAsync(factory, google);
         var token = await EditorTokenAsync(browser, "/sources");
