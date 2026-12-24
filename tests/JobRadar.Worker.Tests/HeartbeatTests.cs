@@ -84,13 +84,15 @@ public sealed class HeartbeatTests
     public async Task HeartbeatsKeepComingAtEachIntervalWhileALongPipelineRunIsInProgress()
     {
         var logs = new CollectingLoggerProvider();
-        var time = new FakeTimeProvider(new DateTimeOffset(2027, 6, 1, 5, 59, 0, TimeSpan.Zero));
+        var time = new ScheduleClock();
         var pipeline = new BlockingPipeline();
         var builder = WorkerHost.CreateBuilder(["--contentRoot", AppContext.BaseDirectory, "--environment", "Production"]);
         builder.Configuration.AddInMemoryCollection(TelemetryTestSettings.Isolated(new Dictionary<string, string?>
         {
             ["Pipeline:RunAt"] = "06:00:00",
             ["Pipeline:TimeZone"] = "UTC",
+            // Blank, so RunNowService returns before its own one-shot 1-minute delay could complete Ready.
+            ["ConnectionStrings:JobRadar"] = "",
         }));
         builder.Services.AddSingleton<TimeProvider>(time);
         builder.Services.Replace(ServiceDescriptor.Singleton<IDailyPipeline>(pipeline));
@@ -98,6 +100,8 @@ public sealed class HeartbeatTests
         builder.Logging.ClearProviders().AddProvider(logs).SetMinimumLevel(LogLevel.Trace);
         using var host = builder.Build();
         await host.StartAsync();
+        // The scheduler arms its delay until RunAt in ExecuteAsync, after StartAsync returns.
+        await time.Ready.Task.WaitAsync(WaitLimit);
 
         time.Advance(TimeSpan.FromMinutes(1));
         await pipeline.Started.Task.WaitAsync(WaitLimit);
@@ -114,6 +118,22 @@ public sealed class HeartbeatTests
         await host.StopAsync();
 
         Assert.DoesNotContain(logs.Entries, e => e.Level >= LogLevel.Error);
+    }
+
+    [Fact]
+    public void ScheduleClockIsReadyOnlyForTheOneShotDelayNotTheHeartbeatsPeriodicTimer()
+    {
+        var time = new ScheduleClock();
+
+        using (time.CreateTimer(_ => { }, null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)))
+        {
+            Assert.False(time.Ready.Task.IsCompleted);
+        }
+
+        using (time.CreateTimer(_ => { }, null, TimeSpan.FromMinutes(1), Timeout.InfiniteTimeSpan))
+        {
+            Assert.True(time.Ready.Task.IsCompleted);
+        }
     }
 
     private static async Task AssertOneHeartbeatPerInterval(string? configuredInterval, TimeSpan interval)
@@ -196,6 +216,26 @@ public sealed class HeartbeatTests
         error is AggregateException aggregate
             ? string.Join(" | ", aggregate.Flatten().InnerExceptions.Select(FullMessage))
             : error.InnerException is null ? error.Message : $"{error.Message} | {FullMessage(error.InnerException)}";
+
+    /// <summary>A fake clock that signals when the scheduler's one-shot delay until RunAt (06:00) is armed.</summary>
+    private sealed class ScheduleClock : FakeTimeProvider
+    {
+        public ScheduleClock() : base(new DateTimeOffset(2027, 6, 1, 5, 59, 0, TimeSpan.Zero)) { }
+
+        public TaskCompletionSource Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            // The heartbeat's periodic timer has the same due time but a 1-minute period.
+            if (dueTime == TimeSpan.FromMinutes(1) && period == Timeout.InfiniteTimeSpan)
+            {
+                Ready.TrySetResult();
+            }
+
+            return timer;
+        }
+    }
 
     /// <summary>A pipeline run that signals its start and lasts until the test releases it.</summary>
     private sealed class BlockingPipeline : IDailyPipeline
