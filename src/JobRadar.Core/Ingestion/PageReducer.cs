@@ -1,0 +1,533 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Unicode;
+using AngleSharp.Dom;
+using AngleSharp.Html.Parser;
+
+namespace JobRadar.Core.Ingestion;
+
+/// <summary>
+/// Turns a fetched page into a compact text for a model: generic, with no board-specific rules. HTML loses scripts,
+/// styles, SVG, comments and the attributes CSS selectors don't need; it keeps text, links and embedded JSON (as compact
+/// JSON). JSON (standalone or embedded) has long arrays shortened to their first <see cref="FirstFew"/> items and a count
+/// of the rest. A page still over the target then loses boilerplate (header, nav, footer, cookie banners), then runs of
+/// repeated sibling items beyond the first few (with a count), and as a last resort whole trailing elements, lines or
+/// items (with a count). It never cuts at a fixed character offset. Other text (feeds, robots.txt) passes through unless
+/// it is over the target, when whole trailing lines are dropped. Parsing has no loader and no scripting.
+/// </summary>
+public static class PageReducer
+{
+    /// <summary>How many items of a long array or a repeated run are kept.</summary>
+    public const int FirstFew = 3;
+
+    /// <summary>An array or a run of siblings is shortened when it has more than this many items.</summary>
+    public const int LongRun = 5;
+
+    private static readonly string[] KeptAttributes =
+        ["id", "class", "href", "role", "rel", "type", "name", "datetime", "aria-label", "itemprop", "itemscope", "itemtype"];
+
+    private static readonly string[] DroppedElements = ["script", "style", "svg", "noscript", "template", "iframe", "object", "embed", "canvas", "meta", "base"];
+
+    private static readonly JsonSerializerOptions CompactJson = new()
+    {
+        // Escapes HTML-sensitive characters (so JSON can sit inside a script element) but keeps letters of any script.
+        Encoder = JavaScriptEncoder.Create(UnicodeRanges.All),
+        WriteIndented = false,
+    };
+
+    /// <summary>Reduces <paramref name="text"/> to at most <paramref name="targetChars"/> characters where it can.</summary>
+    public static string Reduce(string text, int targetChars)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentOutOfRangeException.ThrowIfLessThan(targetChars, 200);
+        var trimmed = text.Trim();
+        if (TryParseJson(trimmed) is { } json)
+        {
+            return ReduceJson(json, targetChars);
+        }
+
+        if (IsFeed(trimmed) || !IsHtml(trimmed))
+        {
+            return text.Length <= targetChars ? text : FitLines(text, targetChars);
+        }
+
+        return ReduceHtml(text, targetChars);
+    }
+
+    private static bool IsFeed(string text) =>
+        text.StartsWith("<?xml", StringComparison.OrdinalIgnoreCase)
+        || text.StartsWith("<rss", StringComparison.OrdinalIgnoreCase)
+        || text.StartsWith("<feed", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsHtml(string text) =>
+        text.StartsWith('<')
+        || text.Contains("<html", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("<body", StringComparison.OrdinalIgnoreCase);
+
+    private static JsonNode? TryParseJson(string text)
+    {
+        if (text.Length == 0 || (text[0] != '{' && text[0] != '['))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonNode.Parse(text);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    // ---- JSON ----------------------------------------------------------------------------------------------
+
+    private static string ReduceJson(JsonNode root, int targetChars)
+    {
+        ShortenArrays(root);
+        return FitJson(root, targetChars);
+    }
+
+    private static void ShortenArrays(JsonNode? node)
+    {
+        switch (node)
+        {
+            case JsonArray array:
+                if (array.Count > LongRun)
+                {
+                    var dropped = array.Count - FirstFew;
+                    while (array.Count > FirstFew)
+                    {
+                        array.RemoveAt(array.Count - 1);
+                    }
+
+                    array.Add(JsonValue.Create(string.Create(CultureInfo.InvariantCulture, $"[… {dropped} more items omitted]")));
+                }
+
+                foreach (var item in array)
+                {
+                    ShortenArrays(item);
+                }
+
+                break;
+            case JsonObject obj:
+                foreach (var property in obj)
+                {
+                    ShortenArrays(property.Value);
+                }
+
+                break;
+        }
+    }
+
+    /// <summary>Drops whole trailing items or properties (deepest last first) until the compact JSON fits, with one note.</summary>
+    private static string FitJson(JsonNode root, int targetChars)
+    {
+        var text = root.ToJsonString(CompactJson);
+        if (text.Length <= targetChars || root is not (JsonArray or JsonObject))
+        {
+            return text;
+        }
+
+        var dropped = 0;
+        var excess = text.Length - targetChars + 64;
+        while (true)
+        {
+            while (excess > 0 && RemoveLastJson(root, excess) is { } removed)
+            {
+                dropped++;
+                excess -= removed;
+            }
+
+            var note = string.Create(CultureInfo.InvariantCulture, $"[… {dropped} more items omitted]");
+            var withNote = root.DeepClone();
+            if (withNote is JsonArray array)
+            {
+                array.Add(JsonValue.Create(note));
+            }
+            else if (withNote is JsonObject obj)
+            {
+                obj["omitted"] = note;
+            }
+
+            text = withNote.ToJsonString(CompactJson);
+            if (text.Length <= targetChars || !HasChildren(root))
+            {
+                return text;
+            }
+
+            excess = text.Length - targetChars;
+        }
+    }
+
+    private static bool HasChildren(JsonNode node) => node is JsonArray { Count: > 0 } or JsonObject { Count: > 0 };
+
+    /// <summary>Removes the last item or property at the right depth; returns its approximate size, or null when nothing is left.</summary>
+    private static int? RemoveLastJson(JsonNode root, int excess)
+    {
+        var container = root;
+        while (true)
+        {
+            var (last, size) = container switch
+            {
+                JsonArray { Count: > 0 } a => (a[^1], Size(a[^1]) + 1),
+                JsonObject { Count: > 0 } o => (o.Last().Value, Size(o.Last().Value) + o.Last().Key.Length + 4),
+                _ => (null, 0),
+            };
+            if (size == 0)
+            {
+                return null;
+            }
+
+            if (size > excess && last is not null && HasChildren(last))
+            {
+                container = last;
+                continue;
+            }
+
+            if (container is JsonArray array)
+            {
+                array.RemoveAt(array.Count - 1);
+            }
+            else if (container is JsonObject obj)
+            {
+                obj.Remove(obj.Last().Key);
+            }
+
+            return size;
+        }
+    }
+
+    private static int Size(JsonNode? node) => node is null ? 4 : node.ToJsonString(CompactJson).Length;
+
+    // ---- text ----------------------------------------------------------------------------------------------
+
+    /// <summary>Keeps whole leading lines that fit, with one note of how many were dropped.</summary>
+    private static string FitLines(string text, int targetChars)
+    {
+        var lines = text.Split('\n');
+        var builder = new StringBuilder();
+        var kept = 0;
+        const int noteRoom = 48;
+        foreach (var line in lines)
+        {
+            if (builder.Length + line.Length + 1 > targetChars - noteRoom)
+            {
+                break;
+            }
+
+            builder.Append(line).Append('\n');
+            kept++;
+        }
+
+        if (kept == 0)
+        {
+            builder.Append(CutAtWord(lines[0], targetChars - noteRoom)).Append('\n');
+        }
+
+        builder.Append(CultureInfo.InvariantCulture, $"[… {lines.Length - kept} more lines omitted]");
+        return builder.ToString();
+    }
+
+    private static string CutAtWord(string text, int max)
+    {
+        if (text.Length <= max)
+        {
+            return text;
+        }
+
+        var space = text.LastIndexOf(' ', Math.Max(0, max - 1));
+        return space > 0 ? text[..space] : text[..max];
+    }
+
+    // ---- HTML ----------------------------------------------------------------------------------------------
+
+    private static string ReduceHtml(string html, int targetChars)
+    {
+        // A parser without a browsing context of its own: no loader, no scripting, no CSS resources.
+        var document = new HtmlParser().ParseDocument(html);
+        var root = document.DocumentElement;
+        Clean(root, targetChars);
+        if (root.OuterHtml.Length <= targetChars)
+        {
+            return root.OuterHtml;
+        }
+
+        DropBoilerplate(document);
+        if (root.OuterHtml.Length <= targetChars)
+        {
+            return root.OuterHtml;
+        }
+
+        CollapseRuns(root);
+        return FitHtml(document, targetChars);
+    }
+
+    private static void Clean(IElement root, int targetChars)
+    {
+        var nodes = new List<INode>();
+        Collect(root, nodes);
+        foreach (var node in nodes)
+        {
+            switch (node)
+            {
+                case IComment:
+                    node.RemoveFromParent();
+                    break;
+                case IText text when text.ParentElement?.LocalName is not ("script" or "pre" or "textarea"):
+                    text.Data = CollapseWhitespace(text.Data);
+                    break;
+                case IElement element:
+                    CleanElement(element, targetChars);
+                    break;
+            }
+        }
+    }
+
+    private static void Collect(INode node, List<INode> into)
+    {
+        foreach (var child in node.ChildNodes.ToList())
+        {
+            into.Add(child);
+            Collect(child, into);
+        }
+    }
+
+    private static void CleanElement(IElement element, int targetChars)
+    {
+        if (element.Parent is null)
+        {
+            return;
+        }
+
+        var name = element.LocalName;
+        if (name == "script" && EmbeddedJson(element) is { } json)
+        {
+            var id = element.GetAttribute("id");
+            var type = element.GetAttribute("type");
+            KeepOnly(element, []);
+            if (type is not null)
+            {
+                element.SetAttribute("type", type);
+            }
+
+            if (id is not null)
+            {
+                element.SetAttribute("id", id);
+            }
+
+            element.TextContent = ReduceJson(json, targetChars / 2);
+            return;
+        }
+
+        if (DroppedElements.Contains(name)
+            || (name == "link" && !IsKeptLink(element)))
+        {
+            element.RemoveFromParent();
+            return;
+        }
+
+        KeepOnly(element, KeptAttributes);
+    }
+
+    private static bool IsKeptLink(IElement link) =>
+        (link.GetAttribute("rel") ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Any(r => r.Equals("alternate", StringComparison.OrdinalIgnoreCase) || r.Equals("next", StringComparison.OrdinalIgnoreCase));
+
+    private static JsonNode? EmbeddedJson(IElement script)
+    {
+        var type = script.GetAttribute("type")?.Trim().ToLowerInvariant();
+        var jsonType = type is "application/ld+json" or "application/json" || (type?.EndsWith("+json", StringComparison.Ordinal) ?? false);
+        if (!jsonType && script.GetAttribute("id") is null)
+        {
+            return null;
+        }
+
+        return TryParseJson(script.TextContent.Trim());
+    }
+
+    private static void KeepOnly(IElement element, string[] kept)
+    {
+        foreach (var attribute in element.Attributes.ToList())
+        {
+            var name = attribute.Name;
+            if (!kept.Contains(name, StringComparer.OrdinalIgnoreCase) && !name.StartsWith("data-", StringComparison.OrdinalIgnoreCase))
+            {
+                element.RemoveAttribute(name);
+            }
+        }
+    }
+
+    private static string CollapseWhitespace(string text)
+    {
+        var builder = new StringBuilder(text.Length);
+        var space = false;
+        foreach (var c in text)
+        {
+            if (char.IsWhiteSpace(c))
+            {
+                space = true;
+                continue;
+            }
+
+            if (space)
+            {
+                builder.Append(' ');
+                space = false;
+            }
+
+            builder.Append(c);
+        }
+
+        if (space)
+        {
+            builder.Append(' ');
+        }
+
+        return builder.ToString();
+    }
+
+    private static void DropBoilerplate(IDocument document)
+    {
+        foreach (var element in document.QuerySelectorAll("header, nav, footer, [role=banner], [role=navigation], [role=contentinfo]").ToList())
+        {
+            element.RemoveFromParent();
+        }
+
+        foreach (var element in document.All.Where(IsCookieBanner).ToList())
+        {
+            if (element.LocalName is not ("html" or "body" or "head"))
+            {
+                element.RemoveFromParent();
+            }
+        }
+    }
+
+    private static bool IsCookieBanner(IElement element)
+    {
+        var marks = (element.Id ?? string.Empty) + " " + (element.ClassName ?? string.Empty);
+        return marks.Contains("cookie", StringComparison.OrdinalIgnoreCase) || marks.Contains("consent", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Collapses every run of more than <see cref="LongRun"/> sibling elements with the same tag and class to the first few and a note.</summary>
+    private static void CollapseRuns(IElement root)
+    {
+        foreach (var parent in new[] { root }.Concat(root.QuerySelectorAll("*")).ToList())
+        {
+            if (parent.Parent is null && parent != root)
+            {
+                continue;
+            }
+
+            var children = parent.Children.ToList();
+            var start = 0;
+            for (var i = 1; i <= children.Count; i++)
+            {
+                if (i < children.Count && SameKind(children[start], children[i]))
+                {
+                    continue;
+                }
+
+                var length = i - start;
+                if (length > LongRun)
+                {
+                    var dropped = length - FirstFew;
+                    var note = parent.Owner!.CreateTextNode(string.Create(CultureInfo.InvariantCulture, $"[… {dropped} more similar items omitted]"));
+                    children[start + FirstFew - 1].After(note);
+                    for (var j = start + FirstFew; j < i; j++)
+                    {
+                        children[j].RemoveFromParent();
+                    }
+                }
+
+                start = i;
+            }
+        }
+    }
+
+    private static bool SameKind(IElement a, IElement b) =>
+        a.LocalName == b.LocalName && string.Equals(a.GetAttribute("class") ?? string.Empty, b.GetAttribute("class") ?? string.Empty, StringComparison.Ordinal);
+
+    /// <summary>The last resort: drops whole trailing nodes (deepest last first) until the page fits, with one note.</summary>
+    private static string FitHtml(IDocument document, int targetChars)
+    {
+        var root = document.DocumentElement;
+        var html = root.OuterHtml;
+        if (html.Length <= targetChars)
+        {
+            return html;
+        }
+
+        var note = document.CreateTextNode(string.Empty);
+        var container = (INode?)document.Body ?? root;
+        container.AppendChild(note);
+        var dropped = 0;
+        var excess = html.Length - targetChars + 64;
+        while (true)
+        {
+            while (excess > 0 && RemoveLastHtml(document, note, excess) is { } removed)
+            {
+                dropped++;
+                excess -= removed;
+            }
+
+            note.Data = string.Create(CultureInfo.InvariantCulture, $"[… {dropped} more elements omitted]");
+            html = root.OuterHtml;
+            if (html.Length <= targetChars || !HasContent(document, note))
+            {
+                return html;
+            }
+
+            excess = html.Length - targetChars;
+        }
+    }
+
+    private static bool HasContent(IDocument document, INode note) =>
+        (document.Body?.ChildNodes.Any(n => n != note) ?? false) || (document.Head?.HasChildNodes ?? false);
+
+    private static int? RemoveLastHtml(IDocument document, INode note, int excess)
+    {
+        INode? parent = document.Body is { } body && body.ChildNodes.Any(n => n != note) ? body
+            : document.Head is { HasChildNodes: true } head ? head
+            : null;
+        while (parent is not null)
+        {
+            var last = parent.ChildNodes.LastOrDefault(n => n != note);
+            if (last is null)
+            {
+                var size = parent is IElement empty ? empty.OuterHtml.Length : 0;
+                parent.RemoveFromParent();
+                return Math.Max(size, 1);
+            }
+
+            switch (last)
+            {
+                case IElement element:
+                    var outer = element.OuterHtml.Length;
+                    if (outer > excess && element.HasChildNodes && element.LocalName is not ("script" or "title"))
+                    {
+                        parent = element;
+                        continue;
+                    }
+
+                    element.RemoveFromParent();
+                    return outer;
+                case IText text when text.Data.Length > excess + 16:
+                    var cut = CutAtWord(text.Data, text.Data.Length - excess - 16);
+                    var saved = text.Data.Length - cut.Length;
+                    text.Data = cut;
+                    return Math.Max(saved, 1);
+                default:
+                    var length = last.TextContent?.Length ?? 0;
+                    last.RemoveFromParent();
+                    return Math.Max(length, 1);
+            }
+        }
+
+        return null;
+    }
+}
