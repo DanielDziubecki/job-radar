@@ -196,8 +196,9 @@ public static class ExtractedOfferParser
             postedDate = date;
         }
 
+        var (normalizedTypes, normalizedRanges) = ContractNames.NormalizeOffer(contractTypes, ranges);
         return new ExtractionParseResult(
-            new ExtractedOffer(title, url, company, seniority, contractTypes, ranges, workMode, locations, requiredSkills, niceToHaveSkills, postedDate),
+            new ExtractedOffer(title, url, company, seniority, normalizedTypes, normalizedRanges, workMode, locations, requiredSkills, niceToHaveSkills, postedDate),
             null);
     }
 
