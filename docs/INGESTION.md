@@ -94,7 +94,9 @@ Adding a board works in this order:
    exploring, it ends with `no_listing_found`. Before a plan is accepted, setup reads its first listing page once (no
    further listing page, no offer page, no model call; a page already fetched costs nothing). When that read gives no
    offers, the plan and a fixed reason (never page text) go back to the model, at most twice; when no plan finds offers
-   it ends with `plan_matched_nothing`.
+   it ends with `plan_matched_nothing`. An answer the app rejects (invalid, off the host, a broken plan), a `no_offers`
+   before exploring, a repeated page or a page that can't be fetched also goes back with a fixed reason code on a
+   `correction:` line (never the answer or page text), within the same two corrections, before the refusal.
 3. A test read shows a preview with a few offers, and a warning when the board's robots.txt disallows the path.
 4. Nothing is saved until the owner confirms. Confirm only after checking the board's terms and robots.txt (see
    "The owner's responsibility").

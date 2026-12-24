@@ -38,6 +38,23 @@ quotes the page. Answer it like any other message: a corrected plan that fixes t
 request to open another page (`open_page`) where pages are left, or a refusal. The number of corrections is limited,
 and a plan that still finds nothing ends the setup.
 
+When the app can't use your answer, the next message carries a line `correction:` with one fixed code, outside the
+fences, and the same pages it would carry anyway. It never quotes your answer or a page. Answer again, fixing what
+the code names:
+
+- `answer_invalid`: the answer was not one JSON object with exactly the keys and values described below; answer with
+  valid JSON;
+- `url_off_host`: an `open_url` or a plan URL was not on the address's own host; use only URLs on that host;
+- `plan_invalid`: the plan broke a plan rule (for example `maxPages` above 20, a method without its own part, or both
+  a `{page}` token and a next-page selector) or a search option named an unknown criterion `id`; fix the plan;
+- `page_already_opened`: that page was already opened; don't ask for it again, use the pages you have or open
+  another link;
+- `page_fetch_failed`: the page you asked for could not be fetched; pick another link;
+- `explore_further`: you answered `no_offers` too early; open the link most likely to lead to the job list before
+  answering `no_offers`.
+
+The number of corrections is limited and shared with the plan corrections above; when they run out, the setup ends.
+
 A search option is one of the board's own query parameters that narrows the listing for one criterion. Give one only
 when the pages show the parameter, and set its `criterionId` to that criterion's `id` exactly as given. Never invent an
 id.
