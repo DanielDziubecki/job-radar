@@ -64,6 +64,11 @@ The market workflow behind `/Ask` runs in `api` and needs the same OpenRouter ac
   `Llm__Limits__SourceFilter__MaxOutputTokens` (1024).
 - `Llm__Embeddings__Model` on `api` must equal the worker's: query vectors must match the archive's
   pinned model.
+- `Llm__Steps__<Step>__Reasoning` (worker and api): `off` sends OpenRouter's `reasoning` switched off
+  (`{"effort":"none"}`) on that step's chat calls, but only when the public models list (GET `{Llm:BaseUrl}/models`,
+  read once per process, no key) marks the step's model as supporting `reasoning`; otherwise the field is left out.
+  Both `appsettings.json` files ship it for Extraction, Screening, MarketClassify and MarketFilters. Any other value
+  fails the step's calls as not configured. Removing the entry (or the variable) sends the body without `reasoning`.
 - Set the model variables in staging, where the milestone runs `/Ask` and `/sources`. Production may leave them
   unset; `/Ask` then reports that the LLM is not configured, and **Check filter** that the filter could not be checked. The key reference resolves in both
   environments, because the bootstrap sets the worker key in both.

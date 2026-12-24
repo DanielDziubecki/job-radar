@@ -43,9 +43,9 @@ public sealed class OpenRouterClientTests
         await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello");
         await host.Chat(LlmSteps.Ranking).GetResponseAsync("hello");
 
-        Assert.Equal(2, host.Handler.Requests.Count);
-        var (first, second) = (host.Handler.Requests[0], host.Handler.Requests[1]);
-        Assert.All(host.Handler.Requests, r =>
+        Assert.Equal(2, host.Requests.Count);
+        var (first, second) = (host.Requests[0], host.Requests[1]);
+        Assert.All(host.Requests, r =>
         {
             Assert.Equal(HttpMethod.Post, r.Method);
             Assert.Equal("https://openrouter.ai/api/v1/chat/completions", r.Uri?.AbsoluteUri);
@@ -64,7 +64,7 @@ public sealed class OpenRouterClientTests
 
         var embedding = await host.Embeddings.GenerateAsync("some text");
 
-        var request = Assert.Single(host.Handler.Requests);
+        var request = Assert.Single(host.Requests);
         Assert.Equal(HttpMethod.Post, request.Method);
         Assert.Equal($"Bearer {key}", request.Authorization);
         Assert.Equal("https://openrouter.ai/api/v1/embeddings", request.Uri?.AbsoluteUri);
@@ -82,7 +82,7 @@ public sealed class OpenRouterClientTests
 
         Assert.Equal(
             ["https://llm.example.test/v1/chat/completions", "https://llm.example.test/v1/embeddings"],
-            host.Handler.Requests.Select(r => r.Uri?.AbsoluteUri));
+            host.Requests.Select(r => r.Uri?.AbsoluteUri));
     }
 
     // ---- AC3, AC4: profile-data marker ----------------------------------------------------------------
@@ -94,7 +94,7 @@ public sealed class OpenRouterClientTests
 
         await host.Chat(LlmSteps.Ranking).GetResponseAsync("hello", new ChatOptions().WithProfileData());
 
-        var request = Assert.Single(host.Handler.Requests);
+        var request = Assert.Single(host.Requests);
         AssertPrivacyPolicy(request);
         Assert.DoesNotContain(LlmProfileData.MarkerKey, request.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("profile_data", request.Body, StringComparison.Ordinal);
@@ -108,7 +108,7 @@ public sealed class OpenRouterClientTests
 
         await host.Embeddings.GenerateAsync("text", new EmbeddingGenerationOptions().WithProfileData());
 
-        var request = Assert.Single(host.Handler.Requests);
+        var request = Assert.Single(host.Requests);
         Assert.Equal($"Bearer {key}", request.Authorization);
         AssertPrivacyPolicy(request);
         Assert.DoesNotContain(LlmProfileData.MarkerKey, request.Body, StringComparison.Ordinal);
@@ -131,7 +131,7 @@ public sealed class OpenRouterClientTests
         await host.Embeddings.GenerateAsync("text", new EmbeddingGenerationOptions());
         await host.Embeddings.GenerateAsync("text");
 
-        var bodies = host.Handler.Requests.Select(Body).ToArray();
+        var bodies = host.Requests.Select(Body).ToArray();
         Assert.All(bodies, body => Assert.False(body.TryGetProperty("provider", out _)));
         Assert.Equal([ExtractModel, ExtractModel, RankModel, ScreenModel, EmbedModel, EmbedModel],
             bodies.Select(body => body.GetProperty("model").GetString()));
@@ -147,7 +147,7 @@ public sealed class OpenRouterClientTests
         {
             foreach (var marked in new[] { false, true })
             {
-                foreach (var kind in new[] { "ModelId", "provider-zdr", "provider-allow", "RawRepresentationFactory" })
+                foreach (var kind in new[] { "ModelId", "provider-zdr", "provider-allow", "RawRepresentationFactory", "reasoning", "Reasoning" })
                 {
                     data.Add(step, marked, kind);
                 }
@@ -186,6 +186,10 @@ public sealed class OpenRouterClientTests
                 options.AdditionalProperties ??= [];
                 options.AdditionalProperties["provider"] = new Dictionary<string, object> { ["data_collection"] = "allow" };
                 break;
+            case "reasoning" or "Reasoning":
+                options.AdditionalProperties ??= [];
+                options.AdditionalProperties[kind] = new Dictionary<string, object> { ["effort"] = "high" };
+                break;
             default:
                 options.RawRepresentationFactory = _ => new OpenAI.Chat.ChatCompletionOptions();
                 break;
@@ -193,8 +197,9 @@ public sealed class OpenRouterClientTests
 
         var error = await Assert.ThrowsAnyAsync<ArgumentException>(() => host.Chat(step).GetResponseAsync("hello", options));
 
-        Assert.Contains(kind.StartsWith("provider", StringComparison.Ordinal) ? "provider" : kind, error.Message, StringComparison.Ordinal);
-        Assert.Empty(host.Handler.Requests);
+        var named = kind.StartsWith("provider", StringComparison.Ordinal) ? "provider" : kind == "Reasoning" ? "reasoning" : kind;
+        Assert.Contains(named, error.Message, StringComparison.Ordinal);
+        Assert.Empty(host.Requests);
     }
 
     public static TheoryData<bool, string> EmbeddingOverrides()
@@ -243,7 +248,7 @@ public sealed class OpenRouterClientTests
         var error = await Assert.ThrowsAnyAsync<ArgumentException>(() => host.Embeddings.GenerateAsync(["text"], options));
 
         Assert.Contains(kind.StartsWith("provider", StringComparison.Ordinal) ? "provider" : kind, error.Message, StringComparison.Ordinal);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
     }
 
     public static TheoryData<string, bool> StepsAndMarks() => new()
@@ -268,7 +273,7 @@ public sealed class OpenRouterClientTests
 
         await host.Chat(step).GetResponseAsync("hello", options);
 
-        var request = Assert.Single(host.Handler.Requests);
+        var request = Assert.Single(host.Requests);
         Assert.Equal(configured, Body(request).GetProperty("model").GetString());
         if (marked)
         {
@@ -290,7 +295,7 @@ public sealed class OpenRouterClientTests
 
         await host.Embeddings.GenerateAsync(["text"], options);
 
-        var request = Assert.Single(host.Handler.Requests);
+        var request = Assert.Single(host.Requests);
         Assert.Equal(EmbedModel, Body(request).GetProperty("model").GetString());
         if (marked)
         {
@@ -331,7 +336,7 @@ public sealed class OpenRouterClientTests
 
         await Assert.ThrowsAnyAsync<Exception>(() => host.Chat(LlmSteps.Extraction).GetResponseAsync("hello", new ChatOptions().WithProfileData()));
 
-        var request = Assert.Single(host.Handler.Requests);
+        var request = Assert.Single(host.Requests);
         Assert.Equal("https://openrouter.ai/api/v1/chat/completions", request.Uri?.AbsoluteUri);
     }
 
@@ -351,7 +356,7 @@ public sealed class OpenRouterClientTests
             }
         });
 
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
     }
 
     // ---- AC5, AC6: usage and cost on the span --------------------------------------------------------
@@ -672,8 +677,13 @@ public sealed class OpenRouterClientTests
     {
         await using var host = await LlmHost.StartAsync();
         using var cancellation = new CancellationTokenSource();
-        host.Handler.Respond = _ =>
+        host.Handler.Respond = request =>
         {
+            if (request.Uri?.AbsolutePath.EndsWith("/models", StringComparison.Ordinal) == true)
+            {
+                return RecordingHttpHandler.Json(HttpStatusCode.OK, """{"data":[]}""");
+            }
+
             cancellation.Cancel();
             throw new TaskCanceledException("The operation was canceled.", null, cancellation.Token);
         };
@@ -714,7 +724,7 @@ public sealed class OpenRouterClientTests
 
         var embeddingError = await Assert.ThrowsAsync<LlmNotConfiguredException>(() => host.Embeddings.GenerateAsync("text"));
         Assert.Contains("Llm:ApiKey", embeddingError.Message, StringComparison.Ordinal);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
     }
 
     [Theory]
@@ -731,7 +741,7 @@ public sealed class OpenRouterClientTests
         var error = await Assert.ThrowsAsync<LlmNotConfiguredException>(() => host.Chat(LlmSteps.Extraction).GetResponseAsync("hello"));
 
         Assert.Contains("Llm:ApiKey", error.Message, StringComparison.Ordinal);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
         var warning = Assert.Single(host.Logs.Entries, e => e.Level == LogLevel.Warning && e.Template == IgnoredKeyTemplate);
         Assert.Contains("Llm__ApiKey", warning.Message, StringComparison.Ordinal);
         host.AssertNoLogContains(configured);
@@ -765,7 +775,7 @@ public sealed class OpenRouterClientTests
 
         Assert.Equal(
             ["test/market-classify", "test/market-filters", "test/market-rerank", "test/market-answer"],
-            host.Handler.Requests.Select(r => Body(r).GetProperty("model").GetString()));
+            host.Requests.Select(r => Body(r).GetProperty("model").GetString()));
     }
 
     [Theory]
@@ -777,7 +787,7 @@ public sealed class OpenRouterClientTests
         var error = await Assert.ThrowsAsync<LlmNotConfiguredException>(() => host.Chat(step).GetResponseAsync("hello"));
 
         Assert.Equal($"Llm:Steps:{section}:Model", error.Setting);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
     }
 
     [Theory]
@@ -793,7 +803,7 @@ public sealed class OpenRouterClientTests
             : await Assert.ThrowsAsync<LlmNotConfiguredException>(() => host.Embeddings.GenerateAsync("text"));
 
         Assert.Contains(setting, error.Message, StringComparison.Ordinal);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
     }
 
     [Fact]
@@ -835,7 +845,7 @@ public sealed class OpenRouterClientTests
         var error = await Assert.ThrowsAsync<LlmNotConfiguredException>(() => host.Chat(LlmSteps.Extraction).GetResponseAsync("hello"));
 
         Assert.Contains("Llm:BaseUrl", error.Message, StringComparison.Ordinal);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
         var warning = Assert.Single(host.Logs.Entries, e => e.Level == LogLevel.Warning);
         Assert.Contains("Llm:BaseUrl", warning.Message, StringComparison.Ordinal);
         Assert.Contains(reason, warning.Message, StringComparison.Ordinal);
@@ -856,7 +866,7 @@ public sealed class OpenRouterClientTests
             await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello");
             await host.StopAsync();
 
-            var request = Assert.Single(host.Handler.Requests);
+            var request = Assert.Single(host.Requests);
             Assert.Equal($"Bearer {key}", request.Authorization);
             Assert.DoesNotContain(host.Logs.Entries, e => e.Template == IgnoredKeyTemplate);
             host.AssertNoLogContains(key);
@@ -884,7 +894,7 @@ public sealed class OpenRouterClientTests
         await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello");
         await host.StopAsync();
 
-        var request = Assert.Single(host.Handler.Requests);
+        var request = Assert.Single(host.Requests);
         Assert.Equal($"Bearer {environmentKey}", request.Authorization);
         var warning = Assert.Single(host.Logs.Entries, e => e.Level == LogLevel.Warning && e.Template == IgnoredKeyTemplate);
         Assert.Contains("Llm__ApiKey", warning.Message, StringComparison.Ordinal);
@@ -1001,7 +1011,7 @@ public sealed class OpenRouterClientTests
         Assert.Contains(step, error.Message, StringComparison.Ordinal);
         Assert.Contains($"Llm:Limits:{section}:MaxInputTokens", error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(sentinel, error.ToString(), StringComparison.Ordinal);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
         host.AssertNowhere(sentinel);
     }
 
@@ -1015,7 +1025,7 @@ public sealed class OpenRouterClientTests
 
         await host.Chat(step).GetResponseAsync([new ChatMessage(ChatRole.User, text)]);
 
-        var request = Assert.Single(host.Handler.Requests);
+        var request = Assert.Single(host.Requests);
         Assert.True(System.Text.Encoding.UTF8.GetByteCount(request.Body) <= 400);
     }
 
@@ -1047,7 +1057,7 @@ public sealed class OpenRouterClientTests
             Assert.DoesNotContain(value, error.Message, StringComparison.Ordinal);
         }
 
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
     }
 
     // ---- M1-T11 AC3: max_tokens on every chat call ---------------------------------------------------
@@ -1074,7 +1084,7 @@ public sealed class OpenRouterClientTests
 
         await host.Chat(step).GetResponseAsync("hello", new ChatOptions { MaxOutputTokens = requested });
 
-        var body = Body(Assert.Single(host.Handler.Requests));
+        var body = Body(Assert.Single(host.Requests));
         Assert.Equal(expected, body.GetProperty("max_tokens").GetInt32());
         Assert.False(body.TryGetProperty("max_completion_tokens", out _));
     }
@@ -1090,7 +1100,7 @@ public sealed class OpenRouterClientTests
 
         var result = await host.Embeddings.GenerateAsync(inputs);
 
-        var requests = host.Handler.Requests;
+        var requests = host.Requests;
         Assert.Equal(3, requests.Count);
         Assert.All(requests, r => Assert.Equal("https://openrouter.ai/api/v1/embeddings", r.Uri?.AbsoluteUri));
         Assert.Equal([4, 4, 2], requests.Select(r => Body(r).GetProperty("input").GetArrayLength()));
@@ -1130,7 +1140,7 @@ public sealed class OpenRouterClientTests
         Assert.Equal("embeddings", error.Step);
         Assert.Equal("Llm:Limits:Embeddings:MaxInputTokens", error.Setting);
         Assert.DoesNotContain(sentinel, error.ToString(), StringComparison.Ordinal);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
     }
 
     [Fact]
@@ -1140,9 +1150,9 @@ public sealed class OpenRouterClientTests
 
         await host.Embeddings.GenerateAsync(["ąąąąą"]);
 
-        Assert.Single(host.Handler.Requests);
+        Assert.Single(host.Requests);
         await Assert.ThrowsAsync<LlmInputTooLargeException>(() => host.Embeddings.GenerateAsync(["ąąąąąa"]));
-        Assert.Single(host.Handler.Requests);
+        Assert.Single(host.Requests);
     }
 
     /// <summary>Answers an embeddings request with one vector per input, [n] for an input ending in n, and a cost of 0.001 per input.</summary>
@@ -1170,7 +1180,7 @@ public sealed class OpenRouterClientTests
 
         await host.Chat(LlmSteps.Screening).GetResponseAsync("hello", new ChatOptions().WithProfileData());
 
-        var request = Assert.Single(host.Handler.Requests);
+        var request = Assert.Single(host.Requests);
         Assert.Equal(ScreenModel, Body(request).GetProperty("model").GetString());
         AssertPrivacyPolicy(request);
         Assert.DoesNotContain(LlmProfileData.MarkerKey, request.Body, StringComparison.Ordinal);
@@ -1191,7 +1201,7 @@ public sealed class OpenRouterClientTests
 
         await host.Chat(LlmSteps.Screening).GetResponseAsync("hello", new ChatOptions().WithProfileData());
 
-        var body = Body(Assert.Single(host.Handler.Requests));
+        var body = Body(Assert.Single(host.Requests));
         Assert.Equal(expected, body.GetProperty("max_tokens").GetInt32());
         Assert.False(body.TryGetProperty("max_completion_tokens", out _));
     }
@@ -1211,7 +1221,7 @@ public sealed class OpenRouterClientTests
         Assert.Equal("Llm:Limits:Screening:MaxInputTokens", error.Setting);
         Assert.Contains("Llm:Limits:Screening:MaxInputTokens", error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(sentinel, error.ToString(), StringComparison.Ordinal);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
         host.AssertNowhere(sentinel);
     }
 
@@ -1234,7 +1244,7 @@ public sealed class OpenRouterClientTests
             Assert.DoesNotContain(value, error.Message, StringComparison.Ordinal);
         }
 
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
     }
 
     // ---- #179: the tailoring step -------------------------------------------------------------------
@@ -1246,7 +1256,7 @@ public sealed class OpenRouterClientTests
 
         await host.Chat(LlmSteps.Tailoring).GetResponseAsync("Synthetic CV: built a demo inventory app", new ChatOptions().WithProfileData());
 
-        var request = Assert.Single(host.Handler.Requests);
+        var request = Assert.Single(host.Requests);
         Assert.Equal(HttpMethod.Post, request.Method);
         Assert.Equal("https://llm.example.test/v1/chat/completions", request.Uri?.AbsoluteUri);
         Assert.Equal(TailorModel, Body(request).GetProperty("model").GetString());
@@ -1266,7 +1276,7 @@ public sealed class OpenRouterClientTests
 
         await host.Chat(LlmSteps.Tailoring).GetResponseAsync("Synthetic CV", new ChatOptions { MaxOutputTokens = requested }.WithProfileData());
 
-        var body = Body(Assert.Single(host.Handler.Requests));
+        var body = Body(Assert.Single(host.Requests));
         Assert.Equal(expected, body.GetProperty("max_tokens").GetInt32());
         Assert.False(body.TryGetProperty("max_completion_tokens", out _));
     }
@@ -1283,7 +1293,7 @@ public sealed class OpenRouterClientTests
         Assert.Equal(LlmSteps.Tailoring, error.Step);
         Assert.Equal("Llm:Limits:Tailoring:MaxInputTokens", error.Setting);
         Assert.DoesNotContain(cv, error.ToString(), StringComparison.Ordinal);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
         host.AssertNowhere(cv);
     }
 
@@ -1309,7 +1319,7 @@ public sealed class OpenRouterClientTests
             Assert.DoesNotContain(value, error.Message, StringComparison.Ordinal);
         }
 
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
     }
 
     [Theory]
@@ -1327,7 +1337,7 @@ public sealed class OpenRouterClientTests
         Assert.Contains(LlmSteps.Tailoring, error.Message, StringComparison.Ordinal);
         Assert.Contains(LlmProfileData.MarkerKey, error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(cv, error.ToString(), StringComparison.Ordinal);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
         host.AssertNowhere(cv);
     }
 
@@ -1343,7 +1353,7 @@ public sealed class OpenRouterClientTests
         Assert.Equal("Llm:Steps:Tailoring:Model", error.Setting);
         Assert.Contains("Llm:Steps:Tailoring:Model", error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(cv, error.ToString(), StringComparison.Ordinal);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
         host.AssertNowhere(cv);
     }
 
@@ -1359,7 +1369,7 @@ public sealed class OpenRouterClientTests
         Assert.Equal("Llm:ApiKey", error.Setting);
         Assert.Contains("Llm:ApiKey", error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(cv, error.ToString(), StringComparison.Ordinal);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
         host.AssertNowhere(cv);
     }
 
@@ -1411,7 +1421,7 @@ public sealed class OpenRouterClientTests
 
         await host.Chat(LlmSteps.ApplicationHelper).GetResponseAsync("Synthetic material chunk", new ChatOptions().WithProfileData());
 
-        var request = Assert.Single(host.Handler.Requests);
+        var request = Assert.Single(host.Requests);
         Assert.Equal("test/helper", Body(request).GetProperty("model").GetString());
         Assert.Equal(4096, Body(request).GetProperty("max_tokens").GetInt32());
         AssertPrivacyPolicy(request);
@@ -1431,7 +1441,7 @@ public sealed class OpenRouterClientTests
 
         Assert.Contains(LlmSteps.ApplicationHelper, error.Message, StringComparison.Ordinal);
         Assert.Contains(LlmProfileData.MarkerKey, error.Message, StringComparison.Ordinal);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
         host.AssertNowhere(material);
     }
 
@@ -1446,7 +1456,7 @@ public sealed class OpenRouterClientTests
 
         Assert.Equal("Llm:Steps:ApplicationHelper:Model", error.Setting);
         Assert.Contains("Llm:Steps:ApplicationHelper:Model", error.Message, StringComparison.Ordinal);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
         host.AssertNowhere(material);
     }
 
@@ -1471,7 +1481,7 @@ public sealed class OpenRouterClientTests
         var result = await SourceFilterParserOf(host).ParseAsync(SourceFilterText, OfferSource.BoardKind, AppLanguage.Pl, CancellationToken.None);
 
         Assert.True(result.Succeeded);
-        var request = Assert.Single(host.Handler.Requests);
+        var request = Assert.Single(host.Requests);
         var body = Body(request);
         Assert.Equal(SourceFilterModel, body.GetProperty("model").GetString());
         AssertPrivacyPolicy(request);
@@ -1487,7 +1497,7 @@ public sealed class OpenRouterClientTests
 
         await host.Chat(LlmSteps.SourceFilter).GetResponseAsync("hello", new ChatOptions().WithProfileData());
 
-        Assert.Equal(1024, Body(Assert.Single(host.Handler.Requests)).GetProperty("max_tokens").GetInt32());
+        Assert.Equal(1024, Body(Assert.Single(host.Requests)).GetProperty("max_tokens").GetInt32());
     }
 
     [Theory]
@@ -1501,7 +1511,7 @@ public sealed class OpenRouterClientTests
             host.Chat(LlmSteps.SourceFilter).GetResponseAsync("hello", withOptions ? new ChatOptions() : null));
 
         Assert.Contains(LlmSteps.SourceFilter, error.Message, StringComparison.Ordinal);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
     }
 
     [Fact]
@@ -1517,7 +1527,7 @@ public sealed class OpenRouterClientTests
         Assert.Contains("Llm:Steps:SourceFilter:Model", error.Message, StringComparison.Ordinal);
         Assert.Equal(SourceFilterFailures.NotConfigured, result.FailureReason);
         Assert.Null(result.Criteria);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
     }
 
     [Fact]
@@ -1535,7 +1545,7 @@ public sealed class OpenRouterClientTests
 
         Assert.Equal("Llm:Limits:SourceFilter:MaxInputTokens", error.Setting);
         Assert.Equal(SourceFilterFailures.InputTooLarge, result.FailureReason);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
     }
 
     [Fact]
@@ -1547,7 +1557,7 @@ public sealed class OpenRouterClientTests
         var result = await SourceFilterParserOf(host).ParseAsync(SourceFilterText, OfferSource.BoardKind, AppLanguage.Pl, CancellationToken.None);
 
         Assert.Equal(SourceFilterFailures.RequestFailed, result.FailureReason);
-        Assert.Single(host.Handler.Requests);
+        Assert.Single(host.Requests);
     }
 
     // ---- #264 AC15: the board-setup step ------------------------------------------------------------------
@@ -1573,7 +1583,7 @@ public sealed class OpenRouterClientTests
         var result = await BoardSetupAnalyzerOf(host).AnalyzeAsync(BoardAddress, BoardCriteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         Assert.Equal(BoardSetupRefusals.NoListingFound, result.RefusalCode);
-        var request = Assert.Single(host.Handler.Requests);
+        var request = Assert.Single(host.Requests);
         var body = Body(request);
         Assert.Equal(BoardSetupModel, body.GetProperty("model").GetString());
         AssertPrivacyPolicy(request);
@@ -1589,7 +1599,7 @@ public sealed class OpenRouterClientTests
 
         await host.Chat(LlmSteps.BoardSetup).GetResponseAsync("hello", new ChatOptions().WithProfileData());
 
-        Assert.Equal(LlmLimits.BoardSetup.MaxOutputTokens, Body(Assert.Single(host.Handler.Requests)).GetProperty("max_tokens").GetInt32());
+        Assert.Equal(LlmLimits.BoardSetup.MaxOutputTokens, Body(Assert.Single(host.Requests)).GetProperty("max_tokens").GetInt32());
     }
 
     [Theory]
@@ -1603,7 +1613,7 @@ public sealed class OpenRouterClientTests
             host.Chat(LlmSteps.BoardSetup).GetResponseAsync("hello", withOptions ? new ChatOptions() : null));
 
         Assert.Contains(LlmSteps.BoardSetup, error.Message, StringComparison.Ordinal);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
     }
 
     [Fact]
@@ -1618,7 +1628,7 @@ public sealed class OpenRouterClientTests
         Assert.Equal("Llm:Steps:BoardSetup:Model", error.Setting);
         Assert.Equal(BoardSetupRefusals.SetupFailed, result.RefusalCode);
         Assert.Null(result.Plan);
-        Assert.Empty(host.Handler.Requests);
+        Assert.Empty(host.Requests);
     }
 
     private sealed class OnePageFetcher : IPublicSourceFetcher
@@ -1636,6 +1646,177 @@ public sealed class OpenRouterClientTests
     {
         public Task<PromptResolution> GetAsync(string name, CancellationToken cancellationToken) =>
             Task.FromResult(PromptResolution.Embedded(name, EmbeddedPrompts.Text(name)));
+    }
+
+    // ---- #422: reasoning off per step, only for models the models list marks as supporting it ---------
+
+    private const string ModelsUrl = "https://openrouter.ai/api/v1/models";
+
+    private static string ModelsList(params (string Id, string[] Parameters)[] models) =>
+        JsonSerializer.Serialize(new { data = models.Select(m => new { id = m.Id, name = m.Id, supported_parameters = m.Parameters }) });
+
+    private static Func<RecordedLlmRequest, HttpResponseMessage> AnswerModelsWith(Func<HttpResponseMessage> models) =>
+        request => request.Uri?.AbsolutePath.EndsWith("/models", StringComparison.Ordinal) == true
+            ? models()
+            : RecordingHttpHandler.DefaultResponse(request);
+
+    private static List<RecordedLlmRequest> ModelsRequests(LlmHost host) =>
+        host.Handler.Requests.Where(r => r.Uri?.AbsoluteUri == ModelsUrl).ToList();
+
+    private static List<RecordedLlmRequest> ChatRequests(LlmHost host) =>
+        host.Handler.Requests.Where(r => r.Uri?.AbsolutePath.EndsWith("/chat/completions", StringComparison.Ordinal) == true).ToList();
+
+    [Fact]
+    public async Task AnExtractionCallSendsReasoningOffWhenTheModelsListMarksTheModelAsSupportingIt()
+    {
+        await using var host = await LlmHost.StartAsync();
+        host.Handler.Respond = AnswerModelsWith(() => RecordingHttpHandler.Json(
+            HttpStatusCode.OK, ModelsList((ExtractModel, ["max_tokens", "reasoning"]), (RankModel, ["reasoning"]))));
+
+        await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello", new ChatOptions().WithProfileData());
+
+        var models = Assert.Single(ModelsRequests(host));
+        Assert.Equal(HttpMethod.Get, models.Method);
+        Assert.Null(models.Authorization);
+        var body = Body(Assert.Single(ChatRequests(host)));
+        Assert.Equal("""{"effort":"none"}""", body.GetProperty("reasoning").GetRawText());
+        Assert.Equal(ExtractModel, body.GetProperty("model").GetString());
+        Assert.True(body.GetProperty("usage").GetProperty("include").GetBoolean());
+        Assert.Equal(4096, body.GetProperty("max_tokens").GetInt32());
+        Assert.True(body.GetProperty("provider").GetProperty("zdr").GetBoolean());
+    }
+
+    [Fact]
+    public async Task TwoExtractionCallsReadTheModelsListOnceAndBothSendReasoningOff()
+    {
+        await using var host = await LlmHost.StartAsync();
+        host.Handler.Respond = AnswerModelsWith(() => RecordingHttpHandler.Json(HttpStatusCode.OK, ModelsList((ExtractModel, ["reasoning"]))));
+
+        await host.Chat(LlmSteps.Extraction).GetResponseAsync("first");
+        await host.Chat(LlmSteps.Extraction).GetResponseAsync("second");
+
+        Assert.Single(ModelsRequests(host));
+        var chats = ChatRequests(host);
+        Assert.Equal(2, chats.Count);
+        Assert.All(chats, chat => Assert.Equal("none", Body(chat).GetProperty("reasoning").GetProperty("effort").GetString()));
+    }
+
+    [Fact]
+    public async Task AStepWithoutTheReasoningSettingSendsNoReasoningFieldAndReadsNoModelsList()
+    {
+        await using var host = await LlmHost.StartAsync();
+        host.Handler.Respond = AnswerModelsWith(() => RecordingHttpHandler.Json(HttpStatusCode.OK, ModelsList((RankModel, ["reasoning"]))));
+
+        await host.Chat(LlmSteps.Ranking).GetResponseAsync("hello");
+
+        var request = Assert.Single(host.Handler.Requests);
+        var body = Body(request);
+        Assert.False(body.TryGetProperty("reasoning", out _));
+        Assert.Equal(
+            ["max_tokens", "messages", "model", "usage"],
+            body.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+    }
+
+    public static TheoryData<string> UnconfirmedLookups() => new()
+    {
+        "model-missing", "no-reasoning-parameter", "http-500", "not-json", "wrong-shape", "transport-exception", "timeout",
+    };
+
+    [Theory]
+    [MemberData(nameof(UnconfirmedLookups))]
+    public async Task AnExtractionCallSendsNoReasoningFieldWhenSupportIsNotConfirmed(string lookup)
+    {
+        await using var host = await LlmHost.StartAsync(modelsTimeout: TimeSpan.FromMilliseconds(300));
+        host.Handler.Respond = AnswerModelsWith(lookup switch
+        {
+            "model-missing" => () => RecordingHttpHandler.Json(HttpStatusCode.OK, ModelsList((RankModel, ["reasoning"]))),
+            "no-reasoning-parameter" => () => RecordingHttpHandler.Json(HttpStatusCode.OK, ModelsList((ExtractModel, ["max_tokens", "include_reasoning"]))),
+            "http-500" => () => RecordingHttpHandler.Json(HttpStatusCode.InternalServerError, "{}"),
+            "not-json" => () => RecordingHttpHandler.Json(HttpStatusCode.OK, "<html>not json</html>"),
+            "wrong-shape" => () => RecordingHttpHandler.Json(HttpStatusCode.OK, """{"data":"nope"}"""),
+            "transport-exception" => () => throw new HttpRequestException("connection refused"),
+            _ => () => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new HangingStream()) },
+        });
+
+        var response = await host.Chat(LlmSteps.Extraction).GetResponseAsync("hello");
+
+        Assert.Equal("fake completion", response.Text);
+        Assert.Single(ModelsRequests(host));
+        Assert.False(Body(Assert.Single(ChatRequests(host))).TryGetProperty("reasoning", out _));
+    }
+
+    [Theory]
+    [InlineData("no")]
+    [InlineData("")]
+    [InlineData("  ")]
+    public async Task AReasoningValueOtherThanOffFailsTheCallBeforeSending(string value)
+    {
+        await using var host = await LlmHost.StartAsync(new() { ["Llm:Steps:Extraction:Reasoning"] = value });
+
+        var error = await Assert.ThrowsAsync<LlmNotConfiguredException>(() => host.Chat(LlmSteps.Extraction).GetResponseAsync("hello"));
+
+        Assert.Equal("Llm:Steps:Extraction:Reasoning", error.Setting);
+        Assert.Equal("LLM access is not configured: Llm:Steps:Extraction:Reasoning must be off or absent.", error.Message);
+
+        Assert.Empty(host.Handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheModelsLookupIsLoggedWithoutItsBody(bool succeeds)
+    {
+        var sentinel = Sentinel("models");
+        await using var host = await LlmHost.StartAsync();
+        host.Handler.Respond = AnswerModelsWith(() => succeeds
+            ? RecordingHttpHandler.Json(HttpStatusCode.OK, ModelsList((ExtractModel, ["reasoning"]), (sentinel, ["reasoning"])))
+            : RecordingHttpHandler.Json(HttpStatusCode.InternalServerError, "{\"error\":\"" + sentinel + "\"}"));
+
+        await host.Chat(LlmSteps.Extraction).GetResponseAsync("prompt " + sentinel);
+        await host.StopAsync();
+
+        var status = succeeds ? "200" : "500";
+        Assert.Contains(host.Logs.Entries, e => e.Message.StartsWith($"OpenRouter GET /api/v1/models answered {status} after", StringComparison.Ordinal));
+        host.AssertNowhere(sentinel);
+    }
+
+    [Fact]
+    public void TheShippedSettingsSwitchReasoningOffForTheFourShortStepsOnly()
+    {
+        var root = AppContext.BaseDirectory;
+        while (!File.Exists(Path.Combine(root, "JobRadar.slnx")))
+        {
+            root = Path.GetDirectoryName(root) ?? throw new InvalidOperationException("JobRadar.slnx not found");
+        }
+
+        foreach (var host in new[] { "JobRadar.Worker", "JobRadar.Api" })
+        {
+            var configuration = new ConfigurationBuilder()
+                .AddJsonFile(Path.Combine(root, "src", host, "appsettings.json"), optional: false)
+                .Build();
+            var options = LlmOptions.FromConfiguration(configuration);
+
+            string[] off = [LlmSteps.Extraction, LlmSteps.Screening, LlmSteps.MarketClassify, LlmSteps.MarketFilters];
+            foreach (var step in off)
+            {
+                Assert.True(options.StepReasoningOff(step), $"{host} {step}");
+            }
+
+            foreach (var step in new[]
+            {
+                LlmSteps.Ranking, LlmSteps.Tailoring, LlmSteps.MarketRerank, LlmSteps.MarketAnswer, LlmSteps.ApplicationHelper,
+                LlmSteps.GroundingJudge, LlmSteps.SourceFilter, LlmSteps.BoardSetup, LlmSteps.CriteriaJudge,
+            })
+            {
+                Assert.False(options.StepReasoningOff(step), $"{host} {step}");
+                Assert.Null(configuration[LlmOptions.StepReasoningSetting(step)]);
+            }
+
+            Assert.Null(configuration["Llm:Steps:MarketClassify:Model"]);
+            Assert.Null(configuration["Llm:Steps:MarketFilters:Model"]);
+            Assert.Null(configuration.GetSection("Llm:Limits").Value);
+            Assert.Empty(configuration.GetSection("Llm:Limits").GetChildren());
+        }
     }
 
     // ---- helpers ------------------------------------------------------------------------------------
@@ -1664,7 +1845,7 @@ public sealed class OpenRouterClientTests
         Assert.True(
             string.IsNullOrEmpty(span.Activity.StatusDescription) || span.Activity.StatusDescription == error.GetType().Name,
             $"unexpected status description {span.Activity.StatusDescription}");
-        Assert.Single(host.Handler.Requests);
+        Assert.Single(host.Requests);
         host.AssertNowhere(sentinel);
     }
 
@@ -1694,6 +1875,10 @@ public sealed class OpenRouterClientTests
 
         public RecordingHttpHandler Handler { get; }
 
+        /// <summary>The chat and embedding requests, without the models-list lookup of a step with reasoning off.</summary>
+        public List<RecordedLlmRequest> Requests =>
+            Handler.Requests.Where(r => r.Uri?.AbsolutePath.EndsWith("/models", StringComparison.Ordinal) != true).ToList();
+
         public CollectingLoggerProvider Logs { get; }
 
         public IServiceProvider Services => _host.Services;
@@ -1710,7 +1895,8 @@ public sealed class OpenRouterClientTests
             Dictionary<string, string?>? overrides = null,
             string? key = AnyKey,
             bool fakeHandler = true,
-            string[]? args = null)
+            string[]? args = null,
+            TimeSpan? modelsTimeout = null)
         {
             var settings = new Dictionary<string, string?>
             {
@@ -1752,6 +1938,15 @@ public sealed class OpenRouterClientTests
             if (fakeHandler)
             {
                 builder.Services.AddHttpClient("OpenRouter").ConfigurePrimaryHttpMessageHandler(() => handler);
+            }
+
+            if (modelsTimeout is { } timeout)
+            {
+                builder.Services.AddSingleton(provider => new OpenRouterModelCatalog(
+                    provider.GetRequiredService<LlmOptions>(),
+                    provider.GetRequiredService<IHttpClientFactory>(),
+                    TimeProvider.System,
+                    timeout));
             }
 
             builder.Logging.ClearProviders().AddProvider(logs).SetMinimumLevel(LogLevel.Trace)
@@ -1845,6 +2040,41 @@ public sealed class OpenRouterClientTests
             await StopAsync();
             _host.Dispose();
         }
+    }
+
+    /// <summary>A response body that never arrives: every read waits until it is cancelled.</summary>
+    private sealed class HangingStream : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private sealed class NoOpIngestionJob : IIngestionJob
