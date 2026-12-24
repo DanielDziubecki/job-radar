@@ -928,6 +928,65 @@ public sealed class BoardSetupAnalyzerTests
         Assert.All(reason, r => Assert.Contains(r, result, StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("this is not xml")]
+    [InlineData("<feed xmlns='http://www.w3.org/2005/Atom'><entry><id>urn:1</id>")]
+    public async Task AFeedPlanWhoseFirstListingPageStaysUnreadableGoesBackWithTheFeedUnreadableSentenceAsACorrection(string body)
+    {
+        var fetcher = new FakeFetcher().Page(Address, body);
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(FeedPlan));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        AssertRefused(result, BoardSetupRefusals.PlanMatchedNothing);
+        Assert.Equal(1 + BoardSetupAnalyzer.MaxCorrections, client.Calls.Count);
+        var second = UserText(client.Calls[1]);
+        Assert.Contains("previous_plan: {", second, StringComparison.Ordinal);
+        Assert.Contains(new BoardPlanDiagnostic(BoardPlanDiagnostics.FeedUnreadable).Sentence(), second, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AFeedPlanWhoseFirstListingPageHasAnUndeclaredPrefixIsAcceptedWithoutACorrection()
+    {
+        var feed = $"""
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry><id>urn:offer:1</id><title>Engineer</title><link href="https://{Host}/job/1"/></entry>
+              <entry><id>urn:offer:2</id><title>Tester</title><link href="https://{Host}/job/2"/><x:salary>made-up</x:salary></entry>
+            </feed>
+            """;
+        var fetcher = new FakeFetcher().Page(Address, feed);
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(FeedPlan));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        Assert.Null(result.RefusalCode);
+        Assert.Equal(ReadMethod.Feed, result.Plan!.Method);
+        Assert.Single(client.Calls);
+    }
+
+    [Fact]
+    public async Task APlanThatMatchesNothingEveryTimeEndsWithPlanMatchedNothingThroughThePlanCheckOverloadWithoutCallingTheCheck()
+    {
+        var fetcher = new FakeFetcher().Page(Address, JobListing);
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(AddressPlan("li.offer")));
+        var checks = 0;
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(
+            Address,
+            Criteria,
+            BoardSetupBudget.Create(new LlmOptions()),
+            (_, _) =>
+            {
+                checks++;
+                return Task.FromResult<BoardPlanDiagnostic?>(null);
+            },
+            CancellationToken.None);
+
+        AssertRefused(result, BoardSetupRefusals.PlanMatchedNothing);
+        Assert.Equal(1 + BoardSetupAnalyzer.MaxCorrections, client.Calls.Count);
+        Assert.Equal(0, checks);
+    }
+
     [Fact]
     public async Task TheCorrectionReasonOutsideTheFencesCarriesNoListingText()
     {

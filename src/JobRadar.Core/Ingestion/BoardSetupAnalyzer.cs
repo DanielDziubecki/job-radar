@@ -57,6 +57,12 @@ public static class BoardSetupRefusals
     /// </summary>
     public const string PlanMatchedNothing = "plan_matched_nothing";
 
+    /// <summary>
+    /// The last plan the model gave read items, but the setup's plan check found none of its checked samples looks like a
+    /// job offer (<see cref="BoardPlanDiagnostics.NotJobOffers"/>), within <see cref="BoardSetupAnalyzer.MaxCorrections"/>.
+    /// </summary>
+    public const string NotJobOffers = BoardPlanDiagnostics.NotJobOffers;
+
     /// <summary>The setup's <see cref="BoardSetupBudget"/> refused the next model call.</summary>
     public const string CostLimit = BoardSetupBudget.CostLimitCode;
 
@@ -269,14 +275,25 @@ public sealed partial class BoardSetupAnalyzer
     /// asking <paramref name="budget"/> before each model call: at its cap the setup stops with
     /// <see cref="BoardSetupRefusals.CostLimit"/> and no plan.
     /// </summary>
-    public async Task<BoardSetupResult> AnalyzeAsync(Uri address, SourceCriteria criteria, BoardSetupBudget budget, CancellationToken cancellationToken)
+    public Task<BoardSetupResult> AnalyzeAsync(Uri address, SourceCriteria criteria, BoardSetupBudget budget, CancellationToken cancellationToken) =>
+        AnalyzeAsync(address, criteria, budget, planCheck: null, cancellationToken);
+
+    /// <summary>
+    /// As <see cref="AnalyzeAsync(Uri, SourceCriteria, BoardSetupBudget, CancellationToken)"/>, and each plan whose dry read
+    /// found offers is passed to <paramref name="planCheck"/>: null accepts it, a diagnostic sends the plan back to the model
+    /// with that fixed reason under the same <see cref="MaxCorrections"/>. When the corrections run out after a
+    /// <see cref="BoardPlanDiagnostics.NotJobOffers"/> result, the setup ends with <see cref="BoardSetupRefusals.NotJobOffers"/>.
+    /// </summary>
+    public async Task<BoardSetupResult> AnalyzeAsync(
+        Uri address, SourceCriteria criteria, BoardSetupBudget budget, Func<ReadPlan, CancellationToken, Task<BoardPlanDiagnostic?>>? planCheck,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(address);
         ArgumentNullException.ThrowIfNull(criteria);
         ArgumentNullException.ThrowIfNull(budget);
         using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
         var run = new Run(budget);
-        var result = await RunAsync(address, criteria, run, activity, cancellationToken).ConfigureAwait(false);
+        var result = await RunAsync(address, criteria, run, planCheck, activity, cancellationToken).ConfigureAwait(false);
         activity?.SetTag(OutcomeTag, result.RefusalCode ?? "success");
         if (result.Plan is { } plan)
         {
@@ -302,7 +319,9 @@ public sealed partial class BoardSetupAnalyzer
         return result;
     }
 
-    private async Task<BoardSetupResult> RunAsync(Uri address, SourceCriteria criteria, Run run, Activity? activity, CancellationToken cancellationToken)
+    private async Task<BoardSetupResult> RunAsync(
+        Uri address, SourceCriteria criteria, Run run, Func<ReadPlan, CancellationToken, Task<BoardPlanDiagnostic?>>? planCheck, Activity? activity,
+        CancellationToken cancellationToken)
     {
         if (!address.IsAbsoluteUri || (address.Scheme != Uri.UriSchemeHttp && address.Scheme != Uri.UriSchemeHttps))
         {
@@ -429,12 +448,20 @@ public sealed partial class BoardSetupAnalyzer
                     run.LastDryRead = reason?.Code ?? "offers";
                     if (offers > 0)
                     {
-                        return new BoardSetupResult(plan, Warnings(plan, offer?.Uri, robots), null);
+                        reason = planCheck is null ? null : await planCheck(plan, cancellationToken).ConfigureAwait(false);
+                        if (reason is null)
+                        {
+                            return new BoardSetupResult(plan, Warnings(plan, offer?.Uri, robots), null);
+                        }
+
+                        run.LastDryRead = reason.Code;
                     }
 
                     if (run.Corrections >= MaxCorrections)
                     {
-                        return BoardSetupResult.Refuse(BoardSetupRefusals.PlanMatchedNothing);
+                        return BoardSetupResult.Refuse(reason!.Code == BoardPlanDiagnostics.NotJobOffers
+                            ? BoardSetupRefusals.NotJobOffers
+                            : BoardSetupRefusals.PlanMatchedNothing);
                     }
 
                     run.Corrections++;
@@ -567,7 +594,10 @@ public sealed partial class BoardSetupAnalyzer
         if (correction is not null)
         {
             builder.Append("previous_plan: ").Append(correction.Plan.ToJson()).Append('\n');
-            builder.Append("previous_plan_result: its first listing page gave no offers: ").Append(correction.Reason.Sentence()).Append('\n');
+            builder.Append(correction.Reason.Code == BoardPlanDiagnostics.NotJobOffers
+                    ? "previous_plan_result: its test read found items, but not job offers: "
+                    : "previous_plan_result: its first listing page gave no offers: ")
+                .Append(correction.Reason.Sentence()).Append('\n');
         }
 
         if (correctionCode is not null)
@@ -832,7 +862,7 @@ public sealed partial class BoardSetupAnalyzer
         public static Answer Reject(string code) => new(null, null, null, null, code);
     }
 
-    /// <summary>The previous plan and why its first listing page gave no offers.</summary>
+    /// <summary>The previous plan and why it was sent back: its first listing page gave no offers, or its test read found no job offers.</summary>
     internal sealed record Correction(ReadPlan Plan, BoardPlanDiagnostic Reason);
 
     private sealed class Run(BoardSetupBudget budget)
