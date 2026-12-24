@@ -25,6 +25,12 @@ public sealed record BoardSetupOutcome(string? RefusalCode, IReadOnlyList<BoardS
     /// <summary>The internal cause of a refusal (<see cref="BoardSetupRefusalDetails"/>), for the log and span only.</summary>
     public string? RefusalDetail { get; init; }
 
+    /// <summary>The pages the setup's analyzer opened (<see cref="BoardSetupResult.PagesOpened"/>); the test read's own are not added.</summary>
+    public int PagesOpened { get; init; }
+
+    /// <summary>The plans the setup tried on the board's listing (<see cref="BoardSetupResult.PlansTried"/>).</summary>
+    public int PlansTried { get; init; }
+
     /// <summary>A refusal with <paramref name="code"/>.</summary>
     public static BoardSetupOutcome Refuse(string code) => new(code, [], null);
 
@@ -135,23 +141,18 @@ public sealed partial class BoardSetupService(
         }
 
         var setup = await analyzer.AnalyzeAsync(address, criteria, budget, CheckAsync, cancellationToken).ConfigureAwait(false);
-        if (setup.Plan is null)
-        {
-            return BoardSetupOutcome.Refuse(
-                setup.RefusalCode ?? BoardSetupRefusals.SetupFailed, setup.RefusalDetail ?? BoardSetupRefusalDetails.Unexpected);
-        }
-
-        if (read is null)
-        {
-            return BoardSetupOutcome.Refuse(BoardSetupPageCodes.TestReadFailed, readFailure);
-        }
-
-        return read.Status switch
-        {
-            BoardTestReadStatus.NoOffers => BoardSetupOutcome.Refuse(BoardSetupRefusals.NoOffers, BoardSetupRefusalDetails.NoOffers),
-            BoardTestReadStatus.CostLimit => BoardSetupOutcome.Refuse(BoardSetupBudget.CostLimitCode, BoardSetupRefusalDetails.CostLimit),
-            _ => new BoardSetupOutcome(null, setup.Warnings, read),
-        };
+        var outcome = setup.Plan is null
+            ? BoardSetupOutcome.Refuse(
+                setup.RefusalCode ?? BoardSetupRefusals.SetupFailed, setup.RefusalDetail ?? BoardSetupRefusalDetails.Unexpected)
+            : read is null
+                ? BoardSetupOutcome.Refuse(BoardSetupPageCodes.TestReadFailed, readFailure)
+                : read.Status switch
+                {
+                    BoardTestReadStatus.NoOffers => BoardSetupOutcome.Refuse(BoardSetupRefusals.NoOffers, BoardSetupRefusalDetails.NoOffers),
+                    BoardTestReadStatus.CostLimit => BoardSetupOutcome.Refuse(BoardSetupBudget.CostLimitCode, BoardSetupRefusalDetails.CostLimit),
+                    _ => new BoardSetupOutcome(null, setup.Warnings, read),
+                };
+        return outcome with { PagesOpened = setup.PagesOpened, PlansTried = setup.PlansTried };
     }
 }
 

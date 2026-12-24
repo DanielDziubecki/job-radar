@@ -1232,6 +1232,14 @@
 .batch-note { grid-column: 2 / -1; margin: 0; font-size: var(--font-size-small); }
 .panel .batch-note { color: var(--color-ink-soft); }
 
+/* A refusal says what the setup tried (#411): its counts line up and the sentence keeps a reading measure. */
+.panel .refusal .refusal-text,
+.panel .batch-row-failed .batch-note {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: break-word;
+  max-width: var(--space-measure);
+}
+
 .status {
   display: inline-flex;
   align-items: center;

@@ -16,14 +16,19 @@
   <data name="BlankAddress" xml:space="preserve"><value>Wpisz adres portalu.</value></data>
   <data name="AddressNotHttp" xml:space="preserve"><value>Wpisz pełny adres portalu, zaczynający się od https:// albo http://.</value></data>
   <data name="AddressTooLong" xml:space="preserve"><value>Adres jest dłuższy niż {0} znaków.</value></data>
-  <data name="Refusal_sign_in_required" xml:space="preserve"><value>Ten portal pokazuje oferty dopiero po zalogowaniu. Radar czyta tylko publiczne portale, więc nic nie zostało zapisane.</value></data>
-  <data name="Refusal_blocked" xml:space="preserve"><value>Portal odrzucił zapytania radaru. Nic nie zostało zapisane.</value></data>
-  <data name="Refusal_no_offers" xml:space="preserve"><value>Radar nie znalazł na tym portalu ofert pracy. Sprawdź, czy adres prowadzi do listy ofert.</value></data>
-  <data name="Refusal_setup_failed" xml:space="preserve"><value>Radar nie ustalił, jak czytać ten portal. Nic nie zostało zapisane; spróbuj za chwilę.</value></data>
-  <data name="Refusal_test_read_failed" xml:space="preserve"><value>Odczyt próbny tego portalu się nie udał. Nic nie zostało zapisane; spróbuj za chwilę.</value></data>
-  <data name="Refusal_setup_cost_limit" xml:space="preserve"><value>Ustawianie tego portalu osiągnęło limit kosztów, zanim się skończyło. Nic nie zostało zapisane.</value></data>
-  <data name="Refusal_not_configured" xml:space="preserve"><value>Radar nie mógł ustawić tego portalu: krok filtra nie jest skonfigurowany. Nic nie zostało zapisane.</value></data>
-  <data name="RefusalUnknown" xml:space="preserve"><value>Radar nie mógł ustawić tego portalu. Nic nie zostało zapisane.</value></data>
+  <data name="Refusal_sign_in_required" xml:space="preserve"><value>Ten portal pokazuje oferty dopiero po zalogowaniu{0}. Radar czyta tylko publiczne portale, więc nic nie zostało zapisane.</value></data>
+  <data name="Refusal_blocked" xml:space="preserve"><value>Portal odrzucił zapytania radaru{0}. Nic nie zostało zapisane.</value></data>
+  <data name="Refusal_no_offers" xml:space="preserve"><value>Radar znalazł listę ofert tego portalu, ale odczyt próbny nie pokazał na niej ofert{0}. Nic nie zostało zapisane.</value></data>
+  <data name="Refusal_setup_failed" xml:space="preserve"><value>Radar nie ustalił, jak czytać ten portal{0}. Nic nie zostało zapisane; spróbuj za chwilę.</value></data>
+  <data name="Refusal_test_read_failed" xml:space="preserve"><value>Odczyt próbny tego portalu się nie udał{0}. Nic nie zostało zapisane; spróbuj za chwilę.</value></data>
+  <data name="Refusal_setup_cost_limit" xml:space="preserve"><value>Ustawianie tego portalu osiągnęło limit kosztów, zanim się skończyło{0}. Nic nie zostało zapisane.</value></data>
+  <data name="Refusal_not_configured" xml:space="preserve"><value>Radar nie mógł ustawić tego portalu: krok filtra nie jest skonfigurowany{0}. Nic nie zostało zapisane.</value></data>
+  <data name="Refusal_no_listing_found" xml:space="preserve"><value>Radar otwierał strony tego portalu w poszukiwaniu listy ofert i jej nie znalazł{0}. Nic nie zostało zapisane.</value></data>
+  <data name="Refusal_plan_matched_nothing" xml:space="preserve"><value>Radar znalazł coś, co wyglądało na listę ofert portalu, ale żadna próba odczytu nie dała ofert{0}. Nic nie zostało zapisane.</value></data>
+  <data name="Refusal_not_job_offers" xml:space="preserve"><value>Radar znalazł listę na tym portalu, ale próby odczytu nie dały ofert pracy{0}. Nic nie zostało zapisane.</value></data>
+  <data name="RefusalPagesOpened" xml:space="preserve"><value>otwarte strony: {0}</value></data>
+  <data name="RefusalReadingAttempts" xml:space="preserve"><value>próby odczytu: {0}</value></data>
+  <data name="RefusalUnknown" xml:space="preserve"><value>Radar nie mógł ustawić tego portalu{0}. Nic nie zostało zapisane.</value></data>
   <data name="EmptySentence" xml:space="preserve"><value>Napisz, czego szukasz, albo wybierz Bez filtra.</value></data>
   <data name="BlankFilterName" xml:space="preserve"><value>Nadaj filtrowi nazwę, do 100 znaków.</value></data>
   <data name="FilterNameTooLong" xml:space="preserve"><value>Nazwa filtra ma więcej niż {0} znaków.</value></data>

@@ -102,6 +102,9 @@ Adding a board works in this order:
    first page gives offers is then test-read (step 3): when its checked samples have a valid extraction answer but none
    has a company, location, required skill or salary, the plan goes back as not job offers within the same two
    corrections, and the setup ends with `not_job_offers`.
+   A refusal on /sources (the single form and each failed batch row) is one plain sentence per code that says what
+   was tried: the pages opened and, after a plan was tried (`plan_matched_nothing`, `setup_cost_limit`), the reading
+   attempts. `no_offers` now means only that the test read found the job list empty.
 3. A test read shows a preview with a few offers, and a warning when the board's robots.txt disallows the path.
 4. Nothing is saved until the owner confirms. Confirm only after checking the board's terms and robots.txt (see
    "The owner's responsibility").

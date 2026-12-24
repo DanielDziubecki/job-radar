@@ -16,14 +16,19 @@
   <data name="BlankAddress" xml:space="preserve"><value>Type the board's web address.</value></data>
   <data name="AddressNotHttp" xml:space="preserve"><value>Type the board's full web address, starting with https:// or http://.</value></data>
   <data name="AddressTooLong" xml:space="preserve"><value>The address is longer than {0} characters.</value></data>
-  <data name="Refusal_sign_in_required" xml:space="preserve"><value>This board shows its offers only after a sign-in. The radar reads only public boards, so nothing was saved.</value></data>
-  <data name="Refusal_blocked" xml:space="preserve"><value>The board refused the radar's requests. Nothing was saved.</value></data>
-  <data name="Refusal_no_offers" xml:space="preserve"><value>The radar found no job offers on this board. Check the address points at the board's list of offers.</value></data>
-  <data name="Refusal_setup_failed" xml:space="preserve"><value>The radar couldn't work out how to read this board. Nothing was saved; try again in a moment.</value></data>
-  <data name="Refusal_test_read_failed" xml:space="preserve"><value>The test read of this board failed. Nothing was saved; try again in a moment.</value></data>
-  <data name="Refusal_setup_cost_limit" xml:space="preserve"><value>Setting up this board reached its cost limit before it finished. Nothing was saved.</value></data>
-  <data name="Refusal_not_configured" xml:space="preserve"><value>The radar couldn't set up this board: the filter step is not configured. Nothing was saved.</value></data>
-  <data name="RefusalUnknown" xml:space="preserve"><value>The radar couldn't set up this board. Nothing was saved.</value></data>
+  <data name="Refusal_sign_in_required" xml:space="preserve"><value>This board shows its offers only after a sign-in{0}. The radar reads only public boards, so nothing was saved.</value></data>
+  <data name="Refusal_blocked" xml:space="preserve"><value>The board refused the radar's requests{0}. Nothing was saved.</value></data>
+  <data name="Refusal_no_offers" xml:space="preserve"><value>The radar found this board's job list, but the test read showed no offers on it{0}. Nothing was saved.</value></data>
+  <data name="Refusal_setup_failed" xml:space="preserve"><value>The radar couldn't work out how to read this board{0}. Nothing was saved; try again in a moment.</value></data>
+  <data name="Refusal_test_read_failed" xml:space="preserve"><value>The test read of this board failed{0}. Nothing was saved; try again in a moment.</value></data>
+  <data name="Refusal_setup_cost_limit" xml:space="preserve"><value>Setting up this board reached its cost limit before it finished{0}. Nothing was saved.</value></data>
+  <data name="Refusal_not_configured" xml:space="preserve"><value>The radar couldn't set up this board: the filter step is not configured{0}. Nothing was saved.</value></data>
+  <data name="Refusal_no_listing_found" xml:space="preserve"><value>The radar opened pages of this board looking for its job list and found none{0}. Nothing was saved.</value></data>
+  <data name="Refusal_plan_matched_nothing" xml:space="preserve"><value>The radar found what looked like this board's job list, but none of its reading attempts read any offers{0}. Nothing was saved.</value></data>
+  <data name="Refusal_not_job_offers" xml:space="preserve"><value>The radar found a list on this board, but what its reading attempts read were not job offers{0}. Nothing was saved.</value></data>
+  <data name="RefusalPagesOpened" xml:space="preserve"><value>pages opened: {0}</value></data>
+  <data name="RefusalReadingAttempts" xml:space="preserve"><value>reading attempts: {0}</value></data>
+  <data name="RefusalUnknown" xml:space="preserve"><value>The radar couldn't set up this board{0}. Nothing was saved.</value></data>
   <data name="EmptySentence" xml:space="preserve"><value>Write what you want, or choose No filter.</value></data>
   <data name="BlankFilterName" xml:space="preserve"><value>Give the filter a name, up to 100 characters.</value></data>
   <data name="FilterNameTooLong" xml:space="preserve"><value>The filter name is longer than {0} characters.</value></data>
