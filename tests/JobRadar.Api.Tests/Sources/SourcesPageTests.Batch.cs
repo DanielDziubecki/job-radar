@@ -32,7 +32,7 @@ public sealed partial class SourcesPageTests
         Assert.NotEmpty(Token(form));
         Assert.Contains("Add several boards", form, StringComparison.Ordinal);
         Assert.Matches("<textarea[^>]*name=\"BatchAddresses\"", form);
-        Assert.Equal([filterId.ToString(CultureInfo.InvariantCulture), "none"], ChoiceValues().Matches(form).Select(m => m.Groups["value"].Value));
+        Assert.Equal([filterId.ToString(CultureInfo.InvariantCulture), "new", "none"], ChoiceValues().Matches(form).Select(m => m.Groups["value"].Value));
         Assert.Contains(">Fictional remote</span>", form, StringComparison.Ordinal);
         Assert.Matches("<input type=\"checkbox\" name=\"BatchEnabled\" value=\"true\" checked=\"checked\"", form);
         Assert.Contains("Set up these boards</button>", form, StringComparison.Ordinal);
@@ -158,7 +158,6 @@ public sealed partial class SourcesPageTests
 
     [Theory]
     [InlineData("missing")]
-    [InlineData("new")]
     [InlineData("abc")]
     public async Task ABatchWithAnUnknownSavedFilterIsRefusedOnTheBatchFormAndStartsNothing(string choice)
     {

@@ -135,11 +135,51 @@ public sealed partial class SourcesModel(
     /// <summary>Why the batch form's filter choice was refused (unknown_filter); null otherwise.</summary>
     public SourceInputError? BatchFilterChoiceError { get; private set; }
 
-    /// <summary>The batch form's filter choice: a saved filter's id or <see cref="NoFilterChoice"/>. Kept apart from the editor's.</summary>
+    /// <summary>The batch form's filter choice: a saved filter's id, <see cref="NewFilterChoice"/> or <see cref="NoFilterChoice"/>. Kept apart from the editor's.</summary>
     public string BatchFilterChoice { get; private set; } = NoFilterChoice;
 
     /// <summary>A Batch post was refused: the batch form shows its errors and goes first; nothing was started.</summary>
-    public bool BatchRejected => (BatchAddressesError ?? BatchFilterChoiceError) is not null;
+    public bool BatchRejected => (BatchAddressesError ?? BatchFilterChoiceError ?? BatchFilterError ?? BatchFilterNameError) is not null;
+
+    /// <summary>Why the batch's new filter sentence was refused (empty_sentence, unchecked_filter, filter_changed, …); null otherwise.</summary>
+    public SourceInputError? BatchFilterError { get; private set; }
+
+    /// <summary>Why the batch's new filter name was refused (blank_filter_name, filter_name_too_long); null otherwise.</summary>
+    public SourceInputError? BatchFilterNameError { get; private set; }
+
+    /// <summary>The criteria of the batch's checked new filter, carried in the batch form's hidden fields; null otherwise.</summary>
+    public SourceCriteria? BatchCheckedCriteria { get; private set; }
+
+    /// <summary>The sentence <see cref="BatchCheckedCriteria"/> was read from.</summary>
+    public string? BatchCheckedFilter { get; private set; }
+
+    /// <summary>The parts of the batch's new filter the model could not use, from its check.</summary>
+    public IReadOnlyList<string> BatchUnusable { get; private set; } = [];
+
+    /// <summary>The batch check could not be done: no model configured, a failed call or an invalid answer.</summary>
+    public bool BatchCheckFailed { get; private set; }
+
+    /// <summary>Why the monthly allowance refused the batch check (no model call was made); null otherwise.</summary>
+    public string? BatchAllowanceRefusal { get; private set; }
+
+    /// <summary>How many addresses the batch form holds, at most <see cref="BoardBatchParser.MaxAddresses"/>: one tick each in the filter's fan.</summary>
+    public int BatchAddressCount { get; private set; }
+
+    /// <summary>The name an unnamed batch filter is saved under.</summary>
+    public string BatchDefaultFilterName => localizer["BatchDefaultFilterName"];
+
+    /// <summary>The batch form goes first: it was refused, or its new filter was just checked.</summary>
+    public bool BatchFirst => BatchRejected || BatchCheckedCriteria is not null || BatchCheckFailed || BatchAllowanceRefusal is not null;
+
+    /// <summary>The batch form's new filter sentence.</summary>
+    [BindProperty]
+    [DisplayFormat(ConvertEmptyStringToNull = false)]
+    public string? BatchFilter { get; set; }
+
+    /// <summary>The name the batch's new filter is saved under; empty takes <see cref="BatchDefaultFilterName"/>.</summary>
+    [BindProperty]
+    [DisplayFormat(ConvertEmptyStringToNull = false)]
+    public string? BatchFilterName { get; set; }
 
     /// <summary>The pasted addresses of the batch form, one per line.</summary>
     [BindProperty]
@@ -271,8 +311,10 @@ public sealed partial class SourcesModel(
     }
 
     /// <summary>
-    /// 'Add several boards': resolves the filter choice once (a saved filter's stored criteria, or none), checks the list,
-    /// starts a batch (<see cref="BoardBatches.Start"/>) and redirects to its summary. A refusal starts nothing.
+    /// 'Add several boards': resolves the filter choice once (a saved filter's stored criteria, a new filter checked
+    /// before by <see cref="OnPostBatchCheckAsync"/>, or none), checks the list, saves a new filter as one
+    /// <c>source_filters</c> row, starts a batch (<see cref="BoardBatches.Start"/>) and redirects to its summary. A
+    /// refusal writes and starts nothing.
     /// </summary>
     public async Task<IActionResult> OnPostBatchAsync(CancellationToken cancellationToken)
     {
@@ -288,12 +330,14 @@ public sealed partial class SourcesModel(
 
         var posted = FilterChoice;
         var enabled = BatchEnabled;
+        var checkedFilter = CheckedFilter;
+        var checkedCriteria = Criteria;
         ResetEditor();
         BatchEnabled = enabled;
         FilterChoice = posted;
         var choice = ResolveChoice(string.Empty);
         BatchFilterChoice = FilterChoice ?? NoFilterChoice;
-        var unknownFilter = FilterChoiceError is not null || BatchFilterChoice == NewFilterChoice;
+        var unknownFilter = FilterChoiceError is not null;
         FilterChoiceError = null;
         FilterChoice = NewFilterChoice;
         SourceFilterListing? picked = null;
@@ -303,22 +347,52 @@ public sealed partial class SourcesModel(
             unknownFilter = picked is null;
         }
 
+        var sentence = BatchFilter ?? string.Empty;
+        SourceCriteria? confirmed = null;
+        string? newFilterName = null;
+        if (!unknownFilter && BatchFilterChoice == NewFilterChoice)
+        {
+            newFilterName = ValidateBatchFilterName();
+            BatchFilterError = SentenceError(sentence) ?? ConfirmedCriteria(sentence, checkedFilter, checkedCriteria, out confirmed);
+            if (confirmed is not null)
+            {
+                // Still the checked sentence: the form keeps the reading if something else is refused.
+                (BatchCheckedFilter, BatchCheckedCriteria) = (sentence, confirmed);
+            }
+        }
+
         BatchFilterChoiceError = unknownFilter ? new("unknown_filter", localizer["UnknownFilter"], 0) : null;
         var count = CountAddresses(BatchAddresses);
+        BatchAddressCount = Math.Min(count, BoardBatchParser.MaxAddresses);
         BatchAddressesError = count == 0 ? new("blank_addresses", localizer["BlankAddresses"], 0)
             : count > BoardBatchParser.MaxAddresses
                 ? new("too_many_addresses", localizer["TooManyAddresses", Number(count), Number(BoardBatchParser.MaxAddresses), Number(count - BoardBatchParser.MaxAddresses)], count)
                 : null;
-        if ((BatchFilterChoiceError ?? BatchAddressesError) is { } error)
+        if ((BatchFilterChoiceError ?? BatchFilterError ?? BatchFilterNameError ?? BatchAddressesError) is { } error)
         {
             LogBatchRejected(logger, error.Reason, count);
             BatchFilterChoice = unknownFilter ? string.Empty : BatchFilterChoice;
+            BatchFilter = BatchFilterError is { Reason: "filter_too_long" or "blank_filter" } ? null : BatchFilter;
+            BatchFilterName = BatchFilterNameError is null ? BatchFilterName : null;
             return await BoardAsync(cancellationToken);
         }
 
-        var filter = picked is null
-            ? BoardBatchFilter.None with { Enabled = enabled }
-            : new BoardBatchFilter(picked.Filter.Sentence, SourceCriteria.FromJson(picked.Filter.Criteria), picked.Filter.Id, enabled);
+        BoardBatchFilter filter;
+        if (picked is not null)
+        {
+            filter = new BoardBatchFilter(picked.Filter.Sentence, SourceCriteria.FromJson(picked.Filter.Criteria), picked.Filter.Id, enabled);
+        }
+        else if (confirmed is not null && newFilterName is not null)
+        {
+            // One shared row: every source the batch adds uses its id and its stored (canonical) criteria.
+            var saved = await _filters.AddAsync(newFilterName, sentence, confirmed.ToJson(), cancellationToken);
+            filter = new BoardBatchFilter(saved.Sentence, SourceCriteria.FromJson(saved.Criteria), saved.Id, enabled);
+        }
+        else
+        {
+            filter = BoardBatchFilter.None with { Enabled = enabled };
+        }
+
         var start = batches.Start(BatchAddresses, filter);
         if (start.Id is not { } id)
         {
@@ -330,6 +404,76 @@ public sealed partial class SourcesModel(
 
         LogBatchStarted(logger, id, count, filter.Criteria.Criteria.Count, filter.FilterId is not null, enabled);
         return Redirect("/sources?batch=" + Uri.EscapeDataString(id));
+    }
+
+    /// <summary>
+    /// The batch form's 'Check filter' for a new filter: takes one source-filter use and reads the sentence once into
+    /// criteria without board fields, in the stored language (Polish by default). Saves nothing and starts nothing; the
+    /// form carries the checked sentence and criteria to the submit.
+    /// </summary>
+    public async Task<IActionResult> OnPostBatchCheckAsync(CancellationToken cancellationToken)
+    {
+        if (!await IsReadyAsync(cancellationToken))
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+
+        if (!ModelState.IsValid)
+        {
+            return BadRequest();
+        }
+
+        var enabled = BatchEnabled;
+        ResetEditor();
+        BatchEnabled = enabled;
+        BatchFilterChoice = NewFilterChoice;
+        BatchAddressCount = Math.Min(CountAddresses(BatchAddresses), BoardBatchParser.MaxAddresses);
+        var sentence = BatchFilter ?? string.Empty;
+        ValidateBatchFilterName();
+        BatchFilterError = SentenceError(sentence);
+        if ((BatchFilterError ?? BatchFilterNameError) is { } error)
+        {
+            LogCheckRejected(logger, error.Reason, 0, 0, sentence.Length);
+            BatchFilter = BatchFilterError is { Reason: "filter_too_long" or "blank_filter" } ? null : BatchFilter;
+            BatchFilterName = BatchFilterNameError is null ? BatchFilterName : null;
+            return await BoardAsync(cancellationToken);
+        }
+
+        var refused = await TakeUseAsync(string.Empty, sentence, cancellationToken);
+        (BatchAllowanceRefusal, AllowanceRefusal) = (AllowanceRefusal, null);
+        if (refused)
+        {
+            return await BoardAsync(cancellationToken);
+        }
+
+        var language = await new AppSettingsStore(context).GetLanguageAsync(cancellationToken) ?? AppLanguage.Pl;
+        var result = await parser.ParseWithoutBoardFieldsAsync(sentence, language, cancellationToken);
+        if (!result.Succeeded || result.Criteria is not { } read)
+        {
+            LogCheckFailed(logger, result.FailureReason ?? SourceFilterFailures.AnswerInvalid, 0, sentence.Length);
+            BatchCheckFailed = true;
+            return await BoardAsync(cancellationToken);
+        }
+
+        (BatchCheckedFilter, BatchCheckedCriteria, BatchUnusable) = (sentence, read, result.Unusable);
+        LogChecked(logger, 0, sentence.Length, read.Criteria.Count, result.Unusable.Count);
+        return await BoardAsync(cancellationToken);
+    }
+
+    /// <summary>Why a new filter's sentence can't be checked or saved: empty, blank or too long; null when it can.</summary>
+    private SourceInputError? SentenceError(string sentence) =>
+        sentence.Length == 0 ? new("empty_sentence", localizer["EmptySentence"], 0)
+            : sentence.Length > MaxSettingLength ? new("filter_too_long", localizer["FilterTooLong", Number(MaxSettingLength)], sentence.Length)
+            : string.IsNullOrWhiteSpace(sentence) ? new("blank_filter", localizer["BlankFilter"], sentence.Length) : null;
+
+    /// <summary>
+    /// The name the batch's new filter is saved under: an empty field takes <see cref="BatchDefaultFilterName"/>; only a
+    /// typed blank or too long name is refused (<see cref="BatchFilterNameError"/>).
+    /// </summary>
+    private string ValidateBatchFilterName()
+    {
+        BatchFilterNameError = NewFilterNameError(BatchFilterName);
+        return string.IsNullOrEmpty(BatchFilterName) ? BatchDefaultFilterName : BatchFilterName;
     }
 
     /// <summary>The number of distinct non-blank trimmed lines, as <see cref="BoardBatchParser"/> counts them.</summary>
@@ -681,35 +825,33 @@ public sealed partial class SourcesModel(
         return await BoardAsync(cancellationToken);
     }
 
-    /// <summary>The criteria posted from a check of exactly <paramref name="filter"/>, or null with <see cref="FilterError"/> set.</summary>
-    private SourceCriteria? ConfirmedCriteria(string filter)
+    /// <summary>
+    /// The refusal of criteria posted from a check (<paramref name="checkedFilter"/>, <paramref name="criteria"/>) that is
+    /// not a check of exactly <paramref name="filter"/>: unchecked_filter, filter_changed or invalid_criteria; null with
+    /// <paramref name="confirmed"/> set (canonical, without board fields) when it is.
+    /// </summary>
+    private SourceInputError? ConfirmedCriteria(string filter, string? checkedFilter, string? criteria, out SourceCriteria? confirmed)
     {
-        if (filter.Length == 0)
-        {
-            return null;
-        }
-
+        confirmed = null;
         string message = localizer["UncheckedFilter"];
-        if (string.IsNullOrEmpty(Criteria))
+        if (string.IsNullOrEmpty(criteria))
         {
-            FilterError = new("unchecked_filter", message, filter.Length);
-            return null;
+            return new("unchecked_filter", message, filter.Length);
         }
 
-        if (!string.Equals(CheckedFilter, filter, StringComparison.Ordinal))
+        if (!string.Equals(checkedFilter, filter, StringComparison.Ordinal))
         {
-            FilterError = new("filter_changed", localizer["FilterChanged"], filter.Length);
-            return null;
+            return new("filter_changed", localizer["FilterChanged"], filter.Length);
         }
 
         try
         {
-            return SourceCriteria.FromJson(SourceFilter.CanonicalCriteria(Criteria));
+            confirmed = SourceCriteria.FromJson(SourceFilter.CanonicalCriteria(criteria));
+            return null;
         }
         catch (Exception exception) when (exception is ArgumentException or FormatException)
         {
-            FilterError = new("invalid_criteria", message, filter.Length);
-            return null;
+            return new("invalid_criteria", message, filter.Length);
         }
     }
 
@@ -801,12 +943,16 @@ public sealed partial class SourcesModel(
     /// </summary>
     private string ValidateNewFilterName(string name)
     {
-        FilterNameError = string.IsNullOrEmpty(FilterName) ? null
-            : string.IsNullOrWhiteSpace(FilterName) ? new("blank_filter_name", localizer["BlankFilterName"], FilterName.Length)
-            : FilterName.Length > SourceFilter.MaxNameLength ? new("filter_name_too_long", localizer["FilterNameTooLong", Number(SourceFilter.MaxNameLength)], FilterName.Length)
-            : null;
+        FilterNameError = NewFilterNameError(FilterName);
         return string.IsNullOrEmpty(FilterName) ? name : FilterName;
     }
+
+    /// <summary>Why a typed new filter name is refused: blank or too long; null for an empty (proposed) or valid one.</summary>
+    private SourceInputError? NewFilterNameError(string? typed) =>
+        string.IsNullOrEmpty(typed) ? null
+            : string.IsNullOrWhiteSpace(typed) ? new("blank_filter_name", localizer["BlankFilterName"], typed.Length)
+            : typed.Length > SourceFilter.MaxNameLength ? new("filter_name_too_long", localizer["FilterNameTooLong", Number(SourceFilter.MaxNameLength)], typed.Length)
+            : null;
 
     private static string? CanonicalWebsite(string? website) =>
         Websites.FirstOrDefault(w => string.Equals(w, website, StringComparison.OrdinalIgnoreCase));
@@ -911,8 +1057,8 @@ public sealed partial class SourcesModel(
 
     private async Task<PageResult> BoardAsync(CancellationToken cancellationToken)
     {
-        // Only a refused batch post keeps its own Enabled; every other page shows the batch form with Enabled on.
-        BatchEnabled = BatchRejected ? BatchEnabled : true;
+        // Only a refused or checked batch post keeps its own Enabled; every other page shows the batch form with Enabled on.
+        BatchEnabled = BatchFirst ? BatchEnabled : true;
         Sources = await _store.ListAsync(cancellationToken);
         SavedFilters = await _filters.ListAsync(cancellationToken);
         return Page();
