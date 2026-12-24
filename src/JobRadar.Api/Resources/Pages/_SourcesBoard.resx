@@ -22,6 +22,10 @@
   <data name="OffersRead_One" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; offers read</value></data>
   <data name="OffersRead_Few" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; offers read</value></data>
   <data name="OffersRead_Many" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; offers read</value></data>
+  <data name="TimeoutProgress_Zero" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; of &lt;strong&gt;{1}&lt;/strong&gt; offers read, the rest at the next run</value></data>
+  <data name="TimeoutProgress_One" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; of &lt;strong&gt;{1}&lt;/strong&gt; offer read, the rest at the next run</value></data>
+  <data name="TimeoutProgress_Few" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; of &lt;strong&gt;{1}&lt;/strong&gt; offers read, the rest at the next run</value></data>
+  <data name="TimeoutProgress_Many" xml:space="preserve"><value>&lt;strong&gt;{0}&lt;/strong&gt; of &lt;strong&gt;{1}&lt;/strong&gt; offers read, the rest at the next run</value></data>
   <data name="CantBeRead" xml:space="preserve"><value>Can't be read any more</value></data>
   <data name="Reason" xml:space="preserve"><value>Reason</value></data>
   <data name="ReasonRunNowTimeout" xml:space="preserve"><value>The run took longer than the run-now time limit and was stopped. Ask for a new run to try again.</value></data>
