@@ -56,7 +56,8 @@ public sealed class BoardSetupTelemetryCanaryTests
         // #410: a plan whose item selector misses the listing goes back to the model with a reason, then the valid one.
         var missing = valid.Replace("\"itemSelector\": \"li.offer\"", "\"itemSelector\": \"li.missing\"", StringComparison.Ordinal);
         Assert.NotEqual(valid, missing);
-        var answers = new Queue<string>([valid, invalid, openJobs, openOffer, noOffers, missing, valid]);
+        // #449: the invalid answer gets a correction each time, until the corrections run out.
+        var answers = new Queue<string>([valid, .. Enumerable.Repeat(invalid, 1 + BoardSetupAnalyzer.MaxCorrections), openJobs, openOffer, noOffers, missing, valid]);
         var handler = new RecordingHttpHandler
         {
             Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.ChatJson(answers.Dequeue(), null)),
@@ -81,14 +82,14 @@ public sealed class BoardSetupTelemetryCanaryTests
             Assert.Equal(BoardSetupRefusals.SetupFailed, failed.RefusalCode);
             Assert.Equal(BoardSetupRefusals.NoListingFound, explored.RefusalCode);
             Assert.Null(corrected.RefusalCode);
-            Assert.Equal(7, handler.Requests.Count);
+            Assert.Equal(7 + BoardSetupAnalyzer.MaxCorrections, handler.Requests.Count);
             Assert.Contains("li.missing", handler.Requests[^1].Body, StringComparison.Ordinal);
             Assert.All(handler.Requests, r => Assert.Contains(canary.Value, r.Body, StringComparison.Ordinal));
 
             app.Services.GetRequiredService<TracerProvider>().ForceFlush();
             app.Services.GetRequiredService<LoggerProvider>().ForceFlush();
             Assert.True(
-                await otlp.WaitUntilAsync(r => Spans(r, BoardSetupAnalyzer.SpanName).Count() >= 4 && Spans(r, $"chat {Model}").Count() >= 7),
+                await otlp.WaitUntilAsync(r => Spans(r, BoardSetupAnalyzer.SpanName).Count() >= 4 && Spans(r, $"chat {Model}").Count() >= 7 + BoardSetupAnalyzer.MaxCorrections),
                 "the analyzer's and the chat spans never reached OTLP");
             Assert.True(
                 await langfuse.WaitUntilAsync(r => Otlp.Spans(r).Count(s => s.Name == BoardSetupAnalyzer.SpanName) >= 4),
