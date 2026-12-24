@@ -167,6 +167,34 @@ public sealed partial class BoardTestReadTests
     }
 
     [Fact]
+    public async Task FirstPageOffersCountsTheDistinctOffersOfPageOneOfTheReadWithoutOptions()
+    {
+        // Page 1 has o1..o3 (o2 twice), page 2 adds o4 and o5.
+        await using var server = new LoopbackHttpServer(request => ServedResponse.Ok(QueryValue(request.Target, "page") switch
+        {
+            "1" => Items([("o1", "c1=meets"), ("o2", "c1=meets"), ("o2", "c1=meets"), ("o3", "c1=meets")]),
+            "2" => Items([("o4", "c1=meets"), ("o5", "c1=meets")]),
+            _ => Items([]),
+        }));
+
+        var result = await Run(server, new FakeJudge());
+
+        Assert.Equal(BoardTestReadStatus.Read, result.Status);
+        Assert.Equal(3, result.FirstPageOffers);
+    }
+
+    [Fact]
+    public async Task FirstPageOffersIsZeroWhenTheBoardHasNoOffers()
+    {
+        await using var server = new LoopbackHttpServer(_ => ServedResponse.Ok(Items([])));
+
+        var result = await Run(server, new FakeJudge());
+
+        Assert.Equal(BoardTestReadStatus.NoOffers, result.Status);
+        Assert.Equal(0, result.FirstPageOffers);
+    }
+
+    [Fact]
     public async Task ABoardWhoseUnfilteredReadHasNoOffersGivesNoOffersWithoutAnyJudgeCall()
     {
         await using var server = new LoopbackHttpServer(_ => ServedResponse.Ok(Items([])));
