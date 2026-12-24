@@ -135,36 +135,67 @@ public sealed partial class RunNowService(
             using var run = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, limit.Token);
             try
             {
-                var summary = await pipeline.RunAsync(
-                    timeProvider.GetUtcNow(), new PipelineRunOptions(Preview: true) { ManagedSourceKey = archiveKey }, run.Token).ConfigureAwait(false);
-                var durationMs = DurationMs(started);
-                LogRunFinished(logger, request.Id, durationMs, summary.TotalCostUsd);
+                await RunPipelineAsync(request, archiveKey, started, limit, run.Token, stoppingToken).ConfigureAwait(false);
             }
-            catch (Exception) when (stoppingToken.IsCancellationRequested)
+            finally
             {
-                // Shutdown: the request stays for the next start and no result is recorded.
-                throw;
-            }
-            catch (Exception exception)
-            {
-                var timedOut = limit.IsCancellationRequested;
-                var reason = timedOut ? RunNowTimeoutReason : RunNowFailedReason;
-                var durationMs = DurationMs(started);
-
-                // Not on the linked token, which a timeout has cancelled: the row must leave 'Running…' either way.
-                var result = new OfferSourceFetchResult(timeProvider.GetUtcNow().ToUniversalTime(), OfferSourceFetchStatus.Failed, 0, reason);
-                await WithStoreAsync(store => store.RecordFetchResultAsync(archiveKey, result, CancellationToken.None)).ConfigureAwait(false);
-                if (timedOut)
-                {
-                    LogRunTimedOut(logger, request.Id, durationMs, reason);
-                }
-                else
-                {
-                    LogRunThrew(logger, request.Id, durationMs, reason, exception.GetType().Name);
-                }
+                // Inside the lease, before the lock is released: a later run's StartRunAsync always comes after this, so
+                // it can't clear a newer run's stage. Also on a throw, a timeout or shutdown.
+                await EndRunAsync(request.Id, archiveKey).ConfigureAwait(false);
             }
 
             await ClearAsync(request, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    private async Task RunPipelineAsync(
+        OfferSource request, string archiveKey, long started, CancellationTokenSource limit, CancellationToken runToken, CancellationToken stoppingToken)
+    {
+        try
+        {
+            var summary = await pipeline.RunAsync(
+                timeProvider.GetUtcNow(), new PipelineRunOptions(Preview: true) { ManagedSourceKey = archiveKey }, runToken).ConfigureAwait(false);
+            var durationMs = DurationMs(started);
+            LogRunFinished(logger, request.Id, durationMs, summary.TotalCostUsd);
+        }
+        catch (Exception) when (stoppingToken.IsCancellationRequested)
+        {
+            // Shutdown: the request stays for the next start and no result is recorded.
+            throw;
+        }
+        catch (Exception exception)
+        {
+            var timedOut = limit.IsCancellationRequested;
+            var reason = timedOut ? RunNowTimeoutReason : RunNowFailedReason;
+            var durationMs = DurationMs(started);
+
+            // Not on the linked token, which a timeout has cancelled: the row must leave 'Running…' either way. The offers
+            // saved that ingestion wrote stay: the store writes OffersSaved as given.
+            var saved = (await WithStoreAsync(store => store.FindAsync(request.Id, CancellationToken.None)).ConfigureAwait(false)) is { } row
+                && string.Equals(row.ArchiveKey, archiveKey, StringComparison.Ordinal) ? row.OffersSaved : null;
+            var result = new OfferSourceFetchResult(timeProvider.GetUtcNow().ToUniversalTime(), OfferSourceFetchStatus.Failed, 0, reason) { OffersSaved = saved };
+            await WithStoreAsync(store => store.RecordFetchResultAsync(archiveKey, result, CancellationToken.None)).ConfigureAwait(false);
+            if (timedOut)
+            {
+                LogRunTimedOut(logger, request.Id, durationMs, reason);
+            }
+            else
+            {
+                LogRunThrew(logger, request.Id, durationMs, reason, exception.GetType().Name);
+            }
+        }
+    }
+
+    /// <summary>Ends the source's run on its row (no active stage, counts kept); a failure is logged by id and exception type.</summary>
+    private async Task EndRunAsync(long sourceId, string archiveKey)
+    {
+        try
+        {
+            await WithStoreAsync(store => store.EndRunAsync(archiveKey, CancellationToken.None)).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            LogEndRunFailed(logger, sourceId, exception.GetType().Name);
         }
     }
 
@@ -211,6 +242,9 @@ public sealed partial class RunNowService(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Run-now of source {SourceId} failed after {DurationMs} ms: {Reason} ({ExceptionType})")]
     private static partial void LogRunThrew(ILogger logger, long sourceId, long durationMs, string reason, string exceptionType);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Run-now of source {SourceId} could not end its run progress ({ExceptionType})")]
+    private static partial void LogEndRunFailed(ILogger logger, long sourceId, string exceptionType);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Run-now of source {SourceId} failed ({ExceptionType})")]
     private static partial void LogRunFailed(ILogger logger, long sourceId, string exceptionType);

@@ -86,7 +86,7 @@ public sealed partial class IngestionJob(
     public async Task<IngestionRunSummary> RunAsync(bool includeManagedSources, CancellationToken cancellationToken)
     {
         var managed = includeManagedSources ? await ManagedSourcesAsync(cancellationToken).ConfigureAwait(false) : [];
-        return await RunSourcesAsync(registry.GetEnabledSources(), managed, cancellationToken).ConfigureAwait(false);
+        return await RunSourcesAsync(registry.GetEnabledSources(), managed, nextStage: null, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -97,7 +97,8 @@ public sealed partial class IngestionJob(
         var managed = (await ManagedSourcesAsync(cancellationToken).ConfigureAwait(false))
             .Where(s => string.Equals(s.Name, archiveKey, StringComparison.Ordinal))
             .ToList();
-        return await RunSourcesAsync([], managed, cancellationToken).ConfigureAwait(false);
+        // The run-now goes on to extraction and ranking: the row stays active as 'processing' until RunNowService ends it.
+        return await RunSourcesAsync([], managed, OfferSource.RunStageProcessing, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<IReadOnlyList<ConfiguredSource>> ManagedSourcesAsync(CancellationToken cancellationToken)
@@ -109,14 +110,14 @@ public sealed partial class IngestionJob(
     }
 
     private async Task<IngestionRunSummary> RunSourcesAsync(
-        IReadOnlyList<ConfiguredSource> configured, IReadOnlyList<ConfiguredSource> managed, CancellationToken cancellationToken)
+        IReadOnlyList<ConfiguredSource> configured, IReadOnlyList<ConfiguredSource> managed, string? nextStage, CancellationToken cancellationToken)
     {
         var summaries = new List<SourceRunSummary>();
         string? fixture = null;
         var budget = new PageBudget(options.Value.OfferPages.MaxPerRun);
         foreach (var source in configured)
         {
-            var summary = await RunSourceAsync(source, budget, cancellationToken).ConfigureAwait(false);
+            var summary = await RunSourceAsync(source, budget, progress: null, cancellationToken).ConfigureAwait(false);
             summaries.Add(summary);
             if (fixture is null && string.Equals(source.Settings?.Kind, FixtureOfferSource.KindName, StringComparison.OrdinalIgnoreCase))
             {
@@ -126,24 +127,41 @@ public sealed partial class IngestionJob(
 
         foreach (var source in managed)
         {
-            var summary = await RunSourceAsync(source, budget, cancellationToken).ConfigureAwait(false);
+            var progress = new SourceProgress(scopes, timeProvider, logger, source.Name, source.ManagedLogName!);
+            SourceRunSummary summary;
+            try
+            {
+                await progress.StartAsync(cancellationToken).ConfigureAwait(false);
+                summary = await RunSourceAsync(source, budget, progress, cancellationToken).ConfigureAwait(false);
+                await progress.WriteAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Shutdown or a run-now timeout: the row must not stay active; the counts written so far stay.
+                await progress.EndAsync().ConfigureAwait(false);
+                throw;
+            }
+
             var completed = timeProvider.GetUtcNow().ToUniversalTime();
             var reason = summary.FailureReason ?? (summary.SourceFailed ? ManagedFailureReason : null);
             var result = new OfferSourceFetchResult(completed,
                 reason is null ? OfferSourceFetchStatus.Succeeded : OfferSourceFetchStatus.Failed,
                 summary.New + summary.Updated + summary.Unchanged,
-                reason);
+                reason)
+            {
+                OffersSaved = summary.New + summary.Updated,
+            };
             var scope = scopes.CreateAsyncScope();
             await using var lifetime = scope.ConfigureAwait(false);
             await scope.ServiceProvider.GetRequiredService<OfferSourceStore>()
-                .RecordFetchResultAsync(source.Name, result, cancellationToken).ConfigureAwait(false);
+                .RecordFetchResultAsync(source.Name, result, nextStage, cancellationToken).ConfigureAwait(false);
             summaries.Add(summary);
         }
 
         return new IngestionRunSummary(summaries) { Fixture = fixture ?? IngestionRunSummary.FixtureOff };
     }
 
-    private async Task<SourceRunSummary> RunSourceAsync(ConfiguredSource configured, PageBudget budget, CancellationToken cancellationToken)
+    private async Task<SourceRunSummary> RunSourceAsync(ConfiguredSource configured, PageBudget budget, SourceProgress? progress, CancellationToken cancellationToken)
     {
         var managed = configured.ManagedLogName is not null;
         var board = managed && string.Equals(configured.Kind, OfferSource.BoardKind, StringComparison.Ordinal);
@@ -151,6 +169,7 @@ public sealed partial class IngestionJob(
         int inserted = 0, updated = 0, unchanged = 0, failed = 0, ordinal = 0;
         var started = timeProvider.GetTimestamp();
         LogSourceStarted(logger, name);
+        progress?.CountPages();
         try
         {
             // Created inside the failure boundary: a source that can't be built fails alone.
@@ -170,6 +189,12 @@ public sealed partial class IngestionJob(
             await foreach (var item in source.FetchAsync(cancellationToken).ConfigureAwait(false))
             {
                 ordinal++;
+                if (progress is not null)
+                {
+                    progress.OffersScanned = ordinal;
+                    await progress.WriteIfDueAsync(cancellationToken).ConfigureAwait(false);
+                }
+
                 if (item.Offer is not { } offer)
                 {
                     failed++;
@@ -188,7 +213,7 @@ public sealed partial class IngestionJob(
                 var raw = new RawOffer(configured.Name, offer.ExternalId, timeProvider.GetUtcNow().ToUniversalTime(), offer.Payload, ContentHash(offer.Payload));
                 var saved = pages is null
                     ? await store.SaveAsync(raw, cancellationToken).ConfigureAwait(false)
-                    : await SaveWithPageAsync(scope.ServiceProvider, store, pages, source.Settings.Criteria, raw, offer, budget, name, ordinal, cancellationToken).ConfigureAwait(false);
+                    : await SaveWithPageAsync(scope.ServiceProvider, store, pages, source.Settings.Criteria, raw, offer, budget, name, ordinal, progress, cancellationToken).ConfigureAwait(false);
                 switch (saved)
                 {
                     case RawOfferSaveResult.Inserted:
@@ -250,7 +275,7 @@ public sealed partial class IngestionJob(
     /// </summary>
     private async Task<RawOfferSaveResult> SaveWithPageAsync(
         IServiceProvider provider, IRawOfferStore store, IOfferPageSource pages, string? criteriaJson, RawOffer raw, SourceOffer offer,
-        PageBudget budget, string name, int ordinal, CancellationToken cancellationToken)
+        PageBudget budget, string name, int ordinal, SourceProgress? progress, CancellationToken cancellationToken)
     {
         var stored = await store.FindAsync(raw.Source, raw.ExternalId, cancellationToken).ConfigureAwait(false);
         if (stored is { NotFullyRead: false })
@@ -276,11 +301,21 @@ public sealed partial class IngestionJob(
         OfferPageResult page;
         try
         {
+            if (progress is not null)
+            {
+                await progress.ChangeStageAsync(OfferSource.RunStageOfferPages, cancellationToken).ConfigureAwait(false);
+            }
+
             page = await pages.ReadPageAsync(offer, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             page = OfferPageResult.Failed(BoardOfferPageReader.FetchFailedReason);
+        }
+
+        if (progress is not null)
+        {
+            await progress.ChangeStageAsync(OfferSource.RunStageListing, cancellationToken).ConfigureAwait(false);
         }
 
         if (!page.Succeeded || FullPayload(raw.Payload, page.Content!) is not { } full)
@@ -380,6 +415,76 @@ public sealed partial class IngestionJob(
 
     private const string PageCapReason = "page_cap_reached";
 
+    /// <summary>The shortest time between two throttled progress writes of one source (#369).</summary>
+    internal static readonly TimeSpan ProgressInterval = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// The live progress of one managed source's run (#369), written to its offer_sources row: the start, a write at most
+    /// every <see cref="ProgressInterval"/> of the job's clock, one at each stage change and a final one. A failed write
+    /// is logged by exception type only and never fails the source; cancellation propagates.
+    /// </summary>
+    private sealed class SourceProgress(IServiceScopeFactory scopes, TimeProvider time, ILogger logger, string archiveKey, string alias)
+    {
+        private System.Runtime.CompilerServices.StrongBox<int>? _pages;
+        private string _stage = OfferSource.RunStageListing;
+        private DateTimeOffset? _lastWrite;
+
+        public int OffersScanned { get; set; }
+
+        private int Pages => _pages is null ? 0 : Volatile.Read(ref _pages.Value);
+
+        /// <summary>Counts the pages fetched from here on in the caller's async flow.</summary>
+        public void CountPages() => _pages = FetchedPages.Begin();
+
+        public Task StartAsync(CancellationToken cancellationToken) => SafelyAsync(async store =>
+        {
+            var now = Now();
+            await store.StartRunAsync(archiveKey, now, cancellationToken).ConfigureAwait(false);
+            await store.ReportProgressAsync(archiveKey, _stage, 0, null, 0, now, cancellationToken).ConfigureAwait(false);
+            _lastWrite = now;
+        }, cancellationToken);
+
+        public Task WriteIfDueAsync(CancellationToken cancellationToken) =>
+            _lastWrite is { } last && Now() - last < ProgressInterval ? Task.CompletedTask : WriteAsync(cancellationToken);
+
+        public Task ChangeStageAsync(string stage, CancellationToken cancellationToken)
+        {
+            if (string.Equals(stage, _stage, StringComparison.Ordinal))
+            {
+                return Task.CompletedTask;
+            }
+
+            _stage = stage;
+            return WriteAsync(cancellationToken);
+        }
+
+        public Task WriteAsync(CancellationToken cancellationToken) => SafelyAsync(async store =>
+        {
+            var now = Now();
+            _lastWrite = now;
+            await store.ReportProgressAsync(archiveKey, _stage, Pages, null, OffersScanned, now, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
+
+        /// <summary>Ends the run on its row, after a cancellation: not on the cancelled token.</summary>
+        public Task EndAsync() => SafelyAsync(store => store.EndRunAsync(archiveKey, CancellationToken.None), CancellationToken.None);
+
+        private DateTimeOffset Now() => time.GetUtcNow().ToUniversalTime();
+
+        private async Task SafelyAsync(Func<OfferSourceStore, Task> write, CancellationToken cancellationToken)
+        {
+            try
+            {
+                var scope = scopes.CreateAsyncScope();
+                await using var lifetime = scope.ConfigureAwait(false);
+                await write(scope.ServiceProvider.GetRequiredService<OfferSourceStore>()).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                LogProgressWriteFailed(logger, alias, exception.GetType().Name);
+            }
+        }
+    }
+
     /// <summary>The offer pages left in one run, shared by every source of it.</summary>
     private sealed class PageBudget(int pages)
     {
@@ -432,6 +537,9 @@ public sealed partial class IngestionJob(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Ingestion source {Source} failed ({ExceptionType})")]
     private static partial void LogSourceFailed(ILogger logger, string source, string exceptionType);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Ingestion source {Source} progress not written ({ExceptionType})")]
+    private static partial void LogProgressWriteFailed(ILogger logger, string source, string exceptionType);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Ingestion source {Source} fetch started")]
     private static partial void LogSourceStarted(ILogger logger, string source);
