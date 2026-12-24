@@ -243,13 +243,27 @@ public sealed class GenericBoardOfferSource : IOfferSource, IOfferPageSource, ID
         }
     }
 
-    /// <summary>The element at a path in the <see cref="ReadPlan"/> subset, or null when a step is missing.</summary>
+    /// <summary>
+    /// The element at a path in the <see cref="ReadPlan"/> subset: a name step reads an object's property, an index step an
+    /// array's element. Null when a step is missing, an index is past the end or a step lands on the wrong kind of value.
+    /// </summary>
     internal static JsonElement? Find(JsonElement start, string path)
     {
         var current = start;
-        foreach (var segment in ReadPlan.PathSegments(path))
+        foreach (var step in ReadPlan.PathSegments(path))
         {
-            if (current.ValueKind != JsonValueKind.Object || !current.TryGetProperty(segment, out current))
+            if (step.Name is { } name)
+            {
+                if (current.ValueKind != JsonValueKind.Object || !current.TryGetProperty(name, out current))
+                {
+                    return null;
+                }
+            }
+            else if (current.ValueKind == JsonValueKind.Array && step.Index < current.GetArrayLength())
+            {
+                current = current[step.Index];
+            }
+            else
             {
                 return null;
             }

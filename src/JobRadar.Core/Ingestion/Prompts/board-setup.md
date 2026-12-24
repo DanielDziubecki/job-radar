@@ -79,7 +79,9 @@ the outcome is `open_page`). A plan has exactly the keys:
   JSON. Null when the listing URL answers with JSON itself;
 - `items`: for `JsonApi` only, else null: `itemsPath`, `idPath`, `urlPath`, `titlePath` and `contentPath`, each a
   JSON path such as `$.data` or `$.id` (the items path from the page root, the rest relative to one item; title and
-  content may be null);
+  content may be null). A path is `$` followed by steps, mixed freely: dot names (`.data`), array indexes (`[3]`) and
+  single-quoted names (`['@graph']`), such as `$['@graph'][3].itemListElement`. Wildcards (`[*]`), filters (`[?(…)]`),
+  slices, negative indexes and `..` are not allowed;
 - `searchOptions`: a list of `parameter`, `value` and `criterionId`, possibly empty;
 - `detail`: null when the listing carries full content, else `urlPath` (an item-relative JSON path of the offer
   page's URL) or `urlTemplate` (an absolute URL with an `{id}` token), the other one null, and `content` with `kind`

@@ -201,6 +201,71 @@ public sealed class GenericBoardOfferSourceTests
     }
 
     [Fact]
+    public async Task AnEmbeddedPlanWithAGraphIndexPathYieldsTheOffersOfTheSchemaOrgItemList()
+    {
+        using var fetcher = new RecordingPublicSourceFetcher(_ => """
+            <html><head>
+              <script type="application/ld+json">
+                {"@context":"https://schema.org","@graph":[
+                  {"@type":"WebSite","name":"Board"},
+                  {"@type":"Organization","name":"Board Ltd"},
+                  {"@type":"BreadcrumbList","itemListElement":[{"id":"crumb","url":"/crumb"}]},
+                  {"@type":"ItemList","itemListElement":[
+                    {"id":"g-1","url":"/offers/g-1","title":"Graph dev","body":"Builds graphs"},
+                    {"id":"g-2","url":"https://board.example.test/offers/g-2","title":"Graph ops","body":"Runs graphs"}
+                  ]}
+                ]}
+              </script>
+            </head><body><h1>Jobs</h1></body></html>
+            """);
+        var plan = new ReadPlan(ReadMethod.JsonApi, Host, "https://board.example.test/jobs", new ReadPaging(1, 1, 1),
+            new ItemLocators("$['@graph'][3].itemListElement", "$.id", "$.url", "$.title", "$.body"), [], null,
+            null, "script[type=\"application/ld+json\"]");
+
+        var items = await ReadAsync(Source(plan, fetcher));
+
+        Assert.Equal(["g-1", "g-2"], items.Select(i => Assert.IsType<SourceOffer>(i.Offer).ExternalId));
+        using var first = JsonDocument.Parse(items[0].Offer!.Payload);
+        Assert.Equal(["externalId", "url", "title", "content"], first.RootElement.EnumerateObject().Select(p => p.Name));
+        Assert.Equal("https://board.example.test/offers/g-1", first.RootElement.GetProperty("url").GetString());
+        Assert.Equal("Graph dev", first.RootElement.GetProperty("title").GetString());
+        Assert.Equal("Builds graphs", first.RootElement.GetProperty("content").GetString());
+        using var second = JsonDocument.Parse(items[1].Offer!.Payload);
+        Assert.Equal("https://board.example.test/offers/g-2", second.RootElement.GetProperty("url").GetString());
+    }
+
+    [Fact]
+    public async Task ItemPathsWithIndexesAndQuotedNamesReadEachFieldAndABadStepFailsOnlyItsItem()
+    {
+        using var fetcher = new RecordingPublicSourceFetcher(_ => """
+            {"data":[
+              {"@id":"q-1","links":[{"href":"/o/q-1"}],"name":"Quoted dev"},
+              {"@id":"q-2","links":[],"name":"secret-marker"},
+              {"@id":"q-3","links":{"href":"/o/q-3"},"name":"secret-marker"},
+              {"@id":["q-4"],"links":[{"href":"/o/q-4"}]},
+              {"@id":7,"links":[{"href":"https://board.example.test/o/7"},{"href":"/o/other"}],"name":"Seven"}
+            ]}
+            """);
+        var plan = new ReadPlan(ReadMethod.JsonApi, Host, "https://board.example.test/api", new ReadPaging(1, 1, 1),
+            new ItemLocators("$['data']", "$['@id']", "$.links[0].href", "$['name']", null), [], null);
+
+        var items = await ReadAsync(Source(plan, fetcher));
+
+        Assert.Collection(items,
+            i => Assert.Equal("q-1", i.Offer?.ExternalId),
+            i => CheckFailed(i, "entry 2", RssOfferSource.InvalidOfferUrlReason),
+            i => CheckFailed(i, "entry 3", RssOfferSource.InvalidOfferUrlReason),
+            i => CheckFailed(i, "entry 4", GenericBoardOfferSource.MissingIdReason),
+            i => Assert.Equal("7", i.Offer?.ExternalId));
+        using var first = JsonDocument.Parse(items[0].Offer!.Payload);
+        Assert.Equal("https://board.example.test/o/q-1", first.RootElement.GetProperty("url").GetString());
+        Assert.Equal("Quoted dev", first.RootElement.GetProperty("title").GetString());
+        using var last = JsonDocument.Parse(items[4].Offer!.Payload);
+        Assert.Equal("https://board.example.test/o/7", last.RootElement.GetProperty("url").GetString());
+        Assert.Equal("Seven", last.RootElement.GetProperty("title").GetString());
+    }
+
+    [Fact]
     public async Task AnEmbeddedJsonPlanPagesLikeAJsonApiPlanAndFailsACrossPageDuplicate()
     {
         using var fetcher = new RecordingPublicSourceFetcher(uri => QueryValue(uri, "page") switch
