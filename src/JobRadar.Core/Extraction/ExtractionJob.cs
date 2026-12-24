@@ -41,6 +41,8 @@ public interface IExtractionJob
 /// offers were already extracted for their current content. <see cref="TotalCostUsd"/> sums every cost the model
 /// reported (deferred offers included); <see cref="CallsWithoutReportedCost"/> counts responses without one.
 /// <see cref="CostPerThousandOffersUsd"/> is the total cost per 1,000 processed offers, null when none was processed.
+/// A run stopped early by a streak of failures with one code carries <see cref="StopFailureCode"/>, <see cref="NotAttempted"/>
+/// and <see cref="StopSourceKeys"/>.
 /// </summary>
 public sealed record ExtractionRunSummary(
     int Processed,
@@ -53,7 +55,20 @@ public sealed record ExtractionRunSummary(
     decimal? CostPerThousandOffersUsd,
     int CriteriaDropped = 0,
     int CriteriaNotChecked = 0,
-    decimal CriteriaJudgeCostUsd = 0m);
+    decimal CriteriaJudgeCostUsd = 0m)
+{
+    /// <summary>
+    /// The failure code shared by the <see cref="ExtractionOptions.StopAfterConsecutiveFailures"/> Failed offers in a row
+    /// that stopped the run early; null when the run was not stopped.
+    /// </summary>
+    public string? StopFailureCode { get; init; }
+
+    /// <summary>The due offers the run never started because it stopped early; 0 when it was not stopped.</summary>
+    public int NotAttempted { get; init; }
+
+    /// <summary>The distinct archive keys (<c>raw_offers.source</c>) of the offers in the streak that stopped the run; empty when not stopped.</summary>
+    public IReadOnlyList<string> StopSourceKeys { get; init; } = [];
+}
 
 /// <summary>
 /// Sends each due raw offer (no <see cref="OfferExtraction"/> row, one for another content hash, or one Failed with
@@ -75,7 +90,10 @@ public sealed record ExtractionRunSummary(
 /// Up to <see cref="ExtractionOptions.MaxParallel"/> offers are checked and extracted at the same time, each in its own DI
 /// scope; offers with the same content hash run one after another. A failure of one offer touches only that offer; an
 /// <see cref="LlmNotConfiguredException"/> or a cancellation starts no further offer and is rethrown once the offers in
-/// flight have ended.
+/// flight have ended. After <see cref="ExtractionOptions.StopAfterConsecutiveFailures"/> offers in a row ended Failed with the
+/// same failure code (criteria drops and deferred offers neither extend nor break the streak; a success or another code
+/// does), no further offer starts: the rest get no write and stay due for the next run. An offer starts only while the
+/// streak plus the offers in flight is below the threshold, so in parallel too no more offers are attempted than needed.
 /// </summary>
 public sealed partial class ExtractionJob(
     IServiceScopeFactory scopes,
@@ -126,6 +144,7 @@ public sealed partial class ExtractionJob(
     {
         var maxAttempts = options.Value.MaxAttempts;
         var tally = new Tally();
+        var streak = new FailureStreak(options.Value.StopAfterConsecutiveFailures);
         List<DueOffer> due;
         Dictionary<string, SourceCriteriaRef> criteriaBySource;
         Dictionary<long, OfferCriteriaCheck> checks;
@@ -190,19 +209,39 @@ public sealed partial class ExtractionJob(
                     return;
                 }
 
-                await ProcessOfferAsync(offer, criteriaBySource, checks, prompt, maxAttempts, tally, cancellationToken).ConfigureAwait(false);
+                // Stopped by a streak of one failure code: this offer and the rest of its lane stay due.
+                if (!await streak.TryStartAsync(loopToken).ConfigureAwait(false))
+                {
+                    return;
+                }
+
+                var outcome = OfferOutcome.Neutral;
+                try
+                {
+                    outcome = await ProcessOfferAsync(offer, criteriaBySource, checks, prompt, maxAttempts, tally, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    streak.End(offer.Source, outcome);
+                }
             }
         }).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
 
         var processed = tally.Succeeded + tally.Failed + tally.CriteriaDropped;
         decimal? perThousand = processed == 0 ? null : tally.TotalCost / processed * 1000m;
+        var stop = streak.Stop;
         var summary = new ExtractionRunSummary(
             processed, tally.Succeeded, tally.Failed, tally.Deferred, tally.Skipped, tally.TotalCost, tally.CallsWithoutCost, perThousand,
-            tally.CriteriaDropped, tally.CriteriaNotChecked, tally.CriteriaJudgeCost);
+            tally.CriteriaDropped, tally.CriteriaNotChecked, tally.CriteriaJudgeCost)
+        {
+            StopFailureCode = stop?.Code,
+            NotAttempted = stop is null ? 0 : due.Count - streak.Started,
+            StopSourceKeys = stop?.SourceKeys ?? [],
+        };
         LogRunSummary(logger, summary.Processed, summary.Succeeded, summary.Failed, summary.Deferred, summary.Skipped,
             summary.TotalCostUsd, summary.CostPerThousandOffersUsd, summary.CallsWithoutReportedCost,
-            summary.CriteriaDropped, summary.CriteriaNotChecked, summary.CriteriaJudgeCostUsd);
+            summary.CriteriaDropped, summary.CriteriaNotChecked, summary.CriteriaJudgeCostUsd, summary.StopFailureCode, summary.NotAttempted);
         return summary;
     }
 
@@ -210,7 +249,7 @@ public sealed partial class ExtractionJob(
     /// Checks then extracts one offer in a DI scope of its own (its own judge and extraction client), under an
     /// <see cref="SpanName"/> span whose parent is the caller's current activity.
     /// </summary>
-    private async Task ProcessOfferAsync(
+    private async Task<OfferOutcome> ProcessOfferAsync(
         DueOffer offer, Dictionary<string, SourceCriteriaRef> criteriaBySource, Dictionary<long, OfferCriteriaCheck> checks,
         PromptResolution prompt, int maxAttempts, Tally tally, CancellationToken cancellationToken)
     {
@@ -222,11 +261,12 @@ public sealed partial class ExtractionJob(
             if (criteriaBySource.TryGetValue(offer.Source, out var sourceCriteria)
                 && await CheckCriteriaAsync(offerScope.ServiceProvider, offer, sourceCriteria, checks.GetValueOrDefault(offer.Id), tally, activity, cancellationToken).ConfigureAwait(false))
             {
-                return;
+                // A criteria drop neither extends nor breaks a failure streak.
+                return OfferOutcome.Neutral;
             }
 
             var client = offerScope.ServiceProvider.GetRequiredKeyedService<IChatClient>(LlmSteps.Extraction);
-            await ExtractAsync(client, prompt, offer, maxAttempts, tally, activity, cancellationToken).ConfigureAwait(false);
+            return await ExtractAsync(client, prompt, offer, maxAttempts, tally, activity, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -448,7 +488,7 @@ public sealed partial class ExtractionJob(
         _ => "judge_failed",
     };
 
-    private async Task ExtractAsync(IChatClient client, PromptResolution prompt, DueOffer offer, int maxAttempts, Tally tally, Activity? activity, CancellationToken cancellationToken)
+    private async Task<OfferOutcome> ExtractAsync(IChatClient client, PromptResolution prompt, DueOffer offer, int maxAttempts, Tally tally, Activity? activity, CancellationToken cancellationToken)
     {
         prompt.SetTags(activity);
         decimal? offerCost = null;
@@ -474,7 +514,7 @@ public sealed partial class ExtractionJob(
                 activity?.SetTag("jobradar.extraction.status", "Deferred");
                 activity?.SetStatus(ActivityStatusCode.Error, nameof(LlmRequestFailedException));
                 LogDeferred(logger, offer.Id, offer.Source, offer.ExternalId, attempts, exception.Status);
-                return;
+                return OfferOutcome.Neutral;
             }
             catch (LlmInputTooLargeException)
             {
@@ -523,7 +563,7 @@ public sealed partial class ExtractionJob(
             await SaveSucceededAsync(offer, extracted, attempts, offerCost, extractedAt, cancellationToken).ConfigureAwait(false);
             tally.AddSucceeded();
             activity?.SetTag("jobradar.extraction.status", nameof(ExtractionStatus.Succeeded));
-            return;
+            return OfferOutcome.Succeeded;
         }
 
         var reason = failureReason ?? "invalid";
@@ -533,6 +573,7 @@ public sealed partial class ExtractionJob(
         activity?.SetTag(FailureReasonTag, reason);
         activity?.SetStatus(ActivityStatusCode.Error, reason);
         LogFailed(logger, offer.Id, offer.Source, offer.ExternalId, attempts, reason, finishReason, reasoningTokens);
+        return OfferOutcome.Failed(reason);
     }
 
     private static long? ReportedReasoningTokens(ChatResponse response) =>
@@ -637,6 +678,123 @@ public sealed partial class ExtractionJob(
             ?? throw new InvalidOperationException($"The embedded resource {name} is missing.");
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
+    }
+
+    /// <summary>How one offer ended for the failure streak: a success, a failure with its code, or neither (a drop, a deferral).</summary>
+    private sealed record OfferOutcome(bool IsSuccess, string? FailureCode)
+    {
+        public static readonly OfferOutcome Neutral = new(false, null);
+
+        public static readonly OfferOutcome Succeeded = new(true, null);
+
+        public static OfferOutcome Failed(string code) => new(false, code);
+    }
+
+    /// <summary>The code and the distinct source keys of the streak that stopped a run.</summary>
+    private sealed record StreakStop(string Code, IReadOnlyList<string> SourceKeys);
+
+    /// <summary>
+    /// The run's current streak of Failed offers with one code, and the gate that starts an offer only while the streak
+    /// plus the offers in flight stays below the threshold. Offers in flight together update it, so every change takes the lock.
+    /// </summary>
+    private sealed class FailureStreak(int threshold)
+    {
+        private readonly Lock _gate = new();
+        private readonly List<string> _sources = [];
+        private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private string? _code;
+        private int _length;
+        private int _inFlight;
+        private int _started;
+
+        public StreakStop? Stop { get; private set; }
+
+        public int Started
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _started;
+                }
+            }
+        }
+
+        /// <summary>Waits until an offer may start; false once the run is stopped.</summary>
+        public async Task<bool> TryStartAsync(CancellationToken cancellationToken)
+        {
+            while (true)
+            {
+                Task wait;
+                lock (_gate)
+                {
+                    if (Stop is not null)
+                    {
+                        return false;
+                    }
+
+                    if (_length + _inFlight < threshold)
+                    {
+                        _inFlight++;
+                        _started++;
+                        return true;
+                    }
+
+                    wait = _changed.Task;
+                }
+
+                try
+                {
+                    await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    // The loop was cancelled (the run's token, or another offer's throw): start nothing more.
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>Ends a started offer with <paramref name="outcome"/>.</summary>
+        public void End(string source, OfferOutcome outcome)
+        {
+            TaskCompletionSource changed;
+            lock (_gate)
+            {
+                _inFlight--;
+                if (outcome.IsSuccess)
+                {
+                    _code = null;
+                    _length = 0;
+                    _sources.Clear();
+                }
+                else if (outcome.FailureCode is { } code)
+                {
+                    if (!string.Equals(code, _code, StringComparison.Ordinal))
+                    {
+                        _code = code;
+                        _length = 0;
+                        _sources.Clear();
+                    }
+
+                    _length++;
+                    if (!_sources.Contains(source, StringComparer.Ordinal))
+                    {
+                        _sources.Add(source);
+                    }
+
+                    if (_length >= threshold && Stop is null)
+                    {
+                        Stop = new StreakStop(code, [.. _sources]);
+                    }
+                }
+
+                changed = _changed;
+                _changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+
+            changed.TrySetResult();
+        }
     }
 
     private sealed record DueOffer(long Id, string Source, string ExternalId, string Payload, string ContentHash);
@@ -754,8 +912,8 @@ public sealed partial class ExtractionJob(
     [LoggerMessage(Level = LogLevel.Warning, Message = "Extraction of raw offer {RawOfferId} ({Source}/{ExternalId}) deferred: the LLM request failed on attempt {Attempt} (HTTP status {Status})")]
     private static partial void LogDeferred(ILogger logger, long rawOfferId, string source, string externalId, int attempt, int? status);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Extraction run: {Processed} processed ({Succeeded} succeeded, {Failed} failed), {Deferred} deferred, {Skipped} skipped; total cost {TotalCostUsd} USD, {CostPerThousandOffersUsd} USD per 1,000 offers, {CallsWithoutReportedCost} calls without reported cost; criteria: {CriteriaDropped} dropped, {CriteriaNotChecked} not checked, judge cost {CriteriaJudgeCostUsd} USD")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "Extraction run: {Processed} processed ({Succeeded} succeeded, {Failed} failed), {Deferred} deferred, {Skipped} skipped; total cost {TotalCostUsd} USD, {CostPerThousandOffersUsd} USD per 1,000 offers, {CallsWithoutReportedCost} calls without reported cost; criteria: {CriteriaDropped} dropped, {CriteriaNotChecked} not checked, judge cost {CriteriaJudgeCostUsd} USD; stopped early on {StopFailureCode} with {NotAttempted} offers not attempted")]
     private static partial void LogRunSummary(
         ILogger logger, int processed, int succeeded, int failed, int deferred, int skipped, decimal totalCostUsd, decimal? costPerThousandOffersUsd, int callsWithoutReportedCost,
-        int criteriaDropped, int criteriaNotChecked, decimal criteriaJudgeCostUsd);
+        int criteriaDropped, int criteriaNotChecked, decimal criteriaJudgeCostUsd, string? stopFailureCode, int notAttempted);
 }

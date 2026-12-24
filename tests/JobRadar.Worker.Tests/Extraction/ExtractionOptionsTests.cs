@@ -95,6 +95,27 @@ public sealed class ExtractionOptionsTests
     }
 
     [Fact]
+    public void StopAfterConsecutiveFailuresIsTenWhenTheSettingIsAbsent()
+    {
+        using var host = BuildHost([]);
+
+        Assert.Equal(10, host.Services.GetRequiredService<IOptions<ExtractionOptions>>().Value.StopAfterConsecutiveFailures);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("1001")]
+    public async Task StartupFailsNamingTheSettingWhenStopAfterConsecutiveFailuresIsOutsideOneToOneThousand(string value)
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["Extraction:StopAfterConsecutiveFailures"] = value });
+
+        var error = await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
+
+        Assert.Contains("Extraction:StopAfterConsecutiveFailures", error.Message, StringComparison.Ordinal);
+        Assert.Contains("from 1 to 1000", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void TheWorkerHostRegistersTheExtractionJob()
     {
         using var host = BuildHost([]);
