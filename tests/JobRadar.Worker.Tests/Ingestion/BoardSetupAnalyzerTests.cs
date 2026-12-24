@@ -560,6 +560,58 @@ public sealed class BoardSetupAnalyzerTests
         Assert.Contains(new Uri($"https://{Host}/robots.txt"), fetcher.Requests);
     }
 
+    [Fact]
+    public async Task ApplyLinksAreNotFetchedAsHintsAndTheRealApiHintIsTheOnlyHintPage()
+    {
+        var apply = string.Concat(Enumerable.Range(1, 3).Select(i => $"<a href=\"/api/apply/go/{i}\">Apply</a>"));
+        var jobs = new Uri($"https://{Host}/api/jobs");
+        var fetcher = new FakeFetcher().Page(Address, $"<html><body>{apply}<a href=\"/api/jobs\">All jobs</a></body></html>").Page(jobs, """{"jobs":[]}""");
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(HtmlPlan));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        Assert.Null(result.RefusalCode);
+        Assert.DoesNotContain(fetcher.Requests, u => u.AbsolutePath.StartsWith("/api/apply/", StringComparison.Ordinal));
+        Assert.Equal([jobs], fetcher.Requests.Where(u => u != Address && u.AbsolutePath != "/robots.txt" && u != OffersPage1));
+        var hintUrls = Regex.Matches(UserText(client.Calls[0]), "<untrusted_data id=\"[0-9a-f]+\" page=\"api_hint\" url=\"(?<url>[^\"]+)\">")
+            .Select(m => m.Groups["url"].Value);
+        Assert.Equal([jobs.AbsoluteUri], hintUrls);
+    }
+
+    [Fact]
+    public void LinksWithAnApplyOrRedirectSegmentAreNotListedAsHints()
+    {
+        const string page = """
+            <html><body>
+              <a href="/api/redirect/1">r</a><a href="/api/out/2">o</a><a href="/api/click/3">c</a><a href="/api/Apply/4">a</a>
+              <a href="/api/jobs">j</a><a href="/api/v1/offers">v1</a><a href="/data.json">d</a><a href="/api/v2/offers">v2</a>
+            </body></html>
+            """;
+
+        var hints = BoardSetupAnalyzer.Hints(page, Address, Host).Select(h => h.Uri.AbsolutePath);
+
+        Assert.Equal(["/api/jobs", "/api/v1/offers", "/data.json", "/api/v2/offers"], hints);
+    }
+
+    [Fact]
+    public async Task ExcludedApplyAndRedirectLinksTakeNoHintSlot()
+    {
+        var fetcher = new FakeFetcher { Fallback = _ => """{"data":[]}""" }.Page(Address, """
+            <html><body>
+              <a href="/api/redirect/1">r</a><a href="/api/out/2">o</a><a href="/api/click/3">c</a><a href="/api/Apply/4">a</a>
+              <a href="/api/jobs">j</a><a href="/api/v1/offers">v1</a><a href="/data.json">d</a><a href="/api/v2/offers">v2</a>
+            </body></html>
+            """);
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(HtmlPlan));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        Assert.Null(result.RefusalCode);
+        Assert.Equal(
+            ["/api/jobs", "/api/v1/offers", "/data.json"],
+            fetcher.Requests.Where(u => u != Address && u.AbsolutePath != "/robots.txt" && u != OffersPage1).Select(u => u.AbsolutePath));
+    }
+
     // ---- AC13: page text is fenced as untrusted data -----------------------------------------------------
 
     [Fact]
