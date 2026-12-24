@@ -37,7 +37,7 @@ public sealed class BoardSetupServiceTests
     public async Task ARefusalAfterTheAnalyzerCalledTheModelCarriesThatCallAndItsUsd()
     {
         await using var board = Board();
-        var service = Service(board, ScriptedAnswer.Reply("""{"outcome":"sign_in_required","plan":null,"sample_offer_url":null}""", 0.02));
+        var service = Service(board, ScriptedAnswer.Reply("""{"outcome":"sign_in_required","plan":null,"open_url":null,"open_kind":null}""", 0.02));
 
         var outcome = await service.SetUpAsync(Address(board), new SourceCriteria([]), CancellationToken.None);
 
@@ -64,7 +64,8 @@ public sealed class BoardSetupServiceTests
     private static string PlanAnswer(int port) => $$"""
         {
           "outcome": "plan",
-          "sample_offer_url": null,
+          "open_url": null,
+          "open_kind": null,
           "plan": {
             "method": "JsonApi",
             "listingUrlTemplate": "http://{{BoardHost}}:{{port}}/api?page={page}",
@@ -72,7 +73,8 @@ public sealed class BoardSetupServiceTests
             "items": { "itemsPath": "$.items", "idPath": "$.id", "urlPath": "$.url", "titlePath": "$.title", "contentPath": "$.content" },
             "searchOptions": [],
             "detail": null,
-            "listing": null
+            "listing": null,
+            "embeddedJsonSelector": null
           }
         }
         """;

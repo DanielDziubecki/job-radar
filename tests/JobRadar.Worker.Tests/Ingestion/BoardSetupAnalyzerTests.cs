@@ -21,7 +21,8 @@ public sealed class BoardSetupAnalyzerTests
     private const string JsonApiPlan = $$"""
         {
           "outcome": "plan",
-          "sample_offer_url": null,
+          "open_url": null,
+          "open_kind": null,
           "plan": {
             "method": "JsonApi",
             "listingUrlTemplate": "https://{{Host}}/api/offers?page={page}",
@@ -29,7 +30,8 @@ public sealed class BoardSetupAnalyzerTests
             "items": { "itemsPath": "$.data", "idPath": "$.id", "urlPath": "$.url", "titlePath": "$.title", "contentPath": "$.body" },
             "searchOptions": [],
             "detail": null,
-            "listing": null
+            "listing": null,
+            "embeddedJsonSelector": null
           }
         }
         """;
@@ -37,7 +39,8 @@ public sealed class BoardSetupAnalyzerTests
     private const string HtmlPlan = $$"""
         {
           "outcome": "plan",
-          "sample_offer_url": null,
+          "open_url": null,
+          "open_kind": null,
           "plan": {
             "method": "HtmlListing",
             "listingUrlTemplate": "https://{{Host}}/offers?p={page}",
@@ -45,7 +48,8 @@ public sealed class BoardSetupAnalyzerTests
             "items": null,
             "searchOptions": [],
             "detail": null,
-            "listing": { "itemSelector": "li.offer", "linkSelector": "a", "titleSelector": "h2", "contentSelector": "p", "nextPageSelector": null }
+            "listing": { "itemSelector": "li.offer", "linkSelector": "a", "titleSelector": "h2", "contentSelector": "p", "nextPageSelector": null },
+            "embeddedJsonSelector": null
           }
         }
         """;
@@ -86,39 +90,20 @@ public sealed class BoardSetupAnalyzerTests
         Assert.Equal(ReadMethod.HtmlListing, Assert.IsType<ReadPlan>(result.Plan).Method);
     }
 
-    // ---- AC3: a snippet listing asks for a sample offer page and gets a detail part ----------------------
+    // ---- AC3 (#264) / #409 AC11: a snippet listing opens one offer page and gets a detail part -------------
 
     [Fact]
-    public async Task ASnippetListingFetchesTheSampleOfferPageOnceAndGivesAPlanWithADetailPart()
+    public async Task ASnippetListingOpensTheOfferPageOnceAndGivesAPlanWithADetailPart()
     {
         var sample = new Uri($"https://{Host}/offer/42");
         var fetcher = new FakeFetcher()
             .Page(Address, "<html><body><a href=\"/offer/42\">Engineer</a> short snippet…</body></html>")
             .Page(sample, "<html><main class=\"offer\">SAMPLE-OFFER-TEXT full description</main></html>");
-        var first = $$"""
-            {
-              "outcome": "plan",
-              "sample_offer_url": "{{sample}}",
-              "plan": {
-                "method": "HtmlListing", "listingUrlTemplate": "https://{{Host}}/", "paging": { "start": 1, "step": 1, "maxPages": 1 },
-                "items": null, "searchOptions": [], "detail": null,
-                "listing": { "itemSelector": "li.offer", "linkSelector": "a", "titleSelector": "h2", "contentSelector": "p", "nextPageSelector": null }
-              }
-            }
-            """;
-        var second = $$"""
-            {
-              "outcome": "plan",
-              "sample_offer_url": null,
-              "plan": {
-                "method": "HtmlListing", "listingUrlTemplate": "https://{{Host}}/", "paging": { "start": 1, "step": 1, "maxPages": 1 },
-                "items": null, "searchOptions": [],
-                "detail": { "urlPath": null, "urlTemplate": "https://{{Host}}/offer/{id}", "content": { "kind": "CssSelector", "value": "main.offer" } },
-                "listing": { "itemSelector": "li.offer", "linkSelector": "a", "titleSelector": "h2", "contentSelector": "p", "nextPageSelector": null }
-              }
-            }
-            """;
-        var client = new ScriptedChatClient().On("SAMPLE-OFFER-TEXT", ScriptedAnswer.Reply(second)).Respond(_ => ScriptedAnswer.Reply(first));
+        var second = HtmlPlan.Replace(
+            "\"detail\": null",
+            $"\"detail\": {{ \"urlPath\": null, \"urlTemplate\": \"https://{Host}/offer/{{id}}\", \"content\": {{ \"kind\": \"CssSelector\", \"value\": \"main.offer\" }} }}",
+            StringComparison.Ordinal);
+        var client = new ScriptedChatClient().On("SAMPLE-OFFER-TEXT", ScriptedAnswer.Reply(second)).Respond(_ => ScriptedAnswer.Reply(OpenPage(sample, "offer")));
 
         var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
@@ -128,6 +113,82 @@ public sealed class BoardSetupAnalyzerTests
         Assert.Contains("SAMPLE-OFFER-TEXT", UserText(client.Calls[1]), StringComparison.Ordinal);
         var detail = Assert.IsType<DetailPart>(result.Plan!.Detail);
         Assert.Equal("main.offer", detail.Content.Value);
+    }
+
+    [Fact]
+    public async Task AnOpenedOfferPageWhosePathRobotsDisallowsIsTheSampleOfTheDetailWarning()
+    {
+        var jobs = new Uri($"https://{Host}/jobs");
+        var offer = new Uri($"https://{Host}/hidden/7");
+        var fetcher = new FakeFetcher()
+            .Page(Address, "<html><body><a href=\"/jobs\">Jobs</a></body></html>")
+            .Page(new Uri($"https://{Host}/robots.txt"), "User-agent: *\nDisallow: /hidden/")
+            .Page(jobs, "<html><body>JOBS-LIST <li class=\"offer\"><a href=\"/hidden/7\">Engineer</a></li></body></html>")
+            .Page(offer, "<html><main>OFFER-PAGE-TEXT</main></html>");
+        var plan = HtmlPlan.Replace(
+            "\"detail\": null",
+            "\"detail\": { \"urlPath\": \"$.url\", \"urlTemplate\": null, \"content\": { \"kind\": \"CssSelector\", \"value\": \"main\" } }",
+            StringComparison.Ordinal);
+        var client = new ScriptedChatClient()
+            .On("OFFER-PAGE-TEXT", ScriptedAnswer.Reply(plan))
+            .On("JOBS-LIST", ScriptedAnswer.Reply(OpenPage(offer, "offer")))
+            .Respond(_ => ScriptedAnswer.Reply(OpenPage(jobs, "listing")));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        Assert.Null(result.RefusalCode);
+        Assert.NotNull(result.Plan!.Detail);
+        Assert.Equal([BoardSetupWarning.RobotsDisallowsDetail], result.Warnings.Select(w => w.Code));
+    }
+
+    // ---- #409 AC1: a home page that only links to the job list -------------------------------------------
+
+    [Fact]
+    public async Task AHomePageThatOnlyLinksToJobsOpensJobsOnTheModelsRequestAndGivesAPlanForIt()
+    {
+        var jobs = new Uri($"https://{Host}/jobs");
+        var fetcher = new FakeFetcher()
+            .Page(Address, "<html><body>HOME-PAGE-TEXT <a href=\"/jobs\">Careers</a></body></html>")
+            .Page(jobs, "<html><body><ul><li class=\"offer\"><a href=\"/jobs/1\">JOBS-PAGE-TEXT</a></li></ul></body></html>");
+        var plan = HtmlPlan.Replace($"https://{Host}/offers?p={{page}}", $"https://{Host}/jobs?p={{page}}", StringComparison.Ordinal);
+        var client = new ScriptedChatClient().On("JOBS-PAGE-TEXT", ScriptedAnswer.Reply(plan)).Respond(_ => ScriptedAnswer.Reply(OpenPage(jobs, "listing")));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        Assert.Null(result.RefusalCode);
+        Assert.Equal($"https://{Host}/jobs?p={{page}}", Assert.IsType<ReadPlan>(result.Plan).ListingUrlTemplate);
+        Assert.Equal(1, fetcher.Requests.Count(u => u == jobs));
+        Assert.Equal(2, client.Calls.Count);
+        var bodies = FencedBodies(UserText(client.Calls[1]));
+        Assert.Contains(bodies, b => b.Body.Contains("JOBS-PAGE-TEXT", StringComparison.Ordinal));
+        Assert.Contains(bodies, b => b.Body.Contains("HOME-PAGE-TEXT", StringComparison.Ordinal));
+    }
+
+    // ---- #409 AC2: a listing embedded as JSON ------------------------------------------------------------
+
+    [Fact]
+    public async Task ABoardWhoseListingIsEmbeddedJsonGetsAnAcceptedEmbeddedJsonPlan()
+    {
+        var page = """<html><head><script id="__NEXT_DATA__" type="application/json">{"props":{"jobs":[{"id":"1","url":"/job/1","title":"Engineer"}]}}</script></head><body>Jobs</body></html>""";
+        var fetcher = new FakeFetcher().Page(Address, page);
+        var answer = $$"""
+            {
+              "outcome": "plan", "open_url": null, "open_kind": null,
+              "plan": {
+                "method": "JsonApi", "listingUrlTemplate": "https://{{Host}}/", "paging": { "start": 1, "step": 1, "maxPages": 1 },
+                "items": { "itemsPath": "$.props.jobs", "idPath": "$.id", "urlPath": "$.url", "titlePath": "$.title", "contentPath": null },
+                "searchOptions": [], "detail": null, "listing": null, "embeddedJsonSelector": "script#__NEXT_DATA__"
+              }
+            }
+            """;
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(answer));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        Assert.Null(result.RefusalCode);
+        var plan = Assert.IsType<ReadPlan>(result.Plan);
+        Assert.Equal("script#__NEXT_DATA__", plan.EmbeddedJsonSelector);
+        Assert.Equal(plan, ReadPlan.FromJson(plan.ToJson()));
     }
 
     // ---- AC5: search options map to the owner's criterion ids --------------------------------------------
@@ -163,7 +224,7 @@ public sealed class BoardSetupAnalyzerTests
     public async Task ASignInPageTheModelRefusesGivesSignInRequired()
     {
         var fetcher = new FakeFetcher().Page(Address, "<html><form action=\"/login\"><input type=\"password\"></form></html>");
-        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("""{"outcome":"sign_in_required","plan":null,"sample_offer_url":null}"""));
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("""{"outcome":"sign_in_required","plan":null,"open_url":null,"open_kind":null}"""));
 
         var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
@@ -199,14 +260,58 @@ public sealed class BoardSetupAnalyzerTests
     // ---- AC8: no offers ----------------------------------------------------------------------------------
 
     [Fact]
-    public async Task APageWithoutOffersTheModelRefusesGivesNoOffers()
+    public async Task APageWithoutOffersOrLinksTheModelRefusesGivesNoListingFoundAfterOneCall()
     {
         var fetcher = new FakeFetcher().Page(Address, "<html><body>About our bakery</body></html>");
-        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("""{"outcome":"no_offers","plan":null,"sample_offer_url":null}"""));
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(NoOffersAnswer));
 
         var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
-        AssertRefused(result, BoardSetupRefusals.NoOffers);
+        AssertRefused(result, BoardSetupRefusals.NoListingFound);
+        Assert.Single(client.Calls);
+    }
+
+    [Fact]
+    public async Task NoOffersAfterOpeningARequestedPageGivesNoListingFound()
+    {
+        var jobs = new Uri($"https://{Host}/jobs");
+        var fetcher = new FakeFetcher()
+            .Page(Address, "<html><body><a href=\"/jobs\">Jobs</a></body></html>")
+            .Page(jobs, "<html><body>JOBS-PAGE-TEXT nothing open right now</body></html>");
+        var client = new ScriptedChatClient().On("JOBS-PAGE-TEXT", ScriptedAnswer.Reply(NoOffersAnswer)).Respond(_ => ScriptedAnswer.Reply(OpenPage(jobs, "listing")));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        AssertRefused(result, BoardSetupRefusals.NoListingFound);
+        Assert.Contains(jobs, fetcher.Requests);
+    }
+
+    [Fact]
+    public async Task NoOffersBeforeFollowingASameHostLinkGivesSetupFailedAndOpensNothing()
+    {
+        var fetcher = new FakeFetcher().Page(Address, "<html><body><a href=\"/jobs\">Jobs</a></body></html>");
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(NoOffersAnswer));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        AssertRefused(result, BoardSetupRefusals.SetupFailed);
+        Assert.DoesNotContain(new Uri($"https://{Host}/jobs"), fetcher.Requests);
+    }
+
+    [Fact]
+    public async Task SignInRequiredAfterOpeningJobsGivesSignInRequired()
+    {
+        var jobs = new Uri($"https://{Host}/jobs");
+        var fetcher = new FakeFetcher()
+            .Page(Address, "<html><body><a href=\"/jobs\">Jobs</a></body></html>")
+            .Page(jobs, "<html><body>LOGIN-WALL <form action=\"/login\"></form></body></html>");
+        var client = new ScriptedChatClient()
+            .On("LOGIN-WALL", ScriptedAnswer.Reply("""{"outcome":"sign_in_required","plan":null,"open_url":null,"open_kind":null}"""))
+            .Respond(_ => ScriptedAnswer.Reply(OpenPage(jobs, "listing")));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        AssertRefused(result, BoardSetupRefusals.SignInRequired);
     }
 
     // ---- AC9: another host -------------------------------------------------------------------------------
@@ -226,18 +331,96 @@ public sealed class BoardSetupAnalyzerTests
         Assert.All(fetcher.Requests, u => Assert.Equal(Host, u.Host));
     }
 
-    [Fact]
-    public async Task ASampleOfferUrlOnAnotherHostGivesSetupFailedAndIsNeverFetched()
+    [Theory]
+    [InlineData("https://other.example.test/jobs")]
+    [InlineData("https://sub.jobs.example.test/jobs")]
+    public async Task AnOpenPageRequestForAnotherHostGivesSetupFailedAndIsNeverFetched(string url)
     {
         var fetcher = new FakeFetcher().Page(Address, "<html>Offers</html>");
-        var answer = HtmlPlan.Replace("\"sample_offer_url\": null", "\"sample_offer_url\": \"https://other.example.test/offer/1\"", StringComparison.Ordinal);
-        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(answer));
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(OpenPage(new Uri(url), "listing")));
 
         var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         AssertRefused(result, BoardSetupRefusals.SetupFailed);
         Assert.All(fetcher.Requests, u => Assert.Equal(Host, u.Host));
         Assert.Single(client.Calls);
+    }
+
+    [Theory]
+    [InlineData("https://jobs.example.test/")]
+    [InlineData("https://jobs.example.test/jobs")]
+    public async Task AnOpenPageRequestForAnAlreadyFetchedUrlGivesSetupFailedWithoutAnotherFetchOrCall(string again)
+    {
+        var jobs = new Uri($"https://{Host}/jobs");
+        var fetcher = new FakeFetcher()
+            .Page(Address, "<html><body><a href=\"/jobs\">Jobs</a></body></html>")
+            .Page(jobs, "<html><body>JOBS-PAGE-TEXT</body></html>");
+        var client = new ScriptedChatClient()
+            .On("JOBS-PAGE-TEXT", ScriptedAnswer.Reply(OpenPage(new Uri(again), "listing")))
+            .Respond(_ => ScriptedAnswer.Reply(OpenPage(jobs, "listing")));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        AssertRefused(result, BoardSetupRefusals.SetupFailed);
+        Assert.Equal(1, fetcher.Requests.Count(u => u == new Uri(again)));
+        Assert.Equal(2, client.Calls.Count);
+    }
+
+    // ---- #409 AC10: later calls carry only the address, the latest listing and the latest offer page -----
+
+    [Fact]
+    public async Task LaterCallsCarryTheAddressTheLatestListingAndTheLatestOfferPageButNotEarlierPagesOrHints()
+    {
+        var jobs = new Uri($"https://{Host}/jobs");
+        var page2 = new Uri($"https://{Host}/jobs?page=2");
+        var offer = new Uri($"https://{Host}/offer/1");
+        var fetcher = new FakeFetcher()
+            .Page(Address, "<html><head><link rel=\"alternate\" type=\"application/rss+xml\" href=\"/feed.xml\"></head><body>ADDRESS-MARK <a href=\"/jobs\">Jobs</a></body></html>")
+            .Page(new Uri($"https://{Host}/feed.xml"), "<rss>FEED-MARK</rss>")
+            .Page(jobs, "<html><body>JOBS1-MARK</body></html>")
+            .Page(page2, "<html><body>JOBS2-MARK</body></html>")
+            .Page(offer, "<html><body>OFFER-MARK</body></html>");
+        var client = new ScriptedChatClient()
+            .On("OFFER-MARK", ScriptedAnswer.Reply(HtmlPlan))
+            .On("JOBS2-MARK", ScriptedAnswer.Reply(OpenPage(offer, "offer")))
+            .On("JOBS1-MARK", ScriptedAnswer.Reply(OpenPage(page2, "listing")))
+            .Respond(_ => ScriptedAnswer.Reply(OpenPage(jobs, "listing")));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        Assert.Null(result.RefusalCode);
+        Assert.Equal(4, client.Calls.Count);
+        Assert.Contains(FencedBodies(UserText(client.Calls[0])), b => b.Body.Contains("FEED-MARK", StringComparison.Ordinal));
+        var fourth = UserText(client.Calls[3]);
+        var bodies = FencedBodies(fourth);
+        Assert.Equal(3, bodies.Count);
+        Assert.Contains(bodies, b => b.Body.Contains("ADDRESS-MARK", StringComparison.Ordinal));
+        Assert.Contains(bodies, b => b.Body.Contains("JOBS2-MARK", StringComparison.Ordinal));
+        Assert.Contains(bodies, b => b.Body.Contains("OFFER-MARK", StringComparison.Ordinal));
+        Assert.DoesNotContain("JOBS1-MARK", fourth, StringComparison.Ordinal);
+        Assert.DoesNotContain("FEED-MARK", fourth, StringComparison.Ordinal);
+    }
+
+    // ---- #409 AC5: the page cap bounds the exploration ---------------------------------------------------
+
+    [Fact]
+    public async Task AModelThatKeepsOpeningNewPagesStopsAtThePageCapWithNoListingFound()
+    {
+        var fetcher = new FakeFetcher { Fallback = u => $"<html><body><a href=\"{u.AbsolutePath}/next\">more</a></body></html>" }
+            .Page(Address, "<html><body><a href=\"/p0\">more</a></body></html>");
+        var asked = new List<Uri>();
+        var client = new ScriptedChatClient().Respond(_ =>
+        {
+            var next = new Uri($"https://{Host}/p{asked.Count}");
+            asked.Add(next);
+            return ScriptedAnswer.Reply(OpenPage(next, "listing"));
+        });
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        AssertRefused(result, BoardSetupRefusals.NoListingFound);
+        Assert.Equal(BoardSetupAnalyzer.MaxPages, fetcher.Requests.Count);
+        Assert.DoesNotContain(asked[^1], fetcher.Requests);
     }
 
     // ---- AC10: invalid answers and failed calls ----------------------------------------------------------
@@ -250,7 +433,10 @@ public sealed class BoardSetupAnalyzerTests
         HtmlPlan.Replace("\"HtmlListing\"", "\"Scrape\"", StringComparison.Ordinal),
         HtmlPlan.Replace("\"maxPages\": 5", "\"maxPages\": 50", StringComparison.Ordinal),
         HtmlPlan.Replace("\"listing\": { \"itemSelector\": \"li.offer\", \"linkSelector\": \"a\", \"titleSelector\": \"h2\", \"contentSelector\": \"p\", \"nextPageSelector\": null }", "\"listing\": null", StringComparison.Ordinal),
-        """{"outcome":"plan","plan":null,"sample_offer_url":null}""",
+        """{"outcome":"plan","plan":null,"open_url":null,"open_kind":null}""",
+        HtmlPlan.Replace("\"open_url\": null", $"\"open_url\": \"https://{Host}/jobs\"", StringComparison.Ordinal),
+        $$"""{"outcome":"open_page","plan":null,"open_url":"https://{{Host}}/jobs","open_kind":"elsewhere"}""",
+        HtmlPlan.Replace("\"embeddedJsonSelector\": null", "\"embeddedJsonSelector\": \"script#data\"", StringComparison.Ordinal),
     };
 
     [Theory]
@@ -316,23 +502,21 @@ public sealed class BoardSetupAnalyzerTests
         Assert.Empty(result.Warnings);
     }
 
-    // ---- AC12: the page cap ------------------------------------------------------------------------------
+    // ---- #409 AC12: hints stay at three ---------------------------------------------------------------
 
     [Fact]
-    public async Task ManyHintsNeverTakeTheFetchesOverTheCapIncludingRobotsAndTheSampleOfferPage()
+    public async Task ManyHintsFetchAtMostThreeHintPagesBeforeTheFirstCall()
     {
         var links = string.Concat(Enumerable.Range(1, 10).Select(i =>
             $"<link rel=\"alternate\" type=\"application/atom+xml\" href=\"/feed{i}.xml\"><a href=\"/api/v{i}/offers\">api</a><a href=\"/data{i}.json\">json</a>"));
         var fetcher = new FakeFetcher { Fallback = _ => "<rss>feed</rss>" }.Page(Address, $"<html><head>{links}</head></html>");
-        var answer = HtmlPlan.Replace("\"sample_offer_url\": null", $"\"sample_offer_url\": \"https://{Host}/offer/7\"", StringComparison.Ordinal);
-        var client = new ScriptedChatClient().On("page=\"sample_offer\"", ScriptedAnswer.Reply(HtmlPlan)).Respond(_ => ScriptedAnswer.Reply(answer));
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply(HtmlPlan));
 
         var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
         Assert.Null(result.RefusalCode);
-        Assert.True(fetcher.Requests.Count <= BoardSetupAnalyzer.MaxPages, $"{fetcher.Requests.Count} fetches");
+        Assert.Equal(3, fetcher.Requests.Count(u => u != Address && u.AbsolutePath != "/robots.txt"));
         Assert.Contains(new Uri($"https://{Host}/robots.txt"), fetcher.Requests);
-        Assert.Contains(new Uri($"https://{Host}/offer/7"), fetcher.Requests);
     }
 
     // ---- AC13: page text is fenced as untrusted data -----------------------------------------------------
@@ -427,7 +611,7 @@ public sealed class BoardSetupAnalyzerTests
     public void TheLargestSetOfEscapeHeavyPagesStaysUnderTheBoardSetupInputLimit()
     {
         var chunk = "<p class=\"x\">\"zażółć\" &lt;gęślą&gt; \\ jaźń \t</p>";
-        var pages = Enumerable.Range(0, BoardSetupAnalyzer.MaxPages).Select(i => new BoardSetupAnalyzer.Page(
+        var pages = Enumerable.Range(0, BoardSetupAnalyzer.MaxPagesPerCall).Select(i => new BoardSetupAnalyzer.Page(
             "page" + i,
             new Uri($"https://{Host}/p{i}"),
             i % 2 == 0
@@ -435,10 +619,12 @@ public sealed class BoardSetupAnalyzerTests
                 : string.Concat(Enumerable.Repeat("\"<ąę>\" \\ ünïcödé\n", 20_000)))).ToList();
         var criteria = new SourceCriteria(Enumerable.Range(1, 10).Select(i => new SourceCriterion($"c{i}", SourceCriterionKind.WorkMode, new string('ł', 200))).ToList());
 
-        var user = BoardSetupAnalyzer.UserMessage(Address, criteria, pages);
+        var opened = Enumerable.Range(0, BoardSetupAnalyzer.MaxPages).Select(i => new Uri($"https://{Host}/zażółć/{new string('ę', 150)}/{i}")).ToList();
+
+        var user = BoardSetupAnalyzer.UserMessage(Address, criteria, pages, opened);
 
         var bodies = FencedBodies(user);
-        Assert.Equal(BoardSetupAnalyzer.MaxPages, bodies.Count);
+        Assert.Equal(BoardSetupAnalyzer.MaxPagesPerCall, bodies.Count);
         Assert.All(bodies, b => Assert.True(b.Body.Length <= BoardSetupAnalyzer.PageCharTarget, $"{b.Page}: {b.Body.Length} chars"));
         var serialized = System.Text.Json.JsonSerializer.Serialize(new
         {
@@ -454,6 +640,11 @@ public sealed class BoardSetupAnalyzerTests
     private static List<(string Page, string Body)> FencedBodies(string user) =>
         Regex.Matches(user, "<untrusted_data id=\"(?<id>[0-9a-f]+)\" page=\"(?<page>[^\"]+)\"[^>]*>\n(?<body>.*?)\n</untrusted_data id=\"\\k<id>\">", RegexOptions.Singleline)
             .Select(m => (m.Groups["page"].Value, m.Groups["body"].Value)).ToList();
+
+    private const string NoOffersAnswer = """{"outcome":"no_offers","plan":null,"open_url":null,"open_kind":null}""";
+
+    private static string OpenPage(Uri url, string kind) =>
+        $$"""{"outcome":"open_page","plan":null,"open_url":"{{url.AbsoluteUri}}","open_kind":"{{kind}}"}""";
 
     private static string PlanWithOption(string criterionId) => HtmlPlan.Replace(
         "\"searchOptions\": []",

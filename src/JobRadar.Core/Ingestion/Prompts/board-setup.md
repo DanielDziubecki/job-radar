@@ -18,10 +18,16 @@ Choose how to read the board's listing, in this order of preference:
 Use a JSON API whenever the pages show one that lists offers, even when the board also has a feed. Every URL you give
 must be on the address's own host: never another host, not even a subdomain.
 
+When the pages you have don't show the board's listing (for example a home page that only links to a job list), ask
+to open one more page: outcome `open_page`, `open_url` the absolute URL of one link you saw on the address's own host,
+and `open_kind` `listing` for a page that may hold the job list or `offer` for one offer's own page. You get that page in
+the next message and answer again; open one page at a time, never a page already opened. The next messages carry only
+the address page, the latest `listing` page and the latest `offer` page you opened, and `opened_pages`, the list of URLs
+already opened. The number of pages is limited, so open the most likely link first.
+
 When the listing lacks an offer's full content (it carries only titles or short snippets), the plan must include the
 detail part: how to open each offer's own page and where its content is. When you need to see one offer's own page to
-decide that, give its URL in `sample_offer_url` (on the address's host) and you get that page in a second message; in
-that second answer `sample_offer_url` must be null. Otherwise leave it null.
+decide that, open it with `open_kind` `offer`.
 
 A search option is one of the board's own query parameters that narrows the listing for one criterion. Give one only
 when the pages show the parameter, and set its `criterionId` to that criterion's `id` exactly as given. Never invent an
@@ -30,15 +36,21 @@ id.
 Refuse instead of planning when:
 
 - the address shows a sign-in page or the offers need an account: outcome `sign_in_required`;
-- the pages hold no job offers at all: outcome `no_offers`.
+- the pages hold no job offers at all: outcome `no_offers`, but only after you opened a link that could lead to the job
+  list, or when the address page has no link on its host to follow.
 
-Answer with one JSON object and nothing else, with exactly the keys `outcome` (`plan`, `sign_in_required` or
-`no_offers`), `plan` (null for a refusal) and `sample_offer_url` (a URL or null). A plan has exactly the keys:
+Answer with one JSON object and nothing else, with exactly the keys `outcome` (`plan`, `sign_in_required`,
+`no_offers` or `open_page`), `plan` (null unless the outcome is `plan`), `open_url` and `open_kind` (both null unless
+the outcome is `open_page`). A plan has exactly the keys:
 
 - `method`: `JsonApi`, `Feed` or `HtmlListing`;
 - `listingUrlTemplate`: the absolute listing URL, with a `{page}` token when the listing has pages;
 - `paging`: `start` (the page value of the first page), `step` (how much it grows per page) and `maxPages` (1 to 20;
   1 when the URL has no `{page}` token);
+- `embeddedJsonSelector`: for `JsonApi` only, else null. When the offers are JSON embedded in an HTML page (for example
+  a `<script type="application/json">` or `<script type="application/ld+json">` element), the CSS selector of that
+  element, such as `script#__NEXT_DATA__`; the listing URL is then the HTML page and `items` apply to that element's
+  JSON. Null when the listing URL answers with JSON itself;
 - `items`: for `JsonApi` only, else null: `itemsPath`, `idPath`, `urlPath`, `titlePath` and `contentPath`, each a
   JSON path such as `$.data` or `$.id` (the items path from the page root, the rest relative to one item; title and
   content may be null);

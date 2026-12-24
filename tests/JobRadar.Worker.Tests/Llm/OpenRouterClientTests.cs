@@ -1568,11 +1568,11 @@ public sealed class OpenRouterClientTests
             ["Llm:Steps:BoardSetup:Model"] = BoardSetupModel,
             ["Llm:Limits:BoardSetup:MaxOutputTokens"] = "700",
         });
-        host.Handler.Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.ChatJson("""{"outcome":"no_offers","plan":null,"sample_offer_url":null}""", null));
+        host.Handler.Respond = _ => RecordingHttpHandler.Json(HttpStatusCode.OK, RecordingHttpHandler.ChatJson("""{"outcome":"no_offers","plan":null,"open_url":null,"open_kind":null}""", null));
 
         var result = await BoardSetupAnalyzerOf(host).AnalyzeAsync(BoardAddress, BoardCriteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
-        Assert.Equal(BoardSetupRefusals.NoOffers, result.RefusalCode);
+        Assert.Equal(BoardSetupRefusals.NoListingFound, result.RefusalCode);
         var request = Assert.Single(host.Handler.Requests);
         var body = Body(request);
         Assert.Equal(BoardSetupModel, body.GetProperty("model").GetString());
