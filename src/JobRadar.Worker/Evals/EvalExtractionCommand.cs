@@ -421,7 +421,7 @@ internal static partial class EvalExtractionCommand
     }
 
     /// <summary>
-    /// Order-free multiset equality of the trimmed (contractType, min, max, currency, period) tuples; two empty lists
+    /// Order-free multiset equality of the trimmed (contractType with expected names mapped through ContractNames, min, max, currency, period) tuples; two empty lists
     /// are exact. The key is typed, so numerically equal amounts (100 and 100.00) match regardless of decimal scale.
     /// </summary>
     private static bool SalaryExact(IReadOnlyList<ExtractedSalaryRange> extracted, IReadOnlyList<ExpectedSalaryRange> expected)
@@ -438,9 +438,12 @@ internal static partial class EvalExtractionCommand
             counts[key] = counts.GetValueOrDefault(key) + 1;
         }
 
+        // The answer key may hold long contract names; the parser gives short ones, so the key is mapped the same way,
+        // with the case's other expected ranges as the context for "Permanent".
+        var expectedNamesUoP = ContractNames.AnyNamesUoP(expected.Select(r => r.ContractType));
         foreach (var range in expected)
         {
-            var key = (range.ContractType.Trim(), range.Min, range.Max, range.Currency, range.Period);
+            var key = (ContractNames.Normalize(range.ContractType, expectedNamesUoP).Trim(), range.Min, range.Max, range.Currency, range.Period);
             if (!counts.TryGetValue(key, out var count) || count == 0)
             {
                 return false;
