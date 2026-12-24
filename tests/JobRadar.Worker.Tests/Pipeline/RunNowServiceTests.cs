@@ -576,6 +576,159 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
         Assert.DoesNotContain(logs.Entries, e => IsFromRunNow(e) && e.Level >= LogLevel.Error);
     }
 
+    // ---- #369 AC5 / AC6: the row shows 'processing' during extraction and no stage after the run-now ----------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task DuringARunNowsExtractionTheRowShowsProcessingWithItsFinalCountsAndAfterItNoActiveStage()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var board = new FakeBoard(OfferSource.RssKind, _ => [Item("a01"), Item("a02"), SourceItem.Failed("broken", "invalid")]);
+        var time = new FakeTimeProvider(Start);
+        var logs = new CollectingLoggerProvider();
+        var extraction = new BlockingChatClient();
+        await using var context = PostgresContainerFixture.NewContext(database);
+        var store = new OfferSourceStore(context);
+        var a = await store.AddAsync("Board A display canary", OfferSource.RssKind, "https://a.example.test/", "filter-a-canary", true, CancellationToken.None);
+        Assert.True(await store.RequestRunAsync(a.Id, CancellationToken.None));
+        using var host = BuildHost(database, time, logs, [board], extraction);
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        await extraction.Entered.Task.WaitAsync(WaitLimit);
+        var during = await FindAsync(database, a.Id);
+        extraction.Release();
+        await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the request was never cleared");
+        await host.StopAsync();
+
+        Assert.Equal(OfferSource.RunStageProcessing, during.RunStage);
+        Assert.Equal((0, 3, 2, 2), (during.PagesScanned, during.OffersScanned, during.OffersSaved, during.OffersRead));
+        var after = await FindAsync(database, a.Id);
+        Assert.Null(after.RunStage);
+        Assert.Equal((0, 3, 2, 2), (after.PagesScanned, after.OffersScanned, after.OffersSaved, after.OffersRead));
+        Assert.Equal(OfferSourceFetchStatus.Succeeded, after.LastStatus);
+        foreach (var marker in new[] { "display canary", "a.example.test", "filter-a-canary", "synthetic-a0" })
+        {
+            Assert.All(logs.Entries.SelectMany(e => e.AllText()), text => Assert.DoesNotContain(marker, text, StringComparison.Ordinal));
+        }
+    }
+
+    // ---- #369 AC7: a run-now that throws or times out ends with no active stage and keeps its counts --------------------
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunNowThatThrowsOrTimesOutEndsWithNoActiveStageAndKeepsTheCountsWrittenBeforeTheFailure(bool timesOut)
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var time = new FakeTimeProvider(Start);
+        var logs = new CollectingLoggerProvider();
+        var processing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        OfferSource a;
+        await using (var context = PostgresContainerFixture.NewContext(database))
+        {
+            a = await new OfferSourceStore(context).AddAsync("Board A display canary", OfferSource.RssKind, "https://a.example.test/", "filter-a-canary", true, CancellationToken.None);
+            Assert.True(await new OfferSourceStore(context).RequestRunAsync(a.Id, CancellationToken.None));
+        }
+
+        var pipeline = new DelegatePipeline(async (_, token) =>
+        {
+            // What ingestion writes before the later stages: progress, then the result with next stage 'processing'.
+            await SeedIngestedAsync(database, a.ArchiveKey, time.GetUtcNow());
+            processing.TrySetResult();
+            if (timesOut)
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            }
+
+            throw new InvalidOperationException("exception message canary");
+        });
+        using var host = BuildHost(database, time, logs, [], pipeline: pipeline, settings: new() { ["Pipeline:RunNow:Timeout"] = "00:05:00" });
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        await processing.Task.WaitAsync(WaitLimit);
+        Assert.Equal(OfferSource.RunStageProcessing, (await FindAsync(database, a.Id)).RunStage);
+        if (timesOut)
+        {
+            time.Advance(TimeSpan.FromMinutes(5));
+        }
+
+        await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the failed request was never cleared");
+        await host.StopAsync();
+
+        var row = await FindAsync(database, a.Id);
+        Assert.Equal(timesOut ? RunNowService.RunNowTimeoutReason : RunNowService.RunNowFailedReason, row.FailureReason);
+        Assert.Null(row.RunStage);
+        Assert.Equal((4, 7, 5), (row.PagesScanned, row.OffersScanned, row.OffersSaved));
+        foreach (var marker in new[] { "exception message canary", "display canary", "a.example.test", "filter-a-canary" })
+        {
+            Assert.All(logs.Entries.SelectMany(e => e.AllText()), text => Assert.DoesNotContain(marker, text, StringComparison.Ordinal));
+        }
+    }
+
+    // ---- #369 AC8: a timed-out run-now can't clear the stage of the next run of the same source -------------------------
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ARunNowRequestedRightAfterATimedOutOneKeepsItsActiveStageWhileItRuns()
+    {
+        var database = await ShortTimeoutDatabaseAsync();
+        var time = new FakeTimeProvider(Start);
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        OfferSource a;
+        await using (var context = PostgresContainerFixture.NewContext(database))
+        {
+            a = await new OfferSourceStore(context).AddAsync("Board A", OfferSource.RssKind, "https://a.example.test/", null, true, CancellationToken.None);
+            Assert.True(await new OfferSourceStore(context).RequestRunAsync(a.Id, CancellationToken.None));
+        }
+
+        var pipeline = new DelegatePipeline(async (call, token) =>
+        {
+            await using var context = PostgresContainerFixture.NewContext(database);
+            Assert.True(await new OfferSourceStore(context).StartRunAsync(a.ArchiveKey, time.GetUtcNow().ToUniversalTime(), CancellationToken.None));
+            if (call == 1)
+            {
+                firstStarted.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            }
+
+            secondStarted.TrySetResult();
+            await releaseSecond.Task.WaitAsync(token);
+        });
+        using var host = BuildHost(database, time, new CollectingLoggerProvider(), [], pipeline: pipeline, settings: new() { ["Pipeline:RunNow:Timeout"] = "00:05:00" });
+        await host.StartAsync();
+        await Task.Delay(Settle);
+
+        time.Advance(RunNowService.PollInterval);
+        await firstStarted.Task.WaitAsync(WaitLimit);
+        time.Advance(TimeSpan.FromMinutes(5));
+        await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the timed-out request was never cleared");
+        await using (var context = PostgresContainerFixture.NewContext(database))
+        {
+            Assert.True(await new OfferSourceStore(context).RequestRunAsync(a.Id, CancellationToken.None));
+        }
+
+        await WaitFor(() =>
+        {
+            time.Advance(RunNowService.PollInterval);
+            return Task.FromResult(secondStarted.Task.IsCompleted);
+        }, "the second run-now never started");
+        await Task.Delay(Settle);
+        var during = await FindAsync(database, a.Id);
+        releaseSecond.TrySetResult();
+        await WaitFor(async () => (await FindAsync(database, a.Id)).RunRequestedAt is null, "the second request was never cleared");
+        await host.StopAsync();
+
+        Assert.Equal(OfferSource.RunStageIngestion, during.RunStage);
+        Assert.Null((await FindAsync(database, a.Id)).RunStage);
+    }
+
     // ---- helpers ----------------------------------------------------------------------------------------------------
 
     private static bool IsFromRunNow(CapturedLogEntry entry) => entry.Category == typeof(RunNowService).FullName;
@@ -592,6 +745,18 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
     {
         var database = await postgres.CreateMigratedDatabaseAsync();
         return new NpgsqlConnectionStringBuilder(database) { CommandTimeout = 1 }.ConnectionString;
+    }
+
+    /// <summary>Writes what ingestion leaves on a run-now's row: 4 pages, 7 offers scanned, 5 saved, stage 'processing'.</summary>
+    private static async Task SeedIngestedAsync(string database, string archiveKey, DateTimeOffset now)
+    {
+        now = now.ToUniversalTime();
+        await using var context = PostgresContainerFixture.NewContext(database);
+        var store = new OfferSourceStore(context);
+        Assert.True(await store.StartRunAsync(archiveKey, now, CancellationToken.None));
+        Assert.True(await store.ReportProgressAsync(archiveKey, OfferSource.RunStageListing, 4, null, 7, now, CancellationToken.None));
+        await store.RecordFetchResultAsync(archiveKey, new OfferSourceFetchResult(now, OfferSourceFetchStatus.Succeeded, 6, null) { OffersSaved = 5 },
+            OfferSource.RunStageProcessing, CancellationToken.None);
     }
 
     private static async Task<OfferSource> AddRequestedAsync(string database)
@@ -735,6 +900,32 @@ public sealed class RunNowServiceTests(PostgresContainerFixture postgres) : ICla
 
             events.Enqueue($"{name}:end");
             return new PipelineRunSummary([], 0m, null, null, Delivered: false, OnTime: true, deadline);
+        }
+    }
+
+    /// <summary>An extraction client whose calls wait until <see cref="Release"/>; <see cref="Entered"/> completes at the first call.</summary>
+    private sealed class BlockingChatClient : IChatClient
+    {
+        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Release() => _released.TrySetResult();
+
+        public async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            Entered.TrySetResult();
+            await _released.Task.WaitAsync(cancellationToken);
+            return new ChatResponse(new ChatMessage(ChatRole.Assistant, "{}"));
+        }
+
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException("The blocking chat client does not stream.");
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+        public void Dispose()
+        {
         }
     }
 

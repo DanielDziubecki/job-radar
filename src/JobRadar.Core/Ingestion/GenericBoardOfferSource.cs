@@ -299,7 +299,12 @@ public sealed class GenericBoardOfferSourceFactory : IOfferSourceFactory
 
     private sealed class DelegateFetcher(Func<Uri, CancellationToken, Task<string>> fetch) : IPublicSourceFetcher
     {
-        public Task<string> FetchAsync(Uri uri, CancellationToken cancellationToken) => fetch(uri, cancellationToken);
+        public async Task<string> FetchAsync(Uri uri, CancellationToken cancellationToken)
+        {
+            var body = await fetch(uri, cancellationToken).ConfigureAwait(false);
+            FetchedPages.Fetched();
+            return body;
+        }
 
         public void Dispose() { }
     }

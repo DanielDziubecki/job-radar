@@ -39,4 +39,8 @@
   <data name="NoticeBoardFieldsFailedDetail" xml:space="preserve"><value>It keeps the confirmed criteria without them, so its offers are judged after the fetch. The saved filter is unchanged.</value></data>
   <data name="UsageAllowanceTerm" xml:space="preserve"><value>Allowance</value></data>
   <data name="UsageAllowance" xml:space="preserve"><value>Every model call on a filter counts toward a &lt;strong&gt;monthly allowance&lt;/strong&gt; from the newest cost approval, even a call that fails. An empty filter makes no call.</value></data>
+  <data name="TitleBatchRejected" xml:space="preserve"><value>Nothing started · Sources</value></data>
+  <data name="EyebrowBatchRejected" xml:space="preserve"><value>Nothing started</value></data>
+  <data name="UsageBatchTerm" xml:space="preserve"><value>Several boards</value></data>
+  <data name="UsageBatch" xml:space="preserve"><value>Paste up to 20 addresses and pick one filter for all of them. A board that is already a source is skipped, never added twice.</value></data>
 </root>
