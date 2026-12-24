@@ -31,14 +31,14 @@ public sealed class BoardRefusalShapeTests
     // ---- (e) a JavaScript-only app shell ------------------------------------------------------------------
 
     [Fact]
-    public async Task AJavaScriptOnlyAppShellGivesNoOffersAndNoPlan()
+    public async Task AJavaScriptOnlyAppShellWithNoLinkToFollowGivesNoListingFoundAndNoPlan()
     {
         var fetcher = new FakeFetcher().Page(Address, AppShell);
-        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("""{"outcome":"no_offers","plan":null,"sample_offer_url":null}"""));
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Reply("""{"outcome":"no_offers","plan":null,"open_url":null,"open_kind":null}"""));
 
         var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
 
-        Assert.Equal(BoardSetupRefusals.NoOffers, result.RefusalCode);
+        Assert.Equal(BoardSetupRefusals.NoListingFound, result.RefusalCode);
         Assert.Null(result.Plan);
         Assert.Empty(result.Warnings);
         Assert.Single(client.Calls);
@@ -76,7 +76,8 @@ public sealed class BoardRefusalShapeTests
         var answer = $$"""
             {
               "outcome": "plan",
-              "sample_offer_url": null,
+              "open_url": null,
+              "open_kind": null,
               "plan": {
                 "method": "JsonApi",
                 "listingUrlTemplate": "https://{{Host}}/api/offers.json",
@@ -84,7 +85,8 @@ public sealed class BoardRefusalShapeTests
                 "items": { "itemsPath": "$.data", "idPath": "$.id", "urlPath": "$.url", "titlePath": "$.title", "contentPath": "$.body" },
                 "searchOptions": [],
                 "detail": null,
-                "listing": null
+                "listing": null,
+                "embeddedJsonSelector": null
               }
             }
             """;
