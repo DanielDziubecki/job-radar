@@ -315,6 +315,100 @@ public sealed class PageReducerTests
         Assert.All(kept, card => Assert.Equal(description, card.QuerySelector("p")?.TextContent));
     }
 
+    // ---- class-less siblings (#466) ---------------------------------------------------------------------------------
+
+    [Fact]
+    public void ALateClassLessSegmentHoldingEveryOfferCardIsNotDroppedAsARepeatOfItsUnrelatedClassLessSiblings()
+    {
+        // Each small segment's child shape neither contains nor is contained by its neighbour's or the cards' segment's;
+        // segments 2 and 6 both hold a direct-child link (the same link path) next to different other children.
+        string[] small =
+        [
+            "<p>Invented intro text</p>",
+            "<h2>Invented heading</h2><a href=\"/about\">About us</a>",
+            "<span>Invented counter</span>",
+            "<ul><li>Invented tip</li></ul>",
+            "<form><input type=\"text\" name=\"q\"></form>",
+            "<h3>Invented help</h3><a href=\"/help\">Help</a>",
+            "<img src=\"/banner.png\" alt=\"\">",
+            "<section>Invented section</section>",
+            "<p class=\"notice\">Invented notice</p>",
+            "<table><tbody><tr><td>Invented cell</td></tr></tbody></table>",
+        ];
+        var cards = string.Concat(Enumerable.Range(1, 50).Select(i =>
+            $"<div class=\"card\"><a href=\"/offers/{i}\">Invented streamed role {i}</a>"
+            + $"<p>Remote, B2B, an invented team building invented things, number {i}, with a longer description of the role, an invented stack, invented benefits and an invented salary range for the role</p></div>"));
+        var segments = small.Select((content, n) => $"<div hidden id=\"S:{n}\">{content}</div>").ToList();
+        segments.Add($"<div hidden id=\"S:10\">{cards}</div>");
+        segments.Add("<div hidden id=\"S:11\"><aside>Invented trailing segment</aside></div>");
+        var page = $"<html><head><title>Jobs</title></head><body><h1>Offers</h1>{string.Concat(segments)}</body></html>";
+        Assert.True(page.Length > Target);
+
+        var reduced = PageReducer.Reduce(page, Target);
+
+        AssertFitsAndRoundTrips(reduced);
+        var kept = new HtmlParser().ParseDocument(reduced).QuerySelectorAll("div.card").ToList();
+        Assert.Equal(3, kept.Count);
+        for (var i = 1; i <= 3; i++)
+        {
+            Assert.Equal($"/offers/{i}", kept[i - 1].QuerySelector("a[href]")?.GetAttribute("href"));
+            Assert.Equal($"Invented streamed role {i}", kept[i - 1].QuerySelector("a")?.TextContent);
+        }
+
+        Assert.DoesNotContain("href=\"/offers/4\"", reduced, StringComparison.Ordinal);
+        Assert.Matches(@"role</p></div>\[… 47 more similar items omitted\]", reduced);
+    }
+
+    [Fact]
+    public void FiftyClassLessListRowsOfTheSameShapeKeepTheFirstThreeAndTheCountOfTheRest()
+    {
+        var rows = string.Concat(Enumerable.Range(1, 50).Select(i =>
+            $"<li><a href=\"/offers/{i}\">Title {i}</a> and some text: remote, B2B, Warsaw, an invented team, a longer description of the role {i}, an invented stack, an invented office, invented benefits and an invented salary range for the role in an invented city</li>"));
+        var page = $"<html><body><h1>Offers</h1><ul>{rows}</ul></body></html>";
+        Assert.True(page.Length > Target);
+
+        var reduced = PageReducer.Reduce(page, Target);
+
+        AssertFitsAndRoundTrips(reduced);
+        var kept = new HtmlParser().ParseDocument(reduced).QuerySelectorAll("ul > li").ToList();
+        Assert.Equal(["/offers/1", "/offers/2", "/offers/3"], kept.Select(li => li.QuerySelector("a")?.GetAttribute("href")).ToList());
+        Assert.DoesNotContain("href=\"/offers/4\"", reduced, StringComparison.Ordinal);
+        Assert.Contains("[… 47 more similar items omitted]", reduced, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ClassLessListRowsWithAnOptionalSpanOnSomeRowsStillCollapseToTheFirstThree()
+    {
+        var rows = string.Concat(Enumerable.Range(1, 50).Select(i =>
+            $"<li><a href=\"/offers/{i}\">Title {i}</a>" + (i % 4 == 0 ? "<span>New</span>" : string.Empty)
+            + $" remote, B2B, Warsaw, an invented team, a longer description of the role {i} to make the row long enough, an invented stack, an invented office, invented benefits and an invented salary range for the role</li>"));
+        var page = $"<html><body><h1>Offers</h1><ul>{rows}</ul></body></html>";
+        Assert.True(page.Length > Target);
+
+        var reduced = PageReducer.Reduce(page, Target);
+
+        AssertFitsAndRoundTrips(reduced);
+        Assert.Equal(3, new HtmlParser().ParseDocument(reduced).QuerySelectorAll("ul > li").Length);
+        Assert.Contains("[… 47 more similar items omitted]", reduced, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ClassLessTableRowsWithAMissingCellOnSomeRowsStillCollapseToTheFirstThree()
+    {
+        var rows = string.Concat(Enumerable.Range(1, 50).Select(i =>
+            $"<tr><td><a href=\"/offers/{i}\">Title {i}</a></td>" + (i % 5 == 0 ? string.Empty : "<td>Invented company</td>")
+            + $"<td>remote, B2B, Warsaw, an invented team, a longer description of the role {i} to make the row long, an invented stack, an invented office, invented benefits and an invented salary range for the role</td></tr>"));
+        var page = $"<html><body><h1>Offers</h1><table><tbody>{rows}</tbody></table></body></html>";
+        Assert.True(page.Length > Target);
+
+        var reduced = PageReducer.Reduce(page, Target);
+
+        // A text note inside a table body moves out of the table when re-parsed, so this page isn't round-tripped.
+        Assert.True(reduced.Length <= Target, $"{reduced.Length} chars");
+        Assert.Equal(3, new HtmlParser().ParseDocument(reduced).QuerySelectorAll("tbody > tr").Length);
+        Assert.Contains("[… 47 more similar items omitted]", reduced, StringComparison.Ordinal);
+    }
+
     private static void AssertFitsAndRoundTrips(string reduced)
     {
         Assert.True(reduced.Length <= Target, $"{reduced.Length} chars");
