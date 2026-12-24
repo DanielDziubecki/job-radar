@@ -211,7 +211,7 @@ public sealed partial class MigrationReversibilityTests
             SELECT 'raw ' || (to_jsonb(r) - 'not_fully_read_since')::text FROM raw_offers r
             UNION ALL SELECT 'offer ' || to_jsonb(o)::text FROM offers o
             UNION ALL SELECT 'range ' || to_jsonb(s)::text FROM offer_salary_ranges s
-            UNION ALL SELECT 'extraction ' || to_jsonb(e)::text FROM offer_extractions e
+            UNION ALL SELECT 'extraction ' || (to_jsonb(e) - 'empty_answer_retries')::text FROM offer_extractions e
             UNION ALL SELECT 'embedding ' || to_jsonb(m)::text FROM offer_embeddings m
             UNION ALL SELECT 'score ' || to_jsonb(c)::text FROM offer_scores c
             UNION ALL SELECT 'digest ' || to_jsonb(d)::text FROM digests d

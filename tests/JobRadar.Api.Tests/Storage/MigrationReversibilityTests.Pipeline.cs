@@ -482,7 +482,6 @@ public sealed partial class MigrationReversibilityTests
 
         Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
         Assert.Equal(29, await HistoryCountAsync(connectionString));
-        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
         var schemaAfter = await SchemaColumnsAsync(connectionString);
         Assert.Equal(schemaBefore, schemaAfter.Where(c => !RunProgressColumns.Contains(c)).ToList());
         Assert.Equal(RunProgressColumns.Order(), schemaAfter.Except(schemaBefore).Order());
@@ -504,6 +503,76 @@ public sealed partial class MigrationReversibilityTests
         Assert.Equal(schemaAfter, await SchemaColumnsAsync(connectionString));
         Assert.Equal(rowsBefore, await EveryRowWithoutRunProgressAsync(connectionString));
         await AssertRunProgressNullAsync(connectionString);
+    }
+
+    // ---- #423 AC10: AddExtractionRetries adds and drops only offer_extractions.empty_answer_retries -----------------
+
+    private const string ExtractionRetriesColumn = "offer_extractions.empty_answer_retries int4 NO 0";
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task RevertingAddExtractionRetriesDropsOnlyTheRetriesColumnAndKeepsEveryRow()
+    {
+        var connectionString = await postgres.CreateDatabaseMigratedToAsync("AddSourceRunProgress");
+        Assert.Equal(LatestTables, await AllAppTablesAsync(connectionString));
+        Assert.Equal(29, await HistoryCountAsync(connectionString));
+        await SeedEveryTableBeforeSourceFiltersAsync(connectionString);
+        await InsertSourceAsync(connectionString, "JJ remote", "src-aaaaaaaaaaa1", "JustJoinIt", SameSentence, """{"criteria": []}""");
+        await ExecuteAsync(connectionString,
+            """INSERT INTO source_filters (name, sentence, criteria, created_at, updated_at) VALUES ('Filter 1', 'Remote', '{"criteria": []}', now(), now());""");
+        await ExecuteAsync(connectionString,
+            "UPDATE offer_sources SET filter_id = (SELECT min(id) FROM source_filters), run_stage = 'ingestion', run_started_at = now(), pages_scanned = 1;");
+        await ExecuteAsync(connectionString, "INSERT INTO application_helper_submits (submitted_at, kind) VALUES (now(), 'market_question');");
+        await ExecuteAsync(connectionString,
+            "INSERT INTO cv_tailoring_attempts (offer_id, upload_id, attempt, reserved_at) VALUES (1, '00000000-0000-0000-0000-000000000001', 1, now());");
+        await ExecuteAsync(connectionString,
+            "INSERT INTO raw_offers (id, source, external_id, fetched_at, payload, content_hash) VALUES (900, 'fixture', 'x-900', now(), 'Made-up offer 900', repeat('e', 64));");
+        await ExecuteAsync(connectionString,
+            "INSERT INTO offer_extractions (raw_offer_id, content_hash, status, attempts, failure_reason, extracted_at) VALUES (900, repeat('e', 64), 'Failed', 2, 'answer_empty', now());");
+        var statuses = await RowsAsync(connectionString, "SELECT DISTINCT status FROM offer_extractions ORDER BY 1");
+        Assert.Equal(["Failed", "Succeeded"], statuses);
+        var rowsBefore = await EveryRowWithoutExtractionRetriesAsync(connectionString);
+        var schemaBefore = await SchemaColumnsAsync(connectionString);
+
+        await MigrateToAsync(connectionString, "AddExtractionRetries");
+
+        Assert.Equal(30, await HistoryCountAsync(connectionString));
+        Assert.Equal(CompiledMigrationCount, await HistoryCountAsync(connectionString));
+        var schemaAfter = await SchemaColumnsAsync(connectionString);
+        Assert.Equal(schemaBefore, schemaAfter.Where(c => c != ExtractionRetriesColumn).ToList());
+        Assert.Equal([ExtractionRetriesColumn], schemaAfter.Except(schemaBefore));
+        Assert.Equal(rowsBefore, await EveryRowWithoutExtractionRetriesAsync(connectionString));
+        Assert.All(await RowsAsync(connectionString, "SELECT empty_answer_retries::text FROM offer_extractions"), r => Assert.Equal("0", r));
+        await ExecuteAsync(connectionString, "UPDATE offer_extractions SET empty_answer_retries = 2;");
+
+        await MigrateToAsync(connectionString, "AddSourceRunProgress");
+
+        Assert.Equal(29, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaBefore, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowWithoutExtractionRetriesAsync(connectionString));
+
+        await MigrateToAsync(connectionString, "AddExtractionRetries");
+
+        Assert.Equal(30, await HistoryCountAsync(connectionString));
+        Assert.Equal(schemaAfter, await SchemaColumnsAsync(connectionString));
+        Assert.Equal(rowsBefore, await EveryRowWithoutExtractionRetriesAsync(connectionString));
+        Assert.All(await RowsAsync(connectionString, "SELECT empty_answer_retries::text FROM offer_extractions"), r => Assert.Equal("0", r));
+    }
+
+    /// <summary>Every column of every row of every table, minus offer_extractions.empty_answer_retries.</summary>
+    private static async Task<List<string>> EveryRowWithoutExtractionRetriesAsync(string connectionString)
+    {
+        var tables = await RowsAsync(
+            connectionString,
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' "
+            + "AND table_name <> '__EFMigrationsHistory' ORDER BY table_name");
+        Assert.Equal(LatestTables, tables);
+        var queries = tables.Select(t => t == "offer_extractions"
+            ? $"SELECT '{t} ' || (to_jsonb(x) - 'empty_answer_retries')::text FROM {t} x"
+            : $"SELECT '{t} ' || to_jsonb(x)::text FROM {t} x");
+        var rows = await RowsAsync(connectionString, string.Join(" UNION ALL ", queries) + " ORDER BY 1");
+        Assert.True(rows.Count > tables.Count, "every table has a seeded row");
+        return rows;
     }
 
     private static async Task AssertRunProgressNullAsync(string connectionString)

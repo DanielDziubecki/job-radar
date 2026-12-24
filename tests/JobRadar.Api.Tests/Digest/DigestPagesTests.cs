@@ -1373,11 +1373,18 @@ public sealed partial class DigestPagesTests(PostgresContainerFixture postgres) 
         await using var context = PostgresContainerFixture.NewContext(db);
         var raw = new RawOffer("fixture", externalId, DateTimeOffset.UtcNow, payload, hash);
         await new RawOfferStore(context).SaveAsync(raw, CancellationToken.None);
-        context.OfferExtractions.Add(new OfferExtraction(raw.Id, hash, ExtractionStatus.Succeeded, 1, null, 0.001m, DateTimeOffset.UtcNow));
-        await context.SaveChangesAsync();
 
         await using var connection = new NpgsqlConnection(db);
         await connection.OpenAsync();
+        await using (var extraction = new NpgsqlCommand(
+            "INSERT INTO offer_extractions (raw_offer_id, content_hash, status, attempts, cost_usd, extracted_at) VALUES (@raw, @hash, 'Succeeded', 1, 0.001, now());",
+            connection))
+        {
+            extraction.Parameters.AddWithValue("raw", raw.Id);
+            extraction.Parameters.AddWithValue("hash", hash);
+            await extraction.ExecuteNonQueryAsync();
+        }
+
         await using var insert = new NpgsqlCommand(
             """
             INSERT INTO offers (raw_offer_id, title, url, company, contract_types, locations, required_skills, nice_to_have_skills, dedup_group_id)
