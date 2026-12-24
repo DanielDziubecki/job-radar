@@ -296,30 +296,16 @@ public sealed class CostProjectCommandTests(PostgresContainerFixture postgres) :
 
     // ---- AC9: no approval -------------------------------------------------------------------------------------
 
+    // One case per reason code; CostProjectionTests.Rejections holds the full matrix of values in memory.
     public static TheoryData<string, string, string> Refusals() => new()
     {
         { "Llm:Steps:Ranking:Model", "@preset/ranking", "unpinned_model" },
         { "Llm:Steps:Ranking:Model", "vendor-b/rank-2:online", "unsupported_route" },
         { "CostProjection:Prices:2:Coverage", string.Empty, "uncovered_charge" },
-        { "Llm:Limits:Ranking:MaxInputTokens", string.Empty, "invalid_limit" },
         { "Llm:Limits:Embeddings:MaxBatchSize", "ten", "invalid_limit" },
-        { "CostProjection:Prices:1:InputUsdPerMillionTokens", string.Empty, "invalid_price" },
         { "CostProjection:Prices:1:InputUsdPerMillionTokens", "1,5", "invalid_price" },
-        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "-1", "invalid_price" },
-        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "-1e-29", "invalid_price" },
-        { "CostProjection:Prices:2:RequestUsd", "-0.0000000000000000000000000000001", "invalid_price" },
-        { "CostProjection:Prices:1:OutputUsdPerMillionTokens", "Infinity", "invalid_price" },
-        { "CostProjection:Prices:1:OutputUsdPerMillionTokens", "NaN", "invalid_price" },
-        { "CostProjection:Prices:1:InputUsdPerMillionTokens", "0", "invalid_price" },
-        { "CostProjection:Prices:0:OutputUsdPerMillionTokens", "0.0", "invalid_price" },
-        { "CostProjection:Prices:2:InputUsdPerMillionTokens", "0e0", "invalid_price" },
         { "CostProjection:Volumes:EmbeddedInputsPerDay", "lots", "invalid_volume" },
-        { "Ranking:MaxAttempts", "6", "invalid_retries" },
         { "Extraction:MaxAttempts", "two", "invalid_retries" },
-        { "Ranking:MaxAttempts", string.Empty, "invalid_retries" },
-        { "Extraction:MaxAttempts", " ", "invalid_retries" },
-        { "CostProjection:Prices:2:OutputUsdPerMillionTokens", string.Empty, "invalid_price" },
-        { "CostProjection:Prices:2:OutputUsdPerMillionTokens", "  ", "invalid_price" },
         { "Llm:BaseUrl", "https://llm.example.test/v1", "unsupported_endpoint" },
         { "CostProjection:Volumes:RankedOffersPerDay", "20", "over_budget" },
     };

@@ -114,7 +114,8 @@ public sealed class ExtractionJobStorageTests(PostgresContainerFixture postgres)
 
     // ---- AC4: one broken rule at a time ---------------------------------------------------------------
 
-    public static TheoryData<string> RuleCases => new(ExtractionRuleCases.Names);
+    // One field rule and one cross-field rule; ExtractionValidatorTests runs every rule of ExtractionRuleCases.Names in memory.
+    public static TheoryData<string> RuleCases => new("blank title", "max below min");
 
     [Theory]
     [MemberData(nameof(RuleCases))]
