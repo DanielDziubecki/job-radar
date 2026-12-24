@@ -102,6 +102,22 @@ public sealed class ExtractionOptionsTests
         Assert.Equal(10, host.Services.GetRequiredService<IOptions<ExtractionOptions>>().Value.StopAfterConsecutiveFailures);
     }
 
+    [Fact]
+    public void MaxUsdPerRunIsTwoDollarsWhenTheSettingIsAbsent()
+    {
+        using var host = BuildHost([]);
+
+        Assert.Equal(2.00m, host.Services.GetRequiredService<IOptions<ExtractionOptions>>().Value.MaxUsdPerRun);
+    }
+
+    [Fact]
+    public void MaxUsdPerRunCanBeRaisedBySetting()
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["Extraction:MaxUsdPerRun"] = "5.50" });
+
+        Assert.Equal(5.50m, host.Services.GetRequiredService<IOptions<ExtractionOptions>>().Value.MaxUsdPerRun);
+    }
+
     [Theory]
     [InlineData("0")]
     [InlineData("1001")]
@@ -113,6 +129,20 @@ public sealed class ExtractionOptionsTests
 
         Assert.Contains("Extraction:StopAfterConsecutiveFailures", error.Message, StringComparison.Ordinal);
         Assert.Contains("from 1 to 1000", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("")]
+    [InlineData("abc")]
+    public async Task StartupFailsNamingTheSettingWhenMaxUsdPerRunIsNotADecimalAboveZero(string value)
+    {
+        using var host = BuildHost(new Dictionary<string, string?> { ["Extraction:MaxUsdPerRun"] = value });
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => host.StartAsync());
+
+        Assert.Contains("Extraction:MaxUsdPerRun", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

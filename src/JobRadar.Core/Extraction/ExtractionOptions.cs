@@ -55,6 +55,15 @@ public sealed class ExtractionOptions
     /// from <see cref="MinStopAfterConsecutiveFailures"/> to <see cref="MaxStopAfterConsecutiveFailures"/>. Defaults to 10.
     /// </summary>
     public int StopAfterConsecutiveFailures { get; set; } = 10;
+
+    /// <summary>The default <see cref="MaxUsdPerRun"/>, set by the owner (2026-12-24).</summary>
+    public const decimal DefaultMaxUsdPerRun = 2.00m;
+
+    /// <summary>
+    /// The most USD one run may spend on its criteria-judge and extraction calls together, above 0. Before each call the
+    /// run reserves that call's upper bound and starts no call that doesn't fit. Defaults to <see cref="DefaultMaxUsdPerRun"/>.
+    /// </summary>
+    public decimal MaxUsdPerRun { get; set; } = DefaultMaxUsdPerRun;
 }
 
 /// <summary>Rejects invalid extraction settings at startup, naming each wrong setting.</summary>
@@ -87,6 +96,11 @@ public sealed class ExtractionOptionsValidator : IValidateOptions<ExtractionOpti
         {
             failures.Add(
                 $"{ExtractionOptions.SectionName}:{nameof(ExtractionOptions.StopAfterConsecutiveFailures)} must be from {ExtractionOptions.MinStopAfterConsecutiveFailures} to {ExtractionOptions.MaxStopAfterConsecutiveFailures}.");
+        }
+
+        if (options.MaxUsdPerRun <= 0m)
+        {
+            failures.Add($"{ExtractionOptions.SectionName}:{nameof(ExtractionOptions.MaxUsdPerRun)} must be a decimal above 0 (USD).");
         }
 
         return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);

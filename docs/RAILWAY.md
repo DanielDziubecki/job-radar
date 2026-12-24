@@ -200,6 +200,11 @@ What it needs, all as worker variables in Railway:
   blank or non-numeric value gives `invalid_retries`). Every attempt is priced in full, failed ones included. Both
   variables are in the config-as-code ignore list (`.railway/railway.ts`), so a config apply keeps a value set in
   Railway.
+- **Spending limit per run.** `Extraction__MaxUsdPerRun` (USD, default `2.00` when the variable is absent; above 0,
+  no upper cap; a zero, negative, blank or non-numeric value stops the worker at startup naming
+  `Extraction:MaxUsdPerRun`). It caps the criteria-judge and extraction calls of one run, scheduled or run-now, and
+  each run starts from zero ([INGESTION.md](INGESTION.md), "The daily pipeline"). Raise it in Railway without a code
+  change; it is in the config-as-code ignore list, so a config apply keeps it. It is not part of `cost-project`.
 - **One price entry per model**, `CostProjection__Prices__<n>__…` with `<n>` = 0, 1, 2…, every field required
   (an omitted field is never read as zero). Every entry is validated, also one for a model no step uses:
   - `Model`: the slug, a plain lowercase `vendor/model` slug like the step models (surrounding spaces are trimmed).
