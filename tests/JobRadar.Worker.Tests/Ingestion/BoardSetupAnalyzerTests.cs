@@ -1127,6 +1127,256 @@ public sealed class BoardSetupAnalyzerTests
         Assert.Contains("match counts", prompt, StringComparison.Ordinal);
     }
 
+    // ---- #479: the latest detail_content_empty plan is kept as a list-only fallback ----------------------
+
+    /// <summary>Plan A: the address's own listing of <see cref="JobListing"/>, whose dry read finds two offers.</summary>
+    private static readonly string PlanA = AddressPlan("li.job");
+
+    /// <summary>A plan check that sends the first plan back with detail_content_empty and accepts every later one.</summary>
+    private static Func<ReadPlan, CancellationToken, Task<BoardPlanDiagnostic?>> FirstPlanDetailContentEmpty()
+    {
+        var checks = 0;
+        var empty = BoardPlanDiagnostics.DiagnoseDetailContent("main article", Address, "<main></main><article>x</article>");
+        return (_, _) => Task.FromResult(Interlocked.Increment(ref checks) == 1 ? empty : null);
+    }
+
+    private static void AssertKeptPlanA(BoardSetupResult result)
+    {
+        Assert.Null(result.RefusalCode);
+        Assert.Null(result.RefusalDetail);
+        Assert.Equal($"https://{Host}/", result.Plan!.ListingUrlTemplate);
+        Assert.Equal("li.job", result.Plan.Listing!.ItemSelector);
+    }
+
+    private static ScriptedChatClient PlanAThen(Func<int, ScriptedAnswer> later)
+    {
+        var calls = 0;
+        return new ScriptedChatClient().Respond(_ =>
+        {
+            var call = Interlocked.Increment(ref calls) - 1;
+            return call == 0 ? ScriptedAnswer.Reply(PlanA) : later(call);
+        });
+    }
+
+    [Fact]
+    public async Task AfterAKeptPlanTwoInvalidAnswersAcceptThatPlanListOnly()
+    {
+        var fetcher = new FakeFetcher().Page(Address, JobListing);
+        var client = PlanAThen(_ => ScriptedAnswer.Reply("not json at all"));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(
+            Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), FirstPlanDetailContentEmpty(), CancellationToken.None);
+
+        AssertKeptPlanA(result);
+        Assert.Equal(1 + BoardSetupAnalyzer.MaxCorrections, client.Calls.Count);
+    }
+
+    [Fact]
+    public async Task AfterAKeptPlanACorrectedPlanThatMatchesNothingKeepsThePlanThatReadTheList()
+    {
+        var fetcher = new FakeFetcher().Page(Address, JobListing);
+        var client = PlanAThen(_ => ScriptedAnswer.Reply(AddressPlan("li.offer")));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(
+            Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), FirstPlanDetailContentEmpty(), CancellationToken.None);
+
+        AssertKeptPlanA(result);
+        Assert.Equal(1 + BoardSetupAnalyzer.MaxCorrections, result.PlansTried);
+    }
+
+    [Fact]
+    public async Task AfterAKeptPlanOpeningPagesUntilThePageCapKeepsThatPlan()
+    {
+        var fetcher = new FakeFetcher { Fallback = u => $"<html><body><a href=\"{u.AbsolutePath}/next\">more</a></body></html>" }
+            .Page(Address, JobListing);
+        var client = PlanAThen(call => ScriptedAnswer.Reply(OpenPage(new Uri($"https://{Host}/p{call}"), "listing")));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(
+            Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), FirstPlanDetailContentEmpty(), CancellationToken.None);
+
+        AssertKeptPlanA(result);
+        Assert.Equal(BoardSetupAnalyzer.MaxPages, fetcher.Requests.Count);
+    }
+
+    [Fact]
+    public async Task AfterAKeptPlanALaterPlanWithNoPageLeftForItsDryReadKeepsThatPlan()
+    {
+        var fetcher = new FakeFetcher { Fallback = _ => "<html><body>nothing here</body></html>" }.Page(Address, JobListing);
+        // Address and robots.txt take two pages; eight openings use the rest, so plan B's dry read has no page left.
+        var client = PlanAThen(call => ScriptedAnswer.Reply(call <= BoardSetupAnalyzer.MaxPages - 2
+            ? OpenPage(new Uri($"https://{Host}/p{call}"), "listing")
+            : HtmlPlan.Replace("/offers?p={page}", $"/x{call}?p={{page}}", StringComparison.Ordinal)));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(
+            Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), FirstPlanDetailContentEmpty(), CancellationToken.None);
+
+        AssertKeptPlanA(result);
+        Assert.Equal(BoardSetupAnalyzer.MaxPages, fetcher.Requests.Count);
+        Assert.Equal(1, result.PlansTried);
+    }
+
+    [Fact]
+    public async Task AfterAKeptPlanTheCostLimitOnTheNextCallKeepsThatPlanAndTheSpanIsASuccess()
+    {
+        var fetcher = new FakeFetcher().Page(Address, JobListing);
+        var client = PlanAThen(_ => ScriptedAnswer.Reply("not json at all"));
+        var budget = BoardSetupBudget.Create(new LlmOptions { Limits = { BoardSetup = { MaxCalls = "1" } } });
+        using var source = new ActivitySource("BoardSetupAnalyzerTests.Fallback");
+        var spans = new ConcurrentQueue<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = s => s.Name is "JobRadar" or "BoardSetupAnalyzerTests.Fallback",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = spans.Enqueue,
+        };
+        ActivitySource.AddActivityListener(listener);
+        BoardSetupResult result;
+        ActivityTraceId trace;
+        using (var root = source.StartActivity("setup"))
+        {
+            trace = root!.TraceId;
+            result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, budget, FirstPlanDetailContentEmpty(), CancellationToken.None);
+        }
+
+        AssertKeptPlanA(result);
+        Assert.Single(client.Calls);
+        var span = Assert.Single(spans, s => s.TraceId == trace && s.OperationName == BoardSetupAnalyzer.SpanName);
+        Assert.Equal("success", span.GetTagItem(BoardSetupAnalyzer.OutcomeTag));
+        Assert.Null(span.GetTagItem(BoardSetupAnalyzer.RefusalReasonTag));
+        Assert.NotEqual(ActivityStatusCode.Error, span.Status);
+    }
+
+    [Fact]
+    public async Task AfterAKeptPlanAnEarlyNoOffersPastTheExploreFurtherCorrectionKeepsThatPlan()
+    {
+        var fetcher = new FakeFetcher().Page(Address, JobListing);
+        var client = PlanAThen(_ => ScriptedAnswer.Reply(NoOffersAnswer));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(
+            Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), FirstPlanDetailContentEmpty(), CancellationToken.None);
+
+        AssertKeptPlanA(result);
+        Assert.Equal(1 + BoardSetupAnalyzer.MaxCorrections, client.Calls.Count);
+        Assert.Contains("correction: explore_further", UserText(client.Calls[2]), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AfterAKeptPlanNoOffersAfterOpeningAPageKeepsThatPlan()
+    {
+        var fetcher = new FakeFetcher { Fallback = _ => "<html><body>nothing</body></html>" }.Page(Address, JobListing);
+        var client = PlanAThen(call => ScriptedAnswer.Reply(call == 1 ? OpenPage(new Uri($"https://{Host}/jobs"), "listing") : NoOffersAnswer));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(
+            Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), FirstPlanDetailContentEmpty(), CancellationToken.None);
+
+        AssertKeptPlanA(result);
+        Assert.Contains(new Uri($"https://{Host}/jobs"), fetcher.Requests);
+    }
+
+    [Fact]
+    public async Task AfterAKeptPlanAFailedModelCallKeepsThatPlan()
+    {
+        var fetcher = new FakeFetcher().Page(Address, JobListing);
+        var client = PlanAThen(_ => ScriptedAnswer.Throw(new LlmRequestFailedException(500, "http")));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(
+            Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), FirstPlanDetailContentEmpty(), CancellationToken.None);
+
+        AssertKeptPlanA(result);
+    }
+
+    [Fact]
+    public async Task AfterAKeptPlanSignInRequiredStaysARefusal()
+    {
+        var fetcher = new FakeFetcher().Page(Address, JobListing);
+        var client = PlanAThen(_ => ScriptedAnswer.Reply("""{"outcome":"sign_in_required","plan":null,"open_url":null,"open_kind":null}"""));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(
+            Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), FirstPlanDetailContentEmpty(), CancellationToken.None);
+
+        AssertRefused(result, BoardSetupRefusals.SignInRequired);
+        Assert.Equal(BoardSetupRefusalDetails.SignInRequired, result.RefusalDetail);
+    }
+
+    [Fact]
+    public async Task APlanSentBackAsNotJobOffersIsNotKeptAndInvalidAnswersStillGiveAnswerInvalid()
+    {
+        var fetcher = new FakeFetcher().Page(Address, JobListing);
+        var client = PlanAThen(_ => ScriptedAnswer.Reply("not json at all"));
+        var notJobOffers = new BoardPlanDiagnostic(BoardPlanDiagnostics.NotJobOffers, Count: 3);
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(
+            Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), (_, _) => Task.FromResult<BoardPlanDiagnostic?>(notJobOffers), CancellationToken.None);
+
+        AssertRefused(result, BoardSetupRefusals.SetupFailed);
+        Assert.Equal(BoardSetupRefusalDetails.AnswerInvalid, result.RefusalDetail);
+    }
+
+    // ---- #479: an answer cut off at the output limit ----------------------------------------------------
+
+    private static readonly string CutPlan = HtmlPlan.Replace("/offers?p={page}", "/cut?p={page}", StringComparison.Ordinal);
+
+    [Fact]
+    public async Task ACutOffAnswerIsNotReadAndTheNextCallCarriesAnswerTruncatedAsOneCorrection()
+    {
+        var fetcher = new FakeFetcher().Page(Address, "<html>Offers</html>");
+        var calls = 0;
+        var client = new ScriptedChatClient().Respond(_ => Interlocked.Increment(ref calls) == 1
+            ? ScriptedAnswer.Finished(CutPlan, ChatFinishReason.Length)
+            : ScriptedAnswer.Reply("""{"outcome":"sign_in_required","plan":null,"open_url":null,"open_kind":null}"""));
+
+        var (result, span) = await AnalyzeWithSpanAsync(Analyzer(client, fetcher));
+
+        AssertRefused(result, BoardSetupRefusals.SignInRequired);
+        Assert.Equal(2, client.Calls.Count);
+        var second = UserText(client.Calls[1]);
+        Assert.Contains("correction: answer_truncated", second, StringComparison.Ordinal);
+        Assert.DoesNotContain("answer_invalid", second, StringComparison.Ordinal);
+        Assert.DoesNotContain(fetcher.Requests, u => u.AbsolutePath == "/cut");
+        Assert.Equal(0, result.PlansTried);
+        Assert.Equal(1, span.GetTagItem(BoardSetupAnalyzer.CorrectionsTag));
+    }
+
+    [Fact]
+    public async Task AnswersCutOffEveryTimeGiveSetupFailedWithAnswerInvalidAfterTheCorrections()
+    {
+        var fetcher = new FakeFetcher().Page(Address, "<html>Offers</html>");
+        var client = new ScriptedChatClient().Respond(_ => ScriptedAnswer.Finished(CutPlan, ChatFinishReason.Length));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), CancellationToken.None);
+
+        AssertRefused(result, BoardSetupRefusals.SetupFailed);
+        Assert.Equal(BoardSetupRefusalDetails.AnswerInvalid, result.RefusalDetail);
+        Assert.Equal(1 + BoardSetupAnalyzer.MaxCorrections, client.Calls.Count);
+        Assert.DoesNotContain(fetcher.Requests, u => u.AbsolutePath == "/cut");
+    }
+
+    [Fact]
+    public async Task AfterAKeptPlanAnswersCutOffEveryTimeAcceptThatPlanWithNoExtraCall()
+    {
+        var fetcher = new FakeFetcher().Page(Address, JobListing);
+        var client = PlanAThen(_ => ScriptedAnswer.Finished(CutPlan, ChatFinishReason.Length));
+
+        var result = await Analyzer(client, fetcher).AnalyzeAsync(
+            Address, Criteria, BoardSetupBudget.Create(new LlmOptions()), FirstPlanDetailContentEmpty(), CancellationToken.None);
+
+        AssertKeptPlanA(result);
+        Assert.Equal(1 + BoardSetupAnalyzer.MaxCorrections, client.Calls.Count);
+        Assert.Contains("correction: answer_truncated", UserText(client.Calls[2]), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheSystemPromptExplainsAnswerTruncatedAndContentPathWithoutADetailPart()
+    {
+        var prompt = BoardSetupAnalyzer.SystemPrompt;
+
+        Assert.Contains("`answer_truncated`: your answer was cut off at the output limit", prompt, StringComparison.Ordinal);
+        Assert.Contains("answer again more briefly", prompt, StringComparison.Ordinal);
+        Assert.Contains("read it with `items.contentPath`", prompt, StringComparison.Ordinal);
+        Assert.Contains("and set `detail` to null", prompt, StringComparison.Ordinal);
+        Assert.Contains("When the offer links\nlead to other sites, no detail selector fits them all", prompt.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task TheCorrectionReasonOutsideTheFencesCarriesNoListingText()
     {
@@ -1373,7 +1623,7 @@ public sealed class BoardSetupAnalyzerTests
         var prompt = BoardSetupAnalyzer.SystemPrompt;
 
         Assert.Contains("`correction:`", prompt, StringComparison.Ordinal);
-        Assert.Equal(6, BoardSetupCorrections.All.Count);
+        Assert.Equal(7, BoardSetupCorrections.All.Count);
         Assert.All(BoardSetupCorrections.All, code => Assert.Contains($"`{code}`", prompt, StringComparison.Ordinal));
         Assert.Contains("number of corrections is limited", prompt, StringComparison.Ordinal);
     }

@@ -31,6 +31,13 @@ public sealed record BoardSetupResult(ReadPlan? Plan, IReadOnlyList<BoardSetupWa
     /// <summary>The plans this setup dry-read on their first listing page (#410).</summary>
     public int PlansTried { get; init; }
 
+    /// <summary>
+    /// The latest plan of this setup that was sent back only with <see cref="BoardPlanDiagnostics.DetailContentEmpty"/> (#479),
+    /// with its warnings, when the accepted plan is another one: the caller may fall back to it (list only) when the accepted
+    /// plan's own test read fails. Null when no such plan was kept.
+    /// </summary>
+    internal BoardSetupResult? ListOnlyFallback { get; init; }
+
     internal static BoardSetupResult Refuse(string code, string detail) => new(null, [], code) { RefusalDetail = detail };
 }
 
@@ -171,8 +178,11 @@ public static class BoardSetupCorrections
     /// <summary><c>no_offers</c> came before a likely listing link was opened, with pages left.</summary>
     public const string ExploreFurther = "explore_further";
 
+    /// <summary>The answer was cut off at the output limit (finish reason length) and was not read: answer again, shorter (#479).</summary>
+    public const string AnswerTruncated = "answer_truncated";
+
     /// <summary>Every code, in a fixed order.</summary>
-    public static IReadOnlyList<string> All { get; } = [AnswerInvalid, UrlOffHost, PlanInvalid, PageAlreadyOpened, PageFetchFailed, ExploreFurther];
+    public static IReadOnlyList<string> All { get; } = [AnswerInvalid, UrlOffHost, PlanInvalid, PageAlreadyOpened, PageFetchFailed, ExploreFurther, AnswerTruncated];
 }
 
 /// <summary>
@@ -224,7 +234,8 @@ public sealed partial class BoardSetupAnalyzer
 
     /// <summary>
     /// The most correction messages in one setup, shared by every kind (#410, #449): a plan whose first listing page gives
-    /// no offers, an answer the app rejects, an early <c>no_offers</c>, a repeated or unfetchable page each go back to the
+    /// no offers, an answer the app rejects or that was cut off at the output limit, an early <c>no_offers</c>, a repeated or
+    /// unfetchable page each go back to the
     /// model with a fixed reason, at most this many times in all, so a setup makes at most <c>1 + MaxCorrections</c>
     /// calls that were not page openings.
     /// </summary>
@@ -368,7 +379,10 @@ public sealed partial class BoardSetupAnalyzer
     /// found offers is passed to <paramref name="planCheck"/>: null accepts it, a diagnostic sends the plan back to the model
     /// with that fixed reason under the same <see cref="MaxCorrections"/>. When the corrections run out after a
     /// <see cref="BoardPlanDiagnostics.NotJobOffers"/> result, the setup ends with <see cref="BoardSetupRefusals.NotJobOffers"/>;
-    /// after a <see cref="BoardPlanDiagnostics.DetailContentEmpty"/> result, the latest plan is accepted (list only).
+    /// after a <see cref="BoardPlanDiagnostics.DetailContentEmpty"/> result, the latest plan is accepted (list only). The
+    /// latest plan sent back with <see cref="BoardPlanDiagnostics.DetailContentEmpty"/> is kept with its warnings (#479): any
+    /// later ending other than <see cref="BoardSetupRefusals.SignInRequired"/>, <see cref="BoardSetupRefusals.Blocked"/> or
+    /// <see cref="BoardSetupRefusals.NotJobOffers"/> returns that plan (list only) instead of a refusal.
     /// </summary>
     public async Task<BoardSetupResult> AnalyzeAsync(
         Uri address, SourceCriteria criteria, BoardSetupBudget budget, Func<ReadPlan, CancellationToken, Task<BoardPlanDiagnostic?>>? planCheck,
@@ -379,7 +393,16 @@ public sealed partial class BoardSetupAnalyzer
         ArgumentNullException.ThrowIfNull(budget);
         using var activity = JobRadarActivitySources.ActivitySource.StartActivity(SpanName);
         var run = new Run(budget);
-        var result = await RunAsync(address, criteria, run, planCheck, activity, cancellationToken).ConfigureAwait(false) with
+        var result = await RunAsync(address, criteria, run, planCheck, activity, cancellationToken).ConfigureAwait(false);
+        if (run.Kept is { } kept)
+        {
+            // A plan that read the list stays the answer unless the board itself refused (#479).
+            result = result.Plan is null
+                ? result.RefusalCode is BoardSetupRefusals.SignInRequired or BoardSetupRefusals.Blocked or BoardSetupRefusals.NotJobOffers ? result : kept
+                : ReferenceEquals(result.Plan, kept.Plan) ? result : result with { ListOnlyFallback = kept };
+        }
+
+        result = result with
         {
             PagesOpened = run.Fetched,
             PlansTried = run.DryReads,
@@ -502,8 +525,20 @@ public sealed partial class BoardSetupAnalyzer
 
             while (true)
             {
-                var text = await AskAsync(prompt.Text, address, criteria, carried, opened, available, correction, correctionCode, run.Budget, cancellationToken).ConfigureAwait(false);
+                var (text, truncated) = await AskAsync(
+                    prompt.Text, address, criteria, carried, opened, available, correction, correctionCode, run.Budget, cancellationToken).ConfigureAwait(false);
                 correctionCode = null;
+                if (truncated)
+                {
+                    // An answer cut off at the output limit is never read, even when it parses (#479).
+                    if (Correct(BoardSetupCorrections.AnswerTruncated))
+                    {
+                        continue;
+                    }
+
+                    return BoardSetupResult.Refuse(BoardSetupRefusals.SetupFailed, BoardSetupRefusalDetails.AnswerInvalid);
+                }
+
                 var answer = Parse(text, host, criteria);
                 if (answer.Rejection is { } rejection)
                 {
@@ -557,7 +592,8 @@ public sealed partial class BoardSetupAnalyzer
                         if (reason!.Code == BoardPlanDiagnostics.DetailContentEmpty)
                         {
                             // Offer pages answered but gave no text (#476): accepted as list only, as before the correction.
-                            return new BoardSetupResult(plan, Warnings(plan, offer?.Uri, robots), null);
+                            run.Kept = new BoardSetupResult(plan, Warnings(plan, offer?.Uri, robots), null);
+                            return run.Kept;
                         }
 
                         return reason.Code == BoardPlanDiagnostics.NotJobOffers
@@ -565,8 +601,14 @@ public sealed partial class BoardSetupAnalyzer
                             : BoardSetupResult.Refuse(BoardSetupRefusals.PlanMatchedNothing, BoardSetupRefusalDetails.CorrectionsExhausted);
                     }
 
+                    if (reason!.Code == BoardPlanDiagnostics.DetailContentEmpty)
+                    {
+                        // Kept as the list-only fallback of any later ending not about the board (#479).
+                        run.Kept = new BoardSetupResult(plan, Warnings(plan, offer?.Uri, robots), null);
+                    }
+
                     run.Corrections++;
-                    correction = new Correction(plan, reason!);
+                    correction = new Correction(plan, reason);
                     continue;
                 }
 
@@ -693,7 +735,7 @@ public sealed partial class BoardSetupAnalyzer
         return await fetcher.FetchAsync(uri, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<string?> AskAsync(
+    private async Task<(string? Text, bool Truncated)> AskAsync(
         string systemPrompt, Uri address, SourceCriteria criteria, IReadOnlyList<Page> pages, IReadOnlyList<Uri> opened, IReadOnlyList<Uri> available,
         Correction? correction, string? correctionCode, BoardSetupBudget budget, CancellationToken cancellationToken)
     {
@@ -706,7 +748,7 @@ public sealed partial class BoardSetupAnalyzer
         var options = new ChatOptions { ResponseFormat = ResponseFormat }.WithProfileData();
         var response = await _client.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
         budget.Record(response);
-        return response.Text;
+        return (response.Text, response.FinishReason == ChatFinishReason.Length);
     }
 
     /// <summary>
@@ -1037,6 +1079,9 @@ public sealed partial class BoardSetupAnalyzer
         public int FromMemory { get; set; }
 
         public string? LastDryRead { get; set; }
+
+        /// <summary>The latest plan sent back with <see cref="BoardPlanDiagnostics.DetailContentEmpty"/>, with its warnings (#479).</summary>
+        public BoardSetupResult? Kept { get; set; }
     }
 
     /// <summary>

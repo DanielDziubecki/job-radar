@@ -112,6 +112,9 @@ public sealed partial class BoardSetupService(
         BoardTestReadResult? read = null;
         var offerPages = new OfferPageCache();
         var readFailure = BoardSetupRefusalDetails.Unexpected;
+
+        // The test read of each plan sent back with detail_content_empty, by plan instance: the list-only fallback's own (#479).
+        var keptReads = new Dictionary<ReadPlan, BoardTestReadResult>(ReferenceEqualityComparer.Instance);
         async Task<BoardPlanDiagnostic?> CheckAsync(ReadPlan plan, CancellationToken token)
         {
             read = null;
@@ -142,12 +145,29 @@ public sealed partial class BoardSetupService(
             }
 
             // Offer pages answered but the CSS detail content read no text on any (#476); `read` stays this plan's.
-            return read is { Status: BoardTestReadStatus.Read, OfferPages: OfferPagesStatus.NotWorking, DetailContentEmpty: { } empty }
-                ? empty
-                : null;
+            if (read is { Status: BoardTestReadStatus.Read, OfferPages: OfferPagesStatus.NotWorking, DetailContentEmpty: { } empty })
+            {
+                keptReads[plan] = read;
+                return empty;
+            }
+
+            return null;
         }
 
         var setup = await analyzer.AnalyzeAsync(address, criteria, budget, CheckAsync, cancellationToken).ConfigureAwait(false);
+        if (setup.Plan is { } accepted && keptReads.TryGetValue(accepted, out var keptRead))
+        {
+            // The list-only fallback (#479): its own test read, never the shared one of a later plan.
+            read = keptRead;
+        }
+        else if (setup.ListOnlyFallback is { Plan: { } fallback } kept && keptReads.TryGetValue(fallback, out keptRead)
+            && read is null or { Status: BoardTestReadStatus.CostLimit or BoardTestReadStatus.NoOffers })
+        {
+            // A later plan whose test read failed, hit the budget or read nothing: back to the kept plan (#479).
+            setup = kept with { PagesOpened = setup.PagesOpened, PlansTried = setup.PlansTried };
+            read = keptRead;
+        }
+
         var outcome = setup.Plan is null
             ? BoardSetupOutcome.Refuse(
                 setup.RefusalCode ?? BoardSetupRefusals.SetupFailed, setup.RefusalDetail ?? BoardSetupRefusalDetails.Unexpected)
